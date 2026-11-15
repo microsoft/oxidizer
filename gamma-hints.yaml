@@ -1,8 +1,8 @@
 version: 4
 tool: cargo-gamma 0.4.0
 context:
-  repo_sha: 1a8658692ea13a144497818a4590df52785ca4f8
-  generated_on: 2026-11-30
+  repo_sha: 0a93a4a125cf810ed7c47570cac79dba6ebeb530
+  generated_on: 2026-12-02
 files:
 - path: crates/allocation_hints/src/heaps.rs
   killers:
@@ -23330,13 +23330,13 @@ files:
     test: native_tls::tests::build_fails_for_invalid_client_identity
   - package: fetch_tls
     target: lib:fetch_tls
+    test: native_tls::tests::connector_builder_receives_protocol_alpn_and_identity
+  - package: fetch_tls
+    target: lib:fetch_tls
     test: native_tls::tests::debug_renders_presence_only
   - package: fetch_tls
     target: lib:fetch_tls
     test: native_tls::tests::gamma_round2_root_certificate_setter_retains_the_exact_certificate
-  - package: fetch_tls
-    target: lib:fetch_tls
-    test: native_tls::tests::connector_builder_receives_protocol_alpn_and_identity
   - package: fetch_tls
     target: lib:fetch_tls
     test: native_tls::tests::new_native_tls_produces_native_tls_options
@@ -23362,7 +23362,7 @@ files:
   - id: 0f6694c0079b
     killer: 9
   - id: 19d75ad8affb
-    killer: 5
+    killer: 3
   - id: 1a12b863c65e
     killer: 2
   - id: 1c544bed45f2
@@ -23378,7 +23378,7 @@ files:
   - id: 394c2b1c6569
     killer: 10
   - id: 3c654efad418
-    killer: 3
+    killer: 4
   - id: 457a34eef3c4
     killer: 10
   - id: 46dde8ed60d0
@@ -23386,27 +23386,27 @@ files:
   - id: 4840f4153251
     killer: 11
   - id: 4a213cafa30f
-    killer: 3
+    killer: 4
   - id: 5f7e7d9339b8
     killer: 10
   - id: 638291d7e6ae
-    killer: 5
-  - id: 677effc94d30
     killer: 3
+  - id: 677effc94d30
+    killer: 4
   - id: 6ad7cd397edf
     killer: 7
   - id: 716403dbeff3
     killer: 8
   - id: 733f31dd724a
-    killer: 4
+    killer: 5
   - id: 739d3ffb1f66
     killer: 10
   - id: 7a091cae5840
-    killer: 3
+    killer: 4
   - id: 7c93ff90c451
     killer: 6
   - id: 7e6d728cef42
-    killer: 5
+    killer: 3
   - id: 8a402d8153c9
     killer: 9
   - id: 95bb4acdff60
@@ -23416,17 +23416,17 @@ files:
   - id: 96b91e76ab73
     killer: 9
   - id: ad069601914d
-    killer: 3
+    killer: 4
   - id: af8be286d3e0
     killer: 9
   - id: c51dcfefd499
     killer: 9
   - id: cb06efb1ba86
-    killer: 3
+    killer: 4
   - id: cea428130d71
     killer: 10
   - id: cf62b1b28a5c
-    killer: 3
+    killer: 4
   - id: d69560a5aee2
     killer: 9
   - id: ed08ec50bf13
@@ -98037,6 +98037,8 @@ files:
     killer: 3
   - id: '953213450873'
     killer: 1
+  - id: 97548e1791bc
+    killer: 0
   - id: 9946ca41ff14
     killer: 1
   - id: 9cce4b23f966
@@ -98049,6 +98051,8 @@ files:
     killer: 2
   - id: cbbc9b90cc1e
     killer: 0
+  - id: d19553f3c7d5
+    unviable: true
   - id: d9d36514cb42
     killer: 3
   - id: dfb38e7710dc
@@ -98137,14 +98141,21 @@ files:
     test: composite_interest_accepts_any_child
   - package: observed
     target: test:sink_interest
+    test: initialization_updates_interest_in_both_directions
+  - package: observed
+    target: test:sink_interest
     test: leaf_interest_accepts_any_processor_and_preserves_metadata
   mutants:
   - id: 01c5d4c47d7e
     killer: 6
   - id: 02cbc4f45d86
     killer: 11
+  - id: 04e65d7fd0d5
+    killer: 1
   - id: 04fcbfe49de9
     killer: 10
+  - id: 070e3eb512e8
+    killer: 26
   - id: 07ff1a72d493
     killer: 1
   - id: 0833874482ef
@@ -98177,6 +98188,8 @@ files:
     killer: 23
   - id: 228c4cc703fb
     killer: 22
+  - id: 22f70edc07fd
+    killer: 24
   - id: 254e49d92439
     killer: 5
   - id: 25661a214b19
@@ -98194,19 +98207,25 @@ files:
   - id: 293bde639cd1
     killer: 1
   - id: 2aacab13c3e3
-    killer: 26
+    killer: 27
   - id: 2abbb4067f51
     killer: 25
   - id: 2e81d63c9fd5
     killer: 23
   - id: 2f3a0af053f5
     killer: 1
+  - id: 2f7724be3df0
+    killer: 23
   - id: 2ff854ad7db1
     killer: 22
   - id: 32fe7eaae39a
     killer: 20
+  - id: 340ae0cb3eb7
+    killer: 5
   - id: 34afa8fc9e0a
     killer: 22
+  - id: 35226ce194c5
+    killer: 26
   - id: 353037ddec7c
     killer: 23
   - id: 3753b2a49da1
@@ -98217,6 +98236,8 @@ files:
     killer: 1
   - id: 3f80f5d55ddd
     unviable: true
+  - id: 42080892a268
+    killer: 26
   - id: 4347ab7601a8
     killer: 16
   - id: 43522e9b2e20
@@ -98251,6 +98272,10 @@ files:
     killer: 4
   - id: 5b92de8c92d2
     killer: 4
+  - id: 5ba580053aa2
+    killer: 23
+  - id: 5cc87ee6ed47
+    killer: 23
   - id: 6000f6201171
     killer: 23
   - id: 602a7158c279
@@ -98281,6 +98306,8 @@ files:
     killer: 9
   - id: 72cc0a01a102
     killer: 8
+  - id: 75280d86e9a1
+    killer: 26
   - id: 75f91482cb15
     killer: 23
   - id: 79482a650bbd
@@ -98291,6 +98318,8 @@ files:
     killer: 1
   - id: 7ae352ed3598
     killer: 10
+  - id: 80660c4d22d5
+    killer: 26
   - id: 8221de58655f
     unviable: true
   - id: 85afe5b845a1
@@ -98365,20 +98394,30 @@ files:
     killer: 23
   - id: bb62d991382a
     killer: 25
+  - id: bb659443f651
+    killer: 26
   - id: c44ed235c8ab
     killer: 22
   - id: c4862ef9387d
     killer: 1
   - id: c5fe3b2c0aa1
     killer: 1
+  - id: c89b34b11ee9
+    unviable: true
+  - id: c8e055961740
+    killer: 23
   - id: c8f9e270dcf4
     killer: 25
+  - id: cc2af7a7abb3
+    killer: 26
   - id: d0ad1508a5d7
     killer: 22
   - id: d228c6098287
     killer: 1
   - id: d5007d7a7e6f
     killer: 3
+  - id: d55d372540e1
+    killer: 26
   - id: d64b6797c0ab
     killer: 3
   - id: d650baf035a7
@@ -195469,13 +195508,13 @@ generalized:
     test: native_tls::tests::build_fails_for_invalid_client_identity
   - package: fetch_tls
     target: lib:fetch_tls
+    test: native_tls::tests::connector_builder_receives_protocol_alpn_and_identity
+  - package: fetch_tls
+    target: lib:fetch_tls
     test: native_tls::tests::debug_renders_presence_only
   - package: fetch_tls
     target: lib:fetch_tls
     test: native_tls::tests::gamma_round2_root_certificate_setter_retains_the_exact_certificate
-  - package: fetch_tls
-    target: lib:fetch_tls
-    test: native_tls::tests::connector_builder_receives_protocol_alpn_and_identity
   - package: fetch_tls
     target: lib:fetch_tls
     test: native_tls::tests::new_native_tls_produces_native_tls_options
@@ -210663,9 +210702,6 @@ generalized:
     target: lib:seismograph_protocol
     test: io::tests::native_capabilities_share_the_os_but_never_a_mock_registry
   - package: seismograph_protocol
-    target: test:native_default
-    test: native_enumeration_reports_a_directory_removed_after_open
-  - package: seismograph_protocol
     target: lib:seismograph_protocol
     test: io::tests::native_wait_and_snapshot_persistence_have_observable_effects
   - package: seismograph_protocol
@@ -211274,6 +211310,9 @@ generalized:
   - package: seismograph_protocol
     target: test:monitor_io
     test: tests::unsafe_entries_and_injected_registry_errors_remain_visible
+  - package: seismograph_protocol
+    target: test:native_default
+    test: native_enumeration_reports_a_directory_removed_after_open
   - package: seismograph_protocol
     target: test:native_default
     test: native_transport_works_without_test_utilities
@@ -240411,7 +240450,7 @@ generalized:
   - file: crates/fetch_tls/src/native_tls.rs
     item: <NativeTlsOptions as std::fmt::Debug>::fmt
     candidates:
-    - candidate: 1486
+    - candidate: 1487
       seeds: 1
       hits: 69
       misses: 0
@@ -240438,7 +240477,7 @@ generalized:
       measuredMs: 14207
       samples: 9
       order: 23
-    - candidate: 1488
+    - candidate: 1486
       seeds: 1
       hits: 20
       misses: 0
@@ -240506,7 +240545,7 @@ generalized:
   - file: crates/fetch_tls/src/native_tls.rs
     item: TlsOptionsBuilder<NativeTlsOptions>::root_certificate
     candidates:
-    - candidate: 1487
+    - candidate: 1488
       seeds: 1
       hits: 14
       misses: 0
@@ -296310,6 +296349,16 @@ generalized:
       samples: 15
       order: 1
   - file: crates/observed/src/sink/builder.rs
+    item: SinkBuilder<NotSet,C>::processors
+    candidates:
+    - candidate: 3956
+      seeds: 1
+      hits: 1
+      misses: 0
+      measuredMs: 5
+      samples: 1
+      order: 32
+  - file: crates/observed/src/sink/builder.rs
     item: SinkBuilder<P,C,NotSet>::event_sampler
     candidates:
     - candidate: 3971
@@ -296390,6 +296439,23 @@ generalized:
       measuredMs: 11108
       samples: 6
       order: 468
+  - file: crates/observed/src/sink/core.rs
+    item: SingleSinkState::interested_processors
+    candidates:
+    - candidate: 4028
+      seeds: 1
+      hits: 8
+      misses: 0
+      measuredMs: 66
+      samples: 8
+      order: 469
+    - candidate: 3976
+      seeds: 1
+      hits: 1
+      misses: 0
+      measuredMs: 6
+      samples: 1
+      order: 483
   - file: crates/observed/src/sink/core.rs
     item: SingleSinkState::sample_and_ask_processors
     candidates:
@@ -296525,10 +296591,10 @@ generalized:
       order: 21
     - candidate: 4022
       seeds: 1
-      hits: 132
+      hits: 140
       misses: 0
-      measuredMs: 239989
-      samples: 132
+      measuredMs: 240053
+      samples: 140
       order: 394
     - candidate: 3973
       seeds: 1
@@ -296614,31 +296680,31 @@ generalized:
     candidates:
     - candidate: 3956
       seeds: 1
-      hits: 7
-      misses: 20
-      measuredMs: 42914
-      samples: 27
+      hits: 9
+      misses: 21
+      measuredMs: 43000
+      samples: 30
       order: 74
     - candidate: 4024
       seeds: 1
-      hits: 7
+      hits: 9
       misses: 19
-      measuredMs: 39010
-      samples: 26
+      measuredMs: 39025
+      samples: 28
       order: 77
     - candidate: 3973
       seeds: 1
       hits: 7
-      misses: 18
-      measuredMs: 38884
-      samples: 25
+      misses: 19
+      measuredMs: 38953
+      samples: 26
       order: 79
     - candidate: 3975
       seeds: 1
       hits: 0
-      misses: 17
-      measuredMs: 28186
-      samples: 17
+      misses: 18
+      measuredMs: 28254
+      samples: 18
       order: 80
     - candidate: 3970
       seeds: 1
@@ -350155,7 +350221,7 @@ generalized:
       measuredMs: 37300
       samples: 24
       order: 122
-    - candidate: 6559
+    - candidate: 6558
       seeds: 1
       hits: 23
       misses: 3
@@ -350172,14 +350238,14 @@ generalized:
       measuredMs: 31448
       samples: 21
       order: 116
-    - candidate: 6563
+    - candidate: 6562
       seeds: 1
       hits: 15
       misses: 4
       measuredMs: 27275
       samples: 19
       order: 118
-    - candidate: 6559
+    - candidate: 6558
       seeds: 1
       hits: 11
       misses: 0
@@ -350203,7 +350269,7 @@ generalized:
       measuredMs: 27659
       samples: 17
       order: 93
-    - candidate: 6729
+    - candidate: 6728
       seeds: 1
       hits: 41
       misses: 0
@@ -350213,21 +350279,21 @@ generalized:
   - file: crates/seismograph_protocol/src/codec.rs
     item: SliceReader<'a>::u16
     candidates:
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 10
       misses: 1
       measuredMs: 4616
       samples: 11
       order: 78
-    - candidate: 6563
+    - candidate: 6562
       seeds: 1
       hits: 35
       misses: 2
       measuredMs: 82205
       samples: 37
       order: 81
-    - candidate: 6729
+    - candidate: 6728
       seeds: 1
       hits: 48
       misses: 0
@@ -350237,21 +350303,21 @@ generalized:
   - file: crates/seismograph_protocol/src/codec.rs
     item: SliceReader<'a>::u32
     candidates:
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 4
       misses: 4
       measuredMs: 5071
       samples: 8
       order: 51
-    - candidate: 6563
+    - candidate: 6562
       seeds: 1
       hits: 62
       misses: 6
       measuredMs: 120847
       samples: 68
       order: 55
-    - candidate: 6590
+    - candidate: 6589
       seeds: 1
       hits: 13
       misses: 2
@@ -350265,7 +350331,7 @@ generalized:
       measuredMs: 26222
       samples: 13
       order: 197
-    - candidate: 6729
+    - candidate: 6728
       seeds: 1
       hits: 61
       misses: 1
@@ -350275,28 +350341,28 @@ generalized:
   - file: crates/seismograph_protocol/src/codec.rs
     item: SliceReader<'a>::u64
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 143
       misses: 18
       measuredMs: 247560
       samples: 161
       order: 1
-    - candidate: 6563
+    - candidate: 6562
       seeds: 1
       hits: 7
       misses: 15
       measuredMs: 18647
       samples: 22
       order: 3
-    - candidate: 6580
+    - candidate: 6579
       seeds: 1
       hits: 87
       misses: 6
       measuredMs: 166388
       samples: 93
       order: 13
-    - candidate: 6720
+    - candidate: 6719
       seeds: 1
       hits: 41
       misses: 0
@@ -350306,21 +350372,21 @@ generalized:
   - file: crates/seismograph_protocol/src/codec.rs
     item: SliceReader<'a>::u8
     candidates:
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 4
       misses: 1
       measuredMs: 679
       samples: 5
       order: 108
-    - candidate: 6563
+    - candidate: 6562
       seeds: 1
       hits: 7
       misses: 2
       measuredMs: 14609
       samples: 9
       order: 112
-    - candidate: 6729
+    - candidate: 6728
       seeds: 1
       hits: 34
       misses: 0
@@ -350340,14 +350406,14 @@ generalized:
   - file: crates/seismograph_protocol/src/codec.rs
     item: push_string
     candidates:
-    - candidate: 6559
+    - candidate: 6558
       seeds: 1
       hits: 47
       misses: 1
       measuredMs: 77837
       samples: 48
       order: 99
-    - candidate: 6595
+    - candidate: 6594
       seeds: 1
       hits: 6
       misses: 0
@@ -350357,7 +350423,7 @@ generalized:
   - file: crates/seismograph_protocol/src/codec.rs
     item: push_u16
     candidates:
-    - candidate: 6559
+    - candidate: 6558
       seeds: 1
       hits: 23
       misses: 0
@@ -350367,7 +350433,7 @@ generalized:
   - file: crates/seismograph_protocol/src/codec.rs
     item: push_u32
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 23
       misses: 0
@@ -350377,7 +350443,7 @@ generalized:
   - file: crates/seismograph_protocol/src/codec.rs
     item: push_u64
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 23
       misses: 0
@@ -350387,14 +350453,14 @@ generalized:
   - file: crates/seismograph_protocol/src/discovery.rs
     item: Directory::current
     candidates:
-    - candidate: 6742
+    - candidate: 6741
       seeds: 1
       hits: 7
       misses: 1
       measuredMs: 11601
       samples: 8
       order: 52
-    - candidate: 6717
+    - candidate: 6716
       seeds: 1
       hits: 6
       misses: 0
@@ -350404,7 +350470,7 @@ generalized:
   - file: crates/seismograph_protocol/src/discovery.rs
     item: Directory::descriptor_entry
     candidates:
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 55
       misses: 10
@@ -350418,7 +350484,7 @@ generalized:
       measuredMs: 30155
       samples: 22
       order: 26
-    - candidate: 6752
+    - candidate: 6751
       seeds: 1
       hits: 7
       misses: 4
@@ -350449,14 +350515,14 @@ generalized:
   - file: crates/seismograph_protocol/src/discovery.rs
     item: Directory::descriptors
     candidates:
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 7
       misses: 1
       measuredMs: 9105
       samples: 8
       order: 50
-    - candidate: 6754
+    - candidate: 6753
       seeds: 1
       hits: 7
       misses: 0
@@ -350466,7 +350532,7 @@ generalized:
   - file: crates/seismograph_protocol/src/discovery.rs
     item: Directory::open
     candidates:
-    - candidate: 6741
+    - candidate: 6740
       seeds: 1
       hits: 7
       misses: 0
@@ -350497,14 +350563,14 @@ generalized:
       measuredMs: 27321
       samples: 20
       order: 5
-    - candidate: 6713
+    - candidate: 6712
       seeds: 1
       hits: 6
       misses: 1
       measuredMs: 10901
       samples: 7
       order: 93
-    - candidate: 6717
+    - candidate: 6716
       seeds: 1
       hits: 6
       misses: 0
@@ -350548,14 +350614,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock/transport.rs
     item: <Connection as Read>::read
     candidates:
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 15
       misses: 1
       measuredMs: 94830
       samples: 16
       order: 186
-    - candidate: 6744
+    - candidate: 6743
       seeds: 1
       hits: 7
       misses: 0
@@ -350572,7 +350638,7 @@ generalized:
       measuredMs: 57917
       samples: 32
       order: 158
-    - candidate: 6743
+    - candidate: 6742
       seeds: 1
       hits: 7
       misses: 0
@@ -350596,28 +350662,28 @@ generalized:
       measuredMs: 234404
       samples: 146
       order: 3
-    - candidate: 6739
+    - candidate: 6738
       seeds: 1
       hits: 0
       misses: 8
       measuredMs: 5884
       samples: 8
       order: 9
-    - candidate: 6734
+    - candidate: 6733
       seeds: 1
       hits: 36
       misses: 5
       measuredMs: 151333
       samples: 41
       order: 15
-    - candidate: 6753
+    - candidate: 6752
       seeds: 1
       hits: 26
       misses: 3
       measuredMs: 40403
       samples: 29
       order: 22
-    - candidate: 6744
+    - candidate: 6743
       seeds: 1
       hits: 7
       misses: 1
@@ -350648,7 +350714,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock/transport.rs
     item: <Listener as Drop>::drop
     candidates:
-    - candidate: 6746
+    - candidate: 6745
       seeds: 1
       hits: 7
       misses: 1
@@ -350672,7 +350738,7 @@ generalized:
       measuredMs: 110139
       samples: 84
       order: 120
-    - candidate: 6715
+    - candidate: 6714
       seeds: 1
       hits: 15
       misses: 0
@@ -350689,7 +350755,7 @@ generalized:
       measuredMs: 849
       samples: 7
       order: 169
-    - candidate: 6737
+    - candidate: 6736
       seeds: 1
       hits: 29
       misses: 0
@@ -350699,21 +350765,21 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock/transport.rs
     item: Connection::connect
     candidates:
-    - candidate: 6746
+    - candidate: 6745
       seeds: 1
       hits: 33
       misses: 8
       measuredMs: 55972
       samples: 41
       order: 81
-    - candidate: 6741
+    - candidate: 6740
       seeds: 1
       hits: 90
       misses: 8
       measuredMs: 158401
       samples: 98
       order: 83
-    - candidate: 6743
+    - candidate: 6742
       seeds: 1
       hits: 7
       misses: 2
@@ -350768,7 +350834,7 @@ generalized:
       measuredMs: 30906
       samples: 18
       order: 134
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 7
       misses: 0
@@ -350778,7 +350844,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock/transport.rs
     item: Connection::peek
     candidates:
-    - candidate: 6738
+    - candidate: 6737
       seeds: 1
       hits: 15
       misses: 0
@@ -350795,7 +350861,7 @@ generalized:
       measuredMs: 19988
       samples: 45
       order: 41
-    - candidate: 6744
+    - candidate: 6743
       seeds: 1
       hits: 105
       misses: 9
@@ -350809,35 +350875,35 @@ generalized:
       measuredMs: 365995
       samples: 154
       order: 46
-    - candidate: 6739
+    - candidate: 6738
       seeds: 1
       hits: 0
       misses: 9
       measuredMs: 2002
       samples: 9
       order: 52
-    - candidate: 6738
+    - candidate: 6737
       seeds: 1
       hits: 7
       misses: 6
       measuredMs: 12918
       samples: 13
       order: 62
-    - candidate: 6741
+    - candidate: 6740
       seeds: 1
       hits: 21
       misses: 3
       measuredMs: 35125
       samples: 24
       order: 63
-    - candidate: 6737
+    - candidate: 6736
       seeds: 1
       hits: 8
       misses: 2
       measuredMs: 52236
       samples: 10
       order: 65
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 8
       misses: 2
@@ -350875,7 +350941,7 @@ generalized:
       measuredMs: 13883
       samples: 12
       order: 174
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 15
       misses: 0
@@ -350892,7 +350958,7 @@ generalized:
       measuredMs: 24887
       samples: 19
       order: 178
-    - candidate: 6734
+    - candidate: 6733
       seeds: 1
       hits: 8
       misses: 0
@@ -350902,7 +350968,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock/transport.rs
     item: Connection::try_clone
     candidates:
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 14
       misses: 1
@@ -350926,7 +350992,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock/transport.rs
     item: Connection::wait
     candidates:
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 53
       misses: 0
@@ -350953,7 +351019,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock/transport.rs
     item: Listener::bind
     candidates:
-    - candidate: 6746
+    - candidate: 6745
       seeds: 1
       hits: 32
       misses: 1
@@ -350994,7 +351060,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: <DescriptorFile as Read>::read
     candidates:
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 88
       misses: 2
@@ -351011,14 +351077,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: <DescriptorFile as Write>::write
     candidates:
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 22
       misses: 7
       measuredMs: 35860
       samples: 29
       order: 171
-    - candidate: 6740
+    - candidate: 6739
       seeds: 1
       hits: 9
       misses: 4
@@ -351042,7 +351108,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: MonitorIoControl::advance_time
     candidates:
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 23
       misses: 1
@@ -351059,7 +351125,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: MonitorIoControl::fail_next
     candidates:
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 15
       misses: 1
@@ -351076,7 +351142,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: MonitorIoControl::file_bytes
     candidates:
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 7
       misses: 0
@@ -351086,7 +351152,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: MonitorIoControl::operations
     candidates:
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 7
       misses: 0
@@ -351096,21 +351162,21 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: MonitorIoControl::put_file
     candidates:
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 15
       misses: 3
       measuredMs: 22911
       samples: 18
       order: 196
-    - candidate: 6750
+    - candidate: 6749
       seeds: 1
       hits: 7
       misses: 1
       measuredMs: 12197
       samples: 8
       order: 197
-    - candidate: 6589
+    - candidate: 6588
       seeds: 1
       hits: 15
       misses: 0
@@ -351120,7 +351186,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: MonitorIoControl::set_administrator
     candidates:
-    - candidate: 6740
+    - candidate: 6739
       seeds: 1
       hits: 23
       misses: 0
@@ -351140,7 +351206,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: MonitorIoControl::set_owner
     candidates:
-    - candidate: 6740
+    - candidate: 6739
       seeds: 1
       hits: 15
       misses: 0
@@ -351150,14 +351216,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: MonitorIoControl::set_secure
     candidates:
-    - candidate: 6754
+    - candidate: 6753
       seeds: 1
       hits: 15
       misses: 1
       measuredMs: 28176
       samples: 16
       order: 233
-    - candidate: 6712
+    - candidate: 6711
       seeds: 1
       hits: 7
       misses: 0
@@ -351174,7 +351240,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::administrative
     candidates:
-    - candidate: 6740
+    - candidate: 6739
       seeds: 1
       hits: 39
       misses: 1
@@ -351191,14 +351257,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::checkpoint
     candidates:
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 7
       misses: 1
       measuredMs: 9654
       samples: 8
       order: 202
-    - candidate: 6736
+    - candidate: 6735
       seeds: 1
       hits: 23
       misses: 0
@@ -351208,14 +351274,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::create_file
     candidates:
-    - candidate: 6750
+    - candidate: 6749
       seeds: 1
       hits: 32
       misses: 2
       measuredMs: 53595
       samples: 34
       order: 249
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 15
       misses: 1
@@ -351246,14 +351312,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::current_directory
     candidates:
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 50
       misses: 4
       measuredMs: 83736
       samples: 54
       order: 143
-    - candidate: 6754
+    - candidate: 6753
       seeds: 1
       hits: 7
       misses: 1
@@ -351277,7 +351343,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::directory
     candidates:
-    - candidate: 6741
+    - candidate: 6740
       seeds: 1
       hits: 47
       misses: 8
@@ -351291,7 +351357,7 @@ generalized:
       measuredMs: 216059
       samples: 130
       order: 43
-    - candidate: 6754
+    - candidate: 6753
       seeds: 1
       hits: 23
       misses: 4
@@ -351315,7 +351381,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::entries
     candidates:
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 63
       misses: 4
@@ -351346,7 +351412,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::executable
     candidates:
-    - candidate: 6736
+    - candidate: 6735
       seeds: 1
       hits: 3
       misses: 0
@@ -351356,14 +351422,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::instance_id
     candidates:
-    - candidate: 6736
+    - candidate: 6735
       seeds: 1
       hits: 66
       misses: 4
       measuredMs: 103067
       samples: 70
       order: 157
-    - candidate: 6717
+    - candidate: 6716
       seeds: 1
       hits: 15
       misses: 0
@@ -351380,28 +351446,28 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::new
     candidates:
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 15
       misses: 8
       measuredMs: 29195
       samples: 23
       order: 71
-    - candidate: 6741
+    - candidate: 6740
       seeds: 1
       hits: 47
       misses: 14
       measuredMs: 83952
       samples: 61
       order: 73
-    - candidate: 6748
+    - candidate: 6747
       seeds: 1
       hits: 31
       misses: 9
       measuredMs: 54946
       samples: 40
       order: 79
-    - candidate: 6736
+    - candidate: 6735
       seeds: 1
       hits: 61
       misses: 1
@@ -351415,7 +351481,7 @@ generalized:
       measuredMs: 14724
       samples: 27
       order: 1123
-    - candidate: 6717
+    - candidate: 6716
       seeds: 1
       hits: 6
       misses: 0
@@ -351450,7 +351516,7 @@ generalized:
       measuredMs: 1658
       samples: 16
       order: 1529
-    - candidate: 6704
+    - candidate: 6703
       seeds: 1
       hits: 0
       misses: 4
@@ -351460,7 +351526,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::open_directory
     candidates:
-    - candidate: 6741
+    - candidate: 6740
       seeds: 1
       hits: 15
       misses: 0
@@ -351470,7 +351536,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::process_id
     candidates:
-    - candidate: 6736
+    - candidate: 6735
       seeds: 1
       hits: 31
       misses: 0
@@ -351487,14 +351553,14 @@ generalized:
       measuredMs: 15888
       samples: 16
       order: 258
-    - candidate: 6754
+    - candidate: 6753
       seeds: 1
       hits: 24
       misses: 4
       measuredMs: 39768
       samples: 28
       order: 264
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 39
       misses: 5
@@ -351525,7 +351591,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::record
     candidates:
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 15
       misses: 0
@@ -351535,7 +351601,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::registry_directories
     candidates:
-    - candidate: 6741
+    - candidate: 6740
       seeds: 1
       hits: 18
       misses: 2
@@ -351559,21 +351625,21 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::remove_file
     candidates:
-    - candidate: 6740
+    - candidate: 6739
       seeds: 1
       hits: 89
       misses: 5
       measuredMs: 137644
       samples: 94
       order: 99
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 7
       misses: 2
       measuredMs: 12173
       samples: 9
       order: 299
-    - candidate: 6752
+    - candidate: 6751
       seeds: 1
       hits: 7
       misses: 1
@@ -351611,7 +351677,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::rename_file
     candidates:
-    - candidate: 6740
+    - candidate: 6739
       seeds: 1
       hits: 71
       misses: 11
@@ -351642,14 +351708,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: Runtime::same_instance
     candidates:
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 15
       misses: 1
       measuredMs: 24347
       samples: 16
       order: 218
-    - candidate: 6751
+    - candidate: 6750
       seeds: 1
       hits: 8
       misses: 0
@@ -351690,7 +351756,7 @@ generalized:
       measuredMs: 240593
       samples: 180
       order: 2
-    - candidate: 6748
+    - candidate: 6747
       seeds: 1
       hits: 35
       misses: 4
@@ -351721,7 +351787,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io/mock.rs
     item: access_denied
     candidates:
-    - candidate: 6740
+    - candidate: 6739
       seeds: 1
       hits: 31
       misses: 0
@@ -351741,7 +351807,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: <DescriptorCleanup as std::fmt::Display>::fmt
     candidates:
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 7
       misses: 0
@@ -351778,7 +351844,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: <TemporaryDirectory<D> as Drop>::drop
     candidates:
-    - candidate: 6556
+    - candidate: 6555
       seeds: 1
       hits: 27
       misses: 0
@@ -351788,7 +351854,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: <tempfile::TempDir as DirectoryCleanup>::report_failure
     candidates:
-    - candidate: 6553
+    - candidate: 6552
       seeds: 1
       hits: 25
       misses: 0
@@ -351798,7 +351864,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::checkpoint
     candidates:
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 7
       misses: 0
@@ -351818,7 +351884,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::create_descriptor
     candidates:
-    - candidate: 6750
+    - candidate: 6749
       seeds: 1
       hits: 8
       misses: 0
@@ -351828,14 +351894,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::current_directory
     candidates:
-    - candidate: 6742
+    - candidate: 6741
       seeds: 1
       hits: 8
       misses: 2
       measuredMs: 16254
       samples: 10
       order: 52
-    - candidate: 6555
+    - candidate: 6554
       seeds: 1
       hits: 7
       misses: 1
@@ -351845,7 +351911,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::current_exe
     candidates:
-    - candidate: 6736
+    - candidate: 6735
       seeds: 1
       hits: 12
       misses: 0
@@ -351865,21 +351931,21 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::entries
     candidates:
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 10
       misses: 1
       measuredMs: 11851
       samples: 11
       order: 35
-    - candidate: 6754
+    - candidate: 6753
       seeds: 1
       hits: 8
       misses: 0
       measuredMs: 13170
       samples: 8
       order: 37
-    - candidate: 6551
+    - candidate: 6754
       seeds: 1
       hits: 2
       misses: 1
@@ -351889,28 +351955,28 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::instance_id
     candidates:
-    - candidate: 6714
+    - candidate: 6713
       seeds: 1
       hits: 8
       misses: 7
       measuredMs: 12612
       samples: 15
       order: 154
-    - candidate: 6554
+    - candidate: 6553
       seeds: 1
       hits: 6
       misses: 3
       measuredMs: 7172
       samples: 9
       order: 297
-    - candidate: 6555
+    - candidate: 6554
       seeds: 1
       hits: 7
       misses: 2
       measuredMs: 10702
       samples: 9
       order: 446
-    - candidate: 6717
+    - candidate: 6716
       seeds: 1
       hits: 7
       misses: 0
@@ -351920,14 +351986,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::instant
     candidates:
-    - candidate: 6714
+    - candidate: 6713
       seeds: 1
       hits: 8
       misses: 1
       measuredMs: 9229
       samples: 9
       order: 155
-    - candidate: 6717
+    - candidate: 6716
       seeds: 1
       hits: 6
       misses: 0
@@ -351937,7 +352003,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::mocked
     candidates:
-    - candidate: 6704
+    - candidate: 6703
       seeds: 1
       hits: 15
       misses: 0
@@ -351964,14 +352030,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::process_id
     candidates:
-    - candidate: 6736
+    - candidate: 6735
       seeds: 1
       hits: 40
       misses: 0
       measuredMs: 61565
       samples: 40
       order: 24
-    - candidate: 6707
+    - candidate: 6706
       seeds: 1
       hits: 3
       misses: 1
@@ -351988,28 +352054,28 @@ generalized:
       measuredMs: 8301
       samples: 35
       order: 1
-    - candidate: 6751
+    - candidate: 6750
       seeds: 1
       hits: 26
       misses: 5
       measuredMs: 39664
       samples: 31
       order: 3
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 77
       misses: 0
       measuredMs: 125415
       samples: 77
       order: 78
-    - candidate: 6716
+    - candidate: 6715
       seeds: 1
       hits: 23
       misses: 0
       measuredMs: 38931
       samples: 23
       order: 419
-    - candidate: 6718
+    - candidate: 6717
       seeds: 1
       hits: 7
       misses: 0
@@ -352029,7 +352095,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::record
     candidates:
-    - candidate: 6736
+    - candidate: 6735
       seeds: 1
       hits: 7
       misses: 0
@@ -352046,7 +352112,7 @@ generalized:
       measuredMs: 6163
       samples: 6
       order: 54
-    - candidate: 6717
+    - candidate: 6716
       seeds: 1
       hits: 7
       misses: 0
@@ -352073,7 +352139,7 @@ generalized:
       measuredMs: 13510
       samples: 10
       order: 59
-    - candidate: 6750
+    - candidate: 6749
       seeds: 1
       hits: 8
       misses: 0
@@ -352097,14 +352163,14 @@ generalized:
       measuredMs: 39834
       samples: 24
       order: 17
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 20
       misses: 0
       measuredMs: 40477
       samples: 20
       order: 385
-    - candidate: 6751
+    - candidate: 6750
       seeds: 1
       hits: 6
       misses: 0
@@ -352114,14 +352180,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::system_time
     candidates:
-    - candidate: 6714
+    - candidate: 6713
       seeds: 1
       hits: 8
       misses: 1
       measuredMs: 9647
       samples: 9
       order: 156
-    - candidate: 6717
+    - candidate: 6716
       seeds: 1
       hits: 7
       misses: 0
@@ -352131,7 +352197,7 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::wait
     candidates:
-    - candidate: 6552
+    - candidate: 6551
       seeds: 1
       hits: 14
       misses: 1
@@ -352151,14 +352217,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: MonitorIo::write_snapshot
     candidates:
-    - candidate: 6552
+    - candidate: 6551
       seeds: 1
       hits: 6
       misses: 2
       measuredMs: 10467
       samples: 8
       order: 46
-    - candidate: 6748
+    - candidate: 6747
       seeds: 1
       hits: 10
       misses: 0
@@ -352168,14 +352234,14 @@ generalized:
   - file: crates/seismograph_protocol/src/io.rs
     item: native_entropy
     candidates:
-    - candidate: 6554
+    - candidate: 6553
       seeds: 1
       hits: 6
       misses: 2
       measuredMs: 10533
       samples: 8
       order: 296
-    - candidate: 6555
+    - candidate: 6554
       seeds: 1
       hits: 6
       misses: 0
@@ -352185,14 +352251,14 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: <Error as fmt::Display>::fmt
     candidates:
-    - candidate: 6735
+    - candidate: 6734
       seeds: 1
       hits: 7
       misses: 10
       measuredMs: 14302
       samples: 17
       order: 135
-    - candidate: 6699
+    - candidate: 6698
       seeds: 1
       hits: 79
       misses: 0
@@ -352202,7 +352268,7 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: <Error as std::error::Error>::source
     candidates:
-    - candidate: 6699
+    - candidate: 6698
       seeds: 1
       hits: 23
       misses: 0
@@ -352212,7 +352278,7 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: message_length
     candidates:
-    - candidate: 6709
+    - candidate: 6708
       seeds: 1
       hits: 74
       misses: 0
@@ -352222,7 +352288,7 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: read_control_response
     candidates:
-    - candidate: 6698
+    - candidate: 6697
       seeds: 1
       hits: 23
       misses: 0
@@ -352232,28 +352298,28 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: read_frame
     candidates:
-    - candidate: 6559
+    - candidate: 6558
       seeds: 1
       hits: 64
       misses: 17
       measuredMs: 111455
       samples: 81
       order: 1
-    - candidate: 6700
+    - candidate: 6699
       seeds: 1
       hits: 1
       misses: 9
       measuredMs: 14211
       samples: 10
       order: 6
-    - candidate: 6701
+    - candidate: 6700
       seeds: 1
       hits: 25
       misses: 10
       measuredMs: 61945
       samples: 35
       order: 7
-    - candidate: 6569
+    - candidate: 6568
       seeds: 1
       hits: 2
       misses: 4
@@ -352263,42 +352329,42 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: read_frame_with_reserve
     candidates:
-    - candidate: 6753
+    - candidate: 6752
       seeds: 1
       hits: 265
       misses: 8
       measuredMs: 413678
       samples: 273
       order: 521
-    - candidate: 6744
+    - candidate: 6743
       seeds: 1
       hits: 13
       misses: 27
       measuredMs: 48402
       samples: 40
       order: 522
-    - candidate: 6701
+    - candidate: 6700
       seeds: 1
       hits: 643
       misses: 28
       measuredMs: 1001607
       samples: 671
       order: 525
-    - candidate: 6569
+    - candidate: 6568
       seeds: 1
       hits: 111
       misses: 3
       measuredMs: 167283
       samples: 114
       order: 582
-    - candidate: 6702
+    - candidate: 6701
       seeds: 1
       hits: 27
       misses: 1
       measuredMs: 56677
       samples: 28
       order: 584
-    - candidate: 6700
+    - candidate: 6699
       seeds: 1
       hits: 13
       misses: 0
@@ -352308,14 +352374,14 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: read_request
     candidates:
-    - candidate: 6744
+    - candidate: 6743
       seeds: 1
       hits: 7
       misses: 2
       measuredMs: 14115
       samples: 9
       order: 163
-    - candidate: 6723
+    - candidate: 6722
       seeds: 1
       hits: 13
       misses: 0
@@ -352325,7 +352391,7 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: read_response
     candidates:
-    - candidate: 6701
+    - candidate: 6700
       seeds: 1
       hits: 8
       misses: 1
@@ -352335,14 +352401,14 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: write_frame
     candidates:
-    - candidate: 6730
+    - candidate: 6729
       seeds: 1
       hits: 10
       misses: 7
       measuredMs: 16097
       samples: 17
       order: 102
-    - candidate: 6709
+    - candidate: 6708
       seeds: 1
       hits: 56
       misses: 2
@@ -352352,35 +352418,35 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: write_frame_with_length
     candidates:
-    - candidate: 6719
+    - candidate: 6718
       seeds: 1
       hits: 13
       misses: 12
       measuredMs: 27685
       samples: 25
       order: 601
-    - candidate: 6720
+    - candidate: 6719
       seeds: 1
       hits: 55
       misses: 8
       measuredMs: 86459
       samples: 63
       order: 602
-    - candidate: 6721
+    - candidate: 6720
       seeds: 1
       hits: 13
       misses: 7
       measuredMs: 27464
       samples: 20
       order: 603
-    - candidate: 6703
+    - candidate: 6702
       seeds: 1
       hits: 13
       misses: 6
       measuredMs: 23940
       samples: 19
       order: 607
-    - candidate: 6725
+    - candidate: 6724
       seeds: 1
       hits: 78
       misses: 0
@@ -352390,14 +352456,14 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: write_request
     candidates:
-    - candidate: 6730
+    - candidate: 6729
       seeds: 1
       hits: 31
       misses: 1
       measuredMs: 55164
       samples: 32
       order: 146
-    - candidate: 6576
+    - candidate: 6575
       seeds: 1
       hits: 0
       misses: 0
@@ -352407,21 +352473,21 @@ generalized:
   - file: crates/seismograph_protocol/src/lib.rs
     item: write_response
     candidates:
-    - candidate: 6730
+    - candidate: 6729
       seeds: 1
       hits: 31
       misses: 2
       measuredMs: 52387
       samples: 33
       order: 153
-    - candidate: 6576
+    - candidate: 6575
       seeds: 1
       hits: 0
       misses: 1
       measuredMs: 1803
       samples: 1
       order: 156
-    - candidate: 6719
+    - candidate: 6718
       seeds: 1
       hits: 6
       misses: 0
@@ -352431,14 +352497,14 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: <RecordingPolicy as Default>::default
     candidates:
-    - candidate: 6573
+    - candidate: 6572
       seeds: 1
       hits: 3
       misses: 4
       measuredMs: 8503
       samples: 7
       order: 395
-    - candidate: 6567
+    - candidate: 6566
       seeds: 1
       hits: 27
       misses: 0
@@ -352448,14 +352514,14 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: activity_size
     candidates:
-    - candidate: 6562
+    - candidate: 6561
       seeds: 1
       hits: 23
       misses: 4
       measuredMs: 44410
       samples: 27
       order: 465
-    - candidate: 6557
+    - candidate: 6556
       seeds: 1
       hits: 34
       misses: 0
@@ -352465,28 +352531,28 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: decode_activity
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 24
       misses: 28
       measuredMs: 39478
       samples: 52
       order: 93
-    - candidate: 6564
+    - candidate: 6563
       seeds: 1
       hits: 1
       misses: 19
       measuredMs: 15544
       samples: 20
       order: 94
-    - candidate: 6563
+    - candidate: 6562
       seeds: 1
       hits: 13
       misses: 12
       measuredMs: 18013
       samples: 25
       order: 95
-    - candidate: 6720
+    - candidate: 6719
       seeds: 1
       hits: 6
       misses: 0
@@ -352496,49 +352562,49 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: decode_activity_with
     candidates:
-    - candidate: 6719
+    - candidate: 6718
       seeds: 1
       hits: 203
       misses: 17
       measuredMs: 281699
       samples: 220
       order: 1334
-    - candidate: 6564
+    - candidate: 6563
       seeds: 1
       hits: 20
       misses: 52
       measuredMs: 58487
       samples: 72
       order: 1336
-    - candidate: 6563
+    - candidate: 6562
       seeds: 1
       hits: 237
       misses: 33
       measuredMs: 362138
       samples: 270
       order: 1337
-    - candidate: 6578
+    - candidate: 6577
       seeds: 1
       hits: 27
       misses: 7
       measuredMs: 43642
       samples: 34
       order: 1358
-    - candidate: 6720
+    - candidate: 6719
       seeds: 1
       hits: 57
       misses: 7
       measuredMs: 96723
       samples: 64
       order: 1360
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 104
       misses: 8
       measuredMs: 181172
       samples: 112
       order: 1385
-    - candidate: 6560
+    - candidate: 6559
       seeds: 1
       hits: 22
       misses: 0
@@ -352548,28 +352614,28 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: decode_recording
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 553
       misses: 18
       measuredMs: 1059205
       samples: 571
       order: 1
-    - candidate: 6574
+    - candidate: 6573
       seeds: 1
       hits: 18
       misses: 11
       measuredMs: 37206
       samples: 29
       order: 2
-    - candidate: 6564
+    - candidate: 6563
       seeds: 1
       hits: 67
       misses: 6
       measuredMs: 130552
       samples: 73
       order: 20
-    - candidate: 6722
+    - candidate: 6721
       seeds: 1
       hits: 6
       misses: 1
@@ -352579,28 +352645,28 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: decode_recording_policy
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 83
       misses: 16
       measuredMs: 120902
       samples: 99
       order: 184
-    - candidate: 6564
+    - candidate: 6563
       seeds: 1
       hits: 262
       misses: 5
       measuredMs: 479765
       samples: 267
       order: 185
-    - candidate: 6581
+    - candidate: 6580
       seeds: 1
       hits: 15
       misses: 3
       measuredMs: 25538
       samples: 18
       order: 188
-    - candidate: 6580
+    - candidate: 6579
       seeds: 1
       hits: 15
       misses: 0
@@ -352610,70 +352676,70 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: decode_request
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 31
       misses: 28
       measuredMs: 72770
       samples: 59
       order: 308
-    - candidate: 6571
+    - candidate: 6570
       seeds: 1
       hits: 15
       misses: 26
       measuredMs: 34330
       samples: 41
       order: 309
-    - candidate: 6570
+    - candidate: 6569
       seeds: 1
       hits: 29
       misses: 4
       measuredMs: 59453
       samples: 33
       order: 310
-    - candidate: 6582
+    - candidate: 6581
       seeds: 1
       hits: 7
       misses: 8
       measuredMs: 16337
       samples: 15
       order: 312
-    - candidate: 6568
+    - candidate: 6567
       seeds: 1
       hits: 47
       misses: 12
       measuredMs: 90342
       samples: 59
       order: 313
-    - candidate: 6577
+    - candidate: 6576
       seeds: 1
       hits: 55
       misses: 8
       measuredMs: 106036
       samples: 63
       order: 319
-    - candidate: 6579
+    - candidate: 6578
       seeds: 1
       hits: 15
       misses: 4
       measuredMs: 26381
       samples: 19
       order: 321
-    - candidate: 6565
+    - candidate: 6564
       seeds: 1
       hits: 23
       misses: 10
       measuredMs: 49112
       samples: 33
       order: 324
-    - candidate: 6583
+    - candidate: 6582
       seeds: 1
       hits: 15
       misses: 1
       measuredMs: 28271
       samples: 16
       order: 328
-    - candidate: 6584
+    - candidate: 6583
       seeds: 1
       hits: 7
       misses: 0
@@ -352683,84 +352749,84 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: decode_response
     candidates:
-    - candidate: 6559
+    - candidate: 6558
       seeds: 1
       hits: 24
       misses: 35
       measuredMs: 72709
       samples: 59
       order: 234
-    - candidate: 6571
+    - candidate: 6570
       seeds: 1
       hits: 143
       misses: 17
       measuredMs: 290569
       samples: 160
       order: 235
-    - candidate: 6570
+    - candidate: 6569
       seeds: 1
       hits: 7
       misses: 4
       measuredMs: 15711
       samples: 11
       order: 260
-    - candidate: 6569
+    - candidate: 6568
       seeds: 1
       hits: 7
       misses: 9
       measuredMs: 21658
       samples: 16
       order: 262
-    - candidate: 6580
+    - candidate: 6579
       seeds: 1
       hits: 7
       misses: 4
       measuredMs: 17879
       samples: 11
       order: 263
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 14
       misses: 18
       measuredMs: 38735
       samples: 32
       order: 264
-    - candidate: 6565
+    - candidate: 6564
       seeds: 1
       hits: 7
       misses: 9
       measuredMs: 25092
       samples: 16
       order: 265
-    - candidate: 6583
+    - candidate: 6582
       seeds: 1
       hits: 23
       misses: 6
       measuredMs: 50981
       samples: 29
       order: 266
-    - candidate: 6584
+    - candidate: 6583
       seeds: 1
       hits: 21
       misses: 0
       measuredMs: 48414
       samples: 21
       order: 267
-    - candidate: 6722
+    - candidate: 6721
       seeds: 1
       hits: 6
       misses: 0
       measuredMs: 16773
       samples: 6
       order: 2460
-    - candidate: 6724
+    - candidate: 6723
       seeds: 1
       hits: 13
       misses: 0
       measuredMs: 29260
       samples: 13
       order: 2461
-    - candidate: 6572
+    - candidate: 6571
       seeds: 1
       hits: 6
       misses: 0
@@ -352770,21 +352836,21 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: decode_statistics
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 90
       misses: 12
       measuredMs: 156547
       samples: 102
       order: 340
-    - candidate: 6570
+    - candidate: 6569
       seeds: 1
       hits: 7
       misses: 9
       measuredMs: 16274
       samples: 16
       order: 341
-    - candidate: 6564
+    - candidate: 6563
       seeds: 1
       hits: 7
       misses: 3
@@ -352794,21 +352860,21 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: encode_activity
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 48
       misses: 5
       measuredMs: 54229
       samples: 53
       order: 275
-    - candidate: 6562
+    - candidate: 6561
       seeds: 1
       hits: 0
       misses: 2
       measuredMs: 1390
       samples: 2
       order: 279
-    - candidate: 6564
+    - candidate: 6563
       seeds: 1
       hits: 1
       misses: 1
@@ -352818,28 +352884,28 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: encode_activity_with_count
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 356
       misses: 4
       measuredMs: 469541
       samples: 360
       order: 1391
-    - candidate: 6578
+    - candidate: 6577
       seeds: 1
       hits: 13
       misses: 2
       measuredMs: 20047
       samples: 15
       order: 1395
-    - candidate: 6562
+    - candidate: 6561
       seeds: 1
       hits: 13
       misses: 1
       measuredMs: 17969
       samples: 14
       order: 1398
-    - candidate: 6564
+    - candidate: 6563
       seeds: 1
       hits: 20
       misses: 0
@@ -352849,7 +352915,7 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: encode_recording
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 125
       misses: 4
@@ -352859,7 +352925,7 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: encode_recording_policy
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 63
       misses: 0
@@ -352869,63 +352935,63 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: encode_request
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 77
       misses: 42
       measuredMs: 150495
       samples: 119
       order: 134
-    - candidate: 6571
+    - candidate: 6570
       seeds: 1
       hits: 15
       misses: 18
       measuredMs: 31803
       samples: 33
       order: 138
-    - candidate: 6576
+    - candidate: 6575
       seeds: 1
       hits: 0
       misses: 14
       measuredMs: 4130
       samples: 14
       order: 140
-    - candidate: 6582
+    - candidate: 6581
       seeds: 1
       hits: 39
       misses: 26
       measuredMs: 83549
       samples: 65
       order: 141
-    - candidate: 6568
+    - candidate: 6567
       seeds: 1
       hits: 31
       misses: 21
       measuredMs: 64112
       samples: 52
       order: 146
-    - candidate: 6579
+    - candidate: 6578
       seeds: 1
       hits: 31
       misses: 16
       measuredMs: 64101
       samples: 47
       order: 150
-    - candidate: 6565
+    - candidate: 6564
       seeds: 1
       hits: 78
       misses: 12
       measuredMs: 177666
       samples: 90
       order: 158
-    - candidate: 6583
+    - candidate: 6582
       seeds: 1
       hits: 29
       misses: 4
       measuredMs: 64295
       samples: 33
       order: 168
-    - candidate: 6577
+    - candidate: 6576
       seeds: 1
       hits: 60
       misses: 0
@@ -352935,98 +353001,98 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: encode_response
     candidates:
-    - candidate: 6730
+    - candidate: 6729
       seeds: 1
       hits: 9
       misses: 40
       measuredMs: 12679
       samples: 49
       order: 85
-    - candidate: 6576
+    - candidate: 6575
       seeds: 1
       hits: 1
       misses: 18
       measuredMs: 4688
       samples: 19
       order: 88
-    - candidate: 6559
+    - candidate: 6558
       seeds: 1
       hits: 63
       misses: 34
       measuredMs: 133811
       samples: 97
       order: 411
-    - candidate: 6569
+    - candidate: 6568
       seeds: 1
       hits: 31
       misses: 14
       measuredMs: 62367
       samples: 45
       order: 415
-    - candidate: 6575
+    - candidate: 6574
       seeds: 1
       hits: 1
       misses: 4
       measuredMs: 2921
       samples: 5
       order: 420
-    - candidate: 6580
+    - candidate: 6579
       seeds: 1
       hits: 31
       misses: 19
       measuredMs: 63573
       samples: 50
       order: 422
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 35
       misses: 26
       measuredMs: 72445
       samples: 61
       order: 426
-    - candidate: 6565
+    - candidate: 6564
       seeds: 1
       hits: 47
       misses: 11
       measuredMs: 81832
       samples: 58
       order: 435
-    - candidate: 6584
+    - candidate: 6583
       seeds: 1
       hits: 7
       misses: 0
       measuredMs: 12412
       samples: 7
       order: 446
-    - candidate: 6583
+    - candidate: 6582
       seeds: 1
       hits: 47
       misses: 1
       measuredMs: 84427
       samples: 48
       order: 447
-    - candidate: 6571
+    - candidate: 6570
       seeds: 1
       hits: 55
       misses: 2
       measuredMs: 135797
       samples: 57
       order: 2391
-    - candidate: 6719
+    - candidate: 6718
       seeds: 1
       hits: 6
       misses: 2
       measuredMs: 13013
       samples: 8
       order: 2432
-    - candidate: 6724
+    - candidate: 6723
       seeds: 1
       hits: 13
       misses: 0
       measuredMs: 24890
       samples: 13
       order: 2433
-    - candidate: 6566
+    - candidate: 6565
       seeds: 1
       hits: 12
       misses: 0
@@ -353036,7 +353102,7 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: encode_statistics
     candidates:
-    - candidate: 6561
+    - candidate: 6560
       seeds: 1
       hits: 95
       misses: 4
@@ -353046,21 +353112,21 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: finish_activity_size
     candidates:
-    - candidate: 6557
+    - candidate: 6556
       seeds: 1
       hits: 69
       misses: 4
       measuredMs: 101344
       samples: 73
       order: 1426
-    - candidate: 6578
+    - candidate: 6577
       seeds: 1
       hits: 26
       misses: 1
       measuredMs: 46023
       samples: 27
       order: 1429
-    - candidate: 6558
+    - candidate: 6557
       seeds: 1
       hits: 12
       misses: 0
@@ -353070,14 +353136,14 @@ generalized:
   - file: crates/seismograph_protocol/src/message.rs
     item: validate_legacy_recording
     candidates:
-    - candidate: 6576
+    - candidate: 6575
       seeds: 1
       hits: 29
       misses: 1
       measuredMs: 28847
       samples: 30
       order: 383
-    - candidate: 6571
+    - candidate: 6570
       seeds: 1
       hits: 29
       misses: 1
@@ -353087,7 +353153,7 @@ generalized:
   - file: crates/seismograph_protocol/src/monitor.rs
     item: <MonitorEndpoint as fmt::Display>::fmt
     candidates:
-    - candidate: 6599
+    - candidate: 6598
       seeds: 1
       hits: 7
       misses: 0
@@ -353097,7 +353163,7 @@ generalized:
   - file: crates/seismograph_protocol/src/monitor.rs
     item: <MonitorOwner as FromStr>::from_str
     candidates:
-    - candidate: 6585
+    - candidate: 6584
       seeds: 1
       hits: 7
       misses: 16
@@ -353111,7 +353177,7 @@ generalized:
       measuredMs: 128288
       samples: 64
       order: 61
-    - candidate: 6599
+    - candidate: 6598
       seeds: 1
       hits: 255
       misses: 0
@@ -353131,7 +353197,7 @@ generalized:
   - file: crates/seismograph_protocol/src/monitor.rs
     item: InstanceId::to_hex
     candidates:
-    - candidate: 6747
+    - candidate: 6746
       seeds: 1
       hits: 15
       misses: 0
@@ -353148,14 +353214,14 @@ generalized:
       measuredMs: 104852
       samples: 59
       order: 155
-    - candidate: 6588
+    - candidate: 6587
       seeds: 1
       hits: 79
       misses: 2
       measuredMs: 147121
       samples: 81
       order: 156
-    - candidate: 6585
+    - candidate: 6584
       seeds: 1
       hits: 55
       misses: 4
@@ -353182,28 +353248,28 @@ generalized:
       measuredMs: 16092
       samples: 13
       order: 182
-    - candidate: 6589
+    - candidate: 6588
       seeds: 1
       hits: 15
       misses: 4
       measuredMs: 30148
       samples: 19
       order: 183
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 84
       misses: 2
       measuredMs: 175873
       samples: 86
       order: 188
-    - candidate: 6596
+    - candidate: 6595
       seeds: 1
       hits: 6
       misses: 0
       measuredMs: 11296
       samples: 6
       order: 289
-    - candidate: 6711
+    - candidate: 6710
       seeds: 1
       hits: 6
       misses: 0
@@ -353220,21 +353286,21 @@ generalized:
       measuredMs: 10524
       samples: 8
       order: 220
-    - candidate: 6745
+    - candidate: 6744
       seeds: 1
       hits: 8
       misses: 1
       measuredMs: 30705
       samples: 9
       order: 222
-    - candidate: 6750
+    - candidate: 6749
       seeds: 1
       hits: 0
       misses: 0
       measuredMs: 0
       samples: 0
       order: 223
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 10
       misses: 1
@@ -353244,7 +353310,7 @@ generalized:
   - file: crates/seismograph_protocol/src/monitor.rs
     item: MonitorEndpoint::for_instance
     candidates:
-    - candidate: 6729
+    - candidate: 6728
       seeds: 1
       hits: 8
       misses: 0
@@ -353254,35 +353320,35 @@ generalized:
   - file: crates/seismograph_protocol/src/monitor.rs
     item: decode_descriptor
     candidates:
-    - candidate: 6585
+    - candidate: 6584
       seeds: 1
       hits: 47
       misses: 9
       measuredMs: 86317
       samples: 56
       order: 1
-    - candidate: 6590
+    - candidate: 6589
       seeds: 1
       hits: 207
       misses: 22
       measuredMs: 406256
       samples: 229
       order: 2
-    - candidate: 6597
+    - candidate: 6596
       seeds: 1
       hits: 95
       misses: 10
       measuredMs: 190908
       samples: 105
       order: 5
-    - candidate: 6595
+    - candidate: 6594
       seeds: 1
       hits: 13
       misses: 0
       measuredMs: 25947
       samples: 13
       order: 392
-    - candidate: 6594
+    - candidate: 6593
       seeds: 1
       hits: 13
       misses: 0
@@ -353292,42 +353358,42 @@ generalized:
   - file: crates/seismograph_protocol/src/monitor.rs
     item: encode_descriptor
     candidates:
-    - candidate: 6585
+    - candidate: 6584
       seeds: 1
       hits: 29
       misses: 17
       measuredMs: 54219
       samples: 46
       order: 104
-    - candidate: 6586
+    - candidate: 6585
       seeds: 1
       hits: 53
       misses: 11
       measuredMs: 94629
       samples: 64
       order: 107
-    - candidate: 6591
+    - candidate: 6590
       seeds: 1
       hits: 8
       misses: 10
       measuredMs: 18489
       samples: 18
       order: 110
-    - candidate: 6590
+    - candidate: 6589
       seeds: 1
       hits: 221
       misses: 8
       measuredMs: 359100
       samples: 229
       order: 120
-    - candidate: 6595
+    - candidate: 6594
       seeds: 1
       hits: 7
       misses: 3
       measuredMs: 11102
       samples: 10
       order: 359
-    - candidate: 6711
+    - candidate: 6710
       seeds: 1
       hits: 23
       misses: 0
@@ -353337,28 +353403,28 @@ generalized:
   - file: crates/seismograph_protocol/src/monitor.rs
     item: read_descriptor_bytes
     candidates:
-    - candidate: 6587
+    - candidate: 6586
       seeds: 1
       hits: 3
       misses: 5
       measuredMs: 1539
       samples: 8
       order: 204
-    - candidate: 6589
+    - candidate: 6588
       seeds: 1
       hits: 51
       misses: 3
       measuredMs: 79290
       samples: 54
       order: 208
-    - candidate: 6598
+    - candidate: 6597
       seeds: 1
       hits: 1
       misses: 0
       measuredMs: 148
       samples: 1
       order: 211
-    - candidate: 6593
+    - candidate: 6592
       seeds: 1
       hits: 69
       misses: 0
@@ -353368,7 +353434,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/unix.rs
     item: <Listener as Drop>::drop
     candidates:
-    - candidate: 6602
+    - candidate: 6601
       seeds: 1
       hits: 2
       misses: 2
@@ -353378,7 +353444,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/unix.rs
     item: Connection::close
     candidates:
-    - candidate: 6727
+    - candidate: 6726
       seeds: 1
       hits: 0
       misses: 0
@@ -353388,7 +353454,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/unix.rs
     item: Connection::read_is_pending
     candidates:
-    - candidate: 6728
+    - candidate: 6727
       seeds: 1
       hits: 0
       misses: 0
@@ -353398,14 +353464,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/unix.rs
     item: Connection::set_read_timeout
     candidates:
-    - candidate: 6605
+    - candidate: 6604
       seeds: 1
       hits: 11
       misses: 2
       measuredMs: 2191
       samples: 13
       order: 172
-    - candidate: 6732
+    - candidate: 6731
       seeds: 1
       hits: 0
       misses: 0
@@ -353415,7 +353481,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/unix.rs
     item: connecting_socket
     candidates:
-    - candidate: 6603
+    - candidate: 6602
       seeds: 1
       hits: 1
       misses: 4
@@ -353425,7 +353491,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: <Key as Drop>::drop
     candidates:
-    - candidate: 6620
+    - candidate: 6619
       seeds: 1
       hits: 90
       misses: 0
@@ -353435,7 +353501,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: <KnownFolder as Drop>::drop
     candidates:
-    - candidate: 6618
+    - candidate: 6617
       seeds: 1
       hits: 13
       misses: 0
@@ -353445,7 +353511,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: deduplicate_entries
     candidates:
-    - candidate: 6606
+    - candidate: 6605
       seeds: 1
       hits: 23
       misses: 0
@@ -353455,7 +353521,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: discover_directories_with
     candidates:
-    - candidate: 6621
+    - candidate: 6620
       seeds: 1
       hits: 27
       misses: 0
@@ -353465,7 +353531,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: finish_current_directory
     candidates:
-    - candidate: 6618
+    - candidate: 6617
       seeds: 1
       hits: 13
       misses: 0
@@ -353475,7 +353541,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: local_app_data
     candidates:
-    - candidate: 6607
+    - candidate: 6606
       seeds: 1
       hits: 7
       misses: 6
@@ -353485,7 +353551,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: local_app_data_with
     candidates:
-    - candidate: 6619
+    - candidate: 6618
       seeds: 1
       hits: 188
       misses: 0
@@ -353495,7 +353561,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: prepare_current_directory
     candidates:
-    - candidate: 6608
+    - candidate: 6607
       seeds: 1
       hits: 134
       misses: 0
@@ -353505,7 +353571,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: profile_indexes
     candidates:
-    - candidate: 6612
+    - candidate: 6611
       seeds: 1
       hits: 61
       misses: 0
@@ -353515,7 +353581,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: profile_local_app_data_with
     candidates:
-    - candidate: 6610
+    - candidate: 6609
       seeds: 1
       hits: 226
       misses: 0
@@ -353525,21 +353591,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: profile_relative_path
     candidates:
-    - candidate: 6622
+    - candidate: 6621
       seeds: 1
       hits: 170
       misses: 4
       measuredMs: 287930
       samples: 174
       order: 60
-    - candidate: 6611
+    - candidate: 6610
       seeds: 1
       hits: 6
       misses: 0
       measuredMs: 11143
       samples: 6
       order: 871
-    - candidate: 6616
+    - candidate: 6615
       seeds: 1
       hits: 20
       misses: 0
@@ -353549,7 +353615,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: registry_directories
     candidates:
-    - candidate: 6607
+    - candidate: 6606
       seeds: 1
       hits: 2
       misses: 3
@@ -353559,14 +353625,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: registry_directories_for
     candidates:
-    - candidate: 6607
+    - candidate: 6606
       seeds: 1
       hits: 0
       misses: 41
       measuredMs: 13817
       samples: 41
       order: 51
-    - candidate: 6623
+    - candidate: 6622
       seeds: 1
       hits: 13
       misses: 35
@@ -353576,21 +353642,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: registry_directories_with
     candidates:
-    - candidate: 6612
+    - candidate: 6611
       seeds: 1
       hits: 406
       misses: 10
       measuredMs: 524146
       samples: 416
       order: 315
-    - candidate: 6609
+    - candidate: 6608
       seeds: 1
       hits: 14
       misses: 6
       measuredMs: 23880
       samples: 20
       order: 316
-    - candidate: 6613
+    - candidate: 6612
       seeds: 1
       hits: 89
       misses: 2
@@ -353600,7 +353666,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: registry_path
     candidates:
-    - candidate: 6623
+    - candidate: 6622
       seeds: 1
       hits: 34
       misses: 0
@@ -353610,7 +353676,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: registry_string
     candidates:
-    - candidate: 6617
+    - candidate: 6616
       seeds: 1
       hits: 14
       misses: 0
@@ -353620,14 +353686,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: registry_string_with
     candidates:
-    - candidate: 6615
+    - candidate: 6614
       seeds: 1
       hits: 226
       misses: 3
       measuredMs: 308574
       samples: 229
       order: 352
-    - candidate: 6614
+    - candidate: 6613
       seeds: 1
       hits: 29
       misses: 4
@@ -353637,14 +353703,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/discovery.rs
     item: registry_value_path
     candidates:
-    - candidate: 6624
+    - candidate: 6623
       seeds: 1
       hits: 330
       misses: 8
       measuredMs: 574766
       samples: 338
       order: 1
-    - candidate: 6616
+    - candidate: 6615
       seeds: 1
       hits: 55
       misses: 0
@@ -353654,7 +353720,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: <LocalAllocation as Drop>::drop
     candidates:
-    - candidate: 6657
+    - candidate: 6656
       seeds: 1
       hits: 13
       misses: 0
@@ -353664,7 +353730,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: Attributes::for_directory
     candidates:
-    - candidate: 6637
+    - candidate: 6636
       seeds: 1
       hits: 15
       misses: 0
@@ -353674,7 +353740,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: Attributes::for_owner
     candidates:
-    - candidate: 6638
+    - candidate: 6637
       seeds: 1
       hits: 15
       misses: 0
@@ -353691,14 +353757,14 @@ generalized:
       measuredMs: 0
       samples: 0
       order: 322
-    - candidate: 6638
+    - candidate: 6637
       seeds: 1
       hits: 6
       misses: 0
       measuredMs: 13482
       samples: 6
       order: 2151
-    - candidate: 6641
+    - candidate: 6640
       seeds: 1
       hits: 26
       misses: 0
@@ -353708,14 +353774,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: Attributes::native
     candidates:
-    - candidate: 6641
+    - candidate: 6640
       seeds: 1
       hits: 2
       misses: 1
       measuredMs: 2879
       samples: 3
       order: 307
-    - candidate: 6632
+    - candidate: 6631
       seeds: 1
       hits: 6
       misses: 0
@@ -353725,7 +353791,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: checked_native_acl
     candidates:
-    - candidate: 6634
+    - candidate: 6633
       seeds: 1
       hits: 29
       misses: 0
@@ -353735,7 +353801,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: checked_native_entry
     candidates:
-    - candidate: 6634
+    - candidate: 6633
       seeds: 1
       hits: 29
       misses: 0
@@ -353745,7 +353811,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: create_descriptor
     candidates:
-    - candidate: 6729
+    - candidate: 6728
       seeds: 1
       hits: 7
       misses: 1
@@ -353755,14 +353821,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: create_descriptor_with
     candidates:
-    - candidate: 6637
+    - candidate: 6636
       seeds: 1
       hits: 41
       misses: 6
       measuredMs: 59798
       samples: 47
       order: 2121
-    - candidate: 6644
+    - candidate: 6643
       seeds: 1
       hits: 79
       misses: 0
@@ -353772,28 +353838,28 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: create_directory
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 2
       misses: 2
       measuredMs: 2344
       samples: 4
       order: 299
-    - candidate: 6642
+    - candidate: 6641
       seeds: 1
       hits: 7
       misses: 1
       measuredMs: 12257
       samples: 8
       order: 300
-    - candidate: 6637
+    - candidate: 6636
       seeds: 1
       hits: 6
       misses: 0
       measuredMs: 10204
       samples: 6
       order: 2502
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 4
       misses: 0
@@ -353803,14 +353869,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: directory_entries
     candidates:
-    - candidate: 6627
+    - candidate: 6626
       seeds: 1
       hits: 10
       misses: 1
       measuredMs: 16517
       samples: 11
       order: 296
-    - candidate: 6637
+    - candidate: 6636
       seeds: 1
       hits: 6
       misses: 0
@@ -353820,28 +353886,28 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: directory_file
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 26
       misses: 25
       measuredMs: 30697
       samples: 51
       order: 368
-    - candidate: 6659
+    - candidate: 6658
       seeds: 1
       hits: 2
       misses: 22
       measuredMs: 11245
       samples: 24
       order: 375
-    - candidate: 6626
+    - candidate: 6625
       seeds: 1
       hits: 2
       misses: 11
       measuredMs: 6389
       samples: 13
       order: 391
-    - candidate: 6637
+    - candidate: 6636
       seeds: 1
       hits: 11
       misses: 10
@@ -353851,28 +353917,28 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: directory_file_with
     candidates:
-    - candidate: 6637
+    - candidate: 6636
       seeds: 1
       hits: 97
       misses: 8
       measuredMs: 127287
       samples: 105
       order: 1971
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 111
       misses: 9
       measuredMs: 135732
       samples: 120
       order: 1976
-    - candidate: 6659
+    - candidate: 6658
       seeds: 1
       hits: 13
       misses: 6
       measuredMs: 19769
       samples: 19
       order: 1982
-    - candidate: 6648
+    - candidate: 6647
       seeds: 1
       hits: 83
       misses: 0
@@ -353882,14 +353948,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: directory_name_end
     candidates:
-    - candidate: 6627
+    - candidate: 6626
       seeds: 1
       hits: 111
       misses: 3
       measuredMs: 190655
       samples: 114
       order: 2088
-    - candidate: 6647
+    - candidate: 6646
       seeds: 1
       hits: 39
       misses: 0
@@ -353899,35 +353965,35 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: directory_names
     candidates:
-    - candidate: 6627
+    - candidate: 6626
       seeds: 1
       hits: 407
       misses: 29
       measuredMs: 729777
       samples: 436
       order: 1
-    - candidate: 6639
+    - candidate: 6638
       seeds: 1
       hits: 136
       misses: 10
       measuredMs: 229389
       samples: 146
       order: 5
-    - candidate: 6635
+    - candidate: 6634
       seeds: 1
       hits: 13
       misses: 0
       measuredMs: 22495
       samples: 13
       order: 2291
-    - candidate: 6630
+    - candidate: 6629
       seeds: 1
       hits: 6
       misses: 0
       measuredMs: 14492
       samples: 6
       order: 2348
-    - candidate: 6636
+    - candidate: 6635
       seeds: 1
       hits: 6
       misses: 0
@@ -353937,14 +354003,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: dos_device_mapping_path
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 61
       misses: 7
       measuredMs: 87735
       samples: 68
       order: 1630
-    - candidate: 6631
+    - candidate: 6630
       seeds: 1
       hits: 104
       misses: 0
@@ -353954,7 +354020,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: drive_volume
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 36
       misses: 9
@@ -353964,14 +354030,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: drive_volume_with
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 141
       misses: 4
       measuredMs: 189992
       samples: 145
       order: 2048
-    - candidate: 6649
+    - candidate: 6648
       seeds: 1
       hits: 55
       misses: 0
@@ -353991,7 +354057,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: handle_owner_with
     candidates:
-    - candidate: 6652
+    - candidate: 6651
       seeds: 1
       hits: 69
       misses: 0
@@ -354001,7 +354067,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: is_elevated
     candidates:
-    - candidate: 6607
+    - candidate: 6606
       seeds: 1
       hits: 0
       misses: 3
@@ -354011,7 +354077,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: is_elevated_with
     candidates:
-    - candidate: 6650
+    - candidate: 6649
       seeds: 1
       hits: 153
       misses: 0
@@ -354021,21 +354087,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: local_volume_path
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 5
       misses: 7
       measuredMs: 7340
       samples: 12
       order: 257
-    - candidate: 6643
+    - candidate: 6642
       seeds: 1
       hits: 60
       misses: 2
       measuredMs: 85938
       samples: 62
       order: 258
-    - candidate: 6638
+    - candidate: 6637
       seeds: 1
       hits: 13
       misses: 0
@@ -354045,21 +354111,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: make_directory
     candidates:
-    - candidate: 6642
+    - candidate: 6641
       seeds: 1
       hits: 1
       misses: 9
       measuredMs: 3233
       samples: 10
       order: 245
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 9
       misses: 2
       measuredMs: 12981
       samples: 11
       order: 508
-    - candidate: 6660
+    - candidate: 6659
       seeds: 1
       hits: 7
       misses: 1
@@ -354069,28 +354135,28 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: make_directory_with
     candidates:
-    - candidate: 6633
+    - candidate: 6632
       seeds: 1
       hits: 83
       misses: 5
       measuredMs: 120790
       samples: 88
       order: 2099
-    - candidate: 6646
+    - candidate: 6645
       seeds: 1
       hits: 41
       misses: 0
       measuredMs: 56529
       samples: 41
       order: 2105
-    - candidate: 6642
+    - candidate: 6641
       seeds: 1
       hits: 13
       misses: 1
       measuredMs: 17076
       samples: 14
       order: 2106
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 13
       misses: 0
@@ -354100,7 +354166,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: native_access
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 55
       misses: 25
@@ -354110,7 +354176,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: native_access_with
     candidates:
-    - candidate: 6653
+    - candidate: 6652
       seeds: 1
       hits: 237
       misses: 0
@@ -354120,14 +354186,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: open_directory
     candidates:
-    - candidate: 6659
+    - candidate: 6658
       seeds: 1
       hits: 7
       misses: 1
       measuredMs: 16640
       samples: 8
       order: 311
-    - candidate: 6660
+    - candidate: 6659
       seeds: 1
       hits: 7
       misses: 0
@@ -354137,21 +354203,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: open_native
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 25
       misses: 19
       measuredMs: 25948
       samples: 44
       order: 99
-    - candidate: 6660
+    - candidate: 6659
       seeds: 1
       hits: 7
       misses: 14
       measuredMs: 20885
       samples: 21
       order: 105
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 32
       misses: 5
@@ -354161,21 +354227,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: open_native_with
     candidates:
-    - candidate: 6633
+    - candidate: 6632
       seeds: 1
       hits: 83
       misses: 13
       measuredMs: 117677
       samples: 96
       order: 1932
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 321
       misses: 14
       measuredMs: 436502
       samples: 335
       order: 1936
-    - candidate: 6655
+    - candidate: 6654
       seeds: 1
       hits: 126
       misses: 1
@@ -354185,14 +354251,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: ordinary_directory
     candidates:
-    - candidate: 6642
+    - candidate: 6641
       seeds: 1
       hits: 14
       misses: 5
       measuredMs: 19397
       samples: 19
       order: 205
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 6
       misses: 8
@@ -354202,7 +354268,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: ordinary_directory_with_attributes
     candidates:
-    - candidate: 6629
+    - candidate: 6628
       seeds: 1
       hits: 284
       misses: 0
@@ -354212,7 +354278,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: owned_handle
     candidates:
-    - candidate: 6659
+    - candidate: 6658
       seeds: 1
       hits: 5
       misses: 1
@@ -354222,7 +354288,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: owned_handle_with
     candidates:
-    - candidate: 6651
+    - candidate: 6650
       seeds: 1
       hits: 97
       misses: 0
@@ -354232,35 +354298,35 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: owner_sid
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 4
       misses: 5
       measuredMs: 1991
       samples: 9
       order: 268
-    - candidate: 6640
+    - candidate: 6639
       seeds: 1
       hits: 7
       misses: 2
       measuredMs: 13263
       samples: 9
       order: 273
-    - candidate: 6637
+    - candidate: 6636
       seeds: 1
       hits: 13
       misses: 0
       measuredMs: 22026
       samples: 13
       order: 2154
-    - candidate: 6638
+    - candidate: 6637
       seeds: 1
       hits: 13
       misses: 0
       measuredMs: 24324
       samples: 13
       order: 2157
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 34
       misses: 0
@@ -354280,7 +354346,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: process_owner_with
     candidates:
-    - candidate: 6656
+    - candidate: 6655
       seeds: 1
       hits: 181
       misses: 0
@@ -354290,14 +354356,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: process_token
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 0
       misses: 0
       measuredMs: 0
       samples: 0
       order: 333
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 26
       misses: 0
@@ -354307,7 +354373,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: read_descriptor
     candidates:
-    - candidate: 6729
+    - candidate: 6728
       seeds: 1
       hits: 21
       misses: 8
@@ -354317,14 +354383,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: read_descriptor_with
     candidates:
-    - candidate: 6637
+    - candidate: 6636
       seeds: 1
       hits: 41
       misses: 19
       measuredMs: 54991
       samples: 60
       order: 1993
-    - candidate: 6645
+    - candidate: 6644
       seeds: 1
       hits: 265
       misses: 0
@@ -354334,14 +354400,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: read_directory
     candidates:
-    - candidate: 6627
+    - candidate: 6626
       seeds: 1
       hits: 19
       misses: 4
       measuredMs: 21507
       samples: 23
       order: 228
-    - candidate: 6642
+    - candidate: 6641
       seeds: 1
       hits: 1
       misses: 3
@@ -354351,21 +354417,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: read_directory_with
     candidates:
-    - candidate: 6627
+    - candidate: 6626
       seeds: 1
       hits: 141
       misses: 3
       measuredMs: 208213
       samples: 144
       order: 2062
-    - candidate: 6642
+    - candidate: 6641
       seeds: 1
       hits: 19
       misses: 1
       measuredMs: 24360
       samples: 20
       order: 2067
-    - candidate: 6654
+    - candidate: 6653
       seeds: 1
       hits: 13
       misses: 0
@@ -354375,14 +354441,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: sid_string
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 9
       misses: 4
       measuredMs: 9463
       samples: 13
       order: 248
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 9
       misses: 0
@@ -354392,14 +354458,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: sid_string_with
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 139
       misses: 5
       measuredMs: 191921
       samples: 144
       order: 2032
-    - candidate: 6658
+    - candidate: 6657
       seeds: 1
       hits: 69
       misses: 0
@@ -354409,7 +354475,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: validate_access_entry_header
     candidates:
-    - candidate: 6628
+    - candidate: 6627
       seeds: 1
       hits: 314
       misses: 0
@@ -354419,7 +354485,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: validate_descriptor_presence
     candidates:
-    - candidate: 6634
+    - candidate: 6633
       seeds: 1
       hits: 149
       misses: 0
@@ -354429,7 +354495,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: verify_access_with
     candidates:
-    - candidate: 6653
+    - candidate: 6652
       seeds: 1
       hits: 13
       misses: 0
@@ -354439,21 +354505,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: verify_grants
     candidates:
-    - candidate: 6660
+    - candidate: 6659
       seeds: 1
       hits: 7
       misses: 7
       measuredMs: 16347
       samples: 14
       order: 8
-    - candidate: 6625
+    - candidate: 6624
       seeds: 1
       hits: 471
       misses: 6
       measuredMs: 816593
       samples: 477
       order: 9
-    - candidate: 6638
+    - candidate: 6637
       seeds: 1
       hits: 41
       misses: 0
@@ -354463,28 +354529,28 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows/security.rs
     item: wide
     candidates:
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 39
       misses: 5
       measuredMs: 60574
       samples: 44
       order: 323
-    - candidate: 6640
+    - candidate: 6639
       seeds: 1
       hits: 15
       misses: 3
       measuredMs: 24272
       samples: 18
       order: 325
-    - candidate: 6626
+    - candidate: 6625
       seeds: 1
       hits: 7
       misses: 0
       measuredMs: 11602
       samples: 7
       order: 332
-    - candidate: 6638
+    - candidate: 6637
       seeds: 1
       hits: 13
       misses: 0
@@ -354494,7 +354560,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: <Accept<H,O> as Drop>::drop
     candidates:
-    - candidate: 6676
+    - candidate: 6675
       seeds: 1
       hits: 69
       misses: 0
@@ -354504,21 +354570,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: <Connection as Read>::read
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 61
       misses: 18
       measuredMs: 130080
       samples: 79
       order: 95
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 7
       misses: 16
       measuredMs: 34734
       samples: 23
       order: 100
-    - candidate: 6665
+    - candidate: 6664
       seeds: 1
       hits: 6
       misses: 14
@@ -354528,7 +354594,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: <Connection as Write>::flush
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 7
       misses: 0
@@ -354538,21 +354604,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: <Connection as Write>::write
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 68
       misses: 3
       measuredMs: 112564
       samples: 71
       order: 110
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 14
       misses: 1
       measuredMs: 21913
       samples: 15
       order: 116
-    - candidate: 6665
+    - candidate: 6664
       seeds: 1
       hits: 6
       misses: 0
@@ -354562,7 +354628,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: <Operation as AcceptOperation>::cancel_and_drain
     candidates:
-    - candidate: 6669
+    - candidate: 6668
       seeds: 1
       hits: 25
       misses: 0
@@ -354572,7 +354638,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: <Operation as AcceptOperation>::result
     candidates:
-    - candidate: 6669
+    - candidate: 6668
       seeds: 1
       hits: 25
       misses: 0
@@ -354582,21 +354648,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: <Operation as AcceptOperation>::wait_event
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 16
       misses: 7
       measuredMs: 29975
       samples: 23
       order: 1306
-    - candidate: 6730
+    - candidate: 6729
       seeds: 1
       hits: 24
       misses: 3
       measuredMs: 36181
       samples: 27
       order: 1311
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 52
       misses: 4
@@ -354606,7 +354672,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: <Operation as std::fmt::Debug>::fmt
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 49
       misses: 0
@@ -354616,7 +354682,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Accept::complete
     candidates:
-    - candidate: 6730
+    - candidate: 6729
       seeds: 1
       hits: 7
       misses: 35
@@ -354633,14 +354699,14 @@ generalized:
       measuredMs: 9072
       samples: 33
       order: 213
-    - candidate: 6668
+    - candidate: 6667
       seeds: 1
       hits: 6
       misses: 0
       measuredMs: 10978
       samples: 6
       order: 1887
-    - candidate: 6666
+    - candidate: 6665
       seeds: 1
       hits: 6
       misses: 0
@@ -354650,7 +354716,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Accept<H,O>::complete
     candidates:
-    - candidate: 6676
+    - candidate: 6675
       seeds: 1
       hits: 41
       misses: 0
@@ -354660,7 +354726,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Connection::close
     candidates:
-    - candidate: 6727
+    - candidate: 6726
       seeds: 1
       hits: 7
       misses: 0
@@ -354670,28 +354736,28 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Connection::connect
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 30
       misses: 8
       measuredMs: 40923
       samples: 38
       order: 353
-    - candidate: 6659
+    - candidate: 6658
       seeds: 1
       hits: 7
       misses: 5
       measuredMs: 14240
       samples: 12
       order: 357
-    - candidate: 6666
+    - candidate: 6665
       seeds: 1
       hits: 20
       misses: 0
       measuredMs: 30699
       samples: 20
       order: 1941
-    - candidate: 6663
+    - candidate: 6662
       seeds: 1
       hits: 13
       misses: 0
@@ -354701,7 +354767,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Connection::ensure_open
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 39
       misses: 0
@@ -354711,21 +354777,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Connection::peek
     candidates:
-    - candidate: 6731
+    - candidate: 6730
       seeds: 1
       hits: 10
       misses: 26
       measuredMs: 12456
       samples: 36
       order: 377
-    - candidate: 6670
+    - candidate: 6669
       seeds: 1
       hits: 6
       misses: 0
       measuredMs: 13461
       samples: 6
       order: 1952
-    - candidate: 6665
+    - candidate: 6664
       seeds: 1
       hits: 34
       misses: 0
@@ -354742,21 +354808,21 @@ generalized:
       measuredMs: 36384
       samples: 47
       order: 5
-    - candidate: 6727
+    - candidate: 6726
       seeds: 1
       hits: 12
       misses: 13
       measuredMs: 18922
       samples: 25
       order: 11
-    - candidate: 6732
+    - candidate: 6731
       seeds: 1
       hits: 15
       misses: 14
       measuredMs: 382122
       samples: 29
       order: 18
-    - candidate: 6665
+    - candidate: 6664
       seeds: 1
       hits: 6
       misses: 0
@@ -354766,7 +354832,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Connection::read_is_pending
     candidates:
-    - candidate: 6728
+    - candidate: 6727
       seeds: 1
       hits: 23
       misses: 0
@@ -354776,14 +354842,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Connection::set_read_timeout
     candidates:
-    - candidate: 6732
+    - candidate: 6731
       seeds: 1
       hits: 21
       misses: 1
       measuredMs: 1114594
       samples: 22
       order: 153
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 9
       misses: 1
@@ -354793,14 +354859,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Connection::set_write_timeout
     candidates:
-    - candidate: 6732
+    - candidate: 6731
       seeds: 1
       hits: 21
       misses: 1
       measuredMs: 1108073
       samples: 22
       order: 158
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 9
       misses: 1
@@ -354817,7 +354883,7 @@ generalized:
       measuredMs: 18136
       samples: 9
       order: 346
-    - candidate: 6730
+    - candidate: 6729
       seeds: 1
       hits: 4
       misses: 2
@@ -354827,14 +354893,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Listener::bind
     candidates:
-    - candidate: 6730
+    - candidate: 6729
       seeds: 1
       hits: 7
       misses: 0
       measuredMs: 14824
       samples: 7
       order: 342
-    - candidate: 6668
+    - candidate: 6667
       seeds: 1
       hits: 6
       misses: 0
@@ -354844,7 +354910,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Listener::set_nonblocking
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 23
       misses: 0
@@ -354854,7 +354920,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Operation::cancel_and_drain
     candidates:
-    - candidate: 6669
+    - candidate: 6668
       seeds: 1
       hits: 51
       misses: 2
@@ -354864,7 +354930,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Operation::cancel_operation_with
     candidates:
-    - candidate: 6678
+    - candidate: 6677
       seeds: 1
       hits: 55
       misses: 0
@@ -354884,7 +354950,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Operation::new
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 7
       misses: 0
@@ -354894,7 +354960,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Operation::operation_from_event_with
     candidates:
-    - candidate: 6682
+    - candidate: 6681
       seeds: 1
       hits: 41
       misses: 0
@@ -354904,14 +354970,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Operation::operation_result_with
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 125
       misses: 2
       measuredMs: 171721
       samples: 127
       order: 1267
-    - candidate: 6685
+    - candidate: 6684
       seeds: 1
       hits: 26
       misses: 0
@@ -354921,14 +354987,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Operation::result
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 24
       misses: 5
       measuredMs: 36361
       samples: 29
       order: 124
-    - candidate: 6728
+    - candidate: 6727
       seeds: 1
       hits: 6
       misses: 4
@@ -354938,21 +355004,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Operation::wait
     candidates:
-    - candidate: 6728
+    - candidate: 6727
       seeds: 1
       hits: 1
       misses: 12
       measuredMs: 8646
       samples: 13
       order: 51
-    - candidate: 6732
+    - candidate: 6731
       seeds: 1
       hits: 24
       misses: 9
       measuredMs: 403910
       samples: 33
       order: 55
-    - candidate: 6730
+    - candidate: 6729
       seeds: 1
       hits: 0
       misses: 5
@@ -354962,21 +355028,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Pipe::close
     candidates:
-    - candidate: 6727
+    - candidate: 6726
       seeds: 1
       hits: 4
       misses: 13
       measuredMs: 7774
       samples: 17
       order: 37
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 31
       misses: 11
       measuredMs: 52581
       samples: 42
       order: 39
-    - candidate: 6728
+    - candidate: 6727
       seeds: 1
       hits: 1
       misses: 9
@@ -354996,7 +355062,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Pipe<H>::new
     candidates:
-    - candidate: 6677
+    - candidate: 6676
       seeds: 1
       hits: 41
       misses: 0
@@ -355006,7 +355072,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: Pipe<H>::server
     candidates:
-    - candidate: 6672
+    - candidate: 6671
       seeds: 1
       hits: 12
       misses: 0
@@ -355016,7 +355082,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: accept_next_with
     candidates:
-    - candidate: 6684
+    - candidate: 6683
       seeds: 1
       hits: 153
       misses: 0
@@ -355026,7 +355092,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: accept_pending
     candidates:
-    - candidate: 6661
+    - candidate: 6660
       seeds: 1
       hits: 314
       misses: 0
@@ -355036,14 +355102,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: authenticated_pipe_with
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 97
       misses: 5
       measuredMs: 123899
       samples: 102
       order: 1255
-    - candidate: 6689
+    - candidate: 6688
       seeds: 1
       hits: 67
       misses: 0
@@ -355053,21 +355119,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: check_timeout
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 71
       misses: 3
       measuredMs: 116230
       samples: 74
       order: 83
-    - candidate: 6693
+    - candidate: 6692
       seeds: 1
       hits: 7
       misses: 2
       measuredMs: 11961
       samples: 9
       order: 86
-    - candidate: 6666
+    - candidate: 6665
       seeds: 1
       hits: 13
       misses: 0
@@ -355077,7 +355143,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: close_pipe_with
     candidates:
-    - candidate: 6679
+    - candidate: 6678
       seeds: 1
       hits: 377
       misses: 0
@@ -355087,7 +355153,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: complete_accept_with
     candidates:
-    - candidate: 6673
+    - candidate: 6672
       seeds: 1
       hits: 237
       misses: 1
@@ -355097,21 +355163,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: connect_pipe
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 0
       misses: 13
       measuredMs: 3811
       samples: 13
       order: 69
-    - candidate: 6693
+    - candidate: 6692
       seeds: 1
       hits: 1
       misses: 8
       measuredMs: 2726
       samples: 9
       order: 75
-    - candidate: 6659
+    - candidate: 6658
       seeds: 1
       hits: 2
       misses: 6
@@ -355121,28 +355187,28 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: connect_pipe_with
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 13
       misses: 13
       measuredMs: 23580
       samples: 26
       order: 1241
-    - candidate: 6680
+    - candidate: 6679
       seeds: 1
       hits: 97
       misses: 4
       measuredMs: 119883
       samples: 101
       order: 1242
-    - candidate: 6659
+    - candidate: 6658
       seeds: 1
       hits: 41
       misses: 6
       measuredMs: 93290
       samples: 47
       order: 1246
-    - candidate: 6681
+    - candidate: 6680
       seeds: 1
       hits: 40
       misses: 0
@@ -355152,14 +355218,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: create_accept_with
     candidates:
-    - candidate: 6675
+    - candidate: 6674
       seeds: 1
       hits: 4
       misses: 4
       measuredMs: 9306
       samples: 8
       order: 1317
-    - candidate: 6674
+    - candidate: 6673
       seeds: 1
       hits: 51
       misses: 0
@@ -355169,21 +355235,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: create_native_accept
     candidates:
-    - candidate: 6666
+    - candidate: 6665
       seeds: 1
       hits: 51
       misses: 2
       measuredMs: 65815
       samples: 53
       order: 1763
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 38
       misses: 0
       measuredMs: 50806
       samples: 38
       order: 1767
-    - candidate: 6641
+    - candidate: 6640
       seeds: 1
       hits: 12
       misses: 0
@@ -355193,14 +355259,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: disconnected
     candidates:
-    - candidate: 6727
+    - candidate: 6726
       seeds: 1
       hits: 14
       misses: 1
       measuredMs: 30676
       samples: 15
       order: 176
-    - candidate: 6732
+    - candidate: 6731
       seeds: 1
       hits: 8
       misses: 0
@@ -355210,14 +355276,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: listener_from_accept_with
     candidates:
-    - candidate: 6666
+    - candidate: 6665
       seeds: 1
       hits: 13
       misses: 1
       measuredMs: 19554
       samples: 14
       order: 1354
-    - candidate: 6683
+    - candidate: 6682
       seeds: 1
       hits: 13
       misses: 0
@@ -355227,14 +355293,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: named_pipe_parameters
     candidates:
-    - candidate: 6641
+    - candidate: 6640
       seeds: 1
       hits: 59
       misses: 11
       measuredMs: 92719
       samples: 70
       order: 949
-    - candidate: 6662
+    - candidate: 6661
       seeds: 1
       hits: 87
       misses: 3
@@ -355244,7 +355310,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: operation_wait_millis
     candidates:
-    - candidate: 6664
+    - candidate: 6663
       seeds: 1
       hits: 164
       misses: 0
@@ -355254,21 +355320,21 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: peek_pipe_with
     candidates:
-    - candidate: 6665
+    - candidate: 6664
       seeds: 1
       hits: 65
       misses: 22
       measuredMs: 74481
       samples: 87
       order: 1110
-    - candidate: 6688
+    - candidate: 6687
       seeds: 1
       hits: 372
       misses: 7
       measuredMs: 436985
       samples: 379
       order: 1112
-    - candidate: 6687
+    - candidate: 6686
       seeds: 1
       hits: 97
       misses: 0
@@ -355278,7 +355344,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: peek_retry_remaining
     candidates:
-    - candidate: 6671
+    - candidate: 6670
       seeds: 1
       hits: 40
       misses: 0
@@ -355288,14 +355354,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: perform_pipe_with
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 97
       misses: 24
       measuredMs: 117101
       samples: 121
       order: 1148
-    - candidate: 6692
+    - candidate: 6691
       seeds: 1
       hits: 335
       misses: 0
@@ -355305,14 +355371,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: pipe_buffer_length
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 111
       misses: 1
       measuredMs: 141177
       samples: 112
       order: 1289
-    - candidate: 6690
+    - candidate: 6689
       seeds: 1
       hits: 13
       misses: 0
@@ -355322,7 +355388,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: pipe_process_id
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 16
       misses: 2
@@ -355332,14 +355398,14 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: pipe_process_id_with
     candidates:
-    - candidate: 6667
+    - candidate: 6666
       seeds: 1
       hits: 97
       misses: 1
       measuredMs: 129161
       samples: 98
       order: 1298
-    - candidate: 6691
+    - candidate: 6690
       seeds: 1
       hits: 13
       misses: 0
@@ -355356,7 +355422,7 @@ generalized:
       measuredMs: 63252
       samples: 43
       order: 1715
-    - candidate: 6669
+    - candidate: 6668
       seeds: 1
       hits: 12
       misses: 3
@@ -355366,7 +355432,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform/windows.rs
     item: wait_operation_with
     candidates:
-    - candidate: 6686
+    - candidate: 6685
       seeds: 1
       hits: 209
       misses: 0
@@ -355376,7 +355442,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform.rs
     item: <NativeAllocation<T> as Drop>::drop
     candidates:
-    - candidate: 6600
+    - candidate: 6599
       seeds: 1
       hits: 7
       misses: 0
@@ -355386,7 +355452,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform.rs
     item: <PendingRead<'_> as Drop>::drop
     candidates:
-    - candidate: 6601
+    - candidate: 6600
       seeds: 1
       hits: 31
       misses: 0
@@ -355396,7 +355462,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform.rs
     item: PendingReads::active
     candidates:
-    - candidate: 6601
+    - candidate: 6600
       seeds: 1
       hits: 39
       misses: 0
@@ -355406,7 +355472,7 @@ generalized:
   - file: crates/seismograph_protocol/src/platform.rs
     item: PendingReads::enter
     candidates:
-    - candidate: 6601
+    - candidate: 6600
       seeds: 1
       hits: 23
       misses: 0
@@ -355416,14 +355482,14 @@ generalized:
   - file: crates/seismograph_protocol/src/testing.rs
     item: Directory::descriptor
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 4
       misses: 4
       measuredMs: 2901
       samples: 8
       order: 22
-    - candidate: 6729
+    - candidate: 6728
       seeds: 1
       hits: 0
       misses: 1
@@ -355433,28 +355499,28 @@ generalized:
   - file: crates/seismograph_protocol/src/testing.rs
     item: Directory::new
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 11
       misses: 2
       measuredMs: 13503
       samples: 13
       order: 19
-    - candidate: 6592
+    - candidate: 6591
       seeds: 1
       hits: 4
       misses: 5
       measuredMs: 1437
       samples: 9
       order: 139
-    - candidate: 6604
+    - candidate: 6603
       seeds: 1
       hits: 1
       misses: 1
       measuredMs: 124
       samples: 2
       order: 142
-    - candidate: 6602
+    - candidate: 6601
       seeds: 1
       hits: 0
       misses: 2
@@ -355464,7 +355530,7 @@ generalized:
   - file: crates/seismograph_protocol/src/testing.rs
     item: bytes_read
     candidates:
-    - candidate: 6738
+    - candidate: 6737
       seeds: 1
       hits: 35
       misses: 0
@@ -355474,7 +355540,7 @@ generalized:
   - file: crates/seismograph_protocol/src/testing.rs
     item: close_calls
     candidates:
-    - candidate: 6738
+    - candidate: 6737
       seeds: 1
       hits: 35
       misses: 0
@@ -355484,7 +355550,7 @@ generalized:
   - file: crates/seismograph_protocol/src/testing.rs
     item: connected_pair
     candidates:
-    - candidate: 6727
+    - candidate: 6726
       seeds: 1
       hits: 0
       misses: 0
@@ -355494,7 +355560,7 @@ generalized:
   - file: crates/seismograph_protocol/src/testing.rs
     item: fixture_descriptor
     candidates:
-    - candidate: 6694
+    - candidate: 6693
       seeds: 1
       hits: 164
       misses: 0
@@ -355504,7 +355570,7 @@ generalized:
   - file: crates/seismograph_protocol/src/testing.rs
     item: fixture_directory_path
     candidates:
-    - candidate: 6697
+    - candidate: 6696
       seeds: 1
       hits: 30
       misses: 0
@@ -355514,14 +355580,14 @@ generalized:
   - file: crates/seismograph_protocol/src/testing.rs
     item: listener_with
     candidates:
-    - candidate: 6695
+    - candidate: 6694
       seeds: 1
       hits: 12
       misses: 2
       measuredMs: 18431
       samples: 14
       order: 115
-    - candidate: 6696
+    - candidate: 6695
       seeds: 1
       hits: 25
       misses: 0
@@ -355531,7 +355597,7 @@ generalized:
   - file: crates/seismograph_protocol/src/testing.rs
     item: read_is_pending
     candidates:
-    - candidate: 6728
+    - candidate: 6727
       seeds: 1
       hits: 17
       misses: 0
@@ -355541,7 +355607,7 @@ generalized:
   - file: crates/seismograph_protocol/src/testing.rs
     item: retain_fixture
     candidates:
-    - candidate: 6697
+    - candidate: 6696
       seeds: 1
       hits: 55
       misses: 0
@@ -355551,7 +355617,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: <Connection as Read>::read
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 27
       misses: 0
@@ -355561,7 +355627,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: <Connection as Write>::flush
     candidates:
-    - candidate: 6707
+    - candidate: 6706
       seeds: 1
       hits: 12
       misses: 0
@@ -355571,7 +355637,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: <Connection as Write>::write
     candidates:
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 0
       misses: 0
@@ -355581,7 +355647,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: <Connection as fmt::Debug>::fmt
     candidates:
-    - candidate: 6708
+    - candidate: 6707
       seeds: 1
       hits: 6
       misses: 0
@@ -355591,7 +355657,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: <Listener as fmt::Debug>::fmt
     candidates:
-    - candidate: 6708
+    - candidate: 6707
       seeds: 1
       hits: 6
       misses: 0
@@ -355601,7 +355667,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: Connection::close
     candidates:
-    - candidate: 6727
+    - candidate: 6726
       seeds: 1
       hits: 13
       misses: 0
@@ -355611,14 +355677,14 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: Connection::peek
     candidates:
-    - candidate: 6731
+    - candidate: 6730
       seeds: 1
       hits: 13
       misses: 2
       measuredMs: 17924
       samples: 15
       order: 17
-    - candidate: 6707
+    - candidate: 6706
       seeds: 1
       hits: 12
       misses: 0
@@ -355628,7 +355694,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: Connection::read_is_pending
     candidates:
-    - candidate: 6728
+    - candidate: 6727
       seeds: 1
       hits: 41
       misses: 0
@@ -355638,7 +355704,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: Connection::set_read_timeout
     candidates:
-    - candidate: 6732
+    - candidate: 6731
       seeds: 1
       hits: 27
       misses: 0
@@ -355648,7 +355714,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: Connection::set_write_timeout
     candidates:
-    - candidate: 6732
+    - candidate: 6731
       seeds: 1
       hits: 26
       misses: 0
@@ -355658,7 +355724,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: Listener::set_nonblocking
     candidates:
-    - candidate: 6707
+    - candidate: 6706
       seeds: 1
       hits: 25
       misses: 0
@@ -355668,21 +355734,21 @@ generalized:
   - file: crates/seismograph_protocol/src/transport/native.rs
     item: use_mocked_io
     candidates:
-    - candidate: 6704
+    - candidate: 6703
       seeds: 1
       hits: 13
       misses: 3
       measuredMs: 22739
       samples: 16
       order: 1
-    - candidate: 6708
+    - candidate: 6707
       seeds: 1
       hits: 13
       misses: 2
       measuredMs: 19482
       samples: 15
       order: 2
-    - candidate: 6741
+    - candidate: 6740
       seeds: 1
       hits: 26
       misses: 0
@@ -355692,21 +355758,21 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: <Connection as Read>::read
     candidates:
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 11
       misses: 2
       measuredMs: 68909
       samples: 13
       order: 61
-    - candidate: 6743
+    - candidate: 6742
       seeds: 1
       hits: 7
       misses: 1
       measuredMs: 13696
       samples: 8
       order: 63
-    - candidate: 6738
+    - candidate: 6737
       seeds: 1
       hits: 11
       misses: 0
@@ -355716,7 +355782,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: <Connection as Write>::flush
     candidates:
-    - candidate: 6743
+    - candidate: 6742
       seeds: 1
       hits: 15
       misses: 0
@@ -355726,14 +355792,14 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: <Connection as Write>::write
     candidates:
-    - candidate: 6734
+    - candidate: 6733
       seeds: 1
       hits: 15
       misses: 1
       measuredMs: 57382
       samples: 16
       order: 87
-    - candidate: 6743
+    - candidate: 6742
       seeds: 1
       hits: 7
       misses: 0
@@ -355743,7 +355809,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Connection::bytes_read
     candidates:
-    - candidate: 6738
+    - candidate: 6737
       seeds: 1
       hits: 31
       misses: 0
@@ -355753,21 +355819,21 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Connection::close
     candidates:
-    - candidate: 6727
+    - candidate: 6726
       seeds: 1
       hits: 5
       misses: 4
       measuredMs: 13870
       samples: 9
       order: 47
-    - candidate: 6738
+    - candidate: 6737
       seeds: 1
       hits: 25
       misses: 0
       measuredMs: 34746
       samples: 25
       order: 49
-    - candidate: 6737
+    - candidate: 6736
       seeds: 1
       hits: 7
       misses: 0
@@ -355777,7 +355843,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Connection::close_calls
     candidates:
-    - candidate: 6738
+    - candidate: 6737
       seeds: 1
       hits: 31
       misses: 0
@@ -355787,49 +355853,49 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Connection::connect
     candidates:
-    - candidate: 6729
+    - candidate: 6728
       seeds: 1
       hits: 7
       misses: 10
       measuredMs: 17723
       samples: 17
       order: 3
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 47
       misses: 12
       measuredMs: 79393
       samples: 59
       order: 4
-    - candidate: 6705
+    - candidate: 6704
       seeds: 1
       hits: 31
       misses: 6
       measuredMs: 56664
       samples: 37
       order: 11
-    - candidate: 6743
+    - candidate: 6742
       seeds: 1
       hits: 7
       misses: 3
       measuredMs: 14333
       samples: 10
       order: 22
-    - candidate: 6741
+    - candidate: 6740
       seeds: 1
       hits: 7
       misses: 2
       measuredMs: 12276
       samples: 9
       order: 23
-    - candidate: 6659
+    - candidate: 6658
       seeds: 1
       hits: 0
       misses: 1
       measuredMs: 340
       samples: 1
       order: 24
-    - candidate: 6710
+    - candidate: 6709
       seeds: 1
       hits: 27
       misses: 0
@@ -355839,14 +355905,14 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Connection::peek
     candidates:
-    - candidate: 6738
+    - candidate: 6737
       seeds: 1
       hits: 15
       misses: 1
       measuredMs: 18921
       samples: 16
       order: 83
-    - candidate: 6715
+    - candidate: 6714
       seeds: 1
       hits: 6
       misses: 0
@@ -355856,21 +355922,21 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Connection::read_is_pending
     candidates:
-    - candidate: 6728
+    - candidate: 6727
       seeds: 1
       hits: 15
       misses: 3
       measuredMs: 37740
       samples: 18
       order: 42
-    - candidate: 6749
+    - candidate: 6748
       seeds: 1
       hits: 7
       misses: 2
       measuredMs: 12651
       samples: 9
       order: 44
-    - candidate: 6706
+    - candidate: 6705
       seeds: 1
       hits: 13
       misses: 0
@@ -355880,14 +355946,14 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Connection::set_read_timeout
     candidates:
-    - candidate: 6733
+    - candidate: 6732
       seeds: 1
       hits: 15
       misses: 1
       measuredMs: 97209
       samples: 16
       order: 75
-    - candidate: 6704
+    - candidate: 6703
       seeds: 1
       hits: 7
       misses: 0
@@ -355897,14 +355963,14 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Connection::set_write_timeout
     candidates:
-    - candidate: 6734
+    - candidate: 6733
       seeds: 1
       hits: 15
       misses: 1
       measuredMs: 96931
       samples: 16
       order: 79
-    - candidate: 6704
+    - candidate: 6703
       seeds: 1
       hits: 7
       misses: 0
@@ -355914,14 +355980,14 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Connection::try_clone
     candidates:
-    - candidate: 6715
+    - candidate: 6714
       seeds: 1
       hits: 15
       misses: 6
       measuredMs: 26272
       samples: 21
       order: 196
-    - candidate: 6708
+    - candidate: 6707
       seeds: 1
       hits: 13
       misses: 1
@@ -355938,21 +356004,21 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Listener::accept
     candidates:
-    - candidate: 6746
+    - candidate: 6745
       seeds: 1
       hits: 7
       misses: 0
       measuredMs: 14739
       samples: 7
       order: 105
-    - candidate: 6708
+    - candidate: 6707
       seeds: 1
       hits: 6
       misses: 0
       measuredMs: 12729
       samples: 6
       order: 289
-    - candidate: 6710
+    - candidate: 6709
       seeds: 1
       hits: 6
       misses: 0
@@ -355962,28 +356028,28 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Listener::bind
     candidates:
-    - candidate: 6729
+    - candidate: 6728
       seeds: 1
       hits: 23
       misses: 9
       measuredMs: 41235
       samples: 32
       order: 26
-    - candidate: 6726
+    - candidate: 6725
       seeds: 1
       hits: 31
       misses: 10
       measuredMs: 52017
       samples: 41
       order: 27
-    - candidate: 6746
+    - candidate: 6745
       seeds: 1
       hits: 7
       misses: 2
       measuredMs: 14492
       samples: 9
       order: 98
-    - candidate: 6710
+    - candidate: 6709
       seeds: 1
       hits: 34
       misses: 0
@@ -355993,7 +356059,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: Listener::set_nonblocking
     candidates:
-    - candidate: 6704
+    - candidate: 6703
       seeds: 1
       hits: 15
       misses: 1
@@ -356003,7 +356069,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: bind_native
     candidates:
-    - candidate: 6708
+    - candidate: 6707
       seeds: 1
       hits: 13
       misses: 0
@@ -356013,7 +356079,7 @@ generalized:
   - file: crates/seismograph_protocol/src/transport.rs
     item: connect_native
     candidates:
-    - candidate: 6659
+    - candidate: 6658
       seeds: 1
       hits: 13
       misses: 0
@@ -377072,26 +377138,26 @@ generalized:
     candidates:
     - candidate: 276
       seeds: 1
-      hits: 5
+      hits: 6
       misses: 0
-      measuredMs: 2287
-      samples: 5
+      measuredMs: 2296
+      samples: 6
       order: 1
   - file: crates/observed/src/sink/core.rs
     candidates:
     - candidate: 280
       seeds: 1
-      hits: 0
-      misses: 0
-      measuredMs: 0
-      samples: 0
+      hits: 8
+      misses: 1
+      measuredMs: 147
+      samples: 9
       order: 1
     - candidate: 276
       seeds: 1
-      hits: 0
+      hits: 1
       misses: 0
-      measuredMs: 0
-      samples: 0
+      measuredMs: 6
+      samples: 1
       order: 4
     - candidate: 279
       seeds: 1

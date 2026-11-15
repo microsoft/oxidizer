@@ -22,7 +22,9 @@
 //!   out field by field with the `#[unredacted]` escape hatch
 //! - Provides **per-field routing** - one event struct can produce logs and metrics with
 //!   independent field subsets per signal
-//! - Supports **per-Sink event sampling** through [`EventSampler`]
+//! - Supports **event sampling** by wrapping: a sampler is an
+//!   [`EventProcessor`](processing::EventProcessor) that wraps the processors it
+//!   samples
 //! - Integrates with **OpenTelemetry** through pluggable [`EventProcessor`](processing::EventProcessor) implementations
 //!
 //! # Quick Start
@@ -177,7 +179,6 @@ pub mod interop;
 pub(crate) mod key;
 pub mod metadata;
 pub mod processing;
-pub(crate) mod sampling;
 pub(crate) mod severity;
 pub(crate) mod sink;
 pub(crate) mod text;
@@ -454,7 +455,6 @@ pub use observed_macros::Enrichment;
 /// metrics and need pre-declared dimension keys on the field descriptor.
 pub use observed_macros::event;
 #[doc(inline)]
-pub use sampling::{EventSampler, EventSamplingContext, EventSamplingDecision};
 pub use severity::Severity;
 pub use sink::{Sink, SinkBuilder, SinkId};
 pub use text::Text;

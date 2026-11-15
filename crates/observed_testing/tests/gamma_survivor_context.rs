@@ -226,20 +226,8 @@ impl EventProcessor for CountingProcessor {
     }
 }
 
-struct AskTwice;
-
-#[cfg(test)]
-impl observed::EventSampler for AskTwice {
-    fn sample(&self, context: &observed::EventSamplingContext<'_>) -> observed::EventSamplingDecision {
-        assert!(format!("{context:?}").contains("description: "));
-        assert!(context.processors_interested());
-        assert!(context.processors_interested());
-        observed::EventSamplingDecision::Continue
-    }
-}
-
 #[test]
-fn gamma_survivor_arc_processor_forwards_interest_and_delivery_and_sampling_asks_each_once() {
+fn gamma_survivor_arc_processor_forwards_interest_and_delivery_and_emission_asks_each_once() {
     let processors: Vec<_> = [false, true, false, true]
         .into_iter()
         .map(|interested| {
@@ -257,7 +245,6 @@ fn gamma_survivor_arc_processor_forwards_interest_and_delivery_and_sampling_asks
                 .map(|processor| Arc::new(Arc::clone(processor)) as Arc<dyn EventProcessor>)
                 .collect::<Vec<_>>(),
         )
-        .event_sampler(AskTwice)
         .build();
     (|| (|| emit!(sink, ProbeEvent::new(7))).enrich(&sink, Layer("second", 2))()).enrich(&sink, Layer("first", 1))();
     for (index, processor) in processors.iter().enumerate() {

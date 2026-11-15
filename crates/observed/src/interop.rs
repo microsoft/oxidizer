@@ -99,9 +99,8 @@ pub trait DynEvent: Send + Sync {
 /// `log` bridges) where events originate from a foreign type that cannot implement the
 /// [`Event`](crate::Event) trait, and are instead adapted via [`DynEvent`].
 ///
-/// The event still passes through the sink's normal pipeline. If the sink is a no-op, its
-/// event samplers drop the event, or none of its processors wants it, the event is dropped
-/// without further work.
+/// The event still passes through the sink's normal pipeline. If the sink is a no-op or none
+/// of its processors wants the event, the event is dropped without further work.
 pub fn emit_dyn_event(sink: &Sink, event: &dyn DynEvent) {
     sink.emit_impl(IntermediateEvent::dynamic(event));
 }
