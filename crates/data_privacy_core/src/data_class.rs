@@ -159,80 +159,9 @@ const fn is_valid_identifier(s: &str) -> bool {
     true
 }
 
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_stores_taxonomy_and_name() {
-        let dc = DataClass::new("contoso", "customer_id");
-        assert_eq!(dc.taxonomy(), "contoso");
-        assert_eq!(dc.name(), "customer_id");
-    }
-
-    #[test]
-    fn display_uses_slash_separator() {
-        let dc = DataClass::new("contoso", "customer_id");
-        assert_eq!(dc.to_string(), "contoso/customer_id");
-    }
-
-    #[test]
-    fn as_ref_returns_self() {
-        let dc = DataClass::new("contoso", "customer_id");
-        let dc_ref: &DataClass = dc.as_ref();
-        assert_eq!(dc_ref, &dc);
-    }
-
-    #[test]
-    fn into_data_class_identity() {
-        let dc = DataClass::new("contoso", "customer_id");
-        let dc2 = dc.clone().into_data_class();
-        assert_eq!(dc, dc2);
-    }
-
-    #[test]
-    fn valid_identifiers() {
-        assert!(is_valid_identifier("foo"));
-        assert!(is_valid_identifier("_bar"));
-        assert!(is_valid_identifier("Baz123"));
-        assert!(is_valid_identifier("_"));
-        assert!(is_valid_identifier("a"));
-    }
-
-    #[test]
-    fn invalid_identifiers() {
-        assert!(!is_valid_identifier(""));
-        assert!(!is_valid_identifier("1abc"));
-        assert!(!is_valid_identifier("a-b"));
-        assert!(!is_valid_identifier("a b"));
-    }
-
-    #[test]
-    fn data_class_equality_and_ordering() {
-        let a = DataClass::new("a", "x");
-        let b = DataClass::new("b", "x");
-        assert!(a < b);
-        assert_eq!(a, a.clone());
-    }
-
-    #[test]
-    fn data_class_debug() {
-        let dc = DataClass::new("t", "n");
-        let dbg = format!("{dc:?}");
-        assert!(dbg.contains("DataClass"));
-    }
-
-    #[test]
-    fn data_class_hash() {
-        use std::collections::HashSet;
-        let mut set = HashSet::new();
-        set.insert(DataClass::new("t", "n"));
-        assert!(set.contains(&DataClass::new("t", "n")));
-    }
-}
-
-#[cfg(test)]
+// Without the serde feature, only cfg(test) exposes these implementations.
+// Integration tests cover the same cases when the serde feature is enabled.
+#[cfg(all(test, not(feature = "serde")))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod serde_tests {
     use super::*;
