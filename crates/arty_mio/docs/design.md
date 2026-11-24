@@ -1,8 +1,8 @@
 # `arty_mio` design
 
 `arty_mio` connects Mio readiness to Arty task workers.
-It lets an I/O library use operating-system readiness without making Arty depend on
-that library.
+It lets callers use operating-system readiness without making Arty depend on a
+specific endpoint type.
 
 The implementation guide at [implementation.md](implementation.md) explains
 the queues, synchronization, and object ownership that preserve this design.
@@ -13,27 +13,29 @@ This document uses these terms:
 
 | Term | Meaning |
 |---|---|
-| Endpoint library | Code that owns a source, protocol state, and operation policy. |
-| I/O context | Application access to one I/O library through Arty. |
-| Driver | The worker-local component that advances an I/O library. |
+| Caller | Code that owns an I/O endpoint and decides how to perform an operation. |
+| I/O endpoint | An object that performs operating-system I/O. A `TcpListener` or file is one example. |
+| I/O context | Caller access to operating-system functionality needed for I/O operations. |
+| Driver | The worker-local component that consumes operating-system notifications and updates Rust application state. |
 | Source | An object that Mio can register with the operating system. A socket is one example. |
 | Registration | The link between one source and one driver. |
-| Operation | One read, write, or related action started by endpoint-library code. |
+| Operation | One read, write, or related action started by caller code. |
 | Readiness | A hint that an I/O operation can try to make progress. |
 | Worker | A thread that executes one part of an Arty runtime. |
 
 ## Goals
 
-`arty_mio` gives Mio-based libraries a worker-local I/O boundary.
-The library keeps control of its sockets, protocol state, and application
+`arty_mio` gives Mio-based endpoints a worker-local I/O boundary.
+The caller keeps control of its endpoints, protocol state, and application
 operations.
-The driver keeps control of Mio polling and readiness delivery.
+The driver consumes Mio notifications and updates the Rust application with
+readiness state.
 
 This separation supports these outcomes:
 
 - An Arty task can use an I/O object without a global I/O thread or global
   readiness queue.
-- A library can preserve non-`Send` protocol state in the task that owns it.
+- A caller can preserve non-`Send` protocol state in the task that owns it.
 - A moved task-context clone can select another worker for new registrations.
 - Existing registrations remain stable when related application state moves.
 - Arty owns driver startup, progress, failure, and shutdown.
@@ -46,8 +48,8 @@ execute application I/O.
 
 The crate does not select an Arty worker.
 It uses the worker identified by Arty's I/O system.
-The application or endpoint library decides which source to create, which
-operation to start, and how to interpret a result.
+The caller decides which source to create, which operation to start, and how to
+interpret a result.
 
 The crate does not turn Mio readiness into protocol-level completion.
 The caller still performs each read or write and handles partial or `WouldBlock`
@@ -55,14 +57,13 @@ results.
 
 ## Relevant use cases
 
-`arty_mio` fits an endpoint library that owns a Mio source and exposes a
-protocol-specific operation.
+`arty_mio` fits code that owns a Mio source and exposes a protocol-specific
+operation.
 A TCP connector can register each new socket, wait for connection readiness,
 and return a stream to a higher protocol layer.
-A server library can register listeners and accepted sockets without moving
+A server can register listeners and accepted sockets without moving
 their protocol state out of the Arty task.
-A runtime adapter can use the driver cycle to integrate another Mio-based
-library with Arty.
+A caller can use the driver cycle to connect another Mio-based endpoint to Arty.
 
 `fetch_mio` is the first consumer in this workspace.
 It owns TCP connection setup and Hyper stream adaptation.
@@ -71,7 +72,7 @@ It uses `arty_mio` only for registration and readiness.
 ## System model
 
 ```text
-Endpoint library
+Caller
       |
       | owns source and performs read or write
       v
@@ -84,13 +85,13 @@ Operating system <----readiness---- Mio driver
                                       +----wakes waiting task
 ```
 
-The endpoint library owns the source and the operation.
+The caller owns the source and the operation.
 The driver owns the registration table and readiness state.
 Mio communicates with the operating system.
 Arty decides when the driver runs.
 
 The driver does not read, write, connect, or parse data.
-This keeps protocol policy in the endpoint library.
+This keeps protocol policy in the caller.
 It also keeps source ownership visible to application code.
 
 ## Runtime integration
@@ -103,11 +104,11 @@ Later calls reuse the same options.
 
 Each worker creates its driver when the worker first requests the context.
 The request returns only after that worker's driver is ready.
-This sequence gives endpoint libraries a simple rule.
+This sequence gives callers a simple rule.
 If Arty returns the context, the requesting worker has an active driver.
 
 A fresh context created directly with `IoContext::new` has no driver yet.
-Such a context can exist in low-level library setup.
+Such a context can exist in low-level endpoint setup.
 Registration fails with `NotConnected` until a driver exists on the calling
 thread or on the worker stored by the context.
 Normal Arty context lookup does not expose this state.
@@ -126,7 +127,7 @@ The helper reports events back to the Arty worker.
 
 Applications do not configure the role.
 This keeps the interaction model stable when the runtime includes another I/O
-library before or after Mio.
+endpoint integration before or after Mio.
 
 ## Worker movement
 
@@ -148,7 +149,7 @@ If the caller is on an Arty worker that already has a Mio driver, registration
 uses that worker.
 If the caller is outside an Arty worker, the context uses the worker stored in
 the clone.
-This permits a library to retain a clone and submit setup from an external
+This permits a caller to retain a clone and submit setup from an external
 thread.
 
 ## Registration and operation lifecycle
@@ -158,7 +159,7 @@ The returned registration owns the source.
 The driver owns only the registration identity and readiness state needed to
 notify the registration.
 
-The endpoint library then follows one operation pattern:
+The caller then follows one operation pattern:
 
 1. Start an operating-system read or write.
 2. Use a completed result when the operation makes progress.
@@ -175,7 +176,7 @@ pending signal for each direction.
 
 Readiness is a hint.
 The operating-system state can change before the next operation.
-Endpoint code must tolerate spurious readiness and repeated `WouldBlock`.
+Caller code must tolerate spurious readiness and repeated `WouldBlock`.
 
 ## Cancellation
 
@@ -186,7 +187,7 @@ Dropping the registration ends its driver lifetime.
 The driver no longer reports readiness for that registration.
 The source then drops on the thread that drops the registration.
 
-This model lets endpoint libraries choose their own cancellation policy.
+This model lets callers choose their own cancellation policy.
 It avoids coupling registration lifetime to one task future.
 
 ## Failure policy
@@ -194,7 +195,7 @@ It avoids coupling registration lifetime to one task future.
 The design separates operation failure, registration failure, and driver
 failure.
 
-An operation failure remains an endpoint-library result.
+An operation failure remains a caller-defined result.
 For example, a failed socket read belongs to the read operation.
 `arty_mio` does not classify or retry it.
 
@@ -245,9 +246,9 @@ A helper thread that does not stop within the limit reports a driver failure.
 
 The design applies these ownership rules:
 
-- The endpoint library owns the source and protocol state.
-- The registration owns the source lifetime only while the endpoint library
-  keeps that registration value.
+- The caller owns the source and protocol state.
+- The registration owns the source lifetime only while the caller keeps that
+  registration value.
 - The driver owns registration metadata and readiness state.
 - Arty owns driver creation, progress, failure, and shutdown.
 - A moved context selects drivers for future registrations, not existing ones.
@@ -258,7 +259,7 @@ This keeps I/O calls direct and prevents the driver from calling user code while
 it holds registration state.
 
 Driver state can synchronize across threads.
-Source state follows Rust ownership and the endpoint library's policy.
+Source state follows Rust ownership and the caller's policy.
 
 ## Diagnostic behavior
 
@@ -280,7 +281,7 @@ The default sink records no events.
 ## Scope boundaries
 
 `arty_mio` is a runtime adapter.
-It is not a network library, protocol library, socket abstraction, or async I/O
+It is not a network protocol, socket abstraction, or async I/O
 future type.
 
 It does not provide:
@@ -292,13 +293,13 @@ It does not provide:
 - Configurable event capacity or I/O wait policy.
 - Cross-runtime reuse outside Arty.
 
-Higher layers own those concerns.
+Callers and higher layers own those concerns.
 For example, `fetch_mio` owns TCP connection setup and delegates readiness to
 `arty_mio`.
 
 ## Design tenets
 
-- Keep endpoint state in the endpoint library.
+- Keep endpoint state with its caller.
 - Keep native readiness delivery in the worker driver.
 - Keep operation decisions at the operation layer.
 - Treat readiness as a hint, not as completion.
