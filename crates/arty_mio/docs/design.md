@@ -3,17 +3,31 @@
 This document defines the visible behavior of `arty_mio`.
 [implementation.md](implementation.md) describes the internal design and the reasons for it.
 
+## Terms
+
+An I/O context gives an application access to one I/O library through Arty.
+A driver advances I/O operations for one async worker.
+A driver role tells the driver whether it can wait on its worker.
+The primary role can wait on the worker.
+The secondary role cannot wait on the worker.
+An I/O source is an object that provides operating-system I/O readiness.
+A registration connects one source to one worker driver.
+A token identifies one registration.
+Interest selects the readiness events that a registration requests.
+Readiness reports that an operation can try to make progress.
+A wake tells a waiting async task to try again.
+A driver cycle is one call that advances the driver's operations and completions.
+A worker assignment identifies the Arty worker that a context clone uses.
+
 ## Purpose
 
 `arty_mio` connects Mio to the Arty runtime.
 Mio watches operating-system I/O sources and reports when an operation can continue.
 Arty runs application tasks on runtime workers.
-This crate lets an Arty task register an I/O source and wait for Mio readiness.
+This crate lets an Arty task register an I/O source and wait for readiness.
 
-An I/O source is an object that implements `mio::event::Source`.
-A Mio poller watches registered sources and returns their readiness events.
-A registration binds one source to one Mio poller.
-Readiness is a hint that a read or write operation can make progress.
+An I/O source implements `mio::event::Source`.
+Readiness is a hint.
 The operation still needs to handle `WouldBlock` and partial completion.
 
 ## Public workflow
@@ -35,7 +49,7 @@ fn register_socket(context: &Context, socket: mio::net::TcpStream) {
 }
 ```
 
-Arty creates one `MioContext` type registration for the runtime.
+Arty registers one `MioContext` type for the runtime.
 The first call supplies the `MioOptions` value for that runtime.
 Later calls return clones of the same registered context.
 They do not replace the `MioOptions` value from the first call.
@@ -47,9 +61,9 @@ Other workers create their own drivers when they first request the context.
 ## Worker affinity
 
 `MioContext` follows Arty's thread-aware data model.
-A context clone retains a worker route.
-A relocation changes the route used for later registrations.
-Existing registrations stay on the Mio poller that first registered them.
+A context clone retains a worker assignment.
+A relocation changes the assignment used for later registrations.
+Existing registrations stay on the driver that first registered them.
 
 This rule keeps a running source stable when application state moves to another
 worker.
@@ -58,8 +72,8 @@ The owner can drop or use the source independently from context relocation.
 The context can register a source on the calling thread when that thread has an
 active worker.
 If the calling thread does not have a worker, the context uses its retained worker
-route.
-Registration fails with `NotConnected` when the context has no route.
+assignment.
+Registration fails with `NotConnected` when the context has no worker assignment.
 Registration fails with `BrokenPipe` when the selected driver closed.
 
 ## Source ownership
@@ -79,8 +93,7 @@ It also lets the caller select any source type that implements Mio's `Source`
 trait and can move between threads.
 
 Dropping a registration deregisters the source on the thread that drops it.
-The Mio registry clone makes this operation valid away from the poll thread.
-The source then drops on the caller's thread.
+The deregistration and source drop both run on that thread.
 
 ## Readiness
 
@@ -90,7 +103,8 @@ Each method takes a task context and returns `Poll<Result<(), RegistrationClosed
 
 Read and write readiness remain independent.
 Repeated signals for one direction coalesce into one ready result.
-Only the latest waiter for each direction receives a wake.
+Only the task that most recently started waiting for each direction receives a
+wake.
 A caller can poll before an event arrives or after an event arrives.
 
 Mio readiness is only a hint.
@@ -98,17 +112,19 @@ A woken operation can still return `WouldBlock`.
 The caller must retry the operation and wait again.
 
 Error, read-closed, and write-closed events wake both directions.
-Priority and asynchronous I/O events follow Mio's signal mapping.
+Priority, AIO, and LIO events follow the same documented mapping in the
+`mio` event contract.
 The implementation applies the same mapping to primary and secondary drivers.
 
 ## Driver roles
 
 Arty assigns one of two driver roles to a worker.
-The role comes from Arty's I/O host.
+The Arty runtime supplies the role.
 Applications do not select the role through `MioOptions`.
 
-A primary driver calls `mio::Poll::poll` from the Arty worker cycle.
-A secondary driver uses a helper thread for the blocking poll call.
+A primary driver waits for I/O on the Arty worker.
+A secondary driver cannot wait on the Arty worker.
+It uses a helper thread to wait for readiness.
 The helper thread queues readiness and wakes the Arty worker.
 
 Both roles expose the same registration and readiness behavior.
@@ -117,7 +133,7 @@ Both roles can start, stop, fail, and report telemetry.
 ## Shutdown
 
 Driver shutdown closes every live registration.
-It wakes read and write waiters.
+It wakes tasks that wait for read or write readiness.
 Pending readiness remains observable once after shutdown.
 The next poll returns `RegistrationClosed`.
 
@@ -127,15 +143,15 @@ The `source` and `source_mut` methods reject access after closure.
 
 Normal registration drop deregisters the source.
 Registration drop after driver shutdown only closes local readiness state.
-The native poller no longer exists at that point.
+The driver no longer accepts readiness events at that point.
 
 ## Errors and telemetry
 
 Registration returns `std::io::Error` when Mio rejects the source or the
-context cannot route it.
+context has no worker assignment.
 Readiness returns `RegistrationClosed` after the driver closes.
-Registration failure remains local to that call.
-A driver cycle or shutdown failure reaches the Arty I/O host and starts runtime
+Registration failure remains local to the operation.
+A driver cycle or shutdown failure reaches the Arty runtime and starts runtime
 shutdown.
 
 `MioOptions` accepts an `observed::Sink`.
@@ -154,13 +170,13 @@ It does not execute application I/O operations for the caller.
 It supplies source registration and readiness.
 
 The crate does not expose a public interest-change API.
-It does not expose driver capacity or poll timing as configuration.
+It does not expose event capacity or I/O wait duration as configuration.
 It does not add a custom future type for each operation.
 
 ## Design principles
 
 - Keep source ownership with application code.
-- Keep registry and readiness state with the worker driver.
+- Keep registration and readiness state with the worker driver.
 - Treat readiness as a hint, not as proof of completion.
 - Give read and write operations independent wait states.
 - Keep primary and secondary drivers behaviorally equivalent.

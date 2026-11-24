@@ -5,6 +5,18 @@ This document explains how `fetch_mio` implements the behavior in
 It covers resolution, connection racing, readiness-driven streams, and fetch
 integration.
 
+The design document defines connector, dial attempt, transport stream, worker
+assignment, registration, and readiness.
+This guide uses these additional implementation terms:
+
+- A resolver produces socket addresses for a host and port.
+- A dialer creates one connection future for a socket address.
+- An attempt slot stores one active connection future.
+- A connection future advances one nonblocking TCP dial.
+- A stream core contains the readiness retry logic used by `MioStream`.
+- An error label classifies an `HttpError` for policy and diagnostics.
+- Recovery classification tells the fetch pipeline whether an error can be retried.
+
 ## Module layout
 
 The crate has three production modules:
@@ -223,7 +235,7 @@ provider.
 `fetch::HttpClient::builder_arty` passes them to the existing custom transport
 builder.
 It selects `Isolation::Isolated`, so the pipeline can materialize one handler
-for each worker and pool context.
+for each worker and configured pool slot.
 
 The handler factory asks Arty for the worker-local `MioContext`.
 It creates `MioConnector` and `anyspawn::Spawner::new_arty`.

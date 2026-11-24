@@ -3,6 +3,19 @@
 This document defines the visible behavior of `fetch_mio`.
 [implementation.md](implementation.md) describes the internal design and the reasons for it.
 
+The terms connector, dial attempt, and transport stream are used as defined
+below.
+Worker assignment means the Arty worker attached to an I/O context clone.
+An I/O source is an operating-system object that provides nonblocking I/O.
+An I/O driver advances I/O operations for one Arty worker.
+Registration means the link between a source and its worker's I/O driver.
+Readiness reports that an I/O operation can try to make progress.
+A name resolver converts a host and port into socket addresses.
+An address family identifies the IP version of a socket address.
+A blocking pool is an Arty-managed set of threads for blocking functions.
+An error label classifies an `HttpError` for policy and diagnostics.
+Recovery classification tells the fetch pipeline whether an error can be retried.
+
 ## Purpose
 
 `fetch_mio` provides the TCP connection layer for the `fetch` client on the
@@ -23,13 +36,13 @@ A transport stream implements Hyper's asynchronous read and write contracts.
 
 `MioConnector` requires these values:
 
-- A worker-routed `arty_mio::MioContext`.
+- A worker-assigned `arty_mio::MioContext`.
 - An Arty `Scheduler`.
 - A `tick::Clock`.
 - `MioConnectorOptions`.
 
-Create one connector on the Arty worker that owns the route.
-Cloning the connector keeps the same worker route.
+Create one connector on the Arty worker that owns the worker assignment.
+Cloning the connector keeps the same worker assignment.
 The connector does not implement `ThreadAware`.
 
 `MioConnectorOptions` controls socket receive-buffer size, send-buffer size,
@@ -60,7 +73,7 @@ The call does not block an Arty async worker.
 
 Resolution removes duplicate socket addresses.
 It interleaves IPv4 and IPv6 address families.
-The first address family returned by the resolver starts first.
+The first address family returned by name resolution starts first.
 The connector preserves that family as the preferred family.
 
 An empty result becomes a DNS error.
@@ -83,7 +96,7 @@ The final error classification and recovery behavior come from the last
 attempt.
 
 This behavior reduces delay when one address family is unavailable.
-It does not create a separate resolver cache.
+It does not create a separate name-resolution cache.
 It does not keep idle TCP connections.
 `fetch_hyper` owns connection pooling.
 
@@ -118,7 +131,7 @@ Shutdown closes the write side of the socket.
 
 The stream is `Send` and `Unpin`.
 It does not implement `ThreadAware`.
-The registration owns the stream's worker association.
+The registration keeps the stream on the driver's worker.
 
 ## TLS and HTTP
 
@@ -172,4 +185,4 @@ Direct connector construction exposes custom socket options.
 - Move blocking DNS work off an Arty async worker.
 - Race address families without hiding failed attempts.
 - Use direct source operations after readiness.
-- Keep connector clones stable on one worker route.
+- Keep connector clones stable on one worker assignment.

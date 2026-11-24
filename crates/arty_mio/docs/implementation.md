@@ -2,7 +2,22 @@
 
 This document explains how `arty_mio` implements the behavior in
 [design.md](design.md).
-It covers ownership, worker routing, event dispatch, shutdown, and testing.
+It covers ownership, worker assignment, event dispatch, shutdown, and testing.
+
+## Terms
+
+The design document defines I/O context, driver, driver role, registration,
+readiness, and worker assignment.
+This guide uses these additional implementation terms:
+
+- A poller is the concrete `mio::Poll` object that waits for operating-system events.
+- A registry is the Mio object that registers and deregisters sources.
+- A token identifies a registration in a Mio event.
+- A registration entry stores the readiness state and waiters for one source.
+- A waiter is the latest task waker for one readiness direction.
+- Worker state contains the registry, registrations, failures, and worker identity.
+- An owner waker wakes the Arty worker that owns a driver.
+- A poll waker interrupts a waiting Mio poller.
 
 ## Module layout
 
@@ -13,7 +28,7 @@ The crate separates its roles into these modules:
 - `driver/primary.rs` polls on an Arty worker.
 - `driver/secondary.rs` polls on a helper thread.
 - `registration.rs` owns source readiness and registration lifetime.
-- `worker.rs` stores worker routes, tokens, registrations, and failures.
+- `worker.rs` stores worker assignments, tokens, registrations, and failures.
 - `telemetry.rs` converts lifecycle and failure data into observed events.
 - `options.rs` stores the telemetry sink.
 
@@ -30,19 +45,20 @@ Its `driver` method creates a `MioDriver` for the worker supplied in
 
 Arty relocates the context before it asks for a driver.
 `MioContext::relocate` finds a known `WorkerState` for the destination.
-It leaves the previous route in place when that destination has no driver.
-The next driver creation installs a route for that worker.
+It keeps the previous worker assignment when that destination has no driver.
+The next driver creation installs an assignment for that worker.
 
 `ContextState` maps `ThreadId` values to `Arc<WorkerState>` values.
-The map uses a mutex because contexts and external threads can access routes.
+The map uses a mutex because contexts and external threads can access worker
+assignments.
 The runtime keeps the driver in its worker-local host.
-The context keeps the worker state route, not the driver itself.
+The context keeps the worker state for its assignment, not the driver itself.
 
 ## Driver construction
 
 `MioDriver::new` runs on the worker named by `DriverOptions`.
 It rejects construction on another thread.
-This check prevents a poller from binding to the wrong worker.
+This check prevents a Mio poller from binding to the wrong worker.
 
 A primary driver creates a `mio::Poll` in the worker constructor.
 A secondary driver starts a named helper thread.
@@ -202,7 +218,7 @@ It records source-failure telemetry once per operation category and worker.
 
 Deregistration failure cannot return through `Drop`.
 The worker records the first failure, wakes its Arty owner, and reports telemetry.
-The next `execute_cycle` returns that failure to the Arty I/O host.
+The next `execute_cycle` returns that failure to the Arty runtime.
 Arty then starts runtime shutdown.
 
 The helper thread uses the same worker failure path for poller failures.
