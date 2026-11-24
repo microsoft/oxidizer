@@ -256,9 +256,18 @@ registration and deregistration threads, and shutdown races.
 Driver unit tests cover event budgets and helper-thread failures.
 Telemetry tests verify event names, dimensions, and coalescing.
 
-The tests use real loopback UDP and TCP sockets for poll behavior.
+The integration target uses real loopback UDP and TCP endpoints.
+The UDP case sends a request datagram and receives a response datagram through
+the Arty context.
+The TCP case registers a listener, accepts a connection, reads until the client
+half-closes the stream, writes a response, and verifies the final EOF on the
+standard client endpoint.
+These cases exercise the public Arty context path, Mio registration, operating
+system readiness, source I/O, and source closure together.
 They use scripted `Source` implementations for thread and failure contracts.
 They avoid a global Mio test state.
+The suite does not test regular files.
+Mio does not provide a portable readiness model for those files.
 
 Benchmarks cover:
 
