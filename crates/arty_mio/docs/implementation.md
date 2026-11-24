@@ -2,12 +2,12 @@
 
 This document explains how `arty_mio` implements the behavior in
 [design.md](design.md).
-It covers ownership, worker assignment, event dispatch, shutdown, and testing.
+It covers ownership, worker selection, event dispatch, shutdown, and testing.
 
 ## Terms
 
 The design document defines I/O context, driver, driver role, registration,
-readiness, and worker assignment.
+and readiness.
 This guide uses these additional implementation terms:
 
 - A poller is the concrete `mio::Poll` object that waits for operating-system events.
@@ -28,7 +28,8 @@ The crate separates its roles into these modules:
 - `driver/primary.rs` polls on an Arty worker.
 - `driver/secondary.rs` polls on a helper thread.
 - `registration.rs` owns source readiness and registration lifetime.
-- `worker.rs` stores worker assignments, tokens, registrations, and failures.
+- `worker.rs` stores driver state by Arty worker and manages tokens,
+  registrations, and failures.
 - `telemetry.rs` converts lifecycle and failure data into observed events.
 - `options.rs` stores the telemetry sink.
 
@@ -45,14 +46,14 @@ Its `driver` method creates a `MioDriver` for the worker supplied in
 
 Arty relocates the context before it asks for a driver.
 `MioContext::relocate` finds a known `WorkerState` for the destination.
-It keeps the previous worker assignment when that destination has no driver.
-The next driver creation installs an assignment for that worker.
+It keeps the previous stored worker when that destination has no driver.
+Driver creation stores the new worker in the context.
 
 `ContextState` maps `ThreadId` values to `Arc<WorkerState>` values.
 The map uses a mutex because contexts and external threads can access worker
-assignments.
+lookups.
 The runtime keeps the driver in its worker-local host.
-The context keeps the worker state for its assignment, not the driver itself.
+The context keeps a reference to worker state, not the driver itself.
 
 ## Driver construction
 

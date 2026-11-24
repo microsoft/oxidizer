@@ -5,8 +5,8 @@ This document explains how `fetch_mio` implements the behavior in
 It covers resolution, connection racing, readiness-driven streams, and fetch
 integration.
 
-The design document defines connector, dial attempt, transport stream, worker
-assignment, registration, and readiness.
+The design document defines connector, dial attempt, transport stream,
+registration, and readiness.
 This guide uses these additional implementation terms:
 
 - A resolver produces socket addresses for a host and port.

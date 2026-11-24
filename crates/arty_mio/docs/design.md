@@ -17,7 +17,6 @@ Interest selects the readiness events that a registration requests.
 Readiness reports that an operation can try to make progress.
 A wake tells a waiting async task to try again.
 A driver cycle is one call that advances the driver's operations and completions.
-A worker assignment identifies the Arty worker that a context clone uses.
 
 ## Purpose
 
@@ -61,19 +60,26 @@ Other workers create their own drivers when they first request the context.
 ## Worker affinity
 
 `MioContext` follows Arty's thread-aware data model.
-A context clone retains a worker assignment.
-A relocation changes the assignment used for later registrations.
+A context clone stores the Arty worker that owns its driver.
+A relocation changes the stored worker used for later registrations.
 Existing registrations stay on the driver that first registered them.
 
 This rule keeps a running source stable when application state moves to another
 worker.
 The owner can drop or use the source independently from context relocation.
 
-The context can register a source on the calling thread when that thread has an
-active worker.
-If the calling thread does not have a worker, the context uses its retained worker
-assignment.
-Registration fails with `NotConnected` when the context has no worker assignment.
+When the calling thread is an Arty worker with a Mio driver, registration uses
+that driver's state.
+On another thread, registration uses the driver for the worker stored by the
+context clone.
+
+The normal Arty workflow always returns an attached context.
+`Context::io().context` does not return until Arty creates the requesting
+worker's driver.
+A caller can instead create a fresh `MioContext` with `IoContext::new`.
+That direct construction runs before Arty attaches a driver.
+Registration then returns `NotConnected` when the calling thread also has no
+Mio driver.
 Registration fails with `BrokenPipe` when the selected driver closed.
 
 ## Source ownership
@@ -148,7 +154,7 @@ The driver no longer accepts readiness events at that point.
 ## Errors and telemetry
 
 Registration returns `std::io::Error` when Mio rejects the source or the
-context has no worker assignment.
+context has no driver on the calling thread or stored worker.
 Readiness returns `RegistrationClosed` after the driver closes.
 Registration failure remains local to the operation.
 A driver cycle or shutdown failure reaches the Arty runtime and starts runtime
