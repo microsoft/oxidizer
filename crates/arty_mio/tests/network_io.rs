@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Integration between the public Arty context path and Mio readiness.
+//! Real network I/O through the public Arty context path and Mio readiness.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -142,26 +142,18 @@ async fn send_datagram(socket: &mut Registered<UdpSocket>, bytes: &[u8], address
     }
 }
 
-#[expect(
-    clippy::future_not_send,
-    reason = "registered endpoints stay worker-local and the Arty test future does not move between threads"
-)]
 async fn wait_read_ready<S>(registration: &Registered<S>) -> io::Result<()>
 where
-    S: Source + Send + 'static,
+    S: Source + Send + Sync + 'static,
 {
     std::future::poll_fn(|context| registration.poll_read_ready(context))
         .await
         .map_err(registration_closed)
 }
 
-#[expect(
-    clippy::future_not_send,
-    reason = "registered endpoints stay worker-local and the Arty test future does not move between threads"
-)]
 async fn wait_write_ready<S>(registration: &Registered<S>) -> io::Result<()>
 where
-    S: Source + Send + 'static,
+    S: Source + Send + Sync + 'static,
 {
     std::future::poll_fn(|context| registration.poll_write_ready(context))
         .await
