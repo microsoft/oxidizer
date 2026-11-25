@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use std::fmt;
-use std::io::{self, IoSlice, Read as _, Write as _};
+use std::io::{self, IoSlice, Write as _};
 use std::mem::MaybeUninit;
 use std::net::Shutdown;
 use std::pin::Pin;
@@ -131,11 +131,7 @@ impl<I: StreamIo> StreamCore<I> {
 
 impl StreamIo for RegisteredIo {
     fn read(&mut self, buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
-        // SAFETY: Mio's `TcpStream` delegates to the operating-system socket
-        // read, which only writes to the supplied memory and returns the number
-        // of bytes initialized.
-        let buffer = unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), buffer.len()) };
-        self.registration.source_mut().map_err(registration_closed)?.read(buffer)
+        read_standard(self.registration.source_mut().map_err(registration_closed)?, buffer)
     }
 
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
@@ -161,6 +157,18 @@ impl StreamIo for RegisteredIo {
             .poll_write_ready(context)
             .map(|result| result.map_err(registration_closed))
     }
+}
+
+/// Adapts `std::io::Read` to Hyper's uninitialized output buffer.
+fn read_standard(reader: &mut (impl io::Read + ?Sized), buffer: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
+    // `std::io::Read` requires an initialized `&mut [u8]`. The adapter initializes
+    // the full capacity before forming that reference, then preserves the reader's
+    // reported prefix as Hyper's initialized length.
+    buffer.fill(MaybeUninit::new(0));
+    // SAFETY: `fill` initialized every element with a `u8`, so the two slices
+    // have identical length and valid element initialization.
+    let buffer = unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), buffer.len()) };
+    reader.read(buffer)
 }
 
 impl Read for MioStream {
@@ -261,6 +269,20 @@ mod tests {
 
         assert!(poll_read(&mut core, Waker::noop(), buffer.unfilled()).is_ready());
         assert_eq!(buffer.filled(), b"");
+    }
+
+    #[test]
+    fn standard_read_adapter_initializes_unfilled_memory() {
+        let mut reader = std::io::Cursor::new(b"abc".as_slice());
+        let mut buffer = [MaybeUninit::uninit(); 5];
+
+        assert_eq!(read_standard(&mut reader, &mut buffer).unwrap(), 3);
+        let bytes = buffer.map(|byte| {
+            // SAFETY: read_standard initializes the full output buffer before
+            // returning, including bytes after the read prefix.
+            unsafe { byte.assume_init() }
+        });
+        assert_eq!(bytes, [b'a', b'b', b'c', 0, 0]);
     }
 
     #[test]

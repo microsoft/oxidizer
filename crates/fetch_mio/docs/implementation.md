@@ -185,12 +185,13 @@ It does not create a public abstraction.
 
 The read method receives Hyper's `ReadBufCursor`.
 The code returns immediately for a full cursor.
-It converts the unfilled region to a byte slice for the standard library read
-call.
+The standard `Read` trait requires initialized memory.
+The adapter initializes the full unfilled region with zero before it creates a
+byte slice for the standard library read call.
 
 The safety requirement has two parts.
-The socket only writes to the supplied region.
-The returned length names the initialized prefix.
+The adapter initializes every byte before it creates a `&mut [u8]`.
+The returned length names the useful prefix.
 The code advances the Hyper cursor by only that prefix.
 
 On EOF, the socket returns zero and the cursor remains unchanged.
