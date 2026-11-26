@@ -56,22 +56,25 @@ impl Io {
     /// initialized context do not call their options providers.
     ///
     /// While Arty runs the options provider, a nested context lookup can reuse a
-    /// driver that is already ready on this worker. A lookup that must
-    /// initialize another driver returns an error.
+    /// driver that is ready on the worker identified by this `Io` value's thread
+    /// coordinate. A lookup that must initialize another driver returns an
+    /// error.
     ///
-    /// Arty moves the options provider to the worker assigned to this `Io`
-    /// value. For a call from another thread, that worker can run on a
-    /// different thread. `Send` permits this move, and `'static` keeps queued
-    /// access from borrowing data that can expire before the worker runs it.
+    /// Arty moves the options provider to the worker identified by this `Io`
+    /// value's thread coordinate. For a call from another thread, that worker
+    /// can run on a different thread. `Send` permits this move, and `'static`
+    /// keeps queued access from borrowing data that can expire before the
+    /// worker runs it.
     ///
     /// # Panics
     ///
     /// Panics if context access cannot complete. This can occur during shutdown,
     /// when called from another Arty async worker, or when driver creation fails.
-    /// On the assigned Arty worker, panics from `options_provider`, the I/O
-    /// library, runtime-reporting code, or broken internal assumptions pass
-    /// through this method. On an external thread, a provider panic stops the
-    /// worker and the caller receives a separate context-access panic.
+    /// When this method runs on the worker identified by this `Io` value's
+    /// thread coordinate, panics from `options_provider`, the I/O library,
+    /// runtime-reporting code, or broken internal assumptions pass through this
+    /// method. On an external thread, a provider panic stops the worker and the
+    /// caller receives a separate context-access panic.
     #[must_use]
     pub fn context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static) -> C
     where
