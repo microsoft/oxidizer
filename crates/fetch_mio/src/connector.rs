@@ -27,6 +27,12 @@ use crate::error::{
 };
 use crate::stream::registration_closed;
 
+/// Gives the first connection attempt a brief chance to progress before the
+/// connector starts another address attempt.
+///
+/// This is an initial conservative policy chosen to limit needless parallel
+/// connection attempts without allowing a slow address to delay fallback.
+/// Change it only with measured endpoint-latency evidence.
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(300);
 
 trait Resolver {
