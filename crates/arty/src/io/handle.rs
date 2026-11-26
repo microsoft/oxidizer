@@ -23,8 +23,9 @@ use crate::task::Context;
 /// Arty can pass the value to another worker in the same runtime.
 /// Its [`ThreadAware`] implementation updates its worker assignment.
 ///
-/// Threads outside Arty can call [`context`](Self::context) on a clone.
-/// The call blocks the calling thread until the assigned worker responds.
+/// A thread that does not run an Arty worker can call [`context`](Self::context)
+/// on a clone. The call blocks that thread until the worker identified by the
+/// clone's thread coordinate responds.
 ///
 /// Arty creates each context type once per runtime.
 /// I/O libraries implement [`IoContext`]. See
@@ -61,10 +62,10 @@ impl Io {
     /// error.
     ///
     /// Arty moves the options provider to the worker identified by this `Io`
-    /// value's thread coordinate. For a call from another thread, that worker
-    /// can run on a different thread. `Send` permits this move, and `'static`
-    /// keeps queued access from borrowing data that can expire before the
-    /// worker runs it.
+    /// value's thread coordinate. For a call from a thread that does not run an
+    /// Arty worker, that worker can run on a different thread. `Send` permits
+    /// this move, and `'static` keeps queued access from borrowing data that
+    /// can expire before the worker runs it.
     ///
     /// # Panics
     ///
@@ -73,8 +74,9 @@ impl Io {
     /// When this method runs on the worker identified by this `Io` value's
     /// thread coordinate, panics from `options_provider`, the I/O library,
     /// runtime-reporting code, or broken internal assumptions pass through this
-    /// method. On an external thread, a provider panic stops the worker and the
-    /// caller receives a separate context-access panic.
+    /// method. When the call originates on a thread that is not an Arty worker,
+    /// a provider panic stops the worker and the caller receives a separate
+    /// context-access panic.
     #[must_use]
     pub fn context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static) -> C
     where
@@ -105,11 +107,15 @@ impl Io {
         let Some(worker_index) = self.dispatcher.worker_index(self.thread.id()) else {
             return Err(Error::io_outside_worker());
         };
-        self.try_context_from_external_thread(worker_index, options_provider)
+        self.dispatch_context_to_worker(worker_index, options_provider)
     }
 
-    /// Runs context resolution on the assigned worker and waits for the result.
-    fn try_context_from_external_thread<C>(
+    /// Dispatches resolution to the worker selected by this `Io` value.
+    ///
+    /// The caller is on a thread that does not run an Arty worker. The
+    /// dispatcher uses `self.thread` to select a worker and this method waits
+    /// on the caller's thread for that worker's result.
+    fn dispatch_context_to_worker<C>(
         &self,
         worker_index: WorkerIndex,
         options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static,
@@ -123,7 +129,7 @@ impl Io {
             move |_: &Context| match RuntimeDriverHost::try_context_current(&io.runtime, &io.thread, options_provider) {
                 ContextLookup::Resolved(result) => _ = result_tx.send(result),
                 ContextLookup::NoMatchingHost(_) => {
-                    unreachable!("the dispatcher invokes I/O access before uninstalling the assigned worker's driver host")
+                    unreachable!("the dispatcher invokes I/O access on the worker identified by the Io thread coordinate")
                 }
             },
         );
@@ -175,7 +181,7 @@ fn panic_context(error: &Error) -> ! {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-// This teardown check installs a private worker marker on an otherwise external thread.
+// This teardown check installs a private worker marker on a thread that is not otherwise an Arty worker.
 mod tests {
     use std::cell::RefCell;
     use std::error::Error as _;

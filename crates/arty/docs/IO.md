@@ -29,10 +29,12 @@ When Arty passes the value to another worker in the same runtime,
 `ThreadAware` updates its state for that worker.
 You can call `Io::context` from a thread outside Arty.
 This includes tasks on another runtime such as Tokio.
-Arty sends the request to the assigned worker and waits for the response.
+Here, a thread outside Arty means any thread that does not run an Arty worker.
+Arty sends the request to the worker identified by the `Io` value's thread
+coordinate and waits for the response.
 If the options provider panics on that worker, Arty stops the runtime.
-The external call then reports a context-access panic, not the provider's
-original panic value.
+A call from a thread that does not run an Arty worker then reports a
+context-access panic, not the provider's original panic value.
 
 Arty rejects context access from a different Arty async worker.
 Otherwise, two workers can wait for each other and never finish.

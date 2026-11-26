@@ -37,9 +37,10 @@ A blocking function panic does not create a `TaskPanic` event or stop the
 runtime. Its join handle still returns the original panic payload.
 
 An I/O options provider can panic while an Arty worker initializes a context.
-An external thread receives a context-access panic, not the original provider
-payload, and Arty stops the worker. This path is not an async task panic and
-does not use the `TaskPanic` hook.
+A call made on a thread that does not run an Arty worker receives a
+context-access panic, not the original provider payload, and Arty stops the
+worker. This path is not an async task panic and does not use the `TaskPanic`
+hook.
 
 `JoinError::is_panic()` identifies the task that panicked.
 `JoinError::into_panic()` returns its original panic payload.

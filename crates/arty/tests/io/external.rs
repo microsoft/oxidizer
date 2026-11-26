@@ -60,7 +60,7 @@ fn context_clone_initializes_and_accesses_io_from_a_non_runtime_thread() {
     assert_eq!(external.2, worker);
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
-    // The joined external thread cannot perform more provider work.
+    // The joined thread is not an Arty worker and cannot perform more work.
     assert!(!cached_provider_called.load(Ordering::SeqCst));
     assert!(scenario.option_workers().is_empty());
     runtime.stop().unwrap();
@@ -68,7 +68,7 @@ fn context_clone_initializes_and_accesses_io_from_a_non_runtime_thread() {
 }
 
 #[test]
-fn external_provider_panic_reports_access_failure_and_stops_runtime() {
+fn provider_panic_from_non_worker_thread_reports_access_failure_and_stops_runtime() {
     let runtime = runtime(1);
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
 

@@ -16,7 +16,8 @@ use crate::runtime::worker::asynchronous::LocalWorker;
 /// Describes whether a context lookup consumed the options provider.
 ///
 /// A matching worker-local host owns resolution. A miss returns the unused
-/// provider so another thread can dispatch it to the assigned worker.
+/// provider so the caller can dispatch it to the worker selected by the thread
+/// coordinate supplied to the lookup.
 pub(crate) enum ContextLookup<C, F> {
     /// The matching host attempted resolution and owns the final outcome.
     Resolved(Result<C, Error>),
