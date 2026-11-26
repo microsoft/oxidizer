@@ -23,6 +23,7 @@ use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn lifecycle_events_emit_once_per_driver() {
     for (role, role_label) in [(DriverRole::Primary, "primary"), (DriverRole::Secondary, "secondary")] {
         let (sink, processor) = test_emitter(TEST_ID);
@@ -40,6 +41,7 @@ fn lifecycle_events_emit_once_per_driver() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn registration_failure_is_classified_and_reported_once() {
     let (sink, processor) = test_emitter(TEST_ID);
     let (io, driver) = driver(MioOptions::default().sink(sink), DriverRole::Primary);
@@ -59,6 +61,7 @@ fn registration_failure_is_classified_and_reported_once() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn deregistration_failure_reports_the_source_and_driver_boundaries() {
     let (sink, processor) = test_emitter(TEST_ID);
     let (io, mut driver) = driver(MioOptions::default().sink(sink), DriverRole::Primary);
@@ -97,6 +100,7 @@ fn unattached_context_failure_is_reported_once() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn successful_registration_and_readiness_emit_no_events() {
     let (sink, processor) = test_emitter(TEST_ID);
     let (io, mut driver) = driver(MioOptions::default().sink(sink), DriverRole::Primary);

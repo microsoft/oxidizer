@@ -24,6 +24,7 @@ const UDP_RESPONSE: &[u8] = b"response-over-udp";
 const TCP_TRANSFER_SIZE: usize = 16 * 1024;
 
 #[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn udp_endpoint_exchanges_datagrams_through_arty(context: Context) {
     let io = context.io().context::<MioContext>(&MioOptions::default());
     let receiver = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -48,6 +49,7 @@ async fn udp_endpoint_exchanges_datagrams_through_arty(context: Context) {
 }
 
 #[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn tcp_listener_accepts_and_transfers_stream_data(context: Context) {
     let io = context.io().context::<MioContext>(&MioOptions::default());
     let listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();

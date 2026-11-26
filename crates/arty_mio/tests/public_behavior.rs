@@ -32,6 +32,7 @@ assert_impl_all!(RegistrationClosed: Send, Sync, std::fmt::Debug, std::fmt::Disp
 assert_impl_all!(Registered<TcpStream>: Send, Unpin);
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn read_readiness_is_consumed_and_rearms_after_would_block() {
     let (io, mut driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let (receiver, sender) = udp_pair();
@@ -58,6 +59,7 @@ fn read_readiness_is_consumed_and_rearms_after_would_block() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn readiness_before_first_poll_and_waiter_replacement_are_lossless() {
     let (io, mut driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let (receiver, sender) = udp_pair();
@@ -87,6 +89,7 @@ fn readiness_before_first_poll_and_waiter_replacement_are_lossless() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn readable_and_writable_waiters_are_independent() {
     let (io, mut driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let (stream, mut peer) = tcp_pair();
@@ -111,6 +114,7 @@ fn readable_and_writable_waiters_are_independent() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_driver_dispatches_readiness_and_wakes_the_owner() {
     let (owner_tx, owner_rx) = mpsc::channel();
     let owner_waker = Waker::from(Arc::new(ChannelWake(owner_tx)));
@@ -130,6 +134,7 @@ fn secondary_driver_dispatches_readiness_and_wakes_the_owner() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn cloned_registries_run_source_registration_on_the_caller_thread() {
     let current = std::thread::current().id();
     let (primary_io, primary_driver) = driver(DriverRole::Primary, Waker::noop().clone());
@@ -155,6 +160,7 @@ fn cloned_registries_run_source_registration_on_the_caller_thread() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn drop_deregisters_through_the_cloned_registry_on_the_caller_thread() {
     let current = std::thread::current().id();
     let (primary_io, primary_driver) = driver(DriverRole::Primary, Waker::noop().clone());
@@ -182,6 +188,7 @@ fn drop_deregisters_through_the_cloned_registry_on_the_caller_thread() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn context_clone_registers_on_the_calling_thread_and_relocation_selects_destination_worker() {
     let (mut io, driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let external = io.clone();
@@ -235,6 +242,7 @@ fn unattached_context_rejects_registration_and_releases_the_source() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn relocation_keeps_existing_sources_on_their_original_poller() {
     let (io, mut driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let (old_source, old_sender) = udp_pair();
@@ -274,6 +282,7 @@ fn relocation_keeps_existing_sources_on_their_original_poller() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn driver_shutdown_closes_registration_without_taking_source_ownership() {
     for role in [DriverRole::Primary, DriverRole::Secondary] {
         let current = std::thread::current().id();
@@ -301,6 +310,7 @@ fn driver_shutdown_closes_registration_without_taking_source_ownership() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn shutdown_can_race_source_access_and_releases_on_the_owner_thread() {
     let current = std::thread::current().id();
     let (io, driver) = driver(DriverRole::Primary, Waker::noop().clone());
@@ -331,6 +341,7 @@ fn shutdown_can_race_source_access_and_releases_on_the_owner_thread() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn drop_deregistration_failure_is_reported_by_each_driver_role() {
     let (primary_io, mut primary_driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let primary = primary_io.register(FailingDeregisterSource, Interest::READABLE).unwrap();
@@ -353,6 +364,7 @@ fn drop_deregistration_failure_is_reported_by_each_driver_role() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn successful_registry_operations_do_not_wake_the_driver_owner() {
     for role in [DriverRole::Primary, DriverRole::Secondary] {
         let owner = Arc::new(WakeCounter::default());
@@ -366,6 +378,7 @@ fn successful_registry_operations_do_not_wake_the_driver_owner() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn failed_registration_releases_the_source_and_does_not_reuse_its_token() {
     for role in [DriverRole::Primary, DriverRole::Secondary] {
         let (io, driver) = driver(role, Waker::noop().clone());
@@ -395,6 +408,7 @@ fn failed_registration_releases_the_source_and_does_not_reuse_its_token() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn driver_waker_is_latched_distinct_coalescing_and_inert_after_drop() {
     let owner_waker = Waker::from(Arc::new(WakeCounter::default()));
     let (_io, mut driver) = driver(DriverRole::Primary, owner_waker.clone());
@@ -410,6 +424,7 @@ fn driver_waker_is_latched_distinct_coalescing_and_inert_after_drop() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn shutdown_closes_live_registration_and_rejects_later_registration() {
     let (io, driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let mut live = io.register(recording_source(), Interest::READABLE).unwrap();
@@ -427,6 +442,7 @@ fn shutdown_closes_live_registration_and_rejects_later_registration() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn shutdown_reports_accumulated_readiness_before_closure() {
     let (io, mut driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let (receiver, sender) = udp_pair();

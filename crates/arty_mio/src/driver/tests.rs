@@ -16,6 +16,7 @@ use super::{COMPLETION_BUDGET, EVENT_CAPACITY};
 use crate::worker::WorkerState;
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_background_failure_becomes_driver_error() {
     let (mut driver, poll_waker, registry) = SecondaryDriver::new().unwrap();
     let worker = Arc::new(WorkerState::new(
@@ -36,6 +37,7 @@ fn secondary_background_failure_becomes_driver_error() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn primary_full_capacity_batch_yields_after_each_budget() {
     let poll = Poll::new().unwrap();
     let owner = StdArc::new(WakeCounter::default());
@@ -57,6 +59,7 @@ fn primary_full_capacity_batch_yields_after_each_budget() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn secondary_full_capacity_batch_resumes_after_the_last_budget() {
     let shared = SecondaryShared::default();
     {

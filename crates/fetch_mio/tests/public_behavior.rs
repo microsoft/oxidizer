@@ -40,6 +40,7 @@ assert_not_impl_any!(MioOptions: Copy);
 assert_not_impl_any!(MioStream: ThreadAware);
 
 #[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn connector_rejects_unsupported_scheme(context: Context) {
     let error = connector(&context, SocketOptions::default())
         .execute(BaseUri::from_static("ftp://127.0.0.1:21"))
@@ -52,6 +53,7 @@ async fn connector_rejects_unsupported_scheme(context: Context) {
 }
 
 #[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn spawner_preserves_bound_and_anywhere_semantics(context: Context) {
     let worker = context.thread().id();
     let runtime = Spawner::new_arty(context.scheduler().clone());
@@ -73,6 +75,7 @@ async fn spawner_preserves_bound_and_anywhere_semantics(context: Context) {
 }
 
 #[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn hyper_transport_accepts_mio_stream_with_native_tls_path(context: Context) {
     let (port, certificate, server) = tls_server();
     let mut builder = native_tls::TlsConnector::builder();
@@ -84,6 +87,7 @@ async fn hyper_transport_accepts_mio_stream_with_native_tls_path(context: Contex
 }
 
 #[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn hyper_transport_accepts_mio_stream_with_rustls_path(context: Context) {
     let (port, certificate, server) = tls_server();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());

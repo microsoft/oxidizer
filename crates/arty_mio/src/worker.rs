@@ -245,6 +245,7 @@ mod tests {
     use super::WorkerState;
 
     #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn token_allocation_stops_before_the_reserved_waker_token() {
         let poll = Poll::new().unwrap();
         let worker = WorkerState::new(
