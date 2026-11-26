@@ -7,13 +7,17 @@ An I/O context gives your code access to the I/O library.
 
 Use `Context::io()` to access the worker's I/O contexts through `arty::io::Io`.
 Then call `Io::context` with the context type provided by the I/O library and
-a factory that creates its options.
+a function named `options_provider` that creates its options.
 
 Arty creates each context type once per runtime. Each worker creates its own
 driver the first time that worker requests the context. Requesting a
 context on one worker does not create drivers on every worker.
-Arty calls one options factory when it creates the context. The factory result
-determines the context's options. Later requests do not call their factories.
+Arty calls the options provider when it attempts to initialize the context.
+The first successful initialization determines the context's options. Arty
+skips the provider when it reuses an initialized context.
+An options provider can retrieve a context whose driver is ready on that
+worker. It cannot retrieve a context that needs driver initialization on the
+same worker while the provider runs.
 
 The driver for the first context type registered in the runtime is primary.
 It can wait for I/O.
@@ -26,6 +30,9 @@ When Arty passes the value to another worker in the same runtime,
 You can call `Io::context` from a thread outside Arty.
 This includes tasks on another runtime such as Tokio.
 Arty sends the request to the assigned worker and waits for the response.
+If the options provider panics on that worker, Arty stops the runtime.
+The external call then reports a context-access panic, not the provider's
+original panic value.
 
 Arty rejects context access from a different Arty async worker.
 Otherwise, two workers can wait for each other and never finish.

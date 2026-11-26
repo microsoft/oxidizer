@@ -92,6 +92,10 @@ impl ContextSlot {
         })
     }
 
+    /// Resolves the runtime-shared context for a worker-local driver.
+    ///
+    /// The slot initializer owns one-time provider execution and context
+    /// construction. Later calls clone the registered context.
     fn resolve<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions) -> C
     where
         C: IoContext,
@@ -319,6 +323,7 @@ mod tests {
     #[test]
     fn concurrent_first_retrieval_initializes_once() {
         CONTEXT_CALLS.store(0, Ordering::SeqCst);
+        let provider_calls = Arc::new(AtomicUsize::new(0));
         let barrier = Arc::new(Barrier::new(3));
         let hook_barrier = Arc::clone(&barrier);
         let mut runtime = IoRuntime::new(Sink::noop());
@@ -328,13 +333,33 @@ mod tests {
         }));
 
         let first_runtime = runtime.clone();
-        let first = std::thread::spawn(move || first_runtime.resolve_context::<TestContext>(|| ()).unwrap());
-        let second = std::thread::spawn(move || runtime.resolve_context::<TestContext>(|| ()).unwrap());
+        let first = std::thread::spawn({
+            let provider_calls = Arc::clone(&provider_calls);
+            move || {
+                first_runtime
+                    .resolve_context::<TestContext>(move || {
+                        provider_calls.fetch_add(1, Ordering::SeqCst);
+                    })
+                    .unwrap()
+            }
+        });
+        let second = std::thread::spawn({
+            let provider_calls = Arc::clone(&provider_calls);
+            move || {
+                runtime
+                    .resolve_context::<TestContext>(move || {
+                        provider_calls.fetch_add(1, Ordering::SeqCst);
+                    })
+                    .unwrap()
+            }
+        });
         barrier.wait();
 
         let _ = first.join().unwrap();
         let _ = second.join().unwrap();
 
+        // Both joins make the provider count and context count ready to read.
         assert_eq!(CONTEXT_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
     }
 }

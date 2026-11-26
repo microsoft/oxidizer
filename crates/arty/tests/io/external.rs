@@ -19,8 +19,10 @@ struct IoOnDrop {
 
 impl Drop for IoOnDrop {
     fn drop(&mut self) {
-        let options = self.options.clone();
-        let context = self.io.context::<TestContext<CacheContext>>(move || options);
+        let context = self.io.context::<TestContext<CacheContext>>({
+            let options = self.options.clone();
+            move || options
+        });
         self.completed.send(context.thread.unwrap().id()).unwrap();
     }
 }
@@ -31,15 +33,19 @@ fn context_clone_initializes_and_accesses_io_from_a_non_runtime_thread() {
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
     let worker = cx.thread().id();
     let scenario = Scenario::options(RolePlan::PreferPrimary);
-    let cached_factory_called = Arc::new(AtomicBool::new(false));
+    let cached_provider_called = Arc::new(AtomicBool::new(false));
+    let (factory_thread_tx, factory_thread_rx) = mpsc::channel();
     let external = {
         let scenario = scenario.clone();
-        let cached_factory_called = Arc::clone(&cached_factory_called);
+        let cached_provider_called = Arc::clone(&cached_provider_called);
         thread::spawn(move || {
             let external = thread::current().id();
-            let first = cx.io().context::<TestContext<CacheContext>>(move || scenario);
+            let first = cx.io().context::<TestContext<CacheContext>>(move || {
+                factory_thread_tx.send(thread::current().id()).unwrap();
+                scenario
+            });
             let second = cx.io().context::<TestContext<CacheContext>>(move || {
-                cached_factory_called.store(true, Ordering::SeqCst);
+                cached_provider_called.store(true, Ordering::SeqCst);
                 Scenario::options(RolePlan::Secondary)
             });
             (external, first.thread.unwrap().id(), second.thread.unwrap().id())
@@ -49,14 +55,38 @@ fn context_clone_initializes_and_accesses_io_from_a_non_runtime_thread() {
     };
 
     assert_ne!(external.0, worker);
+    assert_eq!(factory_thread_rx.recv_timeout(testing_aids::TEST_TIMEOUT).unwrap(), worker);
     assert_eq!(external.1, worker);
     assert_eq!(external.2, worker);
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
-    assert!(!cached_factory_called.load(Ordering::SeqCst));
+    // The joined external thread cannot perform more provider work.
+    assert!(!cached_provider_called.load(Ordering::SeqCst));
     assert!(scenario.option_workers().is_empty());
     runtime.stop().unwrap();
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn external_provider_panic_reports_access_failure_and_stops_runtime() {
+    let runtime = runtime(1);
+    let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
+
+    let panic = thread::spawn(move || {
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let _ = cx
+                .io()
+                .context::<TestContext<ExternalConstructionFailure>>(|| panic!("external options provider failed"));
+        }))
+        .unwrap_err()
+    })
+    .join()
+    .unwrap();
+
+    let message = panic.downcast::<String>().unwrap();
+    assert!(message.contains("failed to access Arty I/O context"));
+    assert!(!message.contains("external options provider failed"));
+    assert_eq!(runtime.stop().unwrap_err().to_string(), "a runtime worker panicked");
 }
 
 #[test]
@@ -146,8 +176,10 @@ fn external_io_access_precedes_an_earlier_queued_spawn() {
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
     let scheduler = cx.scheduler().clone();
     let notification_observer = Scenario::options(RolePlan::PreferPrimary);
-    let options = notification_observer.clone();
-    let _driver = cx.io().context::<TestContext<CacheContext>>(move || options);
+    let _driver = cx.io().context::<TestContext<CacheContext>>({
+        let options = notification_observer.clone();
+        move || options
+    });
     let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
     let (release_blocker_tx, release_blocker_rx) = mpsc::channel();
     let blocker = scheduler.spawn(move |_| {

@@ -58,8 +58,9 @@ The runtime has four supporting service groups:
   shutdown until it returns.
 - I/O contexts provide access to I/O libraries. Their drivers process I/O
   requests. Arty creates contexts once per runtime and drivers once per worker.
-  Callers provide an options factory. Arty calls that factory only when it
-  creates the context registration.
+  Callers provide an options provider. Arty calls the provider when it attempts
+  to initialize the context. The first successful initialization determines
+  its options.
   The [I/O guide](IO.md) describes driver roles, access rules, failures, and
   shutdown.
 - Worker clocks wake tasks when their timers expire.

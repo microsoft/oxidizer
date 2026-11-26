@@ -6,31 +6,6 @@
 use crate::*;
 
 #[test]
-fn context_accepts_move_only_options_from_a_factory() {
-    let runtime = runtime(1);
-    let scenario = Scenario::options(RolePlan::PreferPrimary);
-    let factory_calls = Arc::new(AtomicUsize::new(0));
-
-    runtime
-        .scheduler()
-        .block_on({
-            let scenario = scenario.clone();
-            let factory_calls = Arc::clone(&factory_calls);
-            async move |cx| {
-                let _ = cx.io().context::<MoveOnlyContext<CacheContext>>(move || {
-                    factory_calls.fetch_add(1, Ordering::SeqCst);
-                    MoveOnlyOptions(scenario)
-                });
-            }
-        })
-        .unwrap();
-
-    assert_eq!(factory_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
-    runtime.stop().unwrap();
-}
-
-#[test]
 fn each_worker_initializes_its_driver_on_first_retrieval() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);
@@ -126,7 +101,9 @@ fn waiting_registration_observes_another_workers_failure() {
 
     let first = workers[0].spawn({
         let scenario = scenario.clone();
+        let registration_exit = scenario.observe_registration_exit();
         async move |cx| {
+            let _registration_exit = registration_exit;
             let outcome = cx
                 .io()
                 .try_context::<TestContext<ConcurrentFirstFailure>>(&scenario)
@@ -162,32 +139,36 @@ fn waiting_registration_observes_another_workers_failure() {
 }
 
 #[test]
-fn concurrent_same_context_registration_calls_one_options_factory() {
+fn cached_context_skips_provider_during_other_worker_driver_setup() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);
     let scenario = Scenario::options(RolePlan::PreferPrimary);
-    let factory_calls = Arc::new(AtomicUsize::new(0));
+    let provider_calls = Arc::new(AtomicUsize::new(0));
     scenario.block_driver_at.store(1, Ordering::SeqCst);
     let (second_done_tx, second_done_rx) = mpsc::channel();
 
     let first = workers[0].spawn({
         let scenario = scenario.clone();
-        let factory_calls = Arc::clone(&factory_calls);
+        let provider_calls = Arc::clone(&provider_calls);
+        let registration_exit = scenario.observe_registration_exit();
         async move |cx| {
+            let _registration_exit = registration_exit;
             let _ = cx.io().context::<TestContext<ConcurrentSameContext>>(move || {
-                factory_calls.fetch_add(1, Ordering::SeqCst);
+                provider_calls.fetch_add(1, Ordering::SeqCst);
                 scenario
             });
         }
     });
+    // The shared context exists before the second request, but this worker
+    // still has not finished creating its local driver.
     scenario.wait_until_driver_blocked();
 
     let second = workers[1].spawn({
         let scenario = scenario.clone();
-        let factory_calls = Arc::clone(&factory_calls);
+        let provider_calls = Arc::clone(&provider_calls);
         async move |cx| {
             let _ = cx.io().context::<TestContext<ConcurrentSameContext>>(move || {
-                factory_calls.fetch_add(1, Ordering::SeqCst);
+                provider_calls.fetch_add(1, Ordering::SeqCst);
                 scenario
             });
             second_done_tx.send(()).unwrap();
@@ -199,7 +180,8 @@ fn concurrent_same_context_registration_calls_one_options_factory() {
 
     first.join().unwrap();
     second.join().unwrap();
-    assert_eq!(factory_calls.load(Ordering::SeqCst), 1);
+    // Both task joins establish that no provider invocation can still occur.
+    assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), WORKERS);
     assert_eq!(scenario.driver_workers().len(), WORKERS);

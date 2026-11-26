@@ -307,6 +307,9 @@ impl Worker {
             }
             match command {
                 SystemCommand::AccessIo { access } => {
+                    // External I/O access runs inside the worker panic boundary.
+                    // Returning a response after an options-provider panic would
+                    // continue the worker with partially initialized I/O state.
                     access.into_inner()(&state.context);
                 }
                 SystemCommand::Inspect { request } => {
@@ -1494,8 +1497,11 @@ mod tests {
         assert!(polled.get());
 
         let states = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let options = ProbeContext(runtime.handle(), Arc::clone(&states));
-        let _io = worker_context(&worker).io().context::<ProbeContext>(move || options);
+        let _io = worker_context(&worker).io().context::<ProbeContext>({
+            let states = Arc::clone(&states);
+            let runtime = runtime.handle();
+            move || ProbeContext(runtime, states)
+        });
         assert!(worker.execute_step().is_continue());
         assert_eq!(
             runtime.handle().capture_with_timeout(CaptureOptions::default()).unwrap().workers[0].state,
@@ -1768,8 +1774,10 @@ mod tests {
             Arc::clone(&signal),
         );
         let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let options = Arc::clone(&waits);
-        let _context = worker_context(&worker).io().context::<WaitRecordingContext>(move || options);
+        let _context = worker_context(&worker).io().context::<WaitRecordingContext>({
+            let waits = Arc::clone(&waits);
+            move || waits
+        });
         for _ in 0..COMMANDS_PER_CYCLE {
             commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
         }

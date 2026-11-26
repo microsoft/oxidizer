@@ -297,8 +297,10 @@ fn task_cancellation_runs_before_driver_shutdown() {
     let task = worker.spawn({
         let scenario = scenario.clone();
         async move |cx| {
-            let options = scenario.clone();
-            let _ = cx.io().context::<TestContext<ShutdownTaskCleanup>>(move || options);
+            let _ = cx.io().context::<TestContext<ShutdownTaskCleanup>>({
+                let scenario = scenario.clone();
+                move || scenario
+            });
             let _observe = ObserveDriverOnDrop { scenario, dropped_tx };
             started_tx.send(()).unwrap();
             std::future::pending::<()>().await;

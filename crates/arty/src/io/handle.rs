@@ -10,7 +10,7 @@ use performables::arc::Arc;
 use performables::sync::channel;
 use thread_aware::{Thread, ThreadAware};
 
-use super::driver_host::RuntimeDriverHost;
+use super::driver_host::{ContextLookup, RuntimeDriverHost};
 use crate::runtime::Error;
 use crate::runtime::dispatch::{DispatcherClient, WorkerIndex};
 use crate::runtime::worker::asynchronous::LocalWorker;
@@ -47,22 +47,29 @@ impl Io {
 
     /// Returns the runtime's context of type `C`, creating it on the first request.
     ///
-    /// `options_provider` creates the configuration for the new context. Arty
-    /// calls it only when the runtime does not yet have a context of type `C`.
+    /// `options_provider` creates the configuration for a new context. Arty
+    /// calls it when it attempts to initialize the runtime's first context of
+    /// type `C`.
     ///
-    /// Arty creates each context type once per runtime. The first factory that
-    /// runs determines that context's options. Later calls return clones of
-    /// that context and do not call their factories.
+    /// Arty creates each context type once per runtime. The first successful
+    /// initialization determines that context's options. Calls that reuse an
+    /// initialized context do not call their options providers.
     ///
-    /// The factory must implement `Send` and `'static` because Arty can call it
-    /// on the worker assigned to this `Io` value.
+    /// The options provider can retrieve a context whose driver is already
+    /// ready on this worker. It cannot retrieve a context whose driver requires
+    /// initialization on this worker while the provider runs.
+    ///
+    /// The options provider must implement `Send` and `'static` because Arty can
+    /// call it on the worker assigned to this `Io` value.
     ///
     /// # Panics
     ///
     /// Panics if context access cannot complete. This can occur during shutdown,
     /// when called from another Arty async worker, or when driver creation fails.
-    /// Panics from `options_provider`, the I/O library, runtime-reporting code,
-    /// or broken internal assumptions also pass through this method.
+    /// On the assigned Arty worker, panics from `options_provider`, the I/O
+    /// library, runtime-reporting code, or broken internal assumptions pass
+    /// through this method. On an external thread, a provider panic stops the
+    /// worker and the caller receives a separate context-access panic.
     #[must_use]
     pub fn context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions + Send + 'static) -> C
     where
@@ -83,17 +90,16 @@ impl Io {
             return Err(error);
         }
 
-        let mut options_provider = Some(options_provider);
-        if let Some(result) = RuntimeDriverHost::try_context_current(&self.runtime, &self.thread, &mut options_provider) {
-            return result;
-        }
+        let options_provider = match RuntimeDriverHost::try_context_current(&self.runtime, &self.thread, options_provider) {
+            ContextLookup::Resolved(result) => return result,
+            ContextLookup::NoMatchingHost(options_provider) => options_provider,
+        };
         if LocalWorker::is_current() {
             return Err(Error::io_outside_worker());
         }
         let Some(worker_index) = self.dispatcher.worker_index(self.thread.id()) else {
             return Err(Error::io_outside_worker());
         };
-        let options_provider = options_provider.expect("a missing local host leaves the options provider available");
         self.try_context_from_external_thread(worker_index, options_provider)
     }
 
@@ -108,12 +114,14 @@ impl Io {
     {
         let (result_tx, result_rx) = channel::unbounded();
         let io = self.clone();
-        let access = Box::new(move |_: &Context| {
-            let mut options_provider = Some(options_provider);
-            let result = RuntimeDriverHost::try_context_current(&io.runtime, &io.thread, &mut options_provider)
-                .expect("the dispatcher invokes I/O access on its assigned worker before uninstalling that worker's driver host");
-            _ = result_tx.send(result);
-        });
+        let access = Box::new(
+            move |_: &Context| match RuntimeDriverHost::try_context_current(&io.runtime, &io.thread, options_provider) {
+                ContextLookup::Resolved(result) => _ = result_tx.send(result),
+                ContextLookup::NoMatchingHost(_) => {
+                    unreachable!("the dispatcher invokes I/O access before uninstalling the assigned worker's driver host")
+                }
+            },
+        );
         self.dispatcher.access_io(worker_index, access)?;
         receive_context(&result_rx, &self.dispatcher)
     }
@@ -166,7 +174,8 @@ fn panic_context(error: &Error) -> ! {
 mod tests {
     use std::cell::RefCell;
     use std::error::Error as _;
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
     use std::task::Waker;
 
     use arty_io_core::{Cycle, Driver, DriverOptions};
@@ -202,6 +211,30 @@ mod tests {
         type Driver = TestDriver;
 
         fn new((): Self::ContextOptions) -> Self {
+            Self
+        }
+
+        fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
+            Ok(TestDriver)
+        }
+    }
+
+    /// Options type that proves providers can return values that cannot be cloned.
+    struct MoveOnlyOptions;
+
+    /// Minimal context used to exercise move-only provider results.
+    #[derive(Clone)]
+    struct MoveOnlyContext;
+
+    impl ThreadAware for MoveOnlyContext {
+        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+    }
+
+    impl IoContext for MoveOnlyContext {
+        type ContextOptions = MoveOnlyOptions;
+        type Driver = TestDriver;
+
+        fn new(_options: Self::ContextOptions) -> Self {
             Self
         }
 
@@ -256,6 +289,29 @@ mod tests {
                 assert!(error.source().unwrap().downcast_ref::<performables::Error>().unwrap().is_closed());
             }
         }
+    }
+
+    #[test]
+    fn context_accepts_move_only_options_provider() {
+        let runtime = crate::runtime::Runtime::builder().build().unwrap();
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+
+        runtime
+            .scheduler()
+            .block_on({
+                let provider_calls = Arc::clone(&provider_calls);
+                async move |cx| {
+                    _ = cx.io().context::<MoveOnlyContext>(move || {
+                        provider_calls.fetch_add(1, Ordering::SeqCst);
+                        MoveOnlyOptions
+                    });
+                }
+            })
+            .unwrap();
+
+        // `block_on` does not return until the task and provider complete.
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
+        runtime.stop().unwrap();
     }
 
     #[test]

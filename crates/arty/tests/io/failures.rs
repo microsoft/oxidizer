@@ -6,6 +6,26 @@
 use crate::*;
 
 #[test]
+fn provider_panic_passes_through_on_the_assigned_worker() {
+    let runtime = runtime(1);
+
+    let panic = runtime
+        .scheduler()
+        .block_on(async |cx| {
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = cx
+                    .io()
+                    .context::<TestContext<CacheContext>>(|| panic!("local options provider failed"));
+            }))
+            .unwrap_err()
+        })
+        .unwrap();
+
+    assert_eq!(*panic.downcast::<&str>().unwrap(), "local options provider failed");
+    runtime.stop().unwrap();
+}
+
+#[test]
 fn external_initialization_failure_is_returned_and_stops_runtime() {
     let runtime = runtime(1);
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();

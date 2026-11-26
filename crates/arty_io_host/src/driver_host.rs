@@ -209,13 +209,15 @@ impl DriverHost {
     /// # Errors
     ///
     /// Returns a driver error if the runtime failed or access overlaps a driver
-    /// operation. It also returns an error for nested initialization or a
-    /// driver creation failure.
+    /// operation. It also returns an error when context setup requests another
+    /// context that needs driver initialization on this worker, or when driver
+    /// creation fails.
     ///
     /// # Panics
     ///
-    /// Panics from provider code, context cloning, context relocation,
+    /// Panics from the I/O library, context cloning, context relocation,
     /// diagnostics, and violated host invariants propagate.
+    #[inline]
     pub fn context<C>(&self, options: C::ContextOptions) -> Result<C, DriverError>
     where
         C: IoContext,
@@ -226,18 +228,24 @@ impl DriverHost {
     /// Returns this worker's context of type `C`.
     ///
     /// The first request creates the worker's local driver. The runtime calls
-    /// `options_provider` only when it does not have a context of type `C`.
+    /// `options_provider` while it attempts to initialize the runtime's first
+    /// context of type `C`.
+    ///
+    /// The options provider can retrieve a context whose driver is already
+    /// ready on this worker. It cannot retrieve a context whose driver requires
+    /// initialization on this worker while the provider runs.
     ///
     /// # Errors
     ///
     /// Returns a driver error if the runtime failed or access overlaps a driver
-    /// operation. It also returns an error for nested initialization or a
-    /// driver creation failure.
+    /// operation. It also returns an error when the options provider requests
+    /// another context that needs driver initialization on this worker, or when
+    /// driver creation fails.
     ///
     /// # Panics
     ///
-    /// Panics from `options_provider`, provider code, context cloning, context
-    /// relocation, diagnostics, and violated host invariants propagate.
+    /// Panics from `options_provider`, the I/O library, context cloning,
+    /// context relocation, diagnostics, and violated host invariants propagate.
     pub fn context_with<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions) -> Result<C, DriverError>
     where
         C: IoContext,

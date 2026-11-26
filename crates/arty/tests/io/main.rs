@@ -76,8 +76,11 @@ impl IoTestExt for Io {
         C: IoContext,
         C::ContextOptions: Clone + ThreadAware,
     {
-        let options = options.clone();
-        catch_unwind(AssertUnwindSafe(move || self.context::<C>(move || options))).map_err(|panic| {
+        catch_unwind(AssertUnwindSafe({
+            let options = options.clone();
+            move || self.context::<C>(move || options)
+        }))
+        .map_err(|panic| {
             let message = match panic.downcast::<String>() {
                 Ok(message) => *message,
                 Err(panic) => match panic.downcast::<&'static str>() {
@@ -273,16 +276,21 @@ impl Scenario {
     fn wait_until_driver_blocked(&self) {
         let mut gate = self.driver_gate.lock().unwrap();
         if is_mutation_testing() {
-            gate = self.driver_gate_changed.wait_while(gate, |gate| !gate.entered).unwrap();
-            assert!(gate.entered);
+            gate = self
+                .driver_gate_changed
+                .wait_while(gate, |gate| !gate.entered && !gate.registration_exited)
+                .unwrap();
+            assert!(!gate.registration_exited, "registration task ended before entering the driver gate");
             return;
         }
         let (gate, timeout) = self
             .driver_gate_changed
-            .wait_timeout_while(gate, testing_aids::TEST_TIMEOUT, |gate| !gate.entered)
+            .wait_timeout_while(gate, testing_aids::TEST_TIMEOUT, |gate| !gate.entered && !gate.registration_exited)
             .unwrap();
         let entered = gate.entered;
+        let registration_exited = gate.registration_exited;
         drop(gate);
+        assert!(!registration_exited, "registration task ended before entering the driver gate");
         assert!(!timeout.timed_out(), "driver initialization did not reach its gate");
         assert!(entered);
     }
@@ -363,6 +371,28 @@ impl ThreadAware for ScenarioOptions {
 struct DriverGate {
     entered: bool,
     released: bool,
+    /// Reports task exit before driver initialization reaches this gate.
+    registration_exited: bool,
+}
+
+/// Wakes driver-gate waits when a registering task exits before gate entry.
+struct RegistrationExit {
+    scenario: Arc<Scenario>,
+}
+
+impl Drop for RegistrationExit {
+    fn drop(&mut self) {
+        self.scenario.driver_gate.lock().unwrap().registration_exited = true;
+        self.scenario.driver_gate_changed.notify_all();
+    }
+}
+
+impl ScenarioOptions {
+    fn observe_registration_exit(&self) -> RegistrationExit {
+        RegistrationExit {
+            scenario: Arc::clone(&self.0),
+        }
+    }
 }
 
 /// An action that context construction uses for nested-registration scenarios.
@@ -449,37 +479,6 @@ impl<M: Marker> IoContext for TestContext<M> {
             attempt,
             _marker: PhantomData,
         })
-    }
-}
-
-/// Options that test support for factories returning a move-only type.
-struct MoveOnlyOptions(ScenarioOptions);
-
-/// Context adapter that exposes move-only options to the public I/O API.
-struct MoveOnlyContext<M: Marker>(TestContext<M>);
-
-impl<M: Marker> Clone for MoveOnlyContext<M> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<M: Marker> ThreadAware for MoveOnlyContext<M> {
-    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
-        self.0.relocate(source, destination);
-    }
-}
-
-impl<M: Marker> IoContext for MoveOnlyContext<M> {
-    type ContextOptions = MoveOnlyOptions;
-    type Driver = TestDriver<M>;
-
-    fn new(options: Self::ContextOptions) -> Self {
-        Self(TestContext::new(options.0))
-    }
-
-    fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
-        self.0.driver(options)
     }
 }
 

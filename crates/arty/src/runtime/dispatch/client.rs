@@ -127,6 +127,8 @@ impl Debug for DispatcherClient {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // Public schedulers cannot fabricate endpoints or expose command queues and pool identity.
 mod tests {
+    use std::sync::Arc as StdArc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Waker;
 
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
@@ -146,25 +148,6 @@ mod tests {
 
         use crate::io::Io;
         use crate::runtime::worker::asynchronous::{SystemCommand, command_channel};
-
-        struct Options;
-        #[derive(Clone)]
-        struct ProbeContext;
-        impl ThreadAware for ProbeContext {
-            fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-        }
-        impl IoContext for ProbeContext {
-            type ContextOptions = Options;
-            type Driver = TestDriver;
-
-            fn new(_options: Self::ContextOptions) -> Self {
-                Self
-            }
-
-            fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
-                Ok(TestDriver)
-            }
-        }
 
         let thread = test_threads(1).remove(0);
         let (tx, rx) = command_channel();
@@ -194,16 +177,18 @@ mod tests {
         let result = io.try_context::<TestIo>(|| ());
         assert_eq!(result.err().unwrap().to_string(), Error::runtime_shutting_down().to_string());
         worker.join().unwrap();
-        let factory_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let factory_calls_for_request = std::sync::Arc::clone(&factory_calls);
+        let provider_calls = StdArc::new(AtomicUsize::new(0));
         assert!(
-            io.try_context::<ProbeContext>(move || {
-                factory_calls_for_request.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Options
+            io.try_context::<TestIo>({
+                let provider_calls = StdArc::clone(&provider_calls);
+                move || {
+                    provider_calls.fetch_add(1, Ordering::Relaxed);
+                }
             })
             .is_err()
         );
-        assert_eq!(factory_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        // The rejected call returns before any worker can run the provider.
+        assert_eq!(provider_calls.load(Ordering::Relaxed), 0);
     }
 
     #[test]
