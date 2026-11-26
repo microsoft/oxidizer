@@ -59,8 +59,10 @@ impl Io {
     /// driver that is already ready on this worker. A lookup that must
     /// initialize another driver returns an error.
     ///
-    /// The options provider must implement `Send` and `'static` because Arty can
-    /// call it on the worker assigned to this `Io` value.
+    /// Arty moves the options provider to the worker assigned to this `Io`
+    /// value. For a call from another thread, that worker can run on a
+    /// different thread. `Send` permits this move, and `'static` keeps queued
+    /// access from borrowing data that can expire before the worker runs it.
     ///
     /// # Panics
     ///
