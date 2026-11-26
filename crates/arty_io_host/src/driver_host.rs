@@ -226,7 +226,7 @@ impl DriverHost {
     /// Returns this worker's context of type `C`.
     ///
     /// The first request creates the worker's local driver. The runtime calls
-    /// `options` only when it does not have a context of type `C`.
+    /// `options_provider` only when it does not have a context of type `C`.
     ///
     /// # Errors
     ///
@@ -236,9 +236,9 @@ impl DriverHost {
     ///
     /// # Panics
     ///
-    /// Panics from `options`, provider code, context cloning, context
+    /// Panics from `options_provider`, provider code, context cloning, context
     /// relocation, diagnostics, and violated host invariants propagate.
-    pub fn context_with<C>(&self, options: impl FnOnce() -> C::ContextOptions) -> Result<C, DriverError>
+    pub fn context_with<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions) -> Result<C, DriverError>
     where
         C: IoContext,
     {
@@ -271,7 +271,7 @@ impl DriverHost {
             mut context,
             role,
             initialization: _initialization,
-        } = self.runtime.resolve_context::<C>(options)?;
+        } = self.runtime.resolve_context::<C>(options_provider)?;
         context.relocate(None, &self.thread);
         let local = match self.create_local_driver::<C>(context, role) {
             Ok(local) => local,

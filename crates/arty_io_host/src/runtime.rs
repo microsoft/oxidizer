@@ -92,12 +92,12 @@ impl ContextSlot {
         })
     }
 
-    fn resolve<C>(&self, options: impl FnOnce() -> C::ContextOptions) -> C
+    fn resolve<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions) -> C
     where
         C: IoContext,
     {
         let registered = self.context.get_or_init(|| RegisteredContext {
-            context: Mutex::new(Box::new(NeutralContext(C::new(options())))),
+            context: Mutex::new(Box::new(NeutralContext(C::new(options_provider())))),
         });
         registered.clone_context::<C>()
     }
@@ -200,8 +200,8 @@ impl IoRuntime {
         Ok(DriverHost::new(self, thread, owner_waker))
     }
 
-    /// Returns a registered context and keeps the options factory lazy.
-    pub(crate) fn resolve_context<C>(&self, options: impl FnOnce() -> C::ContextOptions) -> Result<Resolution<C>, DriverError>
+    /// Returns a registered context and keeps the options provider lazy.
+    pub(crate) fn resolve_context<C>(&self, options_provider: impl FnOnce() -> C::ContextOptions) -> Result<Resolution<C>, DriverError>
     where
         C: IoContext,
     {
@@ -224,7 +224,7 @@ impl IoRuntime {
         }
         let initialization = slot.begin_initialization()?;
         Ok(Resolution {
-            context: slot.resolve::<C>(options),
+            context: slot.resolve::<C>(options_provider),
             role: slot.role,
             initialization,
         })

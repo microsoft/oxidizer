@@ -53,12 +53,12 @@ impl RuntimeDriverHost {
 
     /// Resolves a context on a matching thread-local host.
     ///
-    /// A missing host leaves `options` available for dispatch to the assigned
-    /// worker.
+    /// A missing host leaves `options_provider` available for dispatch to the
+    /// assigned worker.
     pub(crate) fn try_context_current<C>(
         runtime: &IoRuntime,
         thread: &Thread,
-        options: &mut Option<impl FnOnce() -> C::ContextOptions>,
+        options_provider: &mut Option<impl FnOnce() -> C::ContextOptions>,
     ) -> Option<Result<C, Error>>
     where
         C: IoContext,
@@ -66,7 +66,11 @@ impl RuntimeDriverHost {
         Self::with_current(runtime, thread, |host| {
             let context = host
                 .host
-                .context_with::<C>(options.take().expect("a matching driver host consumes the options factory"))
+                .context_with::<C>(
+                    options_provider
+                        .take()
+                        .expect("a matching driver host consumes the options provider"),
+                )
                 .map_err(|error| fail_runtime(&host.dispatcher, error))?;
             runtime_error(&host.dispatcher).map_or(Ok(context), Err)
         })
@@ -192,8 +196,8 @@ mod tests {
     fn current_context_is_returned_from_the_matching_host() {
         let (runtime, thread, _host) = host();
 
-        let mut options = Some(|| false);
-        let context = RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &mut options)
+        let mut options_provider = Some(|| false);
+        let context = RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &mut options_provider)
             .unwrap()
             .unwrap();
 
@@ -205,8 +209,8 @@ mod tests {
         let (runtime, thread, _host) = host();
         let before_initialization = RuntimeDriverHost::has_primary_current();
 
-        let mut options = Some(|| false);
-        RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &mut options)
+        let mut options_provider = Some(|| false);
+        RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &mut options_provider)
             .unwrap()
             .unwrap();
 
@@ -216,8 +220,8 @@ mod tests {
     #[test]
     fn driver_cycle_failures_are_returned() {
         let (runtime, thread, _host) = host();
-        let mut options = Some(|| true);
-        RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &mut options)
+        let mut options_provider = Some(|| true);
+        RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &mut options_provider)
             .unwrap()
             .unwrap();
 

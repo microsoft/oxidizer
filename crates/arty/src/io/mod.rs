@@ -77,7 +77,7 @@
 //! Drivers for later context types are
 //! [`Secondary`](arty_io_core::DriverRole::Secondary). They must not wait for I/O.
 //! [`Io::context`] creates each context type once per runtime.
-//! The first options factory that runs determines the context's options.
+//! The first options provider that runs determines the context's options.
 //! Later requests do not call their factories.
 //! Each worker creates its driver when it first requests that context.
 //!
