@@ -27,8 +27,9 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
         'compressors' {
             @(
                 @{
-                    ExtraArgs = @('--features', 'deflate', '--test', 'round_trip')
+                    ExtraArgs = @('--features', 'deflate', '--test', 'round_trip', '--test', 'format')
                     RequiredTests = @(
+                        'format_all_lists_exactly_the_enabled_formats: test',
                         'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
                     )
                 }
