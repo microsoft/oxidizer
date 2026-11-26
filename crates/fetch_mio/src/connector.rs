@@ -69,14 +69,15 @@ impl MioConnectorOptions {
 
 /// A cloneable service that opens Arty Mio TCP streams for Hyper.
 ///
-/// Create this value on its target Arty worker. Its [`MioContext`] routes each
-/// new stream registration to that worker. Clones keep the same worker route.
-/// Fetch creates one connector for each worker.
+/// Create this value in an Arty task on its assigned worker. Its
+/// [`MioContext`] registers each new stream with the driver for that worker.
+/// Clones keep that worker assignment. Fetch creates one connector for each
+/// worker.
 #[derive(Clone, Debug)]
 pub struct MioConnector {
     /// Worker-bound Arty Mio context used to register each new stream.
     context: MioContext,
-    /// Arty scheduler used for blocking name resolution.
+    /// Arty task scheduler used for blocking name resolution.
     scheduler: Scheduler,
     /// Runtime clock used to time parallel connection starts.
     clock: Clock,
@@ -145,7 +146,7 @@ where
 #[derive(Clone)]
 /// Moves blocking system name resolution off the Arty async worker.
 struct SystemResolver {
-    /// Scheduler for the worker's blocking work pool.
+    /// Arty task scheduler used to run blocking name resolution.
     scheduler: Scheduler,
 }
 
@@ -421,7 +422,7 @@ fn poll_complete_connect(registration: &Registered<TcpStream>, context: &mut Con
 #[derive(Debug, Eq, PartialEq)]
 /// Classifies how a transient or failed connect operation should continue.
 enum ConnectErrorAction {
-    /// Repeat the same operation without waiting for new readiness.
+    /// Retry the connection check without waiting for new readiness.
     Retry,
     /// Wait for another write-readiness signal.
     Wait,

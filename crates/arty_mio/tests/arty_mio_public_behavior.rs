@@ -527,7 +527,7 @@ impl Wake for WakeCounter {
     }
 }
 
-/// Sends a channel message whenever the driver wakes its owner.
+/// Sends a channel message whenever the driver wakes its Arty worker.
 struct ChannelWake(
     /// Receives wake notifications from the driver.
     mpsc::Sender<()>,

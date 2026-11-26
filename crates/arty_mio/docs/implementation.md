@@ -52,7 +52,7 @@ Driver creation stores the new worker in the context.
 `ContextState` maps `ThreadId` values to `Arc<WorkerState>` values.
 The map uses a mutex because contexts and external threads can access worker
 lookups.
-The runtime keeps the driver in its worker-local host.
+The runtime keeps the driver in the I/O host for that worker.
 The context keeps a reference to worker state, not the driver itself.
 
 ## Driver construction
@@ -82,8 +82,9 @@ The driver exposes a standard task `Waker` backed by `PollWake`.
 Arty can wake the driver without sending through the task scheduler.
 
 The primary driver removes the reserved wake event from user event processing.
-The secondary helper does the same.
-Successful registry operations do not wake the driver owner.
+The secondary helper also removes that event.
+Successful registry operations do not wake the Arty worker that owns the
+driver.
 They already return to code that can continue without an extra worker cycle.
 
 `PollWake::deactivate` removes the native waker before driver drop.
@@ -100,8 +101,8 @@ The primary driver owns:
 
 Each cycle first dispatches queued events.
 The cycle processes at most 256 events.
-If events remain, it wakes the owner and returns without entering another
-blocking poll.
+If events remain, it wakes the Arty worker and returns without entering
+another blocking poll.
 
 If the cycle processed some queued events, it polls with a zero timeout.
 If the Arty cycle allows an infinite wait, it polls with no timeout.
@@ -110,29 +111,29 @@ Otherwise, it passes Arty's `max_wait` value to Mio.
 The dispatch limit prevents one event burst from consuming an unbounded Arty
 cycle.
 The larger event buffer gives Mio room to collect an operating-system batch.
-The code uses the same capacity and completion budget in both driver modes.
+Both driver modes use the capacity and completion budget above.
 
 ## Secondary event loop
 
 The secondary helper thread owns the native `mio::Poll`.
 It waits for events and copies them into a shared queue.
 It then pauses.
-It wakes the Arty owner so that the owner dispatches the queued events.
+It wakes the Arty worker so that the worker can dispatch the queued events.
 
-The owner drains at most 256 events per cycle.
+The worker drains at most 256 events per cycle.
 When the queue becomes empty, it signals the helper thread to resume polling.
-If more events remain, the owner wakes itself for another cycle.
+If more events remain, the worker wakes itself for another cycle.
 
 This pause prevents the helper from building an unbounded event queue while the
 Arty worker runs other work.
-It also keeps source readiness updates on the Arty owner cycle.
+It also updates source readiness during an Arty worker cycle.
 
 The helper stores its first fatal `io::Error` in shared state.
-It wakes the owner after failure.
+It wakes the worker after failure.
 The next cycle returns that error as a driver error.
 
 Shutdown sets a shared stop flag and wakes the poller.
-The owner waits up to one second for the helper to finish.
+The Arty worker waits up to one second for the helper to finish.
 A timeout becomes a `DriverError`.
 A helper panic becomes a `DriverError`.
 After the thread stops, shutdown returns any recorded helper or registration
@@ -218,11 +219,13 @@ Registration failure returns directly to the caller.
 It records source-failure telemetry once per operation category and worker.
 
 Deregistration failure cannot return through `Drop`.
-The worker records the first failure, wakes its Arty owner, and reports telemetry.
+The worker state records the first failure, wakes the Arty worker, and reports
+telemetry.
 The next `execute_cycle` returns that failure to the Arty runtime.
 Arty then starts runtime shutdown.
 
-The helper thread uses the same worker failure path for poller failures.
+The helper thread stores poll errors in shared state and wakes the Arty
+worker.
 Shutdown checks both the worker failure and helper failure before it completes.
 The driver reports each lifecycle failure at its first visible boundary.
 

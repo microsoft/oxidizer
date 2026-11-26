@@ -19,10 +19,11 @@ Each [`MioDriver`][__link0] owns a Mio [`Poll`][__link1] and its driver-side
 lifecycle. A primary driver polls on the Arty worker. A secondary driver
 uses a helper thread to wait for Mio events and wake the Arty worker.
 
-[`MioContext`][__link2] selects the worker route for a new source. It registers the
+[`MioContext`][__link2] selects the Arty worker for a new source. It registers the
 source on the calling thread through a cloned Mio registry. The driver
-creates the clone with `mio::Registry::try_clone`. [`MioContext::register`][__link3]
-returns one [`Registered`][__link4] value that owns the source.
+creates that clone with `mio::Registry::try_clone`.
+[`MioContext::register`][__link3] returns one [`Registered`][__link4] value that owns the
+source.
 
 [`Registered`][__link5] provides ordinary shared and exclusive references to the
 source. It does not put the source behind a mutex. Read and write readiness
@@ -73,7 +74,7 @@ async fn receive(context: &Context) -> io::Result<()> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbqRHr4evGZHsb99Dk9UTHh34bYVdZY8UiE0kbAm3GWWRQoANhZIKCaGFydHlfbWlvZTAuMS4wgmNtaW9lMS4yLjU
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbW8sp0Am3570bkLSHHsbsyaAbruifrZTSIXQbsJ5QrUYjtDhhZIKCaGFydHlfbWlvZTAuMS4wgmNtaW9lMS4yLjU
  [__link0]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioDriver
  [__link1]: https://docs.rs/mio/1.2.5/mio/?search=Poll
  [__link2]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext

@@ -5,7 +5,8 @@
 //!
 //! Create [`ArtyDeps`](crate::arty::ArtyDeps) from one
 //! [`Context`](::arty::task::Context) value and a memory pool. This keeps the
-//! scheduler, clock, and I/O route on the same Arty worker.
+//! task scheduler, clock, and access to I/O contexts assigned to that Arty
+//! worker.
 //!
 //! Enable the `arty` feature and one TLS feature. Use `rustls` for the default
 //! TLS backend or `native-tls` for the platform TLS backend.
@@ -26,24 +27,23 @@ use crate::{HttpClient, HttpClientBuilder};
 
 /// Dependencies for an Arty HTTP client.
 ///
-/// Use [`from_context`](Self::from_context) to extract the runtime services
-/// from one Arty worker. You can also construct this type from explicit
-/// services when a dependency container already provides them.
+/// Use [`from_context`](Self::from_context) to extract services from one Arty
+/// task context. You can also construct this type from explicit services when
+/// a dependency container already provides them.
 #[derive(Debug, Clone, ThreadAware)]
 pub struct ArtyDeps {
     /// Clock for request deadlines and connection timeouts.
     pub clock: Clock,
-    /// Scheduler for transport tasks and blocking DNS work.
+    /// Arty task scheduler for transport tasks and blocking DNS work.
     pub scheduler: Scheduler,
-    /// Thread-aware route to the worker-local Mio context.
+    /// Access to the Arty runtime's I/O contexts for the assigned worker.
     pub io: Io,
     /// Memory pool for HTTP bodies and internal allocations.
     pub global_pool: GlobalPool,
 }
 
 impl ArtyDeps {
-    /// Extracts dependencies from one Arty worker and uses the supplied memory
-    /// pool.
+    /// Extracts dependencies from one Arty task context and uses the memory pool.
     #[must_use]
     pub fn from_context(context: &Context, global_pool: GlobalPool) -> Self {
         Self {
@@ -101,11 +101,11 @@ impl HttpClient {
 }
 
 #[derive(Clone, Debug, ThreadAware)]
-/// Carries worker-local Arty services into the fetch transport factory.
+/// Carries services from an Arty task context into the Fetch transport factory.
 struct ArtyExtras {
-    /// Worker scheduler shared by transport tasks and blocking DNS work.
+    /// Arty task scheduler used for transport tasks and blocking DNS work.
     scheduler: Scheduler,
-    /// Thread-aware Arty I/O context used to obtain worker Mio state.
+    /// Access to the Arty runtime's I/O contexts for the assigned worker.
     io: Io,
 }
 

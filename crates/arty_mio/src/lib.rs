@@ -13,10 +13,11 @@
 //! lifecycle. A primary driver polls on the Arty worker. A secondary driver
 //! uses a helper thread to wait for Mio events and wake the Arty worker.
 //!
-//! [`MioContext`] selects the worker route for a new source. It registers the
+//! [`MioContext`] selects the Arty worker for a new source. It registers the
 //! source on the calling thread through a cloned Mio registry. The driver
-//! creates the clone with `mio::Registry::try_clone`. [`MioContext::register`]
-//! returns one [`Registered`] value that owns the source.
+//! creates that clone with `mio::Registry::try_clone`.
+//! [`MioContext::register`] returns one [`Registered`] value that owns the
+//! source.
 //!
 //! [`Registered`] provides ordinary shared and exclusive references to the
 //! source. It does not put the source behind a mutex. Read and write readiness

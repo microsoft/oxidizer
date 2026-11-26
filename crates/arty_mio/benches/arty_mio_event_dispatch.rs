@@ -28,7 +28,7 @@ const SECONDARY_GROUP: &str = "arty_mio/event_dispatch/secondary";
 struct Metrics {
     /// Counts source events delivered by the scenario.
     events: usize,
-    /// Counts wake requests sent to the driver owner.
+    /// Counts wake requests sent to the Arty worker.
     owner_wakes: usize,
     /// Counts driver event-loop cycles.
     driver_cycles: usize,
@@ -139,7 +139,7 @@ fn primary_batched_with_budget(state: &mut PrimaryState, budget: usize) -> Metri
     metrics
 }
 
-/// Holds secondary events and the pause state visible to the owner thread.
+/// Holds secondary events and pause state visible to the Arty worker.
 struct SecondaryQueue {
     /// Holds events waiting for transfer to the primary driver.
     events: VecDeque<usize>,

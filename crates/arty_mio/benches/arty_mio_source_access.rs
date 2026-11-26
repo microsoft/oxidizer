@@ -27,7 +27,7 @@ const BUFFER: [u8; 64] = [42; 64];
 struct SourceAccessState {
     /// Provides direct access to the benchmark source.
     registration: Registered<BenchSource>,
-    /// Keeps the owner driver alive for registration validity.
+    /// Keeps the driver for this Arty worker alive.
     _driver: MioDriver,
     /// Receives bytes from the benchmark source.
     destination: [u8; BUFFER.len()],

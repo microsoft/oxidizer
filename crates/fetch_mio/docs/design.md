@@ -4,12 +4,12 @@ This document defines the visible behavior of `fetch_mio`.
 [implementation.md](implementation.md) describes the internal design and the reasons for it.
 
 An I/O source is an operating-system object that provides nonblocking I/O.
-An I/O driver advances I/O operations for one Arty worker.
+An I/O driver reports readiness for one Arty worker.
 Registration means the link between a source and its worker's I/O driver.
 Readiness reports that an I/O operation can try to make progress.
 A name resolver converts a host and port into socket addresses.
 An address family identifies the IP version of a socket address.
-A blocking pool is an Arty-managed set of threads for blocking functions.
+An Arty blocking worker runs blocking functions for an async worker.
 An error label classifies an `HttpError` for policy and diagnostics.
 Recovery classification tells the fetch pipeline whether an error can be retried.
 
@@ -19,7 +19,7 @@ Recovery classification tells the fetch pipeline whether an error can be retried
 Arty runtime.
 It resolves host names, opens nonblocking TCP connections, and returns streams
 that Hyper can drive.
-`arty_mio` supplies worker-local readiness.
+`arty_mio` supplies readiness from the Mio driver for an Arty worker.
 `fetch_hyper` supplies TLS, HTTP, connection pooling, and request handling.
 
 ## Terms
@@ -33,13 +33,13 @@ A transport stream implements Hyper's asynchronous read and write contracts.
 
 `MioConnector` requires these values:
 
-- An `arty_mio::MioContext` connected to one Arty worker.
+- An `arty_mio::MioContext` assigned to one Arty worker.
 - An Arty `Scheduler`.
 - A `tick::Clock`.
 - `MioConnectorOptions`.
 
-Create one connector on the Arty worker that owns the context's driver.
-Cloning the connector keeps the same stored worker.
+Create one connector in a task on the worker assigned to the context.
+Cloning the connector keeps that worker assignment.
 The connector does not implement `ThreadAware`.
 
 `MioConnectorOptions` controls socket receive-buffer size, send-buffer size,
@@ -65,7 +65,7 @@ The Hyper transport negotiates and drives the configured protocol.
 ## Name resolution
 
 The connector resolves names with `ToSocketAddrs`.
-It runs that call on Arty's blocking pool.
+It runs that call on the blocking worker associated with the scheduler.
 The call does not block an Arty async worker.
 
 Resolution removes duplicate socket addresses.
@@ -128,7 +128,7 @@ Shutdown closes the write side of the socket.
 
 The stream is `Send` and `Unpin`.
 It does not implement `ThreadAware`.
-The registration keeps the stream on the driver's worker.
+The registration remains associated with the driver's Arty worker.
 
 ## TLS and HTTP
 

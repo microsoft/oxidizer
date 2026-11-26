@@ -1,6 +1,6 @@
 # `arty_mio` design
 
-`arty_mio` connects Mio readiness to Arty task workers.
+`arty_mio` connects Mio readiness to Arty workers.
 It lets callers use operating-system readiness without making Arty depend on a
 specific endpoint type.
 
@@ -16,7 +16,7 @@ This document uses these terms:
 | Caller | Code that owns an I/O endpoint and decides how to perform an operation. |
 | I/O endpoint | An object that performs operating-system I/O. A `TcpListener` or file is one example. |
 | I/O context | Caller access to operating-system functionality needed for I/O operations. |
-| Driver | The worker-local component that consumes operating-system notifications and updates Rust application state. |
+| Driver | The component for one Arty worker that consumes operating-system notifications and updates readiness state. |
 | Source | An object that Mio can register with the operating system. A socket is one example. |
 | Registration | The link between one source and one driver. |
 | Operation | One read, write, or related action started by caller code. |
@@ -25,7 +25,7 @@ This document uses these terms:
 
 ## Goals
 
-`arty_mio` gives Mio-based endpoints a worker-local I/O boundary.
+`arty_mio` connects Mio-based endpoints to the I/O support for one Arty worker.
 The caller keeps control of its endpoints, protocol state, and application
 operations.
 The driver consumes Mio notifications and updates the Rust application with

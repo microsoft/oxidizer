@@ -15,7 +15,7 @@ use crate::registration::{Registered, register};
 use crate::telemetry;
 use crate::worker::{ContextState, WorkerState};
 
-/// A thread-aware route to a worker-local Mio driver.
+/// A thread-aware application I/O context for Mio on an Arty worker.
 ///
 /// New registrations use the current worker when it has a driver. Otherwise,
 /// they use the last driver selected for this clone. Relocation selects an
@@ -25,7 +25,7 @@ use crate::worker::{ContextState, WorkerState};
 pub struct MioContext {
     /// Shared worker lookup and telemetry state for all clones of this context.
     state: Arc<ContextState>,
-    /// Worker driver state retained for new registrations after relocation.
+    /// Driver state retained for new registrations after relocation.
     worker: Option<Arc<WorkerState>>,
 }
 
@@ -80,7 +80,7 @@ impl MioContext {
 
 impl ThreadAware for MioContext {
     fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
-        // A missing destination route leaves the previous route usable.
+        // Keep the current worker assignment when the destination has no driver.
         if let Some(worker) = self.state.try_worker(destination.id()) {
             self.worker = Some(worker);
         }

@@ -37,7 +37,7 @@ pub struct MioStream {
 
 /// Adapts one registered Mio stream to the private `StreamIo` contract.
 struct RegisteredIo {
-    /// Worker-local registration that owns the Mio TCP stream.
+    /// Registration that owns the Mio TCP stream on its assigned Arty worker.
     registration: Registered<TcpStream>,
 }
 

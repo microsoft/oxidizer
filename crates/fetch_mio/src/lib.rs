@@ -11,12 +11,15 @@
 //! streams through [`arty_mio`]. [`MioStream`] implements
 //! [`fetch_hyper::HyperIo`].
 //!
-//! Create one connector on each Arty worker. [`arty_mio::MioContext`] provides
-//! the thread-aware route for direct source registration. The connector is
-//! cloneable for Hyper, but it does not implement `ThreadAware`.
+//! Create one connector for each Arty worker that uses Fetch. The
+//! [`arty_mio::MioContext`] value assigned to that worker registers each new
+//! stream. The connector is cloneable for Hyper, but it does not implement
+//! `ThreadAware`.
 //!
-//! Use [`anyspawn::Spawner::new_arty`] with the same worker scheduler when you
-//! build a [`fetch_hyper::HyperTransportBuilder`].
+//! Get the scheduler with `context.scheduler()`. Pass one clone to
+//! [`MioConnector::new`] and another clone to
+//! [`anyspawn::Spawner::new_arty`]. Get `MioContext` through `context.io()` and
+//! pass it to `MioConnector::new`.
 //!
 //! ```
 //! use anyspawn::Spawner;

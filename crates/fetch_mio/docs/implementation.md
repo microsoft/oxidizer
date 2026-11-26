@@ -34,14 +34,14 @@ contracts.
 
 `MioConnector` stores:
 
-- `MioContext` for worker-local source registration.
+- `MioContext` for source registration on an Arty worker.
 - `Scheduler` for blocking DNS work.
 - `Clock` for the Happy Eyeballs delay.
 - `MioConnectorOptions` for socket configuration.
 
 These values are clones.
-The connector can clone without changing worker ownership.
-The owning application creates a connector for each worker that needs one.
+The connector can clone without changing its worker assignment.
+The application creates a connector for each worker that needs one.
 
 The connector implements `layered::Service<BaseUri>`.
 That shape matches the `fetch_hyper::Connect` trait.
@@ -68,7 +68,7 @@ The scripted implementations verify:
 
 ## System name resolution
 
-`SystemResolver` clones the worker scheduler.
+`SystemResolver` clones the Arty task scheduler.
 It calls `spawn_blocking` with the host and port.
 The blocking closure calls `ToSocketAddrs`.
 It returns `AddrNotAvailable` when no address exists.
@@ -206,7 +206,8 @@ The write method calls the socket first.
 It returns a partial or zero write unchanged.
 On `WouldBlock`, it polls write readiness and retries.
 
-Vectored writes use the same readiness loop.
+Vectored writes wait for readiness and retry in the same way as single-buffer
+writes.
 Flush returns success because the stream has no user-space buffer.
 Shutdown writes `Shutdown::Write` to the socket.
 
@@ -238,7 +239,7 @@ builder.
 It selects `Isolation::Isolated`, so the pipeline can materialize one handler
 for each worker and configured pool slot.
 
-The handler factory asks Arty for the worker-local `MioContext`.
+The handler factory gets a `MioContext` assigned to the current Arty worker.
 It creates `MioConnector` and `anyspawn::Spawner::new_arty`.
 It then builds the shared `fetch_hyper::HyperTransportBuilder`.
 

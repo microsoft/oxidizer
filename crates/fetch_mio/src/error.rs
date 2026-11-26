@@ -21,7 +21,7 @@ pub(crate) const LABEL_SOCKET_OPTION: ErrorLabel = ErrorLabel::from_static("sock
 pub(crate) enum AttemptPhase {
     /// Socket connection or completion check failed.
     Connect,
-    /// Worker-local Mio registration failed.
+    /// Mio registration failed for an Arty worker.
     Registration,
     /// Socket option application failed.
     SocketOption,

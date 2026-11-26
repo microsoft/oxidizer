@@ -46,11 +46,11 @@ impl ErrorMessage {
 #[derive(Clone, Copy)]
 /// Driver phase that supplies the operation dimension for failure telemetry.
 pub(crate) enum DriverOperation {
-    /// Creates the worker-local driver.
+    /// Creates the driver for an Arty worker.
     Creation,
     /// Runs one driver polling cycle.
     Cycle,
-    /// Stops the worker-local driver.
+    /// Stops the driver for an Arty worker.
     Shutdown,
 }
 
@@ -173,7 +173,7 @@ fn driver_error_kind(error: &DriverError) -> ErrorKindLabel {
 #[event("arty.mio.driver.started")]
 #[debug("Mio driver started")]
 #[counter(name = "arty.mio.driver.started")]
-/// Describes successful creation of one worker-local Mio driver.
+/// Describes successful creation of one Mio driver for an Arty worker.
 struct DriverStarted {
     #[dimension(log = "io.driver.role", metric = "io.driver.role")]
     #[data_class(SYSTEM_METADATA.clone())]
@@ -210,7 +210,7 @@ struct DriverFailed {
 #[event("arty.mio.driver.stopped")]
 #[debug("Mio driver stopped")]
 #[counter(name = "arty.mio.driver.stopped")]
-/// Describes completion of one worker-local driver shutdown.
+/// Describes completion of one driver shutdown for an Arty worker.
 struct DriverStopped {
     #[dimension(log = "io.driver.role", metric = "io.driver.role")]
     #[data_class(SYSTEM_METADATA.clone())]
