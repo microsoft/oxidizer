@@ -1,312 +1,294 @@
 # `arty_mio` design
 
-`arty_mio` connects Mio readiness to Arty workers.
-It lets callers use operating-system readiness without making Arty depend on a
-specific endpoint type.
+`arty_mio` connects Mio operating-system readiness to the Arty runtime. It lets application and protocol code own its I/O endpoints while Arty owns the driver that observes those endpoints.
 
-The implementation guide at [implementation.md](implementation.md) explains
-the queues, synchronization, and object ownership that preserve this design.
+The [implementation guide](implementation.md) explains the synchronization, event delivery, worker selection, and object ownership behind this design.
 
 ## Terms
 
-This document uses these terms:
-
 | Term | Meaning |
 |---|---|
-| Caller | Code that owns an I/O endpoint and decides how to perform an operation. |
-| I/O endpoint | An object that performs operating-system I/O. A `TcpListener` or file is one example. |
-| I/O context | Caller access to operating-system functionality needed for I/O operations. |
-| Driver | The component for one Arty worker that consumes operating-system notifications and updates readiness state. |
-| Source | An object that Mio can register with the operating system. A socket is one example. |
-| Registration | The link between one source and one driver. |
-| Operation | One read, write, or related action started by caller code. |
-| Readiness | A hint that an I/O operation can try to make progress. |
-| Worker | A thread that executes one part of an Arty runtime. |
+| Arty worker | A thread that executes one part of an Arty runtime. |
+| Caller | Code that owns an endpoint and decides when to perform I/O. |
+| I/O endpoint | An object that performs operating-system I/O, such as a TCP socket or file. |
+| Source | A Mio endpoint that can be registered with the operating system. |
+| I/O context | A worker-aware handle through which an application requests an I/O integration. |
+| Driver | The worker-local component that consumes operating-system readiness notifications. |
+| Registration | The relationship between one source, one driver, and the source's readiness state. |
+| Operation | One read, write, connection check, or related endpoint action. |
+| Readiness | A hint that an I/O operation can retry and make progress. |
+| Driver role | Arty's `Primary` or `Secondary` scheduling policy for an I/O driver. |
+
+## Purpose
+
+`arty_mio` provides Mio registration and readiness for one Arty worker.
+
+The caller retains control of:
+
+- Source creation and ownership.
+- Protocol state.
+- Each read, write, accept, connect, or related operation.
+- Partial results, `WouldBlock`, and endpoint-specific errors.
+- Cancellation and retry policy.
+
+The driver retains control of:
+
+- Native Mio registration state.
+- The worker's Mio poller.
+- Read and write readiness notifications.
+- Driver startup, progress, failure, and shutdown.
+
+This separation prevents Arty from depending on a particular endpoint or protocol type.
 
 ## Goals
 
-`arty_mio` connects Mio-based endpoints to the I/O support for one Arty worker.
-The caller keeps control of its endpoints, protocol state, and application
-operations.
-The driver consumes Mio notifications and updates the Rust application with
-readiness state.
+The design has these goals:
 
-This separation supports these outcomes:
-
-- An Arty task can use an I/O object without a global I/O thread or global
-  readiness queue.
-- A caller can preserve non-`Send` protocol state in the task that owns it.
-- A moved task-context clone can select another worker for new registrations.
-- Existing registrations remain stable when related application state moves.
-- Arty owns driver startup, progress, failure, and shutdown.
+- A task can use an I/O endpoint without a global I/O thread or global readiness queue.
+- A task can keep protocol state that is not `Send`.
+- Source access uses ordinary Rust references rather than a mutex.
+- A relocated task context can select another worker for future registrations.
+- Existing registrations remain attached to the driver that created them.
+- Read and write readiness progress independently.
+- Arty owns driver lifecycle and promotes fatal driver failures to runtime shutdown.
+- Registration shutdown does not take ownership of the caller's source.
 
 ## Scope
 
-`arty_mio` supplies registration and readiness.
-It does not resolve names, open sockets, negotiate protocols, perform TLS, or
-execute application I/O.
+`arty_mio` supplies native registration and readiness. It does not:
 
-The crate does not select an Arty worker.
-It uses the worker identified by Arty's I/O system.
-The caller decides which source to create, which operation to start, and how to
-interpret a result.
+- Resolve names.
+- Open or accept sockets automatically.
+- Read, write, or connect on behalf of the caller.
+- Negotiate protocols.
+- Perform TLS.
+- Parse protocol data.
+- Convert readiness into an operation-level completion.
+- Implement automatic retry, backoff, or cancellation.
+- Change a source's Mio interest set after registration.
 
-The crate does not turn Mio readiness into protocol-level completion.
-The caller still performs each read or write and handles partial or `WouldBlock`
-results.
+The crate does not choose an Arty worker. Arty assigns a worker through the I/O context. The caller selects the endpoint and performs its operations.
 
-## Relevant use cases
-
-`arty_mio` fits code that owns a Mio source and exposes a protocol-specific
-operation.
-A TCP connector can register each new socket, wait for connection readiness,
-and return a stream to a higher protocol layer.
-A server can register listeners and accepted sockets without moving
-their protocol state out of the Arty task.
-A caller can use the driver cycle to connect another Mio-based endpoint to Arty.
-
-`fetch_mio` is the first consumer in this workspace.
-It owns TCP connection setup and Hyper stream adaptation.
-It uses `arty_mio` only for registration and readiness.
+`fetch_mio` is the first consumer in this workspace. It owns TCP connection setup and adapts registered TCP sockets to Hyper. It uses `arty_mio` only for registration and readiness.
 
 ## System model
 
 ```text
 Caller
-      |
-      | owns source and performs read or write
-      v
-Mio source <---registration---> Arty Mio driver
-      |                               |
-      | native I/O                    | waits for readiness on behalf of worker
-      v                               v
-Operating system <----readiness---- Mio driver
-                                      |
-                                      +----wakes waiting task
+  | owns source
+  | performs read, write, or related operation
+  v
+Registered source <---registration---> WorkerState
+        |                                    |
+        | native I/O                         | token and readiness state
+        v                                    v
+Operating system <---- Mio events ---- Mio driver
+                                             |
+                                             +---- task wakeup
 ```
 
-The caller owns the source and the operation.
-The driver owns the registration table and readiness state.
-Mio communicates with the operating system.
-Arty decides when the driver runs.
+The `Registered` value owns the source. The driver owns native polling state and registration metadata.
 
-The driver does not read, write, connect, or parse data.
-This keeps protocol policy in the caller.
-It also keeps source ownership visible to application code.
+The driver never performs application I/O. It also never parses protocol data or calls application code while holding registration state.
 
-## Runtime integration
+## Context acquisition
 
-An application gets a `MioContext` through an Arty task context.
-Arty creates one context value for the runtime and clones that value for
-callers.
-The first call selects the options for that context type.
-Later calls reuse the same options.
+Applications normally obtain `MioContext` through an Arty task context:
 
-Each worker creates its driver when the worker first requests the context.
-The request returns only after that worker's driver is ready.
-This sequence gives callers a simple rule.
-If Arty returns the context, the requesting worker has an active driver.
+```rust
+let io = context
+    .io()
+    .context::<MioContext>(&MioOptions::default());
+```
 
-A fresh context created directly with `IoContext::new` has no driver yet.
-Such a context can exist in low-level endpoint setup.
-Registration fails with `NotConnected` until a driver exists on the calling
-thread or on the worker stored by the context.
-Normal Arty context lookup does not expose this state.
+Arty creates one `MioContext` value for each concrete context type in the runtime. The options from the first successful request determine the shared configuration. Later requests return clones and ignore different options.
+
+Each Arty worker creates its driver when that worker first requests the context. The driver is ready before the context request returns. Normal Arty context acquisition therefore guarantees that the returned clone has an active driver for the requesting worker.
+
+A low-level context created directly with `IoContext::new` has no attached driver. Registration through that context fails with `NotConnected` until it gains a worker attachment.
+
+## Worker selection and relocation
+
+A `MioContext` clone stores the most recently selected worker state.
+
+Registration follows this selection order:
+
+1. Use the stored worker when it belongs to the calling thread.
+2. Otherwise, use a driver for the calling thread when one exists.
+3. Otherwise, use the worker stored in the clone.
+
+This rule supports two kinds of use:
+
+- A task on an Arty worker registers with that worker's driver.
+- An external thread that owns a context clone can use the clone's stored worker.
+
+A context can move to another worker through Arty's thread-aware relocation. Relocation changes the worker selected for new registrations when the destination already has a Mio driver. If the destination has no driver, the context keeps its previous worker assignment.
+
+Relocation never moves an existing registration. A registered source stays attached to the driver and worker that created it. Application state can move while the source remains at its original registration site.
+
+This split produces two separate lifetimes:
+
+- The task context and surrounding application state can move.
+- The registered endpoint remains linked to its original driver.
 
 ## Driver roles
 
-Arty assigns each I/O context type a driver role.
-The primary role can wait for readiness on its worker.
-Each later context type receives the secondary role.
-A secondary role cannot block its worker.
+Arty assigns one I/O context type the primary driver role when that type is the first I/O context registered in the runtime. Later context types receive the secondary role.
 
-`arty_mio` supports both roles with one public behavior.
-Primary drivers poll Mio on the Arty worker.
-Secondary drivers use a helper thread to wait for Mio events.
-The helper reports events back to the Arty worker.
+A primary driver may wait for operating-system I/O on its Arty worker. Mio can therefore block that worker's driver cycle for the worker's permitted wait duration.
 
-Applications do not configure the role.
-This keeps the interaction model stable when the runtime includes another I/O
-endpoint integration before or after Mio.
+A secondary driver must not block its Arty worker. It uses a helper thread to wait for Mio events. The helper reports events to the worker and wakes the worker for dispatch.
 
-## Worker movement
+Applications do not configure the role. `arty_mio` provides the same registration and readiness behavior for both roles.
 
-Arty values can move to another worker through thread-aware relocation.
-A relocated `MioContext` uses the destination worker for new registrations.
-The move does not transfer an existing registration.
-Existing registrations stay with the driver that created them.
+## Registration
 
-This rule separates two lifetimes:
+`MioContext::register` consumes a Mio source and an `Interest` value. On success, it returns `Registered<S>`.
 
-- Application state can move with the task context.
-- A registered source stays attached to its original worker and driver.
+`Registered<S>` owns the source and provides shared and exclusive references to it. The source is not stored behind a mutex. Application code controls source access through ordinary Rust ownership.
 
-The source owner can continue to operate it while other state moves.
-The source does not need a synchronization wrapper for the driver's benefit.
-The owner still controls access to the source through normal Rust ownership.
+Registration consumes ownership even when it fails. A failed registration therefore releases the source rather than returning it to the caller.
 
-If the caller is on an Arty worker that already has a Mio driver, registration
-uses that worker.
-If the caller is outside an Arty worker, the context uses the worker stored in
-the clone.
-This permits a caller to retain a clone and submit setup from an external
-thread.
+Registration runs through a cloned Mio registry on the thread that calls `MioContext::register`. Dropping the registration also deregisters on the thread that drops it, while the driver remains open.
 
-## Registration and operation lifecycle
+## Read and write operations
 
-Registering a source starts its driver lifetime.
-The returned registration owns the source.
-The driver owns only the registration identity and readiness state needed to
-notify the registration.
+Callers use this operation pattern:
 
-The caller then follows one operation pattern:
+1. Attempt the native operation.
+2. Use the result when the operation succeeds or returns a terminal error.
+3. After `WouldBlock`, wait for the matching readiness direction.
+4. Retry the native operation after readiness arrives.
 
-1. Start an operating-system read or write.
-2. Use a completed result when the operation makes progress.
-3. When the operation returns `WouldBlock`, wait for the matching readiness
-   direction.
-4. Try the operation again after readiness arrives.
+Example:
 
-Read and write readiness remain independent.
-One source can wait for each direction without one wait state replacing the
-other.
-Repeated signals for the same direction coalesce.
-Readiness can arrive before the task starts waiting, so the driver retains one
-pending signal for each direction.
+```rust
+loop {
+    match registration
+        .source_mut()
+        .map_err(io::Error::other)?
+        .recv(&mut buffer)
+    {
+        Ok(length) => return Ok(length),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            std::future::poll_fn(|cx| {
+                registration.poll_read_ready(cx)
+            })
+            .await
+            .map_err(io::Error::other)?;
+        }
+        Err(error) => return Err(error),
+    }
+}
+```
 
-Readiness is a hint.
-The operating-system state can change before the next operation.
-Caller code must tolerate spurious readiness and repeated `WouldBlock`.
+Readiness is a hint, not completion. The operating-system state can change after Mio reports an event. A retry can therefore return `WouldBlock` again.
+
+A registration retains one pending readiness signal for reads and one for writes. A signal received before the caller begins waiting remains available for a later poll.
+
+Repeated events for the same direction coalesce. Read readiness and write readiness do not replace or consume each other.
 
 ## Cancellation
 
-If an endpoint operation stops waiting, the registration stays active.
-The owner decides whether to continue, drop, or reuse the source.
+Waiting for readiness does not give ownership of the registration to one future.
 
-Dropping the registration ends its driver lifetime.
-The driver no longer reports readiness for that registration.
-The source then drops on the thread that drops the registration.
+If an operation stops waiting, the caller can:
 
-This model lets callers choose their own cancellation policy.
-It avoids coupling registration lifetime to one task future.
+- Keep the registration and start another operation.
+- Reuse the source later.
+- Drop the registration and end its driver lifetime.
+
+The crate does not impose a cancellation policy. Protocol and application code choose how to handle a cancelled operation.
 
 ## Failure policy
 
-The design separates operation failure, registration failure, and driver
-failure.
+The design separates three kinds of failure.
 
-An operation failure remains a caller-defined result.
-For example, a failed socket read belongs to the read operation.
-`arty_mio` does not classify or retry it.
+### Operation failure
 
-A registration failure belongs to the registration call.
-The caller receives an `io::Error`.
-The failed call releases the source because registration consumes ownership.
-Mio can reject a source, and an unattached low-level context can report
-`NotConnected`.
-A deregistration failure cannot return through `Drop`.
-The driver records that failure and lets Arty treat it as a runtime failure.
+A read, write, or endpoint-specific failure belongs to the operation. `arty_mio` does not classify, retry, or translate it.
 
-A driver failure is a runtime failure.
-A Mio wait error, registration cleanup failure, or helper-thread failure means
-the driver cannot continue safely.
-The driver returns that failure to Arty.
-Arty starts runtime shutdown because other tasks can depend on the same driver.
+### Registration failure
 
-Shutdown does not convert driver failure into a readiness result.
-It closes live registrations and wakes their tasks with `RegistrationClosed`.
-Application code can still decide how to handle that terminal result while
-Arty performs coordinated shutdown.
+A registration failure belongs to the registration call. The caller receives an `io::Error`.
+
+Examples include:
+
+- Mio rejecting the source.
+- A driver closing during registration.
+- An unattached low-level context.
+- Token-space exhaustion.
+
+Because `Drop` cannot return an error, a deregistration failure is recorded as a driver failure and reported on a later driver cycle.
+
+### Driver failure
+
+A driver failure affects every task that depends on the worker's driver. Examples include:
+
+- A Mio poll error.
+- A recorded deregistration failure.
+- A secondary helper failure.
+- A secondary helper that fails to stop within its shutdown limit.
+- A registration-state cleanup failure.
+
+Arty treats a driver failure as a runtime failure and begins coordinated runtime shutdown.
+
+Shutdown closes readiness for live registrations. It does not fabricate a successful readiness result. A registration can consume one readiness signal that arrived before closure. After that signal is consumed, later readiness polls return `RegistrationClosed`.
 
 ## Shutdown
 
-Arty keeps each driver alive while that worker can run I/O cycles.
-Driver shutdown starts after Arty stops those cycles.
+Driver shutdown follows this order:
 
-Shutdown performs these actions:
+1. Remove the worker from the context's worker lookup.
+2. Reject new registrations.
+3. Wait for native registration and deregistration calls already in progress.
+4. Close readiness for live registrations.
+5. Stop the primary poller or the secondary helper thread.
+6. Report any cleanup failure.
 
-1. Reject new registrations.
-2. Wait for registration and deregistration calls already in progress.
-3. Close readiness for live registrations.
-4. Stop the primary or secondary polling work.
-5. Report cleanup failure without discarding the failure.
+Shutdown does not take or drop source objects. Each `Registered` owner retains its source and drops it on its own thread.
 
-The driver does not take or drop source objects during shutdown.
-The registration owner retains each source.
-This rule prevents shutdown from racing with application-owned source state.
+A closed registration rejects new source access. Readiness already recorded before shutdown remains available once. Subsequent waits report closure.
 
-A registration can consume readiness that arrived before shutdown.
-After that pending signal is consumed, later waits return
-`RegistrationClosed`.
+Secondary-driver shutdown gives its helper thread a finite time to stop. A helper that exceeds that limit produces a driver failure.
 
-Secondary-driver shutdown has a finite time limit.
-A helper thread that does not stop within the limit reports a driver failure.
+## Diagnostics
 
-## Concurrency and ownership principles
+Applications can provide an `observed::Sink` through `MioOptions`.
 
-The design applies these ownership rules:
+The crate reports lifecycle and failure boundaries that Arty or an operator must observe:
 
-- The caller owns the source and protocol state.
-- The registration owns the source lifetime only while the caller keeps that
-  registration value.
-- The driver owns registration metadata and readiness state.
+- Driver creation and startup.
+- Driver cycles.
+- Driver shutdown.
+- Driver failure.
+- Source registration and deregistration failure.
+- Context use without an attached driver.
+
+The default sink is a no-op sink. Successful registration, successful I/O, readiness delivery, and normal polling do not emit events.
+
+## Ownership principles
+
+The design uses explicit ownership boundaries:
+
+- The caller owns endpoint and protocol state.
+- `Registered<S>` owns the source while the registration remains live.
+- The driver owns native registration metadata and readiness state.
 - Arty owns driver creation, progress, failure, and shutdown.
-- A moved context selects drivers for future registrations, not existing ones.
+- A moved context selects the driver for future registrations.
+- Existing registrations remain with their original driver.
 
-Source access uses ordinary Rust references.
-The driver does not place the source behind a mutex.
-This keeps I/O calls direct and prevents the driver from calling user code while
-it holds registration state.
+Driver state can synchronize across threads. Source state does not use a driver mutex. Source synchronization, when needed, remains the caller's responsibility.
 
-Driver state can synchronize across threads.
-Source state follows Rust ownership and the caller's policy.
+## Design principles
 
-## Diagnostic behavior
-
-`arty_mio` emits diagnostics for boundaries that Arty or an operator must
-notice:
-
-- Driver startup and stop.
-- Driver creation, cycle, or shutdown failure.
-- Source registration or deregistration failure.
-- Context use before driver attachment.
-
-The crate does not emit diagnostics for successful registration, ordinary
-readiness, or successful I/O.
-This keeps normal data-plane work free from observability calls.
-
-Applications can provide an `observed::Sink`.
-The default sink records no events.
-
-## Scope boundaries
-
-`arty_mio` is a runtime adapter.
-It is not a network protocol, socket abstraction, or async I/O
-future type.
-
-It does not provide:
-
-- Name resolution or socket creation.
-- Automatic retry, backoff, or cancellation.
-- TLS or protocol negotiation.
-- A way to change requested readiness after registration.
-- Configurable event capacity or I/O wait policy.
-- Cross-runtime reuse outside Arty.
-
-Callers and higher layers own those concerns.
-For example, `fetch_mio` owns TCP connection setup and delegates readiness to
-`arty_mio`.
-
-## Design tenets
-
-- Keep endpoint state with its caller.
-- Keep native readiness delivery in the worker driver.
-- Keep operation decisions at the operation layer.
-- Treat readiness as a hint, not as completion.
+- Keep endpoint state with the caller.
+- Keep protocol policy outside the driver.
+- Deliver native readiness on the source's worker.
+- Treat readiness as a hint rather than completion.
 - Keep read and write progress independent.
-- Keep primary and secondary driver behavior equivalent.
-- Keep source ownership explicit through Rust values.
-- Return local failure to its caller and promote driver failure to runtime
-  shutdown.
-- Use diagnostics at lifecycle and failure boundaries, not on the ordinary
-  I/O path.
+- Preserve equivalent public behavior for primary and secondary drivers.
+- Use explicit Rust ownership for source lifetime.
+- Return local operation and registration failures to their callers.
+- Promote driver failures to runtime shutdown.
+- Emit diagnostics at lifecycle and failure boundaries, not on the normal I/O path.
