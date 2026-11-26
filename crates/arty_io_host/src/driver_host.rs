@@ -231,9 +231,9 @@ impl DriverHost {
     /// `options_provider` while it attempts to initialize the runtime's first
     /// context of type `C`.
     ///
-    /// The options provider can retrieve a context whose driver is already
-    /// ready on this worker. It cannot retrieve a context whose driver requires
-    /// initialization on this worker while the provider runs.
+    /// While the host runs the options provider, a nested context lookup can
+    /// reuse a driver that is already ready on this worker. A lookup that must
+    /// initialize another driver returns an error.
     ///
     /// # Errors
     ///

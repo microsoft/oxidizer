@@ -55,9 +55,9 @@ impl Io {
     /// initialization determines that context's options. Calls that reuse an
     /// initialized context do not call their options providers.
     ///
-    /// The options provider can retrieve a context whose driver is already
-    /// ready on this worker. It cannot retrieve a context whose driver requires
-    /// initialization on this worker while the provider runs.
+    /// While Arty runs the options provider, a nested context lookup can reuse a
+    /// driver that is already ready on this worker. A lookup that must
+    /// initialize another driver returns an error.
     ///
     /// The options provider must implement `Send` and `'static` because Arty can
     /// call it on the worker assigned to this `Io` value.

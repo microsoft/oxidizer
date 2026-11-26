@@ -15,9 +15,9 @@ context on one worker does not create drivers on every worker.
 Arty calls the options provider when it attempts to initialize the context.
 The first successful initialization determines the context's options. Arty
 skips the provider when it reuses an initialized context.
-An options provider can retrieve a context whose driver is ready on that
-worker. It cannot retrieve a context that needs driver initialization on the
-same worker while the provider runs.
+While Arty runs the options provider, a nested context lookup can reuse a
+driver that is ready on that worker. A lookup that must initialize another
+driver returns an error.
 
 The driver for the first context type registered in the runtime is primary.
 It can wait for I/O.
