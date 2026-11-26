@@ -52,7 +52,7 @@ async fn main(cx: Context) -> Result<(), JoinError> {
         .workers()
         .map(|worker| {
             cx.scheduler().spawn_at(&worker, cx.clone(), |worker| async move {
-                let _ = worker.io().context::<ExampleContext>(&());
+                let _ = worker.io().context::<ExampleContext>(|| ());
             })
         })
         .collect();

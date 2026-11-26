@@ -220,6 +220,28 @@ impl DriverHost {
     where
         C: IoContext,
     {
+        self.context_with::<C>(|| options)
+    }
+
+    /// Returns this worker's context of type `C`.
+    ///
+    /// The first request creates the worker's local driver. The runtime calls
+    /// `options` only when it does not have a context of type `C`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a driver error if the runtime failed or access overlaps a driver
+    /// operation. It also returns an error for nested initialization or a
+    /// driver creation failure.
+    ///
+    /// # Panics
+    ///
+    /// Panics from `options`, provider code, context cloning, context
+    /// relocation, diagnostics, and violated host invariants propagate.
+    pub fn context_with<C>(&self, options: impl FnOnce() -> C::ContextOptions) -> Result<C, DriverError>
+    where
+        C: IoContext,
+    {
         self.runtime.check_failed()?;
         let drivers = self
             .drivers

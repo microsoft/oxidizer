@@ -47,24 +47,26 @@ impl Io {
 
     /// Returns the runtime's context of type `C`, creating it on the first request.
     ///
-    /// The options type must implement `Clone`, `Send`, and `'static`.
-    /// Arty can clone `options`, so keep them inexpensive to clone.
+    /// `options` can create the configuration for the new context. Arty calls it
+    /// only when the runtime does not yet have a context of type `C`.
     ///
-    /// Arty creates each context type once per runtime. The first call
-    /// that creates the context determines its `options`. Later calls
-    /// return clones of that context and ignore any different options supplied.
+    /// Arty creates each context type once per runtime. The first factory that
+    /// runs determines that context's options. Later calls return clones of
+    /// that context and do not call their factories.
+    ///
+    /// The factory must implement `Send` and `'static` because Arty can call it
+    /// on the worker assigned to this `Io` value.
     ///
     /// # Panics
     ///
     /// Panics if context access cannot complete. This can occur during shutdown,
     /// when called from another Arty async worker, or when driver creation fails.
-    /// Panics from the I/O library, runtime-reporting code, or broken internal
-    /// assumptions also pass through this method.
+    /// Panics from `options`, the I/O library, runtime-reporting code, or broken
+    /// internal assumptions also pass through this method.
     #[must_use]
-    pub fn context<C>(&self, options: &C::ContextOptions) -> C
+    pub fn context<C>(&self, options: impl FnOnce() -> C::ContextOptions + Send + 'static) -> C
     where
         C: IoContext,
-        C::ContextOptions: Clone + Send + 'static,
     {
         match self.try_context(options) {
             Ok(context) => context,
@@ -72,39 +74,17 @@ impl Io {
         }
     }
 
-    /// Returns the runtime's context of type `C`, creating it on the first request.
-    ///
-    /// The options type must implement `Clone`, `Send`, and `'static`.
-    /// Arty can clone `options`, so keep them inexpensive to clone.
-    ///
-    /// Arty creates each context type once per runtime. The first call
-    /// that creates the context determines its `options`. Later calls
-    /// return clones of that context and ignore any different options supplied.
-    /// The requesting worker's driver is ready before this method returns.
-    /// Other workers create their driver when they first request the context.
-    ///
-    /// # Errors
-    ///
-    /// Returns an [`Error`] in these cases:
-    ///
-    /// - Arty cannot create the worker's driver.
-    /// - The runtime is shutting down.
-    /// - This `Io` value does not belong to an active worker.
-    /// - Another Arty async worker calls this method. The worker can belong to
-    ///   the same runtime or a different runtime.
-    /// - Code that creates a context requests another context before it finishes.
-    ///
-    /// If creating a driver fails, Arty also requests runtime shutdown.
-    pub(crate) fn try_context<C>(&self, options: &C::ContextOptions) -> Result<C, Error>
+    /// Resolves a context without creating options before the host needs them.
+    pub(crate) fn try_context<C>(&self, options: impl FnOnce() -> C::ContextOptions + Send + 'static) -> Result<C, Error>
     where
         C: IoContext,
-        C::ContextOptions: Clone + Send + 'static,
     {
         if let Some(error) = runtime_error(&self.dispatcher) {
             return Err(error);
         }
 
-        if let Some(result) = RuntimeDriverHost::try_context_current(&self.runtime, &self.thread, options) {
+        let mut options = Some(options);
+        if let Some(result) = RuntimeDriverHost::try_context_current(&self.runtime, &self.thread, &mut options) {
             return result;
         }
         if LocalWorker::is_current() {
@@ -113,19 +93,24 @@ impl Io {
         let Some(worker_index) = self.dispatcher.worker_index(self.thread.id()) else {
             return Err(Error::io_outside_worker());
         };
-        let options = options.clone();
+        let options = options.expect("a missing local host leaves the options factory available");
         self.try_context_from_external_thread(worker_index, options)
     }
 
-    fn try_context_from_external_thread<C>(&self, worker_index: WorkerIndex, options: C::ContextOptions) -> Result<C, Error>
+    /// Runs context resolution on the assigned worker and waits for the result.
+    fn try_context_from_external_thread<C>(
+        &self,
+        worker_index: WorkerIndex,
+        options: impl FnOnce() -> C::ContextOptions + Send + 'static,
+    ) -> Result<C, Error>
     where
         C: IoContext,
-        C::ContextOptions: Clone + Send + 'static,
     {
         let (result_tx, result_rx) = channel::unbounded();
         let io = self.clone();
         let access = Box::new(move |_: &Context| {
-            let result = RuntimeDriverHost::try_context_current(&io.runtime, &io.thread, &options)
+            let mut options = Some(options);
+            let result = RuntimeDriverHost::try_context_current(&io.runtime, &io.thread, &mut options)
                 .expect("the dispatcher invokes I/O access on its assigned worker before uninstalling that worker's driver host");
             _ = result_tx.send(result);
         });
@@ -200,7 +185,7 @@ mod tests {
 
     impl Drop for IoOnDrop {
         fn drop(&mut self) {
-            _ = self.io.context::<TestContext>(&());
+            _ = self.io.context::<TestContext>(|| ());
             self.completed.send(()).unwrap();
         }
     }

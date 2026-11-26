@@ -19,7 +19,8 @@ struct IoOnDrop {
 
 impl Drop for IoOnDrop {
     fn drop(&mut self) {
-        let context = self.io.context::<TestContext<CacheContext>>(&self.options);
+        let options = self.options.clone();
+        let context = self.io.context::<TestContext<CacheContext>>(move || options);
         self.completed.send(context.thread.unwrap().id()).unwrap();
     }
 }
@@ -30,13 +31,17 @@ fn context_clone_initializes_and_accesses_io_from_a_non_runtime_thread() {
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
     let worker = cx.thread().id();
     let scenario = Scenario::options(RolePlan::PreferPrimary);
-    let cached_options = Scenario::options(RolePlan::Secondary);
+    let cached_factory_called = Arc::new(AtomicBool::new(false));
     let external = {
         let scenario = scenario.clone();
+        let cached_factory_called = Arc::clone(&cached_factory_called);
         thread::spawn(move || {
             let external = thread::current().id();
-            let first = cx.io().try_context::<TestContext<CacheContext>>(&scenario).unwrap();
-            let second = cx.io().context::<TestContext<CacheContext>>(&cached_options);
+            let first = cx.io().context::<TestContext<CacheContext>>(move || scenario);
+            let second = cx.io().context::<TestContext<CacheContext>>(move || {
+                cached_factory_called.store(true, Ordering::SeqCst);
+                Scenario::options(RolePlan::Secondary)
+            });
             (external, first.thread.unwrap().id(), second.thread.unwrap().id())
         })
         .join()
@@ -48,6 +53,7 @@ fn context_clone_initializes_and_accesses_io_from_a_non_runtime_thread() {
     assert_eq!(external.2, worker);
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
+    assert!(!cached_factory_called.load(Ordering::SeqCst));
     assert!(scenario.option_workers().is_empty());
     runtime.stop().unwrap();
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
@@ -140,7 +146,8 @@ fn external_io_access_precedes_an_earlier_queued_spawn() {
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
     let scheduler = cx.scheduler().clone();
     let notification_observer = Scenario::options(RolePlan::PreferPrimary);
-    let _driver = cx.io().context::<TestContext<CacheContext>>(&notification_observer);
+    let options = notification_observer.clone();
+    let _driver = cx.io().context::<TestContext<CacheContext>>(move || options);
     let (blocker_started_tx, blocker_started_rx) = mpsc::channel();
     let (release_blocker_tx, release_blocker_rx) = mpsc::channel();
     let blocker = scheduler.spawn(move |_| {
@@ -191,7 +198,7 @@ fn external_access_from_a_running_futures_executor_uses_the_bound_worker() {
 
     let _ = cx
         .io()
-        .context::<TestContext<NestedExecutorAccess>>(&Scenario::options(RolePlan::PreferPrimary));
+        .context::<TestContext<NestedExecutorAccess>>(|| Scenario::options(RolePlan::PreferPrimary));
     runtime.stop().unwrap();
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.shutdowns.load(Ordering::SeqCst), 1);
@@ -284,7 +291,7 @@ fn relocation_to_a_foreign_runtime_preserves_the_original_worker_binding() {
         .spawn({
             let scenario = scenario.clone();
             async move |_| {
-                let _ = io.context::<TestContext<ForeignRelocationContext>>(&scenario);
+                let _ = io.context::<TestContext<ForeignRelocationContext>>(move || scenario);
             }
         })
         .join()

@@ -92,12 +92,12 @@ impl ContextSlot {
         })
     }
 
-    fn resolve<C>(&self, options: C::ContextOptions) -> C
+    fn resolve<C>(&self, options: impl FnOnce() -> C::ContextOptions) -> C
     where
         C: IoContext,
     {
         let registered = self.context.get_or_init(|| RegisteredContext {
-            context: Mutex::new(Box::new(NeutralContext(C::new(options)))),
+            context: Mutex::new(Box::new(NeutralContext(C::new(options())))),
         });
         registered.clone_context::<C>()
     }
@@ -200,7 +200,8 @@ impl IoRuntime {
         Ok(DriverHost::new(self, thread, owner_waker))
     }
 
-    pub(crate) fn resolve_context<C>(&self, options: C::ContextOptions) -> Result<Resolution<C>, DriverError>
+    /// Returns a registered context and keeps the options factory lazy.
+    pub(crate) fn resolve_context<C>(&self, options: impl FnOnce() -> C::ContextOptions) -> Result<Resolution<C>, DriverError>
     where
         C: IoContext,
     {
@@ -262,7 +263,7 @@ mod tests {
     fn gamma_survivor_resolve_context_preserves_prior_registry_failure_without_panicking() {
         let runtime = IoRuntime::new(Sink::noop());
         runtime.fail(&DriverError::from_message("prior registry failure"));
-        let error = runtime.resolve_context::<TestContext>(()).err().unwrap();
+        let error = runtime.resolve_context::<TestContext>(|| ()).err().unwrap();
         assert_eq!(error.to_string(), "prior registry failure");
     }
 
@@ -327,8 +328,8 @@ mod tests {
         }));
 
         let first_runtime = runtime.clone();
-        let first = std::thread::spawn(move || first_runtime.resolve_context::<TestContext>(()).unwrap());
-        let second = std::thread::spawn(move || runtime.resolve_context::<TestContext>(()).unwrap());
+        let first = std::thread::spawn(move || first_runtime.resolve_context::<TestContext>(|| ()).unwrap());
+        let second = std::thread::spawn(move || runtime.resolve_context::<TestContext>(|| ()).unwrap());
         barrier.wait();
 
         let _ = first.join().unwrap();

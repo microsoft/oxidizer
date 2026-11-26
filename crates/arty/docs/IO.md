@@ -6,13 +6,14 @@ A driver processes I/O requests for a worker.
 An I/O context gives your code access to the I/O library.
 
 Use `Context::io()` to access the worker's I/O contexts through `arty::io::Io`.
-Then call `Io::context` with the context type provided by the I/O library.
+Then call `Io::context` with the context type provided by the I/O library and
+a factory that creates its options.
 
 Arty creates each context type once per runtime. Each worker creates its own
 driver the first time that worker requests the context. Requesting a
 context on one worker does not create drivers on every worker.
-The first request that creates a context determines its options.
-Later requests ignore different options for that context type.
+Arty calls one options factory when it creates the context. The factory result
+determines the context's options. Later requests do not call their factories.
 
 The driver for the first context type registered in the runtime is primary.
 It can wait for I/O.

@@ -147,13 +147,7 @@ mod tests {
         use crate::io::Io;
         use crate::runtime::worker::asynchronous::{SystemCommand, command_channel};
 
-        struct Options(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-        impl Clone for Options {
-            fn clone(&self) -> Self {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Self(std::sync::Arc::clone(&self.0))
-            }
-        }
+        struct Options;
         #[derive(Clone)]
         struct ProbeContext;
         impl ThreadAware for ProbeContext {
@@ -197,12 +191,19 @@ mod tests {
             worker_shutdown.begin(ShutdownCause::default());
             drop(access);
         });
-        let result = io.try_context::<TestIo>(&());
+        let result = io.try_context::<TestIo>(|| ());
         assert_eq!(result.err().unwrap().to_string(), Error::runtime_shutting_down().to_string());
         worker.join().unwrap();
-        let clones = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        assert!(io.try_context::<ProbeContext>(&Options(std::sync::Arc::clone(&clones))).is_err());
-        assert_eq!(clones.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let factory_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let factory_calls_for_request = std::sync::Arc::clone(&factory_calls);
+        assert!(
+            io.try_context::<ProbeContext>(move || {
+                factory_calls_for_request.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Options
+            })
+            .is_err()
+        );
+        assert_eq!(factory_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -428,11 +429,11 @@ mod tests {
 
     #[test]
     fn context_access_rejects_an_unregistered_worker() {
-        assert!(io(false).try_context::<TestIo>(&()).is_err());
+        assert!(io(false).try_context::<TestIo>(|| ()).is_err());
     }
 
     #[test]
     fn context_access_rejects_a_closed_worker_channel() {
-        assert!(io(true).try_context::<TestIo>(&()).is_err());
+        assert!(io(true).try_context::<TestIo>(|| ()).is_err());
     }
 }

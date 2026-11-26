@@ -25,9 +25,9 @@ where
             let scenario = scenario.clone();
             async move |cx| {
                 if matches!(role_plan, RolePlan::Secondary) {
-                    let _ = cx.io().context::<TestContext<OrderedPrimary>>(&primary);
+                    let _ = cx.io().context::<TestContext<OrderedPrimary>>(move || primary);
                 }
-                let _ = cx.io().context::<TestContext<M>>(&scenario);
+                let _ = cx.io().context::<TestContext<M>>(move || scenario);
             }
         })
         .join()
@@ -62,7 +62,7 @@ fn secondary_only_worker_is_woken_for_another_cycle() {
 
     workers[0]
         .spawn(async move |cx| {
-            let _ = cx.io().context::<TestContext<OrderedPrimary>>(&primary);
+            let _ = cx.io().context::<TestContext<OrderedPrimary>>(move || primary);
         })
         .join()
         .unwrap();
@@ -70,7 +70,7 @@ fn secondary_only_worker_is_woken_for_another_cycle() {
         .spawn({
             let secondary = secondary.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<SecondaryCycleFailure>>(&secondary);
+                let _ = cx.io().context::<TestContext<SecondaryCycleFailure>>(move || secondary);
             }
         })
         .join()
@@ -98,7 +98,7 @@ fn cycle_failure_remains_primary_when_driver_shutdown_also_fails() {
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<CycleAndShutdownFailure>>(&scenario);
+                let _ = cx.io().context::<TestContext<CycleAndShutdownFailure>>(move || scenario);
             }
         })
         .join()
@@ -125,8 +125,8 @@ fn secondaries_execute_before_the_primary() {
     worker
         .spawn({
             async move |cx| {
-                let _ = cx.io().context::<TestContext<OrderedPrimary>>(&primary);
-                let _ = cx.io().context::<TestContext<OrderedSecondary>>(&secondary);
+                let _ = cx.io().context::<TestContext<OrderedPrimary>>(move || primary);
+                let _ = cx.io().context::<TestContext<OrderedSecondary>>(move || secondary);
             }
         })
         .join()
@@ -158,7 +158,7 @@ fn primary_wait_is_interrupted_by_new_runtime_work() {
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<BlockingPrimary>>(&scenario);
+                let _ = cx.io().context::<TestContext<BlockingPrimary>>(move || scenario);
             }
         })
         .join()
@@ -190,7 +190,7 @@ fn notification_during_first_driver_construction_prevents_primary_wait() {
     let initialization = worker.spawn({
         let scenario = scenario.clone();
         async move |cx| {
-            let _ = cx.io().context::<TestContext<BlockingPrimary>>(&scenario);
+            let _ = cx.io().context::<TestContext<BlockingPrimary>>(move || scenario);
             std::future::pending::<()>().await;
         }
     });
@@ -224,7 +224,7 @@ fn controlled_timer_fires_while_a_primary_driver_is_initialized() {
     let (registered, registration) = mpsc::channel();
     let (completed, completion) = mpsc::channel();
     let task = worker.spawn(async move |cx| {
-        let _ = cx.io().context::<TestContext<BlockingPrimary>>(&scenario);
+        let _ = cx.io().context::<TestContext<BlockingPrimary>>(move || scenario);
         let mut delay = Box::pin(cx.clock().delay(Duration::from_secs(1)));
         let mut registered = Some(registered);
         std::future::poll_fn(move |cx| match delay.as_mut().poll(cx) {
@@ -261,8 +261,8 @@ fn shutdown_failures_do_not_skip_other_drivers() {
             let primary = primary.clone();
             let secondary = secondary.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<ShutdownPrimary>>(&primary);
-                let _ = cx.io().context::<TestContext<ShutdownSecondary>>(&secondary);
+                let _ = cx.io().context::<TestContext<ShutdownPrimary>>(move || primary);
+                let _ = cx.io().context::<TestContext<ShutdownSecondary>>(move || secondary);
             }
         })
         .join()
@@ -297,7 +297,8 @@ fn task_cancellation_runs_before_driver_shutdown() {
     let task = worker.spawn({
         let scenario = scenario.clone();
         async move |cx| {
-            let _ = cx.io().context::<TestContext<ShutdownTaskCleanup>>(&scenario);
+            let options = scenario.clone();
+            let _ = cx.io().context::<TestContext<ShutdownTaskCleanup>>(move || options);
             let _observe = ObserveDriverOnDrop { scenario, dropped_tx };
             started_tx.send(()).unwrap();
             std::future::pending::<()>().await;

@@ -6,6 +6,31 @@
 use crate::*;
 
 #[test]
+fn context_accepts_move_only_options_from_a_factory() {
+    let runtime = runtime(1);
+    let scenario = Scenario::options(RolePlan::PreferPrimary);
+    let factory_calls = Arc::new(AtomicUsize::new(0));
+
+    runtime
+        .scheduler()
+        .block_on({
+            let scenario = scenario.clone();
+            let factory_calls = Arc::clone(&factory_calls);
+            async move |cx| {
+                let _ = cx.io().context::<MoveOnlyContext<CacheContext>>(move || {
+                    factory_calls.fetch_add(1, Ordering::SeqCst);
+                    MoveOnlyOptions(scenario)
+                });
+            }
+        })
+        .unwrap();
+
+    assert_eq!(factory_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
+    runtime.stop().unwrap();
+}
+
+#[test]
 fn each_worker_initializes_its_driver_on_first_retrieval() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);
@@ -14,7 +39,7 @@ fn each_worker_initializes_its_driver_on_first_retrieval() {
     let first = workers[0]
         .spawn({
             let scenario = scenario.clone();
-            async move |cx| cx.io().context::<TestContext<CacheContext>>(&scenario)
+            async move |cx| cx.io().context::<TestContext<CacheContext>>(move || scenario)
         })
         .join()
         .unwrap();
@@ -34,7 +59,7 @@ fn each_worker_initializes_its_driver_on_first_retrieval() {
         .spawn(async |cx| {
             let _ = cx
                 .io()
-                .context::<TestContext<CacheContext>>(&Scenario::options(RolePlan::PreferPrimary));
+                .context::<TestContext<CacheContext>>(|| Scenario::options(RolePlan::PreferPrimary));
         })
         .join()
         .unwrap();
@@ -42,7 +67,7 @@ fn each_worker_initializes_its_driver_on_first_retrieval() {
         .spawn(async |cx| {
             let _ = cx
                 .io()
-                .context::<TestContext<CacheContext>>(&Scenario::options(RolePlan::PreferPrimary));
+                .context::<TestContext<CacheContext>>(|| Scenario::options(RolePlan::PreferPrimary));
         })
         .join()
         .unwrap();
@@ -67,7 +92,7 @@ fn runtime_registries_are_isolated() {
         .block_on({
             let first = first.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<IsolatedContext>>(&first);
+                let _ = cx.io().context::<TestContext<IsolatedContext>>(move || first);
             }
         })
         .unwrap();
@@ -76,7 +101,7 @@ fn runtime_registries_are_isolated() {
         .block_on({
             let second = second.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<IsolatedContext>>(&second);
+                let _ = cx.io().context::<TestContext<IsolatedContext>>(move || second);
             }
         })
         .unwrap();
@@ -137,26 +162,36 @@ fn waiting_registration_observes_another_workers_failure() {
 }
 
 #[test]
-fn concurrent_same_context_registration_constructs_options_once() {
+fn concurrent_same_context_registration_calls_one_options_factory() {
     let runtime = runtime(WORKERS);
     let workers = worker_schedulers(&runtime, WORKERS);
     let scenario = Scenario::options(RolePlan::PreferPrimary);
+    let factory_calls = Arc::new(AtomicUsize::new(0));
     scenario.block_driver_at.store(1, Ordering::SeqCst);
     let (second_done_tx, second_done_rx) = mpsc::channel();
 
     let first = workers[0].spawn({
         let scenario = scenario.clone();
+        let factory_calls = Arc::clone(&factory_calls);
         async move |cx| {
-            let _ = cx.io().context::<TestContext<ConcurrentSameContext>>(&scenario);
+            let _ = cx.io().context::<TestContext<ConcurrentSameContext>>(move || {
+                factory_calls.fetch_add(1, Ordering::SeqCst);
+                scenario
+            });
         }
     });
     scenario.wait_until_driver_blocked();
 
-    let second = workers[1].spawn(async move |cx| {
-        let _ = cx
-            .io()
-            .context::<TestContext<ConcurrentSameContext>>(&Scenario::options(RolePlan::PreferPrimary));
-        second_done_tx.send(()).unwrap();
+    let second = workers[1].spawn({
+        let scenario = scenario.clone();
+        let factory_calls = Arc::clone(&factory_calls);
+        async move |cx| {
+            let _ = cx.io().context::<TestContext<ConcurrentSameContext>>(move || {
+                factory_calls.fetch_add(1, Ordering::SeqCst);
+                scenario
+            });
+            second_done_tx.send(()).unwrap();
+        }
     });
     let second_done = second_done_rx.recv_timeout(testing_aids::TEST_TIMEOUT);
     scenario.release_driver();
@@ -164,6 +199,7 @@ fn concurrent_same_context_registration_constructs_options_once() {
 
     first.join().unwrap();
     second.join().unwrap();
+    assert_eq!(factory_calls.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.context_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(scenario.driver_attempts.load(Ordering::SeqCst), WORKERS);
     assert_eq!(scenario.driver_workers().len(), WORKERS);
@@ -183,7 +219,7 @@ fn nested_context_retrieval_panics_and_stops_the_runtime() {
             let scenario = scenario.clone();
             async move |cx| {
                 scenario.register_self_from_context(cx.io().clone());
-                let _ = cx.io().context::<TestContext<RecursiveContext>>(&scenario);
+                let _ = cx.io().context::<TestContext<RecursiveContext>>(move || scenario);
             }
         })
         .unwrap_err();
@@ -214,7 +250,7 @@ fn inconsistent_primary_role_on_another_worker_is_rejected() {
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<InconsistentPrimary>>(&scenario);
+                let _ = cx.io().context::<TestContext<InconsistentPrimary>>(move || scenario);
             }
         })
         .join()
@@ -266,9 +302,9 @@ fn additional_drivers_are_secondary_on_every_worker() {
             let first_additional = first_additional.clone();
             let second_additional = second_additional.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<CacheContext>>(&primary);
-                let _ = cx.io().context::<TestContext<AdditionalSecondaryA>>(&first_additional);
-                let _ = cx.io().context::<TestContext<AdditionalSecondaryB>>(&second_additional);
+                let _ = cx.io().context::<TestContext<CacheContext>>(move || primary);
+                let _ = cx.io().context::<TestContext<AdditionalSecondaryA>>(move || first_additional);
+                let _ = cx.io().context::<TestContext<AdditionalSecondaryB>>(move || second_additional);
             }
         })
         .join()
@@ -280,13 +316,13 @@ fn additional_drivers_are_secondary_on_every_worker() {
             .spawn(async |cx| {
                 let _ = cx
                     .io()
-                    .context::<TestContext<CacheContext>>(&Scenario::options(RolePlan::PreferPrimary));
+                    .context::<TestContext<CacheContext>>(|| Scenario::options(RolePlan::PreferPrimary));
                 let _ = cx
                     .io()
-                    .context::<TestContext<AdditionalSecondaryA>>(&Scenario::options(RolePlan::PreferPrimary));
+                    .context::<TestContext<AdditionalSecondaryA>>(|| Scenario::options(RolePlan::PreferPrimary));
                 let _ = cx
                     .io()
-                    .context::<TestContext<AdditionalSecondaryB>>(&Scenario::options(RolePlan::PreferPrimary));
+                    .context::<TestContext<AdditionalSecondaryB>>(|| Scenario::options(RolePlan::PreferPrimary));
             })
             .join()
             .unwrap();
@@ -342,7 +378,7 @@ fn race_primary_registration_once() {
         let barrier = Arc::clone(&barrier);
         async move |cx| {
             barrier.wait();
-            let _ = cx.io().context::<TestContext<RacePrimaryA>>(&first);
+            let _ = cx.io().context::<TestContext<RacePrimaryA>>(move || first);
         }
     });
     let second_registration = workers[1].spawn({
@@ -350,7 +386,7 @@ fn race_primary_registration_once() {
         let barrier = Arc::clone(&barrier);
         async move |cx| {
             barrier.wait();
-            let _ = cx.io().context::<TestContext<RacePrimaryB>>(&second);
+            let _ = cx.io().context::<TestContext<RacePrimaryB>>(move || second);
         }
     });
     first_registration.join().unwrap();
@@ -362,10 +398,10 @@ fn race_primary_registration_once() {
             .spawn(async |cx| {
                 let _ = cx
                     .io()
-                    .context::<TestContext<RacePrimaryA>>(&Scenario::options(RolePlan::PreferPrimary));
+                    .context::<TestContext<RacePrimaryA>>(|| Scenario::options(RolePlan::PreferPrimary));
                 let _ = cx
                     .io()
-                    .context::<TestContext<RacePrimaryB>>(&Scenario::options(RolePlan::PreferPrimary));
+                    .context::<TestContext<RacePrimaryB>>(|| Scenario::options(RolePlan::PreferPrimary));
             })
             .join()
             .unwrap();

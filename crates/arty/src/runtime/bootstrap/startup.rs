@@ -342,7 +342,7 @@ mod tests {
                     |(cx, counts, value, hardware)| async move {
                         let thread = thread::current().id();
                         assert_eq!(cx.thread().id(), thread);
-                        let _context = cx.io().context::<TestContext>(&counts);
+                        let _context = cx.io().context::<TestContext>(move || counts);
                         let local_calls = WORKER_LOCAL_CALLS.with(|calls| calls.fetch_add(1, Ordering::SeqCst));
                         let per_thread_calls = value.fetch_add(1, Ordering::SeqCst);
                         (thread, hardware.0.current_processor_id(), local_calls, per_thread_calls)

@@ -62,7 +62,7 @@
 //! # #[cfg(all(feature = "macros", feature = "rt"))]
 //! #[arty::main]
 //! async fn main(cx: Context) {
-//!     let io = cx.io().context::<ExampleIo>(&());
+//!     let io = cx.io().context::<ExampleIo>(|| ());
 //!     io.submit("request");
 //! }
 //! # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
@@ -77,7 +77,8 @@
 //! Drivers for later context types are
 //! [`Secondary`](arty_io_core::DriverRole::Secondary). They must not wait for I/O.
 //! [`Io::context`] creates each context type once per runtime.
-//! The first call that creates the context determines its options.
+//! The first options factory that runs determines the context's options.
+//! Later requests do not call their factories.
 //! Each worker creates its driver when it first requests that context.
 //!
 //! See the [I/O guide](https://github.com/microsoft/oxidizer/blob/main/crates/arty/docs/IO.md)

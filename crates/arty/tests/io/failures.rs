@@ -133,7 +133,7 @@ fn context_panics_after_requesting_shutdown_on_initialization_failure() {
         .spawn({
             async move |cx| {
                 catch_unwind(AssertUnwindSafe(|| {
-                    let _ = cx.io().context::<TestContext<GetFailure>>(&scenario);
+                    let _ = cx.io().context::<TestContext<GetFailure>>(move || scenario);
                 }))
                 .is_err()
             }
@@ -155,7 +155,7 @@ fn worker_driver_construction_failure_stops_an_already_registered_context() {
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<LateConstructionFailure>>(&scenario);
+                let _ = cx.io().context::<TestContext<LateConstructionFailure>>(move || scenario);
             }
         })
         .join()
@@ -222,7 +222,7 @@ fn shutdown_during_late_initialization_is_observed_by_the_request() {
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<ShutdownDuringLateInitialization>>(&scenario);
+                let _ = cx.io().context::<TestContext<ShutdownDuringLateInitialization>>(move || scenario);
             }
         })
         .join()
@@ -270,7 +270,7 @@ fn concurrent_worker_initialization_failure_is_reported_consistently() {
         .spawn({
             let scenario = scenario.clone();
             async move |cx| {
-                let _ = cx.io().context::<TestContext<ConcurrentLateFailure>>(&scenario);
+                let _ = cx.io().context::<TestContext<ConcurrentLateFailure>>(move || scenario);
             }
         })
         .join()

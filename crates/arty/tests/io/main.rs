@@ -76,7 +76,8 @@ impl IoTestExt for Io {
         C: IoContext,
         C::ContextOptions: Clone + ThreadAware,
     {
-        catch_unwind(AssertUnwindSafe(|| self.context::<C>(options))).map_err(|panic| {
+        let options = options.clone();
+        catch_unwind(AssertUnwindSafe(move || self.context::<C>(move || options))).map_err(|panic| {
             let message = match panic.downcast::<String>() {
                 Ok(message) => *message,
                 Err(panic) => match panic.downcast::<&'static str>() {
@@ -448,6 +449,37 @@ impl<M: Marker> IoContext for TestContext<M> {
             attempt,
             _marker: PhantomData,
         })
+    }
+}
+
+/// Options that test support for factories returning a move-only type.
+struct MoveOnlyOptions(ScenarioOptions);
+
+/// Context adapter that exposes move-only options to the public I/O API.
+struct MoveOnlyContext<M: Marker>(TestContext<M>);
+
+impl<M: Marker> Clone for MoveOnlyContext<M> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<M: Marker> ThreadAware for MoveOnlyContext<M> {
+    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
+        self.0.relocate(source, destination);
+    }
+}
+
+impl<M: Marker> IoContext for MoveOnlyContext<M> {
+    type ContextOptions = MoveOnlyOptions;
+    type Driver = TestDriver<M>;
+
+    fn new(options: Self::ContextOptions) -> Self {
+        Self(TestContext::new(options.0))
+    }
+
+    fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
+        self.0.driver(options)
     }
 }
 

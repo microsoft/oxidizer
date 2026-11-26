@@ -513,7 +513,7 @@ mod tests {
             ClockControl::new().into(),
             Arc::new(Signal::default()),
         );
-        let error = worker_context(&worker).io().try_context::<FailedContext>(&()).err().unwrap();
+        let error = worker_context(&worker).io().try_context::<FailedContext>(|| ()).err().unwrap();
         assert!(error.to_string().contains("round2 driver construction failure"));
         let shutdown = worker_executor(&worker).shutdown();
         assert!(shutdown.is_triggered());
@@ -1494,9 +1494,8 @@ mod tests {
         assert!(polled.get());
 
         let states = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _io = worker_context(&worker)
-            .io()
-            .context::<ProbeContext>(&ProbeContext(runtime.handle(), Arc::clone(&states)));
+        let options = ProbeContext(runtime.handle(), Arc::clone(&states));
+        let _io = worker_context(&worker).io().context::<ProbeContext>(move || options);
         assert!(worker.execute_step().is_continue());
         assert_eq!(
             runtime.handle().capture_with_timeout(CaptureOptions::default()).unwrap().workers[0].state,
@@ -1769,7 +1768,8 @@ mod tests {
             Arc::clone(&signal),
         );
         let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _context = worker_context(&worker).io().context::<WaitRecordingContext>(&Arc::clone(&waits));
+        let options = Arc::clone(&waits);
+        let _context = worker_context(&worker).io().context::<WaitRecordingContext>(move || options);
         for _ in 0..COMMANDS_PER_CYCLE {
             commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
         }
