@@ -89,7 +89,7 @@ workspace = true
 # <<< anvil-managed: anvil-lints
 
 [[bench]]
-name = "read_path"
+name = "fetch_mio_read_path"
 harness = false
 
 [[bench]]
@@ -101,6 +101,6 @@ name = "fetch_mio_flush"
 harness = false
 
 [[bench]]
-name = "connector_path"
+name = "fetch_mio_connector_path"
 harness = false
 required-features = ["benchmark"]

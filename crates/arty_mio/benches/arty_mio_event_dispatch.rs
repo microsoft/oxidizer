@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures primary event dispatch and secondary event transfer.
+//! Measures primary event dispatch and secondary event transfer for Arty Mio.
 
 #![allow(missing_docs, reason = "benchmark code")]
 #![expect(clippy::unwrap_used, reason = "benchmark fixture failures provide sufficient context")]

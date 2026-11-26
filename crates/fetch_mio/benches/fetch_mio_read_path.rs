@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Compares the former buffered read path with direct destination reads.
+//! Compares buffered and direct destination reads in the fetch Mio stream.
 
 #![allow(missing_docs, reason = "benchmark code")]
 

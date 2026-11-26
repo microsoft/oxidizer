@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Measures deterministic DNS and Happy Eyeballs connector paths.
+//! Measures deterministic DNS and Happy Eyeballs paths in the fetch Mio connector.
 
 #![allow(missing_docs, reason = "benchmark code")]
 
