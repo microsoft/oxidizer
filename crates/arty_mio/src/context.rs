@@ -23,7 +23,9 @@ use crate::worker::{ContextState, WorkerState};
 /// stay with their original driver.
 #[derive(Clone)]
 pub struct MioContext {
+    /// Shared worker lookup and telemetry state for all clones of this context.
     state: Arc<ContextState>,
+    /// Worker driver state retained for new registrations after relocation.
     worker: Option<Arc<WorkerState>>,
 }
 

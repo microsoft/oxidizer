@@ -23,19 +23,30 @@ const PRIMARY_GROUP: &str = "arty_mio/event_dispatch/primary";
 const READINESS_GROUP: &str = "arty_mio/event_dispatch/readiness";
 const SECONDARY_GROUP: &str = "arty_mio/event_dispatch/secondary";
 
+/// Counts operations performed by one event-dispatch benchmark scenario.
 #[derive(Clone, Copy, Debug, Default)]
 struct Metrics {
+    /// Counts source events delivered by the scenario.
     events: usize,
+    /// Counts wake requests sent to the driver owner.
     owner_wakes: usize,
+    /// Counts driver event-loop cycles.
     driver_cycles: usize,
+    /// Counts lock acquisitions for registration lookup.
     registration_locks: usize,
+    /// Counts lock acquisitions for shared state.
     shared_locks: usize,
+    /// Counts event-batch allocations.
     allocations: usize,
+    /// Counts transitions that pause secondary polling.
     pauses: usize,
+    /// Counts transitions that resume secondary polling.
     resumes: usize,
 }
 
+/// Resolves event tokens to counters while modeling registration lookup.
 struct Dispatcher {
+    /// Maps event tokens to the registration counters that receive delivery.
     registrations: Mutex<HashMap<usize, Arc<AtomicUsize>>>,
 }
 
@@ -65,10 +76,15 @@ impl Dispatcher {
     }
 }
 
+/// Models the primary driver's pending events and reusable dispatch storage.
 struct PrimaryState {
+    /// Holds events waiting for the primary driver.
     pending: VecDeque<usize>,
+    /// Resolves pending event tokens to registrations.
     dispatcher: Dispatcher,
+    /// Reuses storage for one event-dispatch budget.
     batch: Vec<usize>,
+    /// Reuses storage for resolved registrations.
     resolved: Vec<Option<Arc<AtomicUsize>>>,
 }
 
@@ -123,15 +139,23 @@ fn primary_batched_with_budget(state: &mut PrimaryState, budget: usize) -> Metri
     metrics
 }
 
+/// Holds secondary events and the pause state visible to the owner thread.
 struct SecondaryQueue {
+    /// Holds events waiting for transfer to the primary driver.
     events: VecDeque<usize>,
+    /// Prevents the background thread from adding more work while paused.
     paused: bool,
 }
 
+/// Models shared secondary state and reusable transfer storage.
 struct SecondaryState {
+    /// Protects events and pause state shared with the primary driver.
     queue: Mutex<SecondaryQueue>,
+    /// Resolves transferred event tokens to registrations.
     dispatcher: Dispatcher,
+    /// Reuses storage while transferring events from the shared queue.
     events: Vec<usize>,
+    /// Reuses storage for registrations resolved from transferred events.
     resolved: Vec<Option<Arc<AtomicUsize>>>,
 }
 
@@ -228,7 +252,9 @@ fn secondary_reused_batch_with_budget(state: &mut SecondaryState, budget: usize)
     metrics
 }
 
+/// Measures readiness access through the standard mutex implementation.
 struct StdReadiness {
+    /// Stores the readiness flag behind a standard mutex.
     inner: StdMutex<ReadinessInner>,
 }
 
@@ -240,7 +266,9 @@ impl StdReadiness {
     }
 }
 
+/// Measures readiness access through the performables mutex implementation.
 struct PerformablesReadiness {
+    /// Stores the readiness flag behind a performables mutex.
     inner: Mutex<ReadinessInner>,
 }
 
@@ -252,7 +280,9 @@ impl PerformablesReadiness {
     }
 }
 
+/// Stores the readiness flag shared by both mutex benchmarks.
 struct ReadinessInner {
+    /// States whether the guarded readiness state is available.
     ready: bool,
 }
 

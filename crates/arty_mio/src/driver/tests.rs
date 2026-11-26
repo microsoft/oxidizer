@@ -93,8 +93,12 @@ fn wake_event() -> mio::event::Event {
     events.iter().next().unwrap().clone()
 }
 
+/// Counts wake requests in driver unit tests.
 #[derive(Default)]
-struct WakeCounter(AtomicUsize);
+struct WakeCounter(
+    /// Stores wake calls across shared references to the counter.
+    AtomicUsize,
+);
 
 impl WakeCounter {
     fn count(&self) -> usize {

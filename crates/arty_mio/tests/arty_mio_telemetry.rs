@@ -151,6 +151,7 @@ fn assert_dimension(event: &observed_testing::CapturedEvent, key: &str, expected
     assert_eq!(value, Value::from(expected.to_owned()));
 }
 
+/// Fails registration to exercise registration-error telemetry.
 struct FailingRegisterSource;
 
 impl Source for FailingRegisterSource {
@@ -167,6 +168,7 @@ impl Source for FailingRegisterSource {
     }
 }
 
+/// Fails deregistration to exercise deregistration-error telemetry.
 struct FailingDeregisterSource;
 
 impl Source for FailingDeregisterSource {

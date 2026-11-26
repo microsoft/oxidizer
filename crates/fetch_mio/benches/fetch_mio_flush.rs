@@ -47,6 +47,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     group.finish();
 }
 
+/// Satisfies the stream trait so the benchmark can isolate flush polling.
 struct RawTcpIo;
 
 impl StreamIo for RawTcpIo {

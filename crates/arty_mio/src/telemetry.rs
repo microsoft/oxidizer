@@ -14,22 +14,27 @@ static IO_DRIVER_ERROR_MESSAGE: data_privacy::DataClass = data_privacy::DataClas
 
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone)]
+/// Classified worker identifier used in Mio lifecycle events.
 struct WorkerId(String);
 
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone, Copy)]
+/// Classified operation name used as a log and metric dimension.
 struct OperationLabel(&'static str);
 
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone, Copy)]
+/// Classified result name for completed driver lifecycle events.
 struct OutcomeLabel(&'static str);
 
 #[classified(SYSTEM_METADATA)]
 #[derive(Clone)]
+/// Classified error-kind name used to group Mio failures.
 struct ErrorKindLabel(String);
 
 #[classified(IO_DRIVER_ERROR_MESSAGE)]
 #[derive(Clone)]
+/// Classified text for an I/O driver error that must follow telemetry policy.
 struct ErrorMessage(String);
 
 impl ErrorMessage {
@@ -39,9 +44,13 @@ impl ErrorMessage {
 }
 
 #[derive(Clone, Copy)]
+/// Driver phase that supplies the operation dimension for failure telemetry.
 pub(crate) enum DriverOperation {
+    /// Creates the worker-local driver.
     Creation,
+    /// Runs one driver polling cycle.
     Cycle,
+    /// Stops the worker-local driver.
     Shutdown,
 }
 
@@ -56,8 +65,11 @@ impl DriverOperation {
 }
 
 #[derive(Clone, Copy)]
+/// Final result reported when a Mio driver stops.
 pub(crate) enum DriverOutcome {
+    /// The driver stopped without a lifecycle failure.
     Succeeded,
+    /// The driver stopped because its lifecycle failed.
     Failed,
 }
 
@@ -71,8 +83,11 @@ impl DriverOutcome {
 }
 
 #[derive(Clone, Copy)]
+/// Native source operation that can emit a failure event.
 pub(crate) enum SourceOperation {
+    /// Adds a source to the native Mio registry.
     Registration,
+    /// Removes a source from the native Mio registry.
     Deregistration,
 }
 
@@ -158,62 +173,82 @@ fn driver_error_kind(error: &DriverError) -> ErrorKindLabel {
 #[event("arty.mio.driver.started")]
 #[debug("Mio driver started")]
 #[counter(name = "arty.mio.driver.started")]
+/// Describes successful creation of one worker-local Mio driver.
 struct DriverStarted {
     #[dimension(log = "io.driver.role", metric = "io.driver.role")]
     #[data_class(SYSTEM_METADATA.clone())]
+    /// Arty role assigned to the created driver.
     role: DriverRole,
     #[dimension(log = "worker.id")]
+    /// Worker that owns the created driver.
     worker_id: WorkerId,
 }
 
 #[event("arty.mio.driver.failed")]
 #[error("Mio driver failed")]
 #[counter(name = "arty.mio.driver.failed")]
+/// Describes a lifecycle failure that prevents a worker driver from continuing.
 struct DriverFailed {
     #[dimension(log = "io.driver.role", metric = "io.driver.role")]
     #[data_class(SYSTEM_METADATA.clone())]
+    /// Arty role of the failed driver.
     role: DriverRole,
     #[dimension(log = "worker.id")]
+    /// Worker that owns the failed driver.
     worker_id: WorkerId,
     #[dimension(log = "operation", metric = "operation")]
+    /// Driver phase in which the failure occurred.
     operation: OperationLabel,
     #[dimension(log = "error.kind", metric = "error.kind")]
+    /// Classified category of the underlying error.
     error_kind: ErrorKindLabel,
     #[dimension(log = "error.message")]
+    /// Classified error text for diagnostics.
     error: ErrorMessage,
 }
 
 #[event("arty.mio.driver.stopped")]
 #[debug("Mio driver stopped")]
 #[counter(name = "arty.mio.driver.stopped")]
+/// Describes completion of one worker-local driver shutdown.
 struct DriverStopped {
     #[dimension(log = "io.driver.role", metric = "io.driver.role")]
     #[data_class(SYSTEM_METADATA.clone())]
+    /// Arty role of the stopped driver.
     role: DriverRole,
     #[dimension(log = "worker.id")]
+    /// Worker that owned the stopped driver.
     worker_id: WorkerId,
     #[dimension(log = "outcome", metric = "outcome")]
+    /// Success or failure of the shutdown operation.
     outcome: OutcomeLabel,
 }
 
 #[event("arty.mio.source.operation_failed")]
 #[error("Mio source operation failed")]
 #[counter(name = "arty.mio.source.operation_failed")]
+/// Describes a registration or deregistration failure for one source.
 struct SourceOperationFailed {
     #[dimension(log = "operation", metric = "operation")]
+    /// Native source operation that failed.
     operation: OperationLabel,
     #[dimension(log = "error.kind", metric = "error.kind")]
+    /// Classified category of the source error.
     error_kind: ErrorKindLabel,
     #[dimension(log = "error.message")]
+    /// Classified source error text.
     error: ErrorMessage,
 }
 
 #[event("arty.mio.context.attachment_failed")]
 #[error("Mio context is not attached to a driver")]
 #[counter(name = "arty.mio.context.attachment_failed")]
+/// Describes an attempt to register a source through an unattached context.
 struct ContextAttachmentFailed {
     #[dimension(log = "error.kind", metric = "error.kind")]
+    /// Classified category of the attachment error.
     error_kind: ErrorKindLabel,
     #[dimension(log = "error.message")]
+    /// Classified attachment error text.
     error: ErrorMessage,
 }

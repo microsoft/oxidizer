@@ -101,8 +101,11 @@ impl HttpClient {
 }
 
 #[derive(Clone, Debug, ThreadAware)]
+/// Carries worker-local Arty services into the fetch transport factory.
 struct ArtyExtras {
+    /// Worker scheduler shared by transport tasks and blocking DNS work.
     scheduler: Scheduler,
+    /// Thread-aware Arty I/O context used to obtain worker Mio state.
     io: Io,
 }
 

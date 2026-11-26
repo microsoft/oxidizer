@@ -508,8 +508,12 @@ fn expect_ready<T>(poll: Poll<T>) -> T {
     }
 }
 
+/// Counts wake calls without depending on thread scheduling.
 #[derive(Default)]
-struct WakeCounter(AtomicUsize);
+struct WakeCounter(
+    /// Stores wake calls across shared references to the counter.
+    AtomicUsize,
+);
 
 impl WakeCounter {
     fn count(&self) -> usize {
@@ -523,7 +527,11 @@ impl Wake for WakeCounter {
     }
 }
 
-struct ChannelWake(mpsc::Sender<()>);
+/// Sends a channel message whenever the driver wakes its owner.
+struct ChannelWake(
+    /// Receives wake notifications from the driver.
+    mpsc::Sender<()>,
+);
 
 impl Wake for ChannelWake {
     fn wake(self: Arc<Self>) {
@@ -531,9 +539,13 @@ impl Wake for ChannelWake {
     }
 }
 
+/// Reports source lifecycle operations to test code.
 struct RecordingSource {
+    /// Receives the thread that handles registration.
     reporter: Option<mpsc::Sender<ThreadId>>,
+    /// Receives the thread that handles deregistration.
     deregister_reporter: Option<mpsc::Sender<ThreadId>>,
+    /// Receives the thread that drops the source.
     drop_reporter: Option<mpsc::Sender<ThreadId>>,
 }
 
@@ -585,6 +597,7 @@ impl Source for RecordingSource {
     }
 }
 
+/// Produces a deterministic deregistration failure.
 struct FailingDeregisterSource;
 
 impl Source for FailingDeregisterSource {
@@ -601,8 +614,11 @@ impl Source for FailingDeregisterSource {
     }
 }
 
+/// Produces a registration failure and reports cleanup to test code.
 struct FailingRegisterSource {
+    /// Receives the token assigned before registration fails.
     token_tx: mpsc::Sender<Token>,
+    /// Receives the thread that drops the failed source.
     drop_tx: mpsc::Sender<ThreadId>,
 }
 
@@ -627,7 +643,11 @@ impl Source for FailingRegisterSource {
     }
 }
 
-struct TokenReportingSource(mpsc::Sender<Token>);
+/// Reports the token assigned during registration.
+struct TokenReportingSource(
+    /// Receives the assigned token.
+    mpsc::Sender<Token>,
+);
 
 impl Source for TokenReportingSource {
     fn register(&mut self, _registry: &Registry, token: Token, _interests: Interest) -> io::Result<()> {

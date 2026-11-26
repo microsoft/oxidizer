@@ -170,9 +170,12 @@ fn tls_server() -> (u16, rustls::pki_types::CertificateDer<'static>, std::thread
     (port, certificate_der, server)
 }
 
+/// Records thread relocation for integration-test assertions.
 #[derive(Clone, Default)]
 struct RelocationProbe {
+    /// States whether the probe received a relocation callback.
     relocated: bool,
+    /// Stores the destination thread reported by the callback.
     destination: Option<ThreadId>,
 }
 

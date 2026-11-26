@@ -9,6 +9,7 @@ use observed::Sink;
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct MioOptions {
+    /// Sink used for driver lifecycle and failure telemetry.
     sink: Sink,
 }
 

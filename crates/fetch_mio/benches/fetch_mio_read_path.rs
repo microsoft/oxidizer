@@ -13,13 +13,19 @@ const GROUP: &str = "read_path/read";
 const INTERMEDIATE_BUFFER_SIZE: usize = 16 * 1_024;
 const SIZES: [(&str, usize); 3] = [("1_kib", 1_024), ("16_kib", 16 * 1_024), ("256_kib", 256 * 1_024)];
 
+/// Holds the source and destination buffers for one read-path iteration.
 struct ReadInput {
+    /// Supplies the bytes that the measured operation copies.
     source: Vec<u8>,
+    /// Receives the copied bytes so the benchmark can check correctness.
     destination: Vec<u8>,
 }
 
+/// Retains benchmark input and reports the amount of extra copying.
 struct ReadOutput {
+    /// Preserves the input until the benchmark retains or inspects the result.
     input: ReadInput,
+    /// Records bytes copied beyond the destination transfer.
     extra_copied_bytes: usize,
 }
 

@@ -19,11 +19,17 @@ use super::{COMPLETION_BUDGET, EVENT_CAPACITY, SHUTDOWN_LIMIT};
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 
+/// Runs Mio polling on a helper thread and dispatches readiness on the Arty worker.
 pub(super) struct SecondaryDriver {
+    /// State shared with the helper thread.
     pub(super) shared: Arc<SecondaryShared>,
+    /// Completion channel used to join the helper thread during shutdown.
     finished: Receiver<()>,
+    /// Helper thread that owns the blocking Mio poll loop.
     thread: JoinHandle<()>,
+    /// Reused events drained from shared state during one worker cycle.
     events: Vec<Event>,
+    /// Reused token-to-registration resolution output for event dispatch.
     resolved: Vec<Option<Arc<RegistrationEntry>>>,
 }
 
@@ -155,8 +161,11 @@ pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<
 }
 
 #[derive(Default)]
+/// Synchronizes the secondary helper thread with its owning Arty worker.
 pub(super) struct SecondaryShared {
+    /// Mutable helper state protected independently from endpoint state.
     inner: Mutex<SecondaryState>,
+    /// Coordinates helper startup, event backpressure, and shutdown.
     ready: Condvar,
 }
 
@@ -216,10 +225,16 @@ impl SecondaryShared {
 }
 
 #[derive(Default)]
+/// Mutable state exchanged between a secondary driver and its helper thread.
 pub(super) struct SecondaryState {
+    /// Worker state attached after driver construction.
     worker: Option<Arc<WorkerState>>,
+    /// Events waiting for the Arty worker to dispatch.
     pub(super) events: VecDeque<Event>,
+    /// First helper-thread failure awaiting transfer to the worker.
     failure: Option<io::Error>,
+    /// Prevents more polling until the worker drains queued events.
     pub(super) paused: bool,
+    /// Requests helper-thread shutdown.
     shutdown: bool,
 }

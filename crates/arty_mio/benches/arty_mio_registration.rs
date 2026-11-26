@@ -19,9 +19,13 @@ use thread_aware_core::ThreadAware;
 
 const GROUP: &str = "arty_mio/registration";
 
+/// Keeps registration collaborators alive for one benchmark input.
 struct RegistrationState {
+    /// Provides registration through the Arty Mio context.
     io: MioContext,
+    /// Keeps the driver running while the benchmark accesses the context.
     _driver: MioDriver,
+    /// Holds the one source consumed by the registration operation.
     source: Option<UdpSocket>,
 }
 

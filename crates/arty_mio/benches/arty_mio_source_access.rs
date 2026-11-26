@@ -23,14 +23,20 @@ const WRITE_GROUP: &str = "arty_mio/source_access/write";
 const VECTORED_WRITE_GROUP: &str = "arty_mio/source_access/write_vectored";
 const BUFFER: [u8; 64] = [42; 64];
 
+/// Keeps a registered source and its driver alive during access benchmarks.
 struct SourceAccessState {
+    /// Provides direct access to the benchmark source.
     registration: Registered<BenchSource>,
+    /// Keeps the owner driver alive for registration validity.
     _driver: MioDriver,
+    /// Receives bytes from the benchmark source.
     destination: [u8; BUFFER.len()],
 }
 
+/// Provides minimal source operations that record the measured byte count.
 #[derive(Default)]
 struct BenchSource {
+    /// Stores the most recent operation's byte count.
     bytes: usize,
 }
 

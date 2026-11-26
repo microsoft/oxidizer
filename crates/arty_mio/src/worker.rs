@@ -19,9 +19,13 @@ use crate::telemetry::{self, SourceOperation};
 
 pub(crate) const DRIVER_WAKE_TOKEN: Token = Token(usize::MAX);
 
+/// Shared state for all Mio driver contexts in one Arty runtime.
 pub(crate) struct ContextState {
+    /// Active driver state indexed by Arty worker thread.
     workers: Mutex<HashMap<ThreadId, Arc<WorkerState>>>,
+    /// Sink for context and driver telemetry.
     sink: Sink,
+    /// Ensures repeated unattached-context failures emit one diagnostic.
     attachment_failure_reported: AtomicBool,
 }
 
@@ -76,23 +80,38 @@ impl ContextState {
     }
 }
 
+/// Owns registration and failure state for one Arty worker's Mio driver.
 pub(crate) struct WorkerState {
+    /// Worker thread identity used for driver lookup and source registration.
     pub(crate) thread_id: ThreadId,
+    /// Waker for the Arty worker that owns this driver.
     owner_waker: Waker,
+    /// Next registration token allocated on this worker.
     next_token: AtomicUsize,
+    /// Cloned Mio registry used by registration and deregistration calls.
     registry: Registry,
+    /// Active registrations and registry-operation coordination.
     registrations: Mutex<Registrations>,
+    /// Wakes shutdown when the final active registry operation finishes.
     registrations_idle: Condvar,
+    /// First driver-visible source or registry failure.
     failure: Mutex<Option<io::Error>>,
+    /// Sink used for source operation telemetry.
     sink: Sink,
+    /// Ensures registration failures emit one diagnostic per worker.
     registration_failure_reported: AtomicBool,
+    /// Ensures deregistration failures emit one diagnostic per worker.
     deregistration_failure_reported: AtomicBool,
 }
 
 #[derive(Default)]
+/// Tracks registration membership while native registry calls are in progress.
 struct Registrations {
+    /// Rejects new registration work after shutdown begins.
     closed: bool,
+    /// Number of native registration and deregistration calls in progress.
     active_operations: usize,
+    /// Current event-token to readiness-state mapping.
     values: HashMap<Token, Arc<RegistrationEntry>>,
 }
 

@@ -26,6 +26,7 @@ const LIO: u8 = 1 << 7;
 const READ_SIGNALS: u8 = READABLE | ERROR | READ_CLOSED | WRITE_CLOSED | PRIORITY | AIO | LIO;
 const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | LIO;
 
+/// Marks a native registry operation as finished when control leaves a scope.
 struct RegistryOperation<'a>(&'a WorkerState);
 
 impl Drop for RegistryOperation<'_> {
@@ -34,8 +35,11 @@ impl Drop for RegistryOperation<'_> {
     }
 }
 
+/// Stores readiness, waiters, and closure state for one registered source.
 pub(crate) struct RegistrationEntry {
+    /// Readiness and waiter state updated from worker event delivery and task polls.
     inner: Mutex<RegistrationInner>,
+    /// Fast closure flag used by source access before it locks detailed state.
     closed: AtomicBool,
 }
 
@@ -129,11 +133,17 @@ impl RegistrationEntry {
 }
 
 #[derive(Default)]
+/// Readiness state protected by a registration entry's mutex.
 struct RegistrationInner {
+    /// One coalesced read-ready signal waiting to be consumed.
     read_ready: bool,
+    /// One coalesced write-ready signal waiting to be consumed.
     write_ready: bool,
+    /// Most recent task waiting for read readiness.
     read_waiter: Option<Waker>,
+    /// Most recent task waiting for write readiness.
     write_waiter: Option<Waker>,
+    /// Terminal closure state observed by readiness polls.
     closed: bool,
 }
 
@@ -151,9 +161,13 @@ pub struct Registered<S>
 where
     S: Source + Send + 'static,
 {
+    /// Source owned and directly accessed by the registration owner.
     source: S,
+    /// Worker state that owns registration metadata for this source.
     worker: Arc<WorkerState>,
+    /// Token that maps native events back to this registration.
     token: Token,
+    /// Shared readiness state retained by the event dispatcher.
     entry: Arc<RegistrationEntry>,
 }
 
@@ -415,9 +429,13 @@ mod tests {
         assert_eq!(deregister_rx.recv().unwrap(), registration_thread_id);
     }
 
+    /// Scripted source that holds registration open until the shutdown race is established.
     struct BlockingSource {
+        /// Signals when the native registration call starts.
         entered_tx: mpsc::Sender<()>,
+        /// Keeps the registration call pending until the test releases it.
         release_rx: mpsc::Receiver<()>,
+        /// Reports the thread that performs deregistration.
         deregister_tx: mpsc::Sender<std::thread::ThreadId>,
     }
 

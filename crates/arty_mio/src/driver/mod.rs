@@ -33,6 +33,7 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(1);
 /// Shutdown closes readiness for each live registration. It does not take or
 /// drop the registered sources.
 pub struct MioDriver {
+    /// Active driver state until Arty calls the consuming shutdown operation.
     inner: Option<DriverInner>,
 }
 
@@ -140,13 +141,21 @@ impl Drop for MioDriver {
     }
 }
 
+/// Coordinates one worker's driver mode, shared state, and shutdown reporting.
 struct DriverInner {
+    /// Context state used to remove this driver during shutdown.
     context: Arc<ContextState>,
+    /// Worker-owned registration and failure state shared with registrations.
     worker: Arc<WorkerState>,
+    /// Waker that interrupts a waiting primary or secondary poller.
     poll_waker: StdArc<PollWake>,
+    /// Active poll strategy selected from the Arty driver role.
     mode: DriverMode,
+    /// Arty role used to classify driver telemetry.
     role: DriverRole,
+    /// Worker thread represented in driver telemetry.
     thread_id: thread::ThreadId,
+    /// Prevents duplicate cycle or shutdown failure events.
     failure_reported: bool,
 }
 
@@ -208,8 +217,11 @@ impl DriverInner {
     }
 }
 
+/// Selects the poll strategy that satisfies an Arty driver role.
 enum DriverMode {
+    /// Polls Mio directly from the Arty worker cycle.
     Primary(PrimaryDriver),
+    /// Polls Mio on a helper thread and transfers events to the worker.
     Secondary(SecondaryDriver),
 }
 

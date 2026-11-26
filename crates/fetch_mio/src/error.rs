@@ -17,9 +17,13 @@ pub(crate) const LABEL_SCHEME_NOT_ALLOWED: ErrorLabel = ErrorLabel::from_static(
 pub(crate) const LABEL_SOCKET_OPTION: ErrorLabel = ErrorLabel::from_static("socket_option");
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+/// Identifies the connector stage that produced one connection failure.
 pub(crate) enum AttemptPhase {
+    /// Socket connection or completion check failed.
     Connect,
+    /// Worker-local Mio registration failed.
     Registration,
+    /// Socket option application failed.
     SocketOption,
 }
 
@@ -44,9 +48,13 @@ impl fmt::Display for AttemptPhase {
 }
 
 #[derive(Debug)]
+/// Preserves one failed address, failure stage, and operating-system error.
 pub(crate) struct AttemptFailure {
+    /// Resolved address attempted by the connector.
     address: SocketAddr,
+    /// Connector stage in which the attempt failed.
     phase: AttemptPhase,
+    /// Original operating-system error retained for recovery classification.
     error: io::Error,
 }
 
@@ -77,7 +85,9 @@ impl Error for AttemptFailure {
 }
 
 #[derive(Debug)]
+/// Aggregates all failed address attempts for the public connector error.
 struct ConnectFailures {
+    /// Failed attempts retained in resolver order.
     failures: Vec<AttemptFailure>,
 }
 

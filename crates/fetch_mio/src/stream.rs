@@ -13,6 +13,7 @@ use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper_util::client::legacy::connect::{Connected, Connection};
 use mio::net::TcpStream;
 
+/// Abstracts the endpoint operations needed by the readiness retry loop.
 pub(crate) trait StreamIo: Send + Unpin + 'static {
     /// On success, returns at most `buffer.len()`, initializes that many leading
     /// entries, and does not inspect the buffer's previous contents.
@@ -30,14 +31,19 @@ pub(crate) trait StreamIo: Send + Unpin + 'static {
 /// [`WouldBlock`](io::ErrorKind::WouldBlock), it polls only the matching
 /// readiness direction and retries the operation. Readiness is only a hint.
 pub struct MioStream {
+    /// Shared read, write, flush, and shutdown loop for the registered socket.
     core: StreamCore<RegisteredIo>,
 }
 
+/// Adapts one registered Mio stream to the private `StreamIo` contract.
 struct RegisteredIo {
+    /// Worker-local registration that owns the Mio TCP stream.
     registration: Registered<TcpStream>,
 }
 
+/// Reusable readiness loop shared by production and scripted endpoint streams.
 pub(crate) struct StreamCore<I> {
+    /// Endpoint operations that perform direct I/O and expose readiness.
     io: I,
 }
 
@@ -355,13 +361,20 @@ mod tests {
         core.poll_write_vectored(&mut Context::from_waker(waker), buffers)
     }
 
+    /// Supplies deterministic I/O results to stream-core unit tests.
     #[derive(Clone)]
     struct ScriptedIo {
+        /// Holds the remaining scripted read results.
         reads: Arc<Mutex<VecDeque<ReadStep>>>,
+        /// Holds the remaining scripted write results.
         writes: Arc<Mutex<VecDeque<WriteStep>>>,
+        /// Counts read calls so tests can detect repeated polling.
         read_calls: Arc<AtomicUsize>,
+        /// Controls readiness notifications for reads.
         readable: Signal,
+        /// Controls readiness notifications for writes.
         writable: Signal,
+        /// Counts dropped clones to test cleanup behavior.
         drops: Arc<AtomicUsize>,
     }
 
@@ -436,25 +449,37 @@ mod tests {
         }
     }
 
+    /// Defines the next result returned by a scripted read.
     enum ReadStep {
+        /// Copies the supplied bytes into the destination.
         Data(Vec<u8>),
+        /// Reports that the stream reached end of file.
         Eof,
+        /// Reports that the read must wait for readiness.
         WouldBlock,
     }
 
+    /// Defines the next result returned by a scripted write.
     enum WriteStep {
+        /// Reports the supplied number of written bytes.
         Count(usize),
+        /// Reports that the write must wait for readiness.
         WouldBlock,
     }
 
+    /// Provides a manually controlled readiness notification shared by test I/O.
     #[derive(Clone, Default)]
     struct Signal {
+        /// Stores readiness and the task that waits for it.
         state: Arc<Mutex<SignalState>>,
     }
 
+    /// Holds one test signal's readiness and registered waiter.
     #[derive(Default)]
     struct SignalState {
+        /// Stores whether the next readiness poll completes immediately.
         ready: bool,
+        /// Stores the task to wake when the signal becomes ready.
         waker: Option<Waker>,
     }
 
@@ -482,8 +507,10 @@ mod tests {
         }
     }
 
+    /// Counts wake calls made by stream-core unit tests.
     #[derive(Default)]
     struct WakeCounter {
+        /// Stores wake calls across shared references to the counter.
         count: AtomicUsize,
     }
 

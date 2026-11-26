@@ -35,12 +35,16 @@ use crate::stream::registration_closed;
 /// Change it only with measured endpoint-latency evidence.
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(300);
 
+/// Resolves an endpoint host into addresses for connection attempts.
 trait Resolver {
     fn resolve(&self, host: String, port: u16) -> impl Future<Output = Result<Vec<SocketAddr>>> + Send + 'static;
 }
 
+/// Starts one connection attempt and exposes a single-stream result.
 trait Dialer {
+    /// Stream returned by a successful connection attempt.
     type Stream;
+    /// Unpinned connection future stored in the attempt set.
     type Future: Future<Output = std::result::Result<Self::Stream, AttemptFailure>> + Send + Unpin + 'static;
 
     fn connect(&self, address: SocketAddr) -> Self::Future;
@@ -70,9 +74,13 @@ impl MioConnectorOptions {
 /// Fetch creates one connector for each worker.
 #[derive(Clone, Debug)]
 pub struct MioConnector {
+    /// Worker-bound Arty Mio context used to register each new stream.
     context: MioContext,
+    /// Arty scheduler used for blocking name resolution.
     scheduler: Scheduler,
+    /// Runtime clock used to time parallel connection starts.
     clock: Clock,
+    /// Socket configuration applied to every outbound connection.
     options: MioConnectorOptions,
 }
 
@@ -135,7 +143,9 @@ where
 }
 
 #[derive(Clone)]
+/// Moves blocking system name resolution off the Arty async worker.
 struct SystemResolver {
+    /// Scheduler for the worker's blocking work pool.
     scheduler: Scheduler,
 }
 
@@ -259,8 +269,11 @@ where
 }
 
 #[derive(Clone)]
+/// Creates Mio TCP connection futures with the connector's worker state.
 struct MioDialer {
+    /// Worker-bound context that registers connected sockets.
     context: MioContext,
+    /// Socket configuration copied into each connection attempt.
     options: SocketOptions,
 }
 
@@ -277,15 +290,23 @@ impl Dialer for MioDialer {
     }
 }
 
+/// Drives one nonblocking TCP connection from creation to ready stream.
 struct MioConnectFuture {
+    /// Resolved address attempted by this future.
     address: SocketAddr,
+    /// Socket options applied before and after connection completion.
     options: SocketOptions,
+    /// Current ownership state of the connection attempt.
     state: MioConnectState,
 }
 
+/// Ownership states of one Mio connection future.
 enum MioConnectState {
+    /// Context available to create and register a new socket.
     Start(MioContext),
+    /// Registered socket awaiting connection completion.
     Connecting(Registered<TcpStream>),
+    /// Terminal state that prevents a completed future from running again.
     Done,
 }
 
@@ -398,9 +419,13 @@ fn poll_complete_connect(registration: &Registered<TcpStream>, context: &mut Con
 }
 
 #[derive(Debug, Eq, PartialEq)]
+/// Classifies how a transient or failed connect operation should continue.
 enum ConnectErrorAction {
+    /// Repeat the same operation without waiting for new readiness.
     Retry,
+    /// Wait for another write-readiness signal.
     Wait,
+    /// Complete the connection attempt with the current error.
     Fail,
 }
 
@@ -438,9 +463,13 @@ fn finish_failures(failures: Vec<Option<AttemptFailure>>) -> HttpError {
     connect_failures(failures.into_iter().flatten().collect())
 }
 
+/// Stores one future per resolved address until it succeeds or fails.
 struct Attempts<T, F> {
+    /// Indexed futures aligned with the addresses in resolution order.
     slots: Vec<Option<F>>,
+    /// Number of futures that still can produce a terminal result.
     active: usize,
+    /// Carries the stream type through the collection's state type.
     _stream: std::marker::PhantomData<fn() -> T>,
 }
 
@@ -540,10 +569,15 @@ pub mod benchmark {
 
     /// Prepared state for one connector benchmark operation.
     pub struct Harness {
+        /// Identifies the deterministic connection path exercised by the operation.
         scenario: Scenario,
+        /// Advances the fake clock used by the delayed-launch scenario.
         control: ClockControl,
+        /// Supplies the connector with deterministic time.
         clock: Clock,
+        /// Produces addresses for the selected scenario without network access.
         resolver: ScriptedResolver,
+        /// Produces connection attempts for the selected scenario.
         dialer: ScriptedDialer,
     }
 
@@ -573,8 +607,11 @@ pub mod benchmark {
 
     /// The retained output from one connector benchmark operation.
     pub struct Output {
+        /// Keeps the benchmark input and its collaborators alive through measurement.
         harness: Harness,
+        /// Records whether the connector completed successfully.
         result: Result<usize>,
+        /// Records the number of attempts started by the connector.
         launches: usize,
     }
 
@@ -648,7 +685,9 @@ pub mod benchmark {
         }
     }
 
+    /// Resolves benchmark host names from the selected scenario.
     struct ScriptedResolver {
+        /// Selects the ordered addresses returned by the resolver.
         scenario: Scenario,
     }
 
@@ -659,15 +698,22 @@ pub mod benchmark {
         }
     }
 
+    /// Describes the result of one deterministic benchmark attempt.
     #[derive(Clone, Copy)]
     enum AttemptScript {
+        /// Keeps the attempt pending until the connector cancels it.
         Pending,
+        /// Completes the attempt successfully.
         Success,
+        /// Completes the attempt with a connection failure.
         Failure,
     }
 
+    /// Starts benchmark attempts in the order defined by the scenario.
     struct ScriptedDialer {
+        /// Defines the result of each attempt in launch order.
         scripts: &'static [AttemptScript],
+        /// Counts launched attempts so the benchmark can report connector behavior.
         launches: AtomicUsize,
     }
 
@@ -685,9 +731,13 @@ pub mod benchmark {
         }
     }
 
+    /// Represents one in-progress connection in a benchmark scenario.
     struct ScriptedAttempt {
+        /// Supplies the address recorded in failed-attempt diagnostics.
         address: SocketAddr,
+        /// Identifies the successful stream returned by this attempt.
         index: usize,
+        /// Selects the future state returned when this attempt is polled.
         script: AttemptScript,
     }
 
@@ -836,7 +886,9 @@ mod tests {
         future.poll(&mut Context::from_waker(Waker::noop()))
     }
 
+    /// Extracts ready values from futures in deterministic tests.
     trait PollReadyExt<T> {
+        /// Returns the ready value or fails the test when polling produced pending.
         fn unwrap_ready(self) -> T;
     }
 
@@ -849,9 +901,12 @@ mod tests {
         }
     }
 
+    /// Returns scripted DNS results and records resolver requests for assertions.
     #[derive(Clone)]
     struct ScriptedResolver {
+        /// Stores the one result that the next resolution request consumes.
         result: Arc<Mutex<Option<Result<Vec<SocketAddr>>>>>,
+        /// Records hosts and ports passed to the resolver.
         calls: Arc<Mutex<Vec<(String, u16)>>>,
     }
 
@@ -876,15 +931,22 @@ mod tests {
         }
     }
 
+    /// Describes one result that a scripted connection helper returns next.
     enum AttemptScript {
+        /// Returns a future that remains pending until the test drops it.
         Pending(ManualAttemptFuture),
+        /// Completes with the provided stream value.
         Success(&'static str),
+        /// Completes with an error in the selected connection phase.
         Failure(AttemptPhase, io::ErrorKind),
     }
 
+    /// Delivers attempt scripts in launch order and records each address.
     #[derive(Clone)]
     struct ScriptedDialer {
+        /// Holds the remaining results for future connection attempts.
         scripts: Arc<Mutex<VecDeque<AttemptScript>>>,
+        /// Holds launched addresses for behavior assertions.
         launches: Arc<Mutex<Vec<SocketAddr>>>,
     }
 
@@ -918,8 +980,11 @@ mod tests {
         }
     }
 
+    /// Adapts a manually controlled or immediately ready script into a future.
     enum ScriptedAttemptFuture {
+        /// Delegates polling to a future that remains pending.
         Pending(ManualAttemptFuture),
+        /// Supplies a one-shot result from an immediate script.
         Ready(Option<std::result::Result<&'static str, AttemptFailure>>),
     }
 
@@ -934,8 +999,11 @@ mod tests {
         }
     }
 
+    /// Creates pending attempts and observes when the connector cancels them.
     struct ManualAttempt {
+        /// Records which connection phase the future represents.
         phase: AttemptPhase,
+        /// Shares cancellation observations with futures created by this handle.
         dropped_phases: Arc<Mutex<Vec<AttemptPhase>>>,
     }
 
@@ -963,8 +1031,11 @@ mod tests {
         }
     }
 
+    /// Stays pending until dropped and records that cancellation for the test.
     struct ManualAttemptFuture {
+        /// Identifies the connection phase reported when the future is dropped.
         phase: AttemptPhase,
+        /// Receives cancellation observations for assertions by `ManualAttempt`.
         dropped_phases: Arc<Mutex<Vec<AttemptPhase>>>,
     }
 

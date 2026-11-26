@@ -9,7 +9,9 @@ use mio::Registry;
 
 use crate::worker::DRIVER_WAKE_TOKEN;
 
+/// Adapts a Mio waker to the task waker contract required by an Arty driver.
 pub(super) struct PollWake {
+    /// Native waker until shutdown deactivates it.
     inner: Mutex<Option<mio::Waker>>,
 }
 

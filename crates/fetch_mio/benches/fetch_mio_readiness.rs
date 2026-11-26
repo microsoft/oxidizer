@@ -29,27 +29,42 @@ use production::{StreamCore, StreamIo};
 const READ_GROUP: &str = "fetch_mio_readiness/read";
 const WRITE_GROUP: &str = "fetch_mio_readiness/write";
 
+/// Represents the allocation-heavy readiness wait used as a benchmark baseline.
 type ReadinessFuture = Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'static>>;
 
+/// Holds stream state for one read-readiness benchmark iteration.
 struct ReadInput<C> {
+    /// Runs the read path under measurement.
     core: C,
+    /// Controls when a pending read becomes ready.
     signal: Signal,
+    /// Stores the byte destination used by the read.
     destination: [u8; 1],
 }
 
+/// Holds stream state for one write-readiness benchmark iteration.
 struct WriteInput<C> {
+    /// Runs the write path under measurement.
     core: C,
+    /// Controls when a pending write becomes ready.
     signal: Signal,
 }
 
+/// Retains read input and reports expected pending polling.
 struct ReadOutput<C> {
+    /// Preserves the stream state until after measurement.
     input: ReadInput<C>,
+    /// Records the number of expected pending read polls.
     pending_polls: usize,
 }
 
+/// Retains write input and reports observable write results.
 struct WriteOutput<C> {
+    /// Preserves the stream state until after measurement.
     input: WriteInput<C>,
+    /// Records the number of expected pending write polls.
     pending_polls: usize,
+    /// Records the byte count returned by the measured write.
     bytes_written: usize,
 }
 
@@ -231,9 +246,13 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     write.finish();
 }
 
+/// Models a boxed readiness-future path for comparison with `StreamCore`.
 struct BoxedCore<I> {
+    /// Supplies the scripted stream operations.
     io: I,
+    /// Stores a pending boxed read-readiness future between polls.
     read_wait: Option<ReadinessFuture>,
+    /// Stores a pending boxed write-readiness future between polls.
     write_wait: Option<ReadinessFuture>,
 }
 
@@ -304,10 +323,15 @@ impl BoxedCore<ScriptedIo> {
     }
 }
 
+/// Produces one would-block result before completing each I/O direction.
 struct ScriptedIo {
+    /// Counts read attempts to select would-block or data behavior.
     read_calls: usize,
+    /// Counts write attempts to select would-block or write behavior.
     write_calls: usize,
+    /// Controls readiness for read operations.
     readable: Signal,
+    /// Controls readiness for write operations.
     writable: Signal,
 }
 
@@ -374,14 +398,19 @@ impl StreamIo for ScriptedIo {
     }
 }
 
+/// Provides manually controlled readiness for benchmark operations.
 #[derive(Clone, Default)]
 struct Signal {
+    /// Stores readiness and the waiter behind shared handles.
     state: Arc<Mutex<SignalState>>,
 }
 
+/// Holds the mutable state shared by cloned benchmark signals.
 #[derive(Default)]
 struct SignalState {
+    /// States whether the next readiness poll completes immediately.
     ready: bool,
+    /// Stores the task to wake when readiness changes.
     waker: Option<Waker>,
 }
 
@@ -409,7 +438,9 @@ impl Signal {
     }
 }
 
+/// Adapts a benchmark signal to the boxed future baseline.
 struct SignalFuture {
+    /// Supplies readiness state to the future.
     signal: Signal,
 }
 
@@ -421,9 +452,12 @@ impl Future for SignalFuture {
     }
 }
 
+/// Selects the I/O direction for the benchmark readiness future.
 #[derive(Clone, Copy)]
 enum Direction {
+    /// Waits for read readiness.
     Read,
+    /// Waits for write readiness.
     Write,
 }
 

@@ -14,11 +14,17 @@ use super::{COMPLETION_BUDGET, EVENT_CAPACITY};
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 
+/// Runs Mio polling and bounded event dispatch directly on a primary worker.
 pub(super) struct PrimaryDriver {
+    /// Native Mio poller owned for this worker.
     poll: Poll,
+    /// Reused buffer that Mio fills during each poll.
     events: Events,
+    /// Events that remain after the cycle completion budget is exhausted.
     pub(super) pending: VecDeque<Event>,
+    /// Reused slice for one bounded dispatch pass.
     batch: Vec<Event>,
+    /// Reused token-to-registration resolution output for a dispatch pass.
     resolved: Vec<Option<Arc<RegistrationEntry>>>,
 }
 
