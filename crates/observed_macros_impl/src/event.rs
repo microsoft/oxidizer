@@ -188,7 +188,7 @@ impl Parse for MetricAttrBody {
                     if boundaries.is_some() {
                         return Err(Error::new_spanned(key, "duplicate `boundaries` setting"));
                     }
-                    boundaries = Some(value);
+                    boundaries = Some(*value);
                 }
             }
         }
@@ -206,20 +206,21 @@ impl Parse for MetricAttrBody {
 /// `&'static [f64]`, every other option a string.
 enum MetricOption {
     Text(NamedStr),
-    Boundaries { key: Ident, value: Expr },
+    Boundaries { key: Ident, value: Box<Expr> },
 }
 
 impl Parse for MetricOption {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
-        if input.peek(Ident) && input.peek2(Token![=]) && input.fork().parse::<Ident>()? == "boundaries" {
-            let key: Ident = input.parse()?;
-            input.parse::<Token![=]>()?;
+        let key: Ident = input.parse()?;
+        input.parse::<Token![=]>()?;
+        if key == "boundaries" {
             return Ok(Self::Boundaries {
                 key,
-                value: input.parse()?,
+                value: Box::new(input.parse()?),
             });
         }
-        Ok(Self::Text(input.parse()?))
+        let value: LitStr = input.parse()?;
+        Ok(Self::Text(NamedStr { key, value: value.value() }))
     }
 }
 

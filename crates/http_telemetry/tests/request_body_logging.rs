@@ -249,6 +249,18 @@ fn in_memory_body_stays_in_memory() {
 }
 
 #[test]
+fn in_memory_body_is_cut_at_limit() {
+    let kept = Arc::default();
+    let (_body, capture) = respond(
+        |layer| logging(&["text/plain"])(layer).body_size_limit(5),
+        keeping(&kept),
+        request("text/plain", HttpBodyBuilder::new_fake().text("hello world")),
+    );
+
+    assert_eq!(capture.single().log(BODY).cloned(), Some(Value::from("hello")));
+}
+
+#[test]
 fn handler_receives_every_frame_and_error_in_order() {
     let received = |steps: Vec<Step>| {
         let (body, capture) = respond(

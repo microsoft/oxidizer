@@ -191,12 +191,13 @@ fn logged_text_is_cut_at_limit_and_lossy() {
     assert_eq!(
         [
             logged(5, || vec![data("hel"), data("lo wo"), data("rld")]),
+            logged(6, || vec![data("hello"), data(" world")]),
             logged(4, || vec![data("café")]),
             logged(5, || vec![data("ab\u{1f600}")]),
             logged(4, || vec![bytes(b"caf\xff")]),
             logged(32, || vec![bytes(b"caf\xe9")]),
         ],
-        ["hello", "caf", "ab", "caf\u{fffd}", "caf\u{fffd}"].map(|text| [Some(Value::from(text)), Some(Value::from(text))])
+        ["hello", "hello ", "caf", "ab", "caf\u{fffd}", "caf\u{fffd}"].map(|text| [Some(Value::from(text)), Some(Value::from(text))])
     );
 }
 

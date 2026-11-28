@@ -104,6 +104,7 @@ impl Body for TelemetryBody {
                 if let Some(data) = frame.data_ref() {
                     this.bytes_read += data.len() as u64;
                     if let Some(buffer) = &mut this.guard.request.response_body_buffer {
+                        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "push makes the same text as push_last either way; push_last only saves a copy when no bytes came before.")]
                         if ended {
                             buffer.push_last(data);
                         } else {

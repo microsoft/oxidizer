@@ -46,6 +46,7 @@ impl BodyBuffer {
         };
         let length = slot.as_ref().map_or(0, |bytes| bytes.len());
         let count = data.len().min(self.size_limit - length);
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "When no byte fits, the loop below copies none either way; the check only saves reserving a buffer.")]
         if count == 0 {
             return;
         }
@@ -53,9 +54,6 @@ impl BodyBuffer {
         let bytes = slot.get_or_insert_with(|| Box::new(GLOBAL_POOL.get_or_init(GlobalPool::new).reserve(self.size_limit)));
         let mut left = count;
         for (slice, _) in data.slices() {
-            if left == 0 {
-                break;
-            }
             let take = slice.len().min(left);
             bytes.put_slice(&slice[..take]);
             left -= take;
@@ -64,6 +62,7 @@ impl BodyBuffer {
 
     /// Copies the last bytes of the body. If no bytes came before them, they are copied only into the text.
     pub(crate) fn push_last(&mut self, data: &BytesView) {
+        // #[gamma::skip(match_arm.never_matches, tag = "equivalent", reason = "push copies the same bytes, so the text is the same either way; the arm only saves that copy.")]
         match &self.contents {
             BufferContents::Bytes(None) => {
                 self.contents = BufferContents::Text(body_text(data, self.size_limit));
@@ -79,6 +78,7 @@ impl BodyBuffer {
             BufferContents::Bytes(Some(bytes)) => {
                 let view = bytes.peek();
                 // The bytes are in one slice, unless the limit needs more than one block of the pool.
+                // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "to_vec gives the same bytes either way; the check only saves that copy.")]
                 if view.first_slice().len() == view.len() {
                     lossy_text(view.first_slice(), self.size_limit)
                 } else {
