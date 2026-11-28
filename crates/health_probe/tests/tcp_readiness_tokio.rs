@@ -1,9 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Contract tests for Kubernetes TCP readiness.
-
-#![cfg(feature = "tcp")]
+//! Contract tests for Tokio TCP readiness.
 #![expect(
     clippy::unnecessary_literal_unwrap,
     clippy::unwrap_used,
@@ -15,7 +13,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener};
 use std::time::Duration;
 
 use health::{Aggregator, Attribute, Component, Health, Monitor, Publisher};
-use health_probe::kubernetes_tcp::serve;
+use health_probe::tcp::readiness_tokio::serve;
 use observed::Sink;
 use tick::Clock;
 use tokio::net::TcpStream;

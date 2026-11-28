@@ -32,7 +32,7 @@ all-features = true
 [features]
 default = []
 http-readiness-tower = ["dep:http", "dep:tower-service"]
-tcp = ["dep:tick", "dep:tokio"]
+tcp-readiness-tokio = ["dep:tick", "dep:tokio"]
 
 [dependencies]
 http = { workspace = true, optional = true }
@@ -59,6 +59,10 @@ required-features = ["http-readiness-tower"]
 [[test]]
 name = "http_readiness_tower"
 required-features = ["http-readiness-tower"]
+
+[[test]]
+name = "tcp_readiness_tokio"
+required-features = ["tcp-readiness-tokio"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

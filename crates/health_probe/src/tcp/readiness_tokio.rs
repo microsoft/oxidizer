@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Kubernetes TCP readiness over a dedicated socket.
+//! Tokio integration for TCP readiness.
 //!
 //! The server listens only while the aggregate state is [`Health::Healthy`].
 //! It closes each accepted connection without reading or writing data. Use a
@@ -78,9 +78,9 @@ impl TcpIo for TokioTcp {
 /// # Examples
 ///
 /// ```no_run
-/// # #[cfg(feature = "tcp")]
+/// # #[cfg(feature = "tcp-readiness-tokio")]
 /// # async fn example(monitor: health::Monitor, clock: tick::Clock) -> std::io::Result<()> {
-/// use health_probe::kubernetes_tcp::serve;
+/// use health_probe::tcp::readiness_tokio::serve;
 ///
 /// let address = "0.0.0.0:8081".parse().unwrap();
 /// serve(monitor, address, clock).await

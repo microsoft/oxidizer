@@ -17,7 +17,7 @@
 //! # Features
 //!
 //! - `http-readiness-tower` enables the Tower readiness service.
-//! - `tcp` enables the TCP readiness server.
+//! - `tcp-readiness-tokio` enables the Tokio TCP readiness server.
 //!
 //! No features are enabled by default.
 //!
@@ -43,6 +43,5 @@
 #[cfg(any(test, feature = "http-readiness-tower"))]
 pub mod http;
 
-#[cfg(feature = "tcp")]
-#[cfg_attr(docsrs, doc(cfg(feature = "tcp")))]
-pub mod kubernetes_tcp;
+#[cfg(any(test, feature = "tcp-readiness-tokio"))]
+pub mod tcp;

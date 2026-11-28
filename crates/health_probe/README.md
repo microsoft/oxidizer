@@ -26,7 +26,7 @@ contain no component details and disable caching.
 ## Features
 
 * `http-readiness-tower` enables the Tower readiness service.
-* `tcp` enables the TCP readiness server.
+* `tcp-readiness-tokio` enables the Tokio TCP readiness server.
 
 No features are enabled by default.
 
