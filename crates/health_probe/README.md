@@ -30,25 +30,6 @@ contain no component details and disable caching.
 
 No features are enabled by default.
 
-## Kubernetes configuration
-
-Point a TCP probe at a dedicated readiness port:
-
-```yaml
-readinessProbe:
-  tcpSocket:
-    port: 8081
-```
-
-Point an HTTP probe at the route that contains an HTTP adapter:
-
-```yaml
-readinessProbe:
-  httpGet:
-    path: /health/ready
-    port: 8080
-```
-
 
 <hr/>
 <sub>
