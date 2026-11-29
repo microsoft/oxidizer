@@ -13,6 +13,7 @@ use observed::Sink;
 use tick::Clock;
 
 const ADDRESS: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8081);
+const ANVIL_ADDRESS: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 const DEMO_INTERVAL: Duration = Duration::from_secs(5);
 const ANVIL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -27,12 +28,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let anvil = std::env::var_os("ANVIL_EXAMPLE").is_some();
+    let address = if anvil { ANVIL_ADDRESS } else { ADDRESS };
     let interval = if anvil { ANVIL_INTERVAL } else { DEMO_INTERVAL };
     let transitions = if anvil { 2 } else { usize::MAX };
     let mut ready = false;
-    let mut server = Box::pin(readiness_tokio::serve(monitor, ADDRESS, Clock::new_tokio()));
+    let mut server = Box::pin(readiness_tokio::serve(monitor, address, Clock::new_tokio()));
 
-    println!("TCP readiness demo on {ADDRESS}");
+    println!("TCP readiness demo on {address}");
     println!("The port starts closed and changes state every {} seconds.", interval.as_secs_f32());
 
     for _ in 0..transitions {
@@ -51,7 +53,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             (Health::Unhealthy, "not-ready")
         };
         publisher.publish(health, [("demo", label)]);
-        println!("{label}: port {}", if ready { "open" } else { "closed" });
+        println!(
+            "published {label}; the readiness listener will {}",
+            if ready { "open" } else { "close" }
+        );
     }
 
     Ok(())
