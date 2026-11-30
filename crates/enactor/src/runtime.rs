@@ -55,7 +55,7 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is 
 /// # Examples
 ///
 /// ```
-/// use enactor::{Actor, ActorRef, ActorRuntime, Context};
+/// use enactor::{Actor, ActorRuntime, Context};
 ///
 /// struct Printer;
 ///
@@ -69,11 +69,13 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is 
 ///
 /// #[arty::main]
 /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-///     let runtime = ActorRuntime::new(&cx);
-///     let printer: ActorRef<String> = runtime.spawn(Printer);
+///     let runtime = ActorRuntime::from(&cx);
+///     let printer = runtime.builder().spawn(Printer);
 ///
 ///     printer.tell("hello".to_owned()).await?;
 ///     printer.drain().await?;
+///     // The runtime stops when `main` returns, so wait until the printer ends.
+///     printer.exit().await;
 ///     Ok(())
 /// }
 /// ```
