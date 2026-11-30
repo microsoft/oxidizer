@@ -1,14 +1,13 @@
-codecov:
-  notify:
-    # Wait for all coverage matrix jobs to upload before reporting a status.
-    # Each coverage-producing OS in the `pr-test` matrix in
-    # .github/workflows/anvil-pr-impl.yml does a
-    # single upload (its comma-separated lcov files are merged into one report),
-    # so this must equal the number of OS entries in that matrix. Without this,
-    # An enabled `codecov/project` status can run after the first upload, before
-    # data from the other platforms has arrived.
-    # Keep this in sync with the number of uploading `pr-test` legs.
-    after_n_builds: 3
+comment:
+  # Wait for all coverage matrix jobs to upload before posting a pull request comment.
+  # Each coverage-producing OS in the `pr-test` matrix in
+  # .github/workflows/anvil-pr-impl.yml does a
+  # single upload (its comma-separated lcov files are merged into one report),
+  # so this must equal the number of OS entries in that matrix. Without this,
+  # Codecov can post the pull request comment after the first upload, before
+  # data from the other platforms has arrived.
+  # Keep this in sync with the number of uploading `pr-test` legs.
+  after_n_builds: 3
 coverage:
   precision: 1
   round: down
