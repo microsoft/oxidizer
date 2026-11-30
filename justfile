@@ -122,23 +122,6 @@ _test-http-headers-simd-no-std target: anvil-tool-rustc-validate-prereqs
     & cargo {{_anvil_stable_toolchain_args}} test @testArgs
     exit $LASTEXITCODE
 
-# Run compile-fail tests while iterating on macro diagnostics.
-[arg("package", long)]
-[arg("filter", long)]
-[script("pwsh", "-NoProfile")]
-trybuild package filter="": anvil-tool-rustc-validate-prereqs
-    $ErrorActionPreference = "Stop"
-    cargo {{_anvil_stable_toolchain_args}} test --package "{{ package }}" --all-features --locked --tests -- "{{ filter }}"
-
-# Rewrite compile-fail diagnostic snapshots after an intentional change.
-[arg("package", long)]
-[arg("filter", long)]
-[script("pwsh", "-NoProfile")]
-trybuild-overwrite package filter="": anvil-tool-rustc-validate-prereqs
-    $ErrorActionPreference = "Stop"
-    $env:TRYBUILD = "overwrite"
-    cargo {{_anvil_stable_toolchain_args}} test --package "{{ package }}" --all-features --locked --tests -- "{{ filter }}"
-
 # Install the Linux-only Callgrind benchmark runner.
 [script("pwsh", "-NoProfile")]
 setup-callgrind:

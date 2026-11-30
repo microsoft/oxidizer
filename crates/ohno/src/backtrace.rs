@@ -23,7 +23,7 @@ pub(crate) enum Backtrace {
 
 impl Backtrace {
     /// Create a `Backtrace` from a standard backtrace.
-    #[cfg_attr(ohno_has_coverage_attribute, coverage(off))] // we can't create Unsupported backtraces in tests
+    #[cfg_attr(coverage_nightly, coverage(off))] // we can't create Unsupported backtraces in tests
     pub(crate) fn from_backtrace(bt: StdBacktrace) -> Self {
         Self::from_status(&bt.status(), || Arc::new(bt))
     }
@@ -73,7 +73,7 @@ impl Backtrace {
     }
 }
 
-#[cfg_attr(ohno_has_coverage_attribute, coverage(off))]
+#[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
