@@ -3,7 +3,6 @@
 
 use std::task::Poll;
 
-use arty::core::{Thread, ThreadAware};
 use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn};
 use arty::runtime::{RuntimeBuilder, RuntimeControl};
 use observed::Sink;
@@ -89,23 +88,12 @@ impl ObservedExt for &RuntimeControl {
     }
 }
 
-#[derive(Clone)]
-struct SpawnHookData {
-    options: ObservedOptions,
+fn task_spawn(options: ObservedOptions) -> HookFn<TaskSpawn, Sink> {
+    HookFn::new(options.sink, capture_enrichment)
 }
 
-impl ThreadAware for SpawnHookData {
-    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
-        self.options.sink.relocate(source, destination);
-    }
-}
-
-fn task_spawn(options: ObservedOptions) -> HookFn<TaskSpawn, SpawnHookData> {
-    HookFn::new(SpawnHookData { options }, capture_enrichment)
-}
-
-fn capture_enrichment(event: &mut TaskSpawn, data: &SpawnHookData) {
-    event.observe_with(data.options.sink.transfer_context(), ObservedTask::new);
+fn capture_enrichment(event: &mut TaskSpawn, sink: &Sink) {
+    event.observe_with(sink.transfer_context(), ObservedTask::new);
 }
 
 /// Keeps the submission snapshot across polls and the worker guard only during
