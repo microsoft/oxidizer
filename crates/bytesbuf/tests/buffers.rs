@@ -4,9 +4,11 @@
 //! Buffer construction, writes, and standard I/O adapters.
 
 use core::sync::atomic as sync_fence;
+#[cfg(feature = "std")]
 use std::sync::LazyLock;
 
 use bytesbuf::mem;
+#[cfg(feature = "std")]
 use bytesbuf::mem::GlobalPool;
 
 #[cfg(feature = "std")]
