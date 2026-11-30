@@ -71,7 +71,7 @@ http = { workspace = true, optional = true }
 http_headers_simd = { workspace = true, features = ["std"] }
 httpdate = { workspace = true, optional = true }
 idna = { workspace = true, optional = true, features = ["compiled_data", "std"] }
-itoa = { workspace = true }
+itoa.workspace = true
 serde = { workspace = true, optional = true, features = ["derive", "std"] }
 sha1 = { workspace = true, optional = true, features = ["std"] }
 smallvec = { workspace = true, features = ["const_new"] }
@@ -90,7 +90,7 @@ headers = { workspace = true }
 http = { workspace = true }
 httpdate = { workspace = true }
 idna = { workspace = true, features = ["compiled_data", "std"] }
-metabench = { path = "../metabench" }
+metabench = { workspace = true }
 paste = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }

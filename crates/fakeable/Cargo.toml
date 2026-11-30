@@ -25,7 +25,7 @@ all-features = true
 [package.metadata.coverage-gate]
 min-lines-percent = 0
 
-# Feature-enabled doctests load this dependency, but cargo-unused-deps does not inspect doctest usage.
+# Used by feature-enabled doctests; cargo-udeps does not inspect doctest usage.
 [package.metadata.unused-deps]
 allowed = ["mockall"]
 

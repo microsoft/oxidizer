@@ -60,7 +60,7 @@ allocator-api2 = { workspace = true, features = ["alloc"] }
 # Legacy `allocator-api2` 0.2 line, used by hashbrown (and other crates) that
 # have not yet migrated to the modern API. `&Arena` implements *both* this and
 # the 0.4 `Allocator` trait so it can back hashbrown collections directly.
-allocator-api2-02 = { workspace = true, features = ["alloc"] }
+allocator-api2-02 = { package = "allocator-api2", version = "0.2", default-features = false, features = ["alloc"] }
 bytemuck = { workspace = true, features = ["derive"], optional = true }
 bytes = { workspace = true, optional = true }
 bytesbuf = { workspace = true, optional = true }

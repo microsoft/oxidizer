@@ -34,7 +34,7 @@ test-util = []
 [dev-dependencies]
 bolero = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
-metabench = { path = "../metabench" }
+metabench = { workspace = true }
 
 [[bench]]
 name = "http_headers_simd_no_std_dispatch"

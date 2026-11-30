@@ -19,7 +19,7 @@ include.workspace = true
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/allocation_hints"
 
 [dependencies]
-pin-project-lite = { workspace = true }
+pin-project-lite.workspace = true
 
 # >>> anvil-managed: anvil-lints
 [lints]

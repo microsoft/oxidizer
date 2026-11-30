@@ -63,12 +63,11 @@ include = [
 # external dependencies
 ahash = { version = "0.8.4", default-features = false }
 all_the_time = { version = "0.6.2", default-features = false }
-alloc_tracker = { version = "0.7.13", default-features = false }
+alloc_tracker = { version = "0.7.1", default-features = false }
 
 # local dependencies
 allocator-api2 = { version = "0.4.0", default-features = false }
 # hashbrown 0.17 uses this allocator trait version for system-backed tables.
-allocator-api2-02 = { package = "allocator-api2", version = "0.2.21", default-features = false }
 anyspawn = { path = "crates/anyspawn", default-features = false, version = "0.12.0" }
 arc-swap = { version = "1.9.5", default-features = false }
 argh = { version = "0.1.13", default-features = false }
@@ -99,7 +98,7 @@ bytesbuf_io = { path = "crates/bytesbuf_io", default-features = false, version =
 cachet_memory = { path = "crates/cachet_memory", default-features = false, version = "0.10.0" }
 cachet_service = { path = "crates/cachet_service", default-features = false, version = "0.6.2" }
 cachet_tier = { path = "crates/cachet_tier", default-features = false, version = "0.6.2" }
-cc = { version = "1.2.26", default-features = false }
+cc = { version = "1.2", default-features = false }
 cfg_aliases = { version = "0.2.2", default-features = false }
 chumsky = { version = "0.14.2", default-features = false }
 clap = { version = "4.6.4", default-features = false }
@@ -110,8 +109,8 @@ compressors = { path = "crates/compressors", default-features = false, version =
 const-hex = { version = "1.15.0", default-features = false }
 criterion = { version = "0.8.2", default-features = false }
 crossterm = { version = "0.29.0", default-features = false }
-ctor = { version = "1.0.8", default-features = false }
-darling = { version = "0.24.1", default-features = false }
+ctor = { version = "1.0.8", default-features = false, features = ["proc_macro"] }
+darling = { version = "0.24.0", default-features = false }
 dashmap = { version = "6.1.0", default-features = false }
 data_privacy = { path = "crates/data_privacy", default-features = false, version = "0.13.3" }
 data_privacy_core = { path = "crates/data_privacy_core", default-features = false, version = "0.1.4" }
@@ -120,7 +119,7 @@ data_privacy_macros_impl = { path = "crates/data_privacy_macros_impl", default-f
 deadpool = { version = "0.13.0", default-features = false }
 derive_more = { version = "2.0.1", default-features = false }
 dynosaur = { version = "0.3.0", default-features = false }
-either-or-both = { version = "0.3.0", default-features = false }
+either-or-both = { version = "0.3", default-features = false }
 events_once = { version = "0.5.32", default-features = false }
 fakeable = { path = "crates/fakeable", default-features = false, version = "0.2.5" }
 fakeable_impl = { path = "crates/fakeable_impl", default-features = false, version = "=0.2.5" }
@@ -136,9 +135,9 @@ foldhash = { version = "0.2.0", default-features = false }
 fundle = { path = "crates/fundle", default-features = false, version = "0.4.2" }
 fundle_macros = { path = "crates/fundle_macros", default-features = false, version = "=0.4.2" }
 fundle_macros_impl = { path = "crates/fundle_macros_impl", default-features = false, version = "=0.4.2" }
-futures = { version = "0.3.34", default-features = false }
-futures-core = { version = "0.3.34", default-features = false }
-futures-util = { version = "0.3.34", default-features = false }
+futures = { version = "0.3.31", default-features = false }
+futures-core = { version = "0.3.31", default-features = false }
+futures-util = { version = "0.3.31", default-features = false }
 getrandom = { version = "0.4.3", default-features = false }
 # Keep the library and summary parser aligned with gungraun-runner's schema.
 gungraun = { version = "=0.20.0", default-features = false }
@@ -166,14 +165,15 @@ insta = { version = "1.44.1", default-features = false }
 internity_macros = { path = "crates/internity_macros", default-features = false, version = "=0.3.2" }
 internity_macros_impl = { path = "crates/internity_macros_impl", default-features = false, version = "=0.3.2" }
 itoa = { version = "1.0.17", default-features = false }
-jiff = { version = "1.0.0", default-features = false }
+jiff = { version = "1.0", default-features = false }
 lasso = { version = "0.7.3", default-features = false }
 layered = { path = "crates/layered", default-features = false, version = "0.3.10" }
-libc = { version = "0.2.191", default-features = false }
+libc = { version = "0.2.178", default-features = false }
 log = { version = "0.4.34", default-features = false }
 loom = { version = "0.7.2", default-features = false }
 many_cpus = { version = "2.1.0", default-features = false }
 matchit = { version = "0.9.2", default-features = false }
+metabench = { path = "crates/metabench", default-features = false, version = "0.3.1" }
 metabench_macros = { path = "crates/metabench_macros", default-features = false, version = "=0.3.1" }
 metabench_macros_impl = { path = "crates/metabench_macros_impl", default-features = false, version = "=0.3.1" }
 mimalloc = { version = "0.1.52", default-features = false }
@@ -184,13 +184,14 @@ msvc_spectre_libs_build = { path = "crates/msvc_spectre_libs_build", default-fea
 multitude_macros = { path = "crates/multitude_macros", default-features = false, version = "=0.15.0" }
 multitude_macros_impl = { path = "crates/multitude_macros_impl", default-features = false, version = "=0.15.0" }
 native-tls = { version = "0.2.18", default-features = false }
-new_zealand = { version = "1.0.7", default-features = false }
+new_zealand = { version = "1.0.4", default-features = false }
 nix = { version = "0.32.0", default-features = false }
 nm = { version = "0.1.21", default-features = false }
 nonempty = { version = "0.12.0", default-features = false }
 object-pool = { version = "0.6.0", default-features = false }
 observed = { path = "crates/observed", default-features = false, version = "0.31.0" }
 observed_destination_core = { path = "crates/observed_destination_core", default-features = false, version = "0.29.3" }
+observed_destination_stdout = { path = "crates/observed_destination_stdout", default-features = false, version = "0.2.0" }
 observed_macros = { path = "crates/observed_macros", default-features = false, version = "=0.31.0" }
 observed_macros_impl = { path = "crates/observed_macros_impl", default-features = false, version = "=0.31.0" }
 observed_utils = { path = "crates/observed_utils", default-features = false, version = "0.7.0" }
@@ -211,10 +212,10 @@ pin-project = { version = "1.1.8", default-features = false }
 pin-project-lite = { version = "0.2.13", default-features = false }
 # Like ohno, use the published version shared with an external consumer (events_once).
 plurality = { default-features = false, version = "0.2.4" }
-postcard = { version = "1.1.3", default-features = false }
+postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 prettyplease = { version = "0.3.0", default-features = false }
 proc-macro-crate = { version = "3.5.0", default-features = false }
-proc-macro2 = { version = "1.0.106", default-features = false }
+proc-macro2 = { version = "1.0.103", default-features = false }
 prost = { version = "0.14.4", default-features = false }
 prost-build = { version = "0.14.4", default-features = false }
 prost-reflect = { version = "0.16.4", default-features = false }
@@ -222,9 +223,9 @@ prost-types = { version = "0.14.4", default-features = false }
 protox = { version = "0.10.0", default-features = false }
 ptr_meta = { version = "0.3.1", default-features = false }
 quinn = { version = "0.11.12", default-features = false }
-quote = { version = "1.0.45", default-features = false }
+quote = { version = "1.0.42", default-features = false }
 rapidhash = { version = "4.1.1", default-features = false }
-ratatui = { version = "0.30.2", default-features = false }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 rcgen = { version = "0.14.5", default-features = false }
 recoverable = { path = "crates/recoverable", default-features = false, version = "0.3.1" }
 regex = { version = "1.12.2", default-features = false }
@@ -234,7 +235,7 @@ routerama = { path = "crates/routerama", default-features = false, version = "0.
 routerama_build = { path = "crates/routerama_build", default-features = false, version = "=0.3.2" }
 routerama_macros = { path = "crates/routerama_macros", default-features = false, version = "=0.3.2" }
 rstest = { version = "0.28.0", default-features = false }
-rustc-hash = { version = "2.1.3", default-features = false }
+rustc-hash = { version = "2.1.0", default-features = false }
 rustls = { version = "0.23.46", default-features = false }
 rustls-pki-types = { version = "1.14.1", default-features = false }
 rustls-platform-verifier = { version = "0.7.0", default-features = false }
@@ -249,19 +250,19 @@ seismograph_runtime = { path = "crates/seismograph_runtime", default-features = 
 serde = { version = "1.0.228", default-features = false }
 serde_core = { version = "1.0.228", default-features = false }
 serde_html_form = { version = "0.4.1", default-features = false }
-serde_json = { version = "1.0.150", default-features = false }
+serde_json = { version = "1.0.145", default-features = false }
 serde_urlencoded = { version = "0.7.1", default-features = false }
 serial_test = { version = "4.0.1", default-features = false }
 sha1 = { version = "0.10.7", default-features = false }
 sharded-slab = { version = "0.1.7", default-features = false }
 slab = { version = "0.4.12", default-features = false }
 slotmap = { version = "1.1.1", default-features = false }
-smallvec = { version = "1.15.2", default-features = false }
+smallvec = { version = "1.15.1", default-features = false }
 static_assertions = { version = "1.1.0", default-features = false }
 string-interner = { version = "0.20.0", default-features = false }
 string_cache = { version = "0.11.0", default-features = false }
 symbol_table = { version = "0.5.0", default-features = false }
-syn = { version = "3.0.3", default-features = false }
+syn = { version = "3.0.2", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
 templated_uri = { path = "crates/templated_uri", default-features = false, version = "0.7.2" }
 templated_uri_macros = { path = "crates/templated_uri_macros", default-features = false, version = "=0.7.2" }
@@ -283,7 +284,7 @@ tonic-prost-build = { version = "0.14.2", default-features = false }
 tower = { version = "0.5.2", default-features = false }
 tower-layer = { version = "0.3.3", default-features = false }
 tower-service = { version = "0.3.3", default-features = false }
-tracing = { version = "0.1.44", default-features = false }
+tracing = { version = "0.1.41", default-features = false }
 tracing-appender = { version = "0.2.5", default-features = false }
 tracing-subscriber = { version = "0.3.20", default-features = false }
 trait-variant = { version = "0.1.2", default-features = false }

@@ -34,14 +34,14 @@ doc = false
 
 [dependencies]
 clap = { workspace = true, features = ["color", "derive", "error-context", "help", "std", "suggestions", "usage"] }
-crossterm = { workspace = true }
+crossterm.workspace = true
 jiff = { workspace = true, default-features = true }
 performables = { workspace = true, features = ["seismograph"] }
-ratatui = { workspace = true, features = ["crossterm", "unstable-rendered-line-info"] }
-seismograph = { workspace = true }
-seismograph_protocol = { workspace = true }
-seismograph_rallocator = { workspace = true }
-seismograph_runtime = { workspace = true }
+ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
+seismograph.workspace = true
+seismograph_protocol.workspace = true
+seismograph_rallocator.workspace = true
+seismograph_runtime.workspace = true
 
 [dev-dependencies]
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }

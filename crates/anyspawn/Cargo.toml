@@ -46,7 +46,7 @@ tokio = { workspace = true, features = ["rt"], optional = true }
 [dev-dependencies]
 arty = { path = "../arty", default-features = false, features = ["rt"] }
 criterion = { workspace = true }
-ctor = { workspace = true, features = ["proc_macro"] }
+ctor = { workspace = true }
 futures = { workspace = true, features = ["executor"] }
 many_cpus = { workspace = true }
 observed = { path = "../observed" }
