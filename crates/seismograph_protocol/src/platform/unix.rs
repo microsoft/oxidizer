@@ -1458,6 +1458,24 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "native pathname socket ownership and file metadata")]
+    fn dropping_the_listener_preserves_sockets_when_its_parent_is_replaced() {
+        let directory = crate::testing::Directory::new();
+        let descriptor = directory.descriptor();
+        let path = descriptor.endpoint.path();
+        let listener = Listener::bind(&descriptor).unwrap();
+        let parent = directory.path();
+        let moved = parent.with_extension("moved");
+        fs::rename(parent, &moved).unwrap();
+        let _replacement = UnixListener::bind(parent).unwrap();
+        assert_eq!(fs::symlink_metadata(path).unwrap_err().kind(), io::ErrorKind::NotADirectory);
+
+        drop(listener);
+        assert!(parent.exists());
+        assert!(moved.join(path.file_name().unwrap()).exists());
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore = "native descriptor errors and Unix socket binding")]
     fn descriptor_and_socket_setup_return_the_cause_of_bad_paths() {
         let directory = crate::testing::Directory::new();

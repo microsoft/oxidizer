@@ -621,10 +621,10 @@ mod tests {
             (socket_table, socket_registry)
         };
 
-        for caller in [uid, 0] {
+        for (caller, runtime_root) in [(uid, Some(runtime.as_path())), (0, Some(runtime.as_path())), (uid, None)] {
             let entries = registry_directories_in(
                 caller,
-                Some(&runtime),
+                runtime_root,
                 &runtime_users,
                 &temporary,
                 #[cfg(target_os = "linux")]
@@ -638,16 +638,16 @@ mod tests {
                     (entry.path, entry.owner)
                 })
                 .collect::<BTreeMap<_, _>>();
-            assert_eq!(
-                directories,
-                BTreeMap::from([
-                    (explicit.clone(), MonitorOwner::UnixUser(uid)),
-                    (conventional.clone(), MonitorOwner::UnixUser(uid)),
-                    (fallback.clone(), MonitorOwner::UnixUser(uid)),
-                    #[cfg(target_os = "linux")]
-                    (socket_registry.clone(), MonitorOwner::UnixUser(uid)),
-                ])
-            );
+            let mut expected = BTreeMap::from([
+                (conventional.clone(), MonitorOwner::UnixUser(uid)),
+                (fallback.clone(), MonitorOwner::UnixUser(uid)),
+                #[cfg(target_os = "linux")]
+                (socket_registry.clone(), MonitorOwner::UnixUser(uid)),
+            ]);
+            if runtime_root.is_some() {
+                expected.insert(explicit.clone(), MonitorOwner::UnixUser(uid));
+            }
+            assert_eq!(directories, expected);
             let mut expected_errors = Vec::new();
             if caller == 0 {
                 expected_errors.push(io::ErrorKind::NotADirectory);
