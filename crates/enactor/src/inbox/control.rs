@@ -28,22 +28,10 @@ impl Signal {
     }
 }
 
-/// Reserved for future inbox-local commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Command {}
-
-impl Command {
-    pub(super) const fn apply(self, _state: State) -> State {
-        match self {}
-    }
-}
-
 /// Item carried on the inbox control queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Control {
     Signal(Signal),
-    #[expect(dead_code, reason = "reserved for future inbox-consumed control requests")]
-    Command(Command),
 }
 
 impl Sender<Control> {

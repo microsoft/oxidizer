@@ -15,9 +15,7 @@ pub(super) enum State {
 
 impl State {
     pub(super) const fn transition(self, control: Control) -> Self {
-        match control {
-            Control::Signal(signal) => signal.apply(self),
-            Control::Command(command) => command.apply(self),
-        }
+        let Control::Signal(signal) = control;
+        signal.apply(self)
     }
 }

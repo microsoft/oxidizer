@@ -367,10 +367,7 @@ impl ActorRuntime {
 
         while let Ok(message) = inbox.recv().await {
             actor.handle(message, &mut ctx).await;
-
-            if ctx.apply(&inbox) {
-                break;
-            }
+            ctx.apply(&inbox);
         }
 
         let exit = inbox.exit();

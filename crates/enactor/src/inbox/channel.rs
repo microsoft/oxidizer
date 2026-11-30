@@ -176,16 +176,17 @@ impl<T> Sender<T> {
         let value = message
             .take()
             .expect("send polls this function until it returns Ready, and only Pending puts the value back");
-        let value = match self.try_send(value) {
-            Ok(()) => return Poll::Ready(Ok(())),
-            Err(TrySendError::Closed(value)) => return Poll::Ready(Err(SendError(value))),
-            Err(TrySendError::Full(value)) => value,
-        };
 
         // Register before the second attempt. A receive or a close that happens
         // between the two attempts then still wakes this task.
-        self.state.register_sender(cx.waker());
-        match self.try_send(value) {
+        let sent = self.try_send(value).or_else(|error| match error {
+            TrySendError::Full(value) => {
+                self.state.register_sender(cx.waker());
+                self.try_send(value)
+            }
+            closed @ TrySendError::Closed(_) => Err(closed),
+        });
+        match sent {
             Ok(()) => Poll::Ready(Ok(())),
             Err(TrySendError::Closed(value)) => Poll::Ready(Err(SendError(value))),
             Err(TrySendError::Full(value)) => {
@@ -255,14 +256,6 @@ impl<T> Receiver<T> {
 
     /// Closes the channel to new sends.
     pub(crate) fn close(&self) {
-        self.state.close();
-    }
-}
-
-impl<T> Drop for Receiver<T> {
-    fn drop(&mut self) {
-        // No value can be received anymore. Closing wakes the waiting sends, so
-        // they return their values instead of waiting for space.
         self.state.close();
     }
 }

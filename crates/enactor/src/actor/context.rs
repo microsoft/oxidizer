@@ -283,22 +283,10 @@ impl<M: Message> Context<M> {
 
     /// Applies any pending lifecycle request to `inbox`.
     ///
-    /// The return value is `true` when the actor loop should exit after the current message.
-    pub(crate) fn apply(&mut self, inbox: &Inbox<M>) -> bool {
-        let Some(control) = self.control.take() else {
-            return false;
-        };
-
-        match control {
-            Control::Signal(Signal::Stop) => {
-                inbox.stop();
-                true
-            }
-            Control::Signal(Signal::Drain) => {
-                inbox.drain();
-                false
-            }
-            Control::Command(command) => match command {},
+    /// After a stop, the next receive from `inbox` fails, so the actor loop ends.
+    pub(crate) fn apply(&mut self, inbox: &Inbox<M>) {
+        if let Some(Control::Signal(signal)) = self.control.take() {
+            inbox.request(signal);
         }
     }
 }

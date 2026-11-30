@@ -220,9 +220,7 @@ impl<M: Message> Inbox<M> {
     /// Applies queued control requests and returns the current delivery state.
     fn advance(&self) -> State {
         while let Some(control) = self.try_recv_control() {
-            if self.transition(control) == State::Stopped {
-                break;
-            }
+            self.transition(control);
         }
 
         self.state()
@@ -242,19 +240,13 @@ impl<M: Message> Inbox<M> {
         }
     }
 
-    fn request(&self, signal: Signal) {
+    /// Closes the message queue and applies `signal` at once.
+    ///
+    /// After a drain, the inbox delivers the buffered messages, then stops.
+    /// After a stop, it delivers nothing more.
+    pub(crate) fn request(&self, signal: Signal) {
         self.delivery.close();
         self.state.set(signal.apply(self.state()));
-    }
-
-    /// Closes the message queue, delivers buffered messages, then stops.
-    pub(crate) fn drain(&self) {
-        self.request(Signal::Drain);
-    }
-
-    /// Closes the message queue and stops delivery immediately.
-    pub(crate) fn stop(&self) {
-        self.request(Signal::Stop);
     }
 
     /// Ends delivery after a receive-loop body returns, and reports how the loop ended.
@@ -262,9 +254,8 @@ impl<M: Message> Inbox<M> {
     /// Buffered messages are dropped now. Otherwise they would stay in the
     /// channel until every sender drops, and an ask that waits for one of them
     /// would wait forever. A drain that left messages unread did not finish, so
-    /// it counts as a stop.
+    /// it counts as a stop. The inbox closes the mailbox when it drops.
     pub(crate) fn finish(&self) -> LoopExit {
-        self.delivery.close();
         let unread = std::iter::from_fn(|| self.delivery.try_recv().ok()).count();
         match (self.exit(), unread) {
             (LoopExit::Drained, 0) => LoopExit::Drained,
@@ -275,11 +266,11 @@ impl<M: Message> Inbox<M> {
 
 impl<M: Message> Drop for Inbox<M> {
     fn drop(&mut self) {
+        // Close first, so that no message arrives after the loop below. Closing
+        // also wakes the sends that wait for space, and they get their messages back.
         self.delivery.close();
-        self.control_rx.close();
         // Closing does not release queued payloads while sender handles remain.
-        while self.delivery.try_recv().is_ok() {}
-        while self.control_rx.try_recv().is_ok() {}
+        std::iter::from_fn(|| self.delivery.try_recv().ok()).for_each(drop);
     }
 }
 
