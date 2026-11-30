@@ -28,14 +28,14 @@ fn reports_readiness() {
 #[test]
 fn reads_current_state_for_each_request() {
     let (monitor, _component, mut publisher) = monitor_in(Health::Unhealthy);
-    let observer = monitor.clone();
+    let mut observer = monitor.clone();
     let mut service = service(monitor);
 
     let response = block_on(service.call(Request::new("ignored"))).unwrap();
     assert_eq!(response.status(), http::StatusCode::SERVICE_UNAVAILABLE);
 
     publisher.publish(Health::Healthy, [("case", "updated")]);
-    wait_for_monitor(&observer, Health::Healthy);
+    wait_for_monitor(&mut observer, Health::Healthy);
 
     let response = block_on(service.call(Request::new("ignored"))).unwrap();
     assert_eq!(response.status(), http::StatusCode::OK);

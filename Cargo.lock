@@ -2459,7 +2459,6 @@ dependencies = [
  "http",
  "observed",
  "process_health",
- "testing_aids",
  "tokio",
  "tower",
  "tower-service",
