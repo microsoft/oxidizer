@@ -94,7 +94,8 @@ fn assert_derive_diagnostic(input: &str, range_text: &str, occurrence: usize, me
 #[test]
 fn display_reports_raw_identifier_spelling() {
     assert_attribute_diagnostic(
-        r#"#[display("bad: {typ}")]
+        r#"
+#[display("bad: {typ}")]
 struct RawIdentifierFieldError {
     r#type: String,
 }"#,
@@ -107,7 +108,8 @@ struct RawIdentifierFieldError {
 #[test]
 fn display_reports_unknown_fields_at_their_source_terms() {
     assert_attribute_diagnostic(
-        r#"#[display("bad path: {pth}")]
+        r#"
+#[display("bad path: {pth}")]
 struct NamedPlaceholderError {
     path: String,
     code: i32,
@@ -117,7 +119,8 @@ struct NamedPlaceholderError {
         "unknown field `pth` in `#[display(...)]`, available fields: `path`, `code`",
     );
     assert_attribute_diagnostic(
-        r#"#[display("bad: {}", cnt * 2)]
+        r#"
+#[display("bad: {}", cnt * 2)]
 struct BinaryRootError {
     count: u32,
 }"#,
@@ -126,7 +129,8 @@ struct BinaryRootError {
         "unknown field `cnt` in `#[display(...)]`, available fields: `count`",
     );
     assert_attribute_diagnostic(
-        r#"#[display("bad path: {}", pth.display())]
+        r#"
+#[display("bad path: {}", pth.display())]
 struct PositionalRootError {
     path: String,
     code: i32,
@@ -136,7 +140,8 @@ struct PositionalRootError {
         "unknown field `pth` in `#[display(...)]`, available fields: `path`, `code`",
     );
     assert_attribute_diagnostic(
-        r#"#[display("bad path: {1}")]
+        r#"
+#[display("bad path: {1}")]
 struct InjectedIndexError(String);"#,
         r#""bad path: {1}""#,
         0,
@@ -151,7 +156,8 @@ fn display_rejects_self_prefixes_and_unsupported_roots_at_the_full_term() {
     let self_prefixed = "`#[display(...)]` positional arguments are implicitly scoped to `self`, \
          so a field is referenced by its bare name, without a `self.` prefix";
     assert_attribute_diagnostic(
-        r#"#[display("bad path: {}", self.path.display())]
+        r#"
+#[display("bad path: {}", self.path.display())]
 struct PrefixedError {
     path: String,
 }"#,
@@ -160,7 +166,8 @@ struct PrefixedError {
         self_prefixed,
     );
     assert_attribute_diagnostic(
-        r#"#[display("bad path: {}", self)]
+        r#"
+#[display("bad path: {}", self)]
 struct BareSelfError {
     path: String,
 }"#,
@@ -169,7 +176,8 @@ struct BareSelfError {
         self_prefixed,
     );
     assert_attribute_diagnostic(
-        r#"#[display("bad: {}", Self::LABEL.len())]
+        r#"
+#[display("bad: {}", Self::LABEL.len())]
 struct QualifiedPathRootError {
     path: String,
 }"#,
@@ -178,7 +186,8 @@ struct QualifiedPathRootError {
         unsupported,
     );
     assert_attribute_diagnostic(
-        r#"#[display("bad: {}", "prefix".len())]
+        r#"
+#[display("bad: {}", "prefix".len())]
 struct StringLiteralRootError {
     path: String,
 }"#,
@@ -187,7 +196,8 @@ struct StringLiteralRootError {
         unsupported,
     );
     assert_attribute_diagnostic(
-        r#"#[display("bad: {}", if true { "bad" } else { "worse" })]
+        r#"
+#[display("bad: {}", if true { "bad" } else { "worse" })]
 struct MultiTokenRootError {
     path: String,
 }"#,
@@ -200,7 +210,8 @@ struct MultiTokenRootError {
 #[test]
 fn display_reports_unbalanced_templates_at_the_literal() {
     assert_attribute_diagnostic(
-        r#"#[display("bad path: {path")]
+        r#"
+#[display("bad path: {path")]
 struct UnterminatedPlaceholderError {
     path: String,
 }"#,
@@ -210,7 +221,8 @@ struct UnterminatedPlaceholderError {
          Close the placeholder, or write `{{` for a literal brace",
     );
     assert_attribute_diagnostic(
-        r#"#[display("bad path: path}")]
+        r#"
+#[display("bad path: path}")]
 struct UnmatchedClosingBraceError {
     path: String,
 }"#,
@@ -301,7 +313,8 @@ fn error_attribute_reports_every_rewrite_incompatibility() {
          `#[derive(ohno::Error)]` to place the core explicitly",
     );
     assert_attribute_diagnostic(
-        r"#[no_constructors]
+        r"
+#[no_constructors]
 struct NoConstructors {
     path: String,
 }",
