@@ -33,9 +33,10 @@
 //! ```
 //!
 //! On a client, [`Telemetry::client`] returns the layer, and the handler sends the request. A layer
-//! with [`report_total_duration(true)`](TelemetryLayer::report_total_duration) reports each request
-//! as a whole. Put such a layer outside retries and hedging, and a second layer inside them, so that
-//! the events cover each request and each of its attempts.
+//! with [`report_total_duration(true)`](TelemetryLayer::report_total_duration) reports a request
+//! with all its retries. Put such a layer outside retries and hedging, and a second layer inside
+//! them, so that the events also cover each request that is sent, retries and hedged requests
+//! included.
 //!
 //! ```
 //! use http_extensions::{HttpBodyBuilder, HttpError, HttpRequest, HttpResponse};
@@ -45,13 +46,13 @@
 //!
 //! # fn build(sink: Sink, body_builder: HttpBodyBuilder) {
 //! let total = Telemetry::client(sink.clone()).report_total_duration(true);
-//! let attempt = Telemetry::client(sink);
+//! let per_request = Telemetry::client(sink);
 //! let handler = Execute::new(move |_request: HttpRequest| {
 //!     let response = HttpResponse::new(body_builder.empty());
 //!     async move { Ok::<_, HttpError>(response) }
 //! });
 //!
-//! let service = (total, attempt, handler).into_service();
+//! let service = (total, per_request, handler).into_service();
 //! # let _ = service;
 //! # }
 //! ```
@@ -223,26 +224,27 @@
 //! When a request ends, the middleware emits one of these events to an [`observed::Sink`], except
 //! in the cases listed under
 //! [When the client middleware emits no event](#when-the-client-middleware-emits-no-event). A
-//! layer emits the events of an attempt, or, with
-//! [`report_total_duration(true)`](TelemetryLayer::report_total_duration), the events of a whole
-//! request.
+//! layer emits the first three events. With
+//! [`report_total_duration(true)`](TelemetryLayer::report_total_duration), it emits the three total
+//! events instead, which report a request with all its retries if the layer is outside retries and
+//! hedging.
 //!
 //! | Event | Severity | Message | When |
 //! |---|---|---|---|
-//! | `http.client.request.complete` | Debug | `HTTP request attempt completed` | The handler returned a response, with any status. See [Bodies](#bodies) for a logged response body. |
-//! | `http.client.request.error` | Warn | `HTTP request attempt failed` | The handler returned an error or panicked. |
-//! | `http.client.request.abandoned` | Warn | `HTTP request attempt abandoned` | The caller dropped the request future before the handler returned. |
-//! | `http.client.request.total.complete` | Debug | `HTTP request completed` | As `http.client.request.complete`, for a whole request. |
-//! | `http.client.request.total.error` | Warn | `HTTP request failed` | As `http.client.request.error`, for a whole request. |
-//! | `http.client.request.total.abandoned` | Warn | `HTTP request abandoned` | As `http.client.request.abandoned`, for a whole request. |
+//! | `http.client.request.complete` | Debug | `HTTP request completed` | The handler returned a response, with any status. See [Bodies](#bodies) for a logged response body. |
+//! | `http.client.request.error` | Warn | `HTTP request failed` | The handler returned an error or panicked. |
+//! | `http.client.request.abandoned` | Warn | `HTTP request abandoned` | The caller dropped the request future before the handler returned. |
+//! | `http.client.request.total.complete` | Debug | `HTTP request with all its retries completed` | As `http.client.request.complete`, for a request with all its retries. |
+//! | `http.client.request.total.error` | Warn | `HTTP request with all its retries failed` | As `http.client.request.error`, for a request with all its retries. |
+//! | `http.client.request.total.abandoned` | Warn | `HTTP request with all its retries abandoned` | As `http.client.request.abandoned`, for a request with all its retries. |
 //!
 //! Each event has the [attributes](#metric-httpclientrequestduration) of its metric,
 //! `http.client.request.duration` or `http.client.request.total_duration`, and these fields:
 //!
 //! | Field | Type | Description | Examples | Presence |
 //! |---|---|---|---|---|
-//! | `http.client.request.duration` | double | HTTP request duration in seconds. | `0.012` | In the events of an attempt. |
-//! | `http.client.request.total_duration` | double | HTTP request duration in seconds. | `0.012` | In the events of a whole request. |
+//! | `http.client.request.duration` | double | HTTP request duration in seconds. | `0.012` | In the events other than the total events. |
+//! | `http.client.request.total_duration` | double | HTTP request duration in seconds. | `0.012` | In the total events. |
 //! | `http.request.method_original` | string | The method of the request. | `PURGE` | If `http.request.method` is `_OTHER`. |
 //! | `url.path.redacted` | string | The path and the query of the request URI, redacted by the redactor of each processor. Each part of a [templated](templated_uri::templated) path is redacted according to its data class. A path without a template is redacted as a whole, with the data class [`Uri::DATA_CLASS`](templated_uri::Uri::DATA_CLASS). | `/books/1` | If the request URI has a path. |
 //! | `exception.message` | string | The message of the error that the handler returned. | `the review has no text` | If the handler returned an error. |
@@ -254,9 +256,9 @@
 //! The middleware does not redact `exception.message`, so the logs can contain personal data from
 //! the message of an error.
 //!
-//! A layer inside retries or hedging reports each attempt. If a timeout cuts an attempt, or a
-//! hedged attempt loses, the attempt is dropped, so its event is `http.client.request.abandoned`
-//! at Warn. A log processor can skip that event by its name.
+//! A layer inside retries or hedging reports each request that is sent. If a timeout cuts such a
+//! request, or another hedged request responds first, the request is dropped, so its event is
+//! `http.client.request.abandoned` at Warn. A log processor can skip that event by its name.
 //!
 //! ## Client metrics
 //!
@@ -288,7 +290,7 @@
 //!
 //! | Name | Instrument Type | Unit (UCUM) | Description |
 //! |---|---|---|---|
-//! | `http.client.request.total_duration` | Histogram | `s` | Total duration of HTTP client requests, including all retries and hedged attempts. |
+//! | `http.client.request.total_duration` | Histogram | `s` | Total duration of HTTP client requests, including all retries and hedged requests. |
 //!
 //! It has the attributes and the bucket boundaries of `http.client.request.duration`.
 //!

@@ -31,7 +31,7 @@ use observed::processing::EventProcessor;
 use observed::{Sink, SinkId};
 use tick::SimpleClock;
 
-const ATTEMPT: &str = "http_telemetry_client/attempt";
+const REQUEST: &str = "http_telemetry_client/request";
 const TOTAL: &str = "http_telemetry_client/total";
 const FIELDS: &str = "http_telemetry_client/fields";
 
@@ -179,25 +179,25 @@ fn request_logging_stack() -> Telemetry<Sending> {
     stack
 }
 
-#[metabench::benchmark(INNER_ONLY, ATTEMPT, "inner_only")]
+#[metabench::benchmark(INNER_ONLY, REQUEST, "inner_only")]
 #[bench::get(Box::new(common::responding(StatusCode::OK)), get())]
 fn inner_only<S: Borrow<Responding>>(handler: S, request: HttpRequest) -> (Result<HttpResponse, HttpError>, S) {
     (send(handler.borrow(), request), handler)
 }
 
-#[metabench::benchmark(UNINTERESTED_SINK, ATTEMPT, "uninterested_sink")]
+#[metabench::benchmark(UNINTERESTED_SINK, REQUEST, "uninterested_sink")]
 #[bench::get(Box::new(responding_stack(&Telemetry::client(Sink::noop()), get())), get())]
 fn uninterested_sink<S: Borrow<Telemetry<Responding>>>(stack: S, request: HttpRequest) -> (Result<HttpResponse, HttpError>, S) {
     (send(stack.borrow(), request), stack)
 }
 
-#[metabench::benchmark(COMPLETE, ATTEMPT, "complete")]
+#[metabench::benchmark(COMPLETE, REQUEST, "complete")]
 #[bench::get(Box::new(responding_stack(&Telemetry::client(reading_sink(1)), get())), get())]
 fn complete<S: Borrow<Telemetry<Responding>>>(stack: S, request: HttpRequest) -> (Result<HttpResponse, HttpError>, S) {
     (send(stack.borrow(), request), stack)
 }
 
-#[metabench::benchmark(COMPLETE_OTHER_METHOD, ATTEMPT, "complete_other_method")]
+#[metabench::benchmark(COMPLETE_OTHER_METHOD, REQUEST, "complete_other_method")]
 #[bench::purge(Box::new(responding_stack(&Telemetry::client(reading_sink(1)), get())), common::purge())]
 #[bench::long_extension_method(
     Box::new(responding_stack(&Telemetry::client(interested_sink()), get())),
@@ -207,21 +207,21 @@ fn complete_other_method<S: Borrow<Telemetry<Responding>>>(stack: S, request: Ht
     (send(stack.borrow(), request), stack)
 }
 
-#[metabench::benchmark(ABANDONED, ATTEMPT, "abandoned")]
+#[metabench::benchmark(ABANDONED, REQUEST, "abandoned")]
 #[bench::get(Box::new(never_responding_stack(&Telemetry::client(reading_sink(1)))), get())]
 fn abandoned<S: Borrow<Telemetry<NeverResponding>>>(stack: S, request: HttpRequest) -> S {
     abandon(stack.borrow(), request);
     stack
 }
 
-#[metabench::benchmark(INNER_ERROR, ATTEMPT, "inner_error")]
+#[metabench::benchmark(INNER_ERROR, REQUEST, "inner_error")]
 #[bench::validation(Box::new(common::FAILING), get())]
 #[bench::connection_refused(Box::new(common::FAILING_CHAINED), get())]
 fn inner_error<S: Borrow<Failing>>(handler: S, request: HttpRequest) -> (Result<HttpResponse, HttpError>, S) {
     (send(handler.borrow(), request), handler)
 }
 
-#[metabench::benchmark(ERROR, ATTEMPT, "error")]
+#[metabench::benchmark(ERROR, REQUEST, "error")]
 #[bench::validation(Box::new(failing_stack(&Telemetry::client(reading_sink(2)), common::FAILING, get())), get())]
 #[bench::connection_refused(
     Box::new(failing_stack(&Telemetry::client(reading_sink(2)), common::FAILING_CHAINED, get())),
@@ -323,7 +323,7 @@ fn fields_complete_read_twice<S: Borrow<Telemetry<Responding>>>(stack: S, reques
 
 #[expect(clippy::too_many_lines, reason = "one registration for each case of the group")]
 fn criterion_benchmarks(criterion: &mut Criterion) {
-    let mut group = criterion.benchmark_group(ATTEMPT);
+    let mut group = criterion.benchmark_group(REQUEST);
     let handler = common::responding(StatusCode::OK);
     group.bench_function(BenchmarkId::new(INNER_ONLY.benchmark_name(), "get"), |bencher| {
         bencher.iter_batched(get, |request| inner_only(&handler, request).0, BatchSize::SmallInput);

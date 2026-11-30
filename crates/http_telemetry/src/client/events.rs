@@ -16,7 +16,7 @@ use crate::shared::DURATION_BOUNDARIES;
 /// Produces the event `http.client.request.complete` when the handler returned a response, or when the caller dropped
 /// a response body that the layer logs.
 #[event("http.client.request.complete")]
-#[debug("HTTP request attempt completed")]
+#[debug("HTTP request completed")]
 #[histogram(
     duration_secs,
     name = "http.client.request.duration",
@@ -79,7 +79,7 @@ pub(crate) struct RequestComplete<'a> {
 
 /// Produces the event `http.client.request.error` when the handler returned an error or panicked.
 #[event("http.client.request.error")]
-#[warning("HTTP request attempt failed")]
+#[warning("HTTP request failed")]
 #[histogram(
     duration_secs,
     name = "http.client.request.duration",
@@ -135,7 +135,7 @@ pub(crate) struct RequestError<'a> {
 /// Produces the event `http.client.request.abandoned` when the caller dropped the request future before the handler
 /// returned.
 #[event("http.client.request.abandoned")]
-#[warning("HTTP request attempt abandoned")]
+#[warning("HTTP request abandoned")]
 #[histogram(
     duration_secs,
     name = "http.client.request.duration",
@@ -187,11 +187,11 @@ pub(crate) struct RequestAbandoned<'a> {
 /// Produces the event `http.client.request.total.complete` when the handler of a layer that reports the total
 /// duration returned a response, or when the caller dropped a response body that the layer logs.
 #[event("http.client.request.total.complete")]
-#[debug("HTTP request completed")]
+#[debug("HTTP request with all its retries completed")]
 #[histogram(
     duration_secs,
     name = "http.client.request.total_duration",
-    desc = "Total duration of HTTP client requests, including all retries and hedged attempts.",
+    desc = "Total duration of HTTP client requests, including all retries and hedged requests.",
     unit = "s",
     boundaries = DURATION_BOUNDARIES
 )]
@@ -251,11 +251,11 @@ pub(crate) struct RequestTotalComplete<'a> {
 /// Produces the event `http.client.request.total.error` when the handler of a layer that reports the total duration
 /// returned an error or panicked.
 #[event("http.client.request.total.error")]
-#[warning("HTTP request failed")]
+#[warning("HTTP request with all its retries failed")]
 #[histogram(
     duration_secs,
     name = "http.client.request.total_duration",
-    desc = "Total duration of HTTP client requests, including all retries and hedged attempts.",
+    desc = "Total duration of HTTP client requests, including all retries and hedged requests.",
     unit = "s",
     boundaries = DURATION_BOUNDARIES
 )]
@@ -307,11 +307,11 @@ pub(crate) struct RequestTotalError<'a> {
 /// Produces the event `http.client.request.total.abandoned` when the caller dropped the request future of a layer that
 /// reports the total duration before the handler returned.
 #[event("http.client.request.total.abandoned")]
-#[warning("HTTP request abandoned")]
+#[warning("HTTP request with all its retries abandoned")]
 #[histogram(
     duration_secs,
     name = "http.client.request.total_duration",
-    desc = "Total duration of HTTP client requests, including all retries and hedged attempts.",
+    desc = "Total duration of HTTP client requests, including all retries and hedged requests.",
     unit = "s",
     boundaries = DURATION_BOUNDARIES
 )]

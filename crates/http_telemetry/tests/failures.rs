@@ -207,7 +207,7 @@ fn client_handler_error_reports_error_event_with_label() {
             Captured {
                 name: CLIENT_ERROR,
                 severity: Some(Severity::Warn),
-                message: Some("HTTP request attempt failed".into()),
+                message: Some("HTTP request failed".into()),
                 logs: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),

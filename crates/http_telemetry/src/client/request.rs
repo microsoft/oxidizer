@@ -58,7 +58,7 @@ impl EmitEvents for ClientRequest {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "a request can end in four ways, and the code for each way lists all fields of its attempt event and of its total event"
+        reason = "a request can end in four ways, and the code for each way lists all fields of its event and of its total event"
     )]
     fn emit_events(&self, end: RequestEnd<'_>, duration_secs: f64) {
         let method = http_method_name(&self.method);

@@ -4,7 +4,7 @@
 //! Sends three requests through two client layers to the server middleware and back, and prints
 //! the events that the middlewares emit.
 //!
-//! The first client layer reports each request as a whole, and the second one each attempt. The
+//! The first client layer emits the total events, and the second one the other client events. The
 //! handler responds to `PUT /books/1`, so each middleware emits its complete event. The example
 //! drops `GET /books/2` before the handler responds, as a client does when it gives up on a
 //! request. So each middleware emits its abandoned event. The handler returns an error for

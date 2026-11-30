@@ -64,12 +64,13 @@ impl Telemetry<()> {
 
 /// Client-only configuration.
 impl TelemetryLayer<Client> {
-    /// Sets whether the middleware reports the whole request instead of one attempt.
+    /// Sets whether the middleware reports a request with all its retries.
     ///
     /// If enabled, the middleware emits the events `http.client.request.total.complete`,
     /// `http.client.request.total.error` and `http.client.request.total.abandoned`, which record the metric
-    /// `http.client.request.total_duration`, instead of the events of an attempt. The middleware measures its handler,
-    /// so put this layer outside retry and hedging to measure all attempts of a request. The default is `false`.
+    /// `http.client.request.total_duration`, instead of `http.client.request.complete`, `http.client.request.error`
+    /// and `http.client.request.abandoned`. The middleware measures its handler, so put this layer outside retry and
+    /// hedging to measure a request with all its retries. The default is `false`.
     ///
     /// # Example
     ///

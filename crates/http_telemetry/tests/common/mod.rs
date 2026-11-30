@@ -114,7 +114,7 @@ pub(crate) fn total_duration(value: f64) -> Measurement {
     Measurement {
         instrument: TOTAL_DURATION,
         kind: InstrumentKind::Histogram,
-        description: "Total duration of HTTP client requests, including all retries and hedged attempts.",
+        description: "Total duration of HTTP client requests, including all retries and hedged requests.",
         unit: "s",
         boundaries: Some(DURATION_BOUNDARIES),
         value: Value::F64(value),
