@@ -65,6 +65,7 @@
 //! - A typed mailbox with a fixed capacity, so a slow actor slows its senders.
 //! - Request and reply ("ask") without a hand-made reply channel.
 //! - Stop and drain requests that do not wait behind a full mailbox.
+//! - Timers that send messages to their own actor and end with it.
 //! - A report of how each actor ended, which a supervisor actor can receive.
 //!
 //! # Overview
@@ -80,7 +81,8 @@
 //! - [`ActorSpawner`] sets the placement, the mailbox capacity, or an extra
 //!   message stream before a spawn.
 //! - [`Context`] gives a handler its own handle, its [`ActorId`], a runtime for
-//!   child actors, and stop and drain requests.
+//!   child actors, timers, and stop and drain requests.
+//! - [`TimerHandle`] cancels a timer.
 //! - [`Reply`] sends one answer back to an ask.
 //! - [`Inbox`] is the mailbox that a receive-loop actor reads.
 //! - [`ActorExit`] tells how an actor ended.
@@ -125,6 +127,17 @@
 //! A mailbox holds 31 messages unless you change it.
 //! [`ActorRuntime::with_capacity`] sets the capacity for every later spawn
 //! from that runtime. [`ActorSpawner::capacity`] sets it for one spawn.
+//!
+//! # Timers
+//!
+//! [`Context::start_timer`] sends the actor a message once, after a delay.
+//! [`Context::start_interval`] sends the actor a new message every period.
+//! The clock of the Arty runtime measures the time.
+//!
+//! A timer message does not use mailbox space. The actor gets it after stop
+//! and drain requests and before mailbox messages. After a stop or drain
+//! request, timers give no more messages. Every timer ends when its actor ends.
+//! To end a timer earlier, call [`TimerHandle::cancel`].
 //!
 //! # Placement
 //!
@@ -199,6 +212,10 @@
 //! [`ClockControl`](https://docs.rs/tick/latest/tick/struct.ClockControl.html)
 //! type of `tick` (feature `test-util`) to move time forward without a real wait.
 //!
+//! Timers use the clock of the Arty runtime. If an `#[arty::test]` function
+//! takes a `ClockControl` as its second parameter, the runtime uses that
+//! clock, and the test moves timers forward with `ClockControl::advance`.
+//!
 //! # Examples
 //!
 //! - [`enactor_ping_pong`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_ping_pong.rs)
@@ -224,18 +241,18 @@ mod placement;
 mod reply;
 mod runtime;
 mod spawn;
-
-pub use placement::{Placement, PlacementToken};
+mod timer;
 
 #[doc(inline)]
 pub use actor::{Actor, ActorId, ActorRef, Context, TryTellError};
 pub use error::{AskError, CompletionTimeoutError, TellError};
 pub use exit::ActorExit;
 pub use inbox::{Inbox, RecvError, TryRecvError};
-pub use spawn::{ActorSpawner, ActorWithPlacement, NoStream, WithStream};
-
 #[doc(inline)]
 pub use message::Message;
+pub use placement::{Placement, PlacementToken};
 #[doc(inline)]
 pub use reply::Reply;
 pub use runtime::ActorRuntime;
+pub use spawn::{ActorSpawner, ActorWithPlacement, NoStream, WithStream};
+pub use timer::TimerHandle;

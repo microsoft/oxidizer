@@ -1,0 +1,204 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Timers that an actor starts through its context.
+
+use std::time::Duration;
+
+use arty::task::Context as TaskContext;
+use enactor::{Actor, ActorExit, ActorRef, ActorRuntime, Context, Inbox, Reply, TimerHandle};
+use tick::ClockControl;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Event {
+    Fired,
+    Tick(u32),
+    Mailbox(u32),
+}
+
+enum Message {
+    StartTimer(Duration),
+    StartInterval(Duration),
+    StartAndCancel,
+    Cancel,
+    DrainAfterTimer,
+    Record(Event),
+    Sync(Reply<()>),
+}
+
+struct TimerActor {
+    events: flume::Sender<Event>,
+    timer: Option<TimerHandle>,
+}
+
+impl Actor for TimerActor {
+    type Message = Message;
+
+    async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
+        match message {
+            Message::StartTimer(delay) => self.timer = Some(ctx.start_timer(delay, Message::Record(Event::Fired))),
+            Message::StartInterval(period) => {
+                let mut ticks = 0;
+                self.timer = Some(ctx.start_interval(period, move || {
+                    ticks += 1;
+                    Message::Record(Event::Tick(ticks))
+                }));
+            }
+            Message::StartAndCancel => ctx.start_timer(Duration::ZERO, Message::Record(Event::Fired)).cancel(),
+            Message::Cancel => {
+                if let Some(timer) = &self.timer {
+                    timer.cancel();
+                }
+            }
+            Message::DrainAfterTimer => {
+                ctx.start_timer(Duration::ZERO, Message::Record(Event::Fired));
+                ctx.drain();
+            }
+            Message::Record(event) => self
+                .events
+                .send(event)
+                .expect("each test keeps the event receiver until the actor ends"),
+            Message::Sync(reply) => {
+                let _ = reply.send(());
+            }
+        }
+    }
+}
+
+fn spawn_timer_actor(runtime: &ActorRuntime) -> (ActorRef<Message>, flume::Receiver<Event>) {
+    let (events, received) = flume::unbounded();
+    (runtime.spawn(TimerActor { events, timer: None }), received)
+}
+
+/// Returns after the actor handled every message that was sent before this call.
+async fn sync(actor: &ActorRef<Message>) {
+    actor
+        .ask(Message::Sync)
+        .await
+        .expect("the actor runs until the test ends, and it answers every Sync");
+}
+
+fn received(events: &flume::Receiver<Event>) -> Vec<Event> {
+    events.try_iter().collect()
+}
+
+#[arty::test]
+async fn timer_sends_its_message_once_after_the_delay(cx: TaskContext, control: ClockControl) {
+    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+    actor.tell(Message::StartTimer(Duration::from_secs(5))).await.unwrap();
+    sync(&actor).await;
+
+    control.advance(Duration::from_secs(4));
+    sync(&actor).await;
+    assert_eq!(received(&events), Vec::<Event>::new());
+
+    control.advance(Duration::from_secs(1));
+    sync(&actor).await;
+    assert_eq!(received(&events), [Event::Fired]);
+
+    control.advance(Duration::from_secs(5));
+    sync(&actor).await;
+    assert_eq!(received(&events), Vec::<Event>::new());
+}
+
+#[arty::test]
+async fn timer_message_comes_before_waiting_mailbox_messages(cx: TaskContext, control: ClockControl) {
+    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+    actor.tell(Message::StartTimer(Duration::from_secs(1))).await.unwrap();
+    sync(&actor).await;
+
+    control.advance(Duration::from_secs(1));
+    actor.tell(Message::Record(Event::Mailbox(1))).await.unwrap();
+    actor.tell(Message::Record(Event::Mailbox(2))).await.unwrap();
+    sync(&actor).await;
+
+    assert_eq!(received(&events), [Event::Fired, Event::Mailbox(1), Event::Mailbox(2)]);
+}
+
+#[arty::test]
+async fn interval_repeats_without_a_catch_up_burst(cx: TaskContext, control: ClockControl) {
+    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+    actor.tell(Message::StartInterval(Duration::from_secs(1))).await.unwrap();
+    sync(&actor).await;
+
+    control.advance(Duration::from_secs(1));
+    sync(&actor).await;
+    control.advance(Duration::from_secs(1));
+    sync(&actor).await;
+    assert_eq!(received(&events), [Event::Tick(1), Event::Tick(2)]);
+
+    // Ten missed periods give one message, and the next period starts after it.
+    control.advance(Duration::from_secs(10));
+    sync(&actor).await;
+    assert_eq!(received(&events), [Event::Tick(3)]);
+}
+
+#[arty::test]
+async fn cancelled_timer_sends_nothing(cx: TaskContext, control: ClockControl) {
+    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+    actor.tell(Message::StartAndCancel).await.unwrap();
+    actor.tell(Message::StartInterval(Duration::from_secs(1))).await.unwrap();
+    sync(&actor).await;
+    control.advance(Duration::from_secs(1));
+    sync(&actor).await;
+    assert_eq!(received(&events), [Event::Tick(1)]);
+
+    actor.tell(Message::Cancel).await.unwrap();
+    sync(&actor).await;
+    control.advance(Duration::from_secs(5));
+    sync(&actor).await;
+    assert_eq!(received(&events), Vec::<Event>::new());
+}
+
+#[arty::test]
+async fn drain_ends_the_timers(cx: TaskContext) {
+    let runtime = ActorRuntime::new(&cx);
+    let (events_tx, events) = flume::unbounded();
+    let actor = runtime.builder().spawn(TimerActor {
+        events: events_tx,
+        timer: None,
+    });
+
+    actor.tell(Message::DrainAfterTimer).await.unwrap();
+    actor.tell(Message::Record(Event::Mailbox(1))).await.unwrap();
+
+    assert_eq!(actor.exit().await, ActorExit::Drained);
+    assert_eq!(received(&events), [Event::Mailbox(1)]);
+}
+
+#[arty::test]
+async fn receive_loop_gets_timer_messages_first(cx: TaskContext) {
+    let runtime = ActorRuntime::new(&cx);
+    let (first_two_tx, first_two) = oneshot::channel();
+    let actor = runtime.spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
+        // The timer continues after its handle is dropped.
+        ctx.start_timer(Duration::ZERO, 7);
+        let first = inbox.recv().await;
+        let second = inbox.recv().await;
+        let _ = first_two_tx.send((first, second));
+    });
+
+    actor.tell(1).await.unwrap();
+
+    assert_eq!(first_two.await.unwrap(), (Ok(7), Ok(1)));
+}
+
+#[arty::test]
+async fn ended_actor_drops_its_timers(cx: TaskContext) {
+    let runtime = ActorRuntime::new(&cx);
+    let (factory_alive, factory_dropped) = oneshot::channel::<()>();
+    let actor = runtime
+        .builder()
+        .spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
+            ctx.start_interval(Duration::from_secs(1), move || {
+                let _ = &factory_alive;
+                0
+            });
+            while inbox.recv().await.is_ok() {}
+        });
+
+    actor.stop().await.unwrap();
+
+    assert_eq!(actor.exit().await, ActorExit::Stopped);
+    factory_dropped.await.unwrap_err();
+}

@@ -18,16 +18,15 @@ use std::task::Poll;
 use futures::future::{Either, select};
 use futures::pin_mut;
 
-use crate::Message;
-use crate::exit::LoopExit;
-
 pub(crate) use self::channel::{Channel, Receiver, SendError, Sender, TrySendError};
 pub use self::channel::{RecvError, TryRecvError};
 pub(crate) use self::control::{Control, Signal};
-pub(crate) use self::delivery::MessageStream;
-
 use self::delivery::Delivery;
+pub(crate) use self::delivery::MessageStream;
 use self::state::State;
+use crate::Message;
+use crate::exit::LoopExit;
+use crate::timer::{TimerStarter, Timers};
 
 /// Number of [`Inbox::recv`] calls between two cooperative yields.
 ///
@@ -57,7 +56,8 @@ async fn yield_now() {
 /// The mailbox of one actor, which a receive-loop actor reads.
 ///
 /// Messages and stop or drain requests arrive on separate queues, so a stop or
-/// a drain takes effect before the next message. An actor that implements
+/// a drain takes effect before the next message. Messages from the timers of
+/// the actor arrive before mailbox messages. An actor that implements
 /// [`Actor`](crate::Actor) never sees its inbox. A receive-loop actor gets
 /// `&mut Inbox` and calls [`recv`](Self::recv) itself. See
 /// [`ActorSpawner::spawn_with`](crate::ActorSpawner::spawn_with) for an example.
@@ -65,26 +65,35 @@ async fn yield_now() {
 pub struct Inbox<M: Message> {
     delivery: Delivery<M>,
     control_rx: Receiver<Control>,
+    timers: Timers<M>,
     state: Cell<State>,
     /// `recv` calls left before the next cooperative yield.
     recv_budget: u8,
 }
 
 impl<M: Message> Inbox<M> {
-    pub(crate) const fn new(message_rx: Receiver<M>, control_rx: Receiver<Control>, stream: Option<MessageStream<M>>) -> Self {
+    pub(crate) fn new(message_rx: Receiver<M>, control_rx: Receiver<Control>, stream: Option<MessageStream<M>>) -> Self {
         Self {
             delivery: Delivery::new(message_rx, stream),
             control_rx,
+            timers: Timers::new(),
             state: Cell::new(State::Running),
             recv_budget: MESSAGES_PER_YIELD,
         }
     }
 
+    /// Returns a starter that adds timers to this inbox.
+    pub(crate) fn timer_starter(&self) -> TimerStarter<M> {
+        self.timers.starter()
+    }
+
     /// Waits for the next message.
     ///
     /// The inbox applies stop and drain requests before it takes a message.
-    /// During a drain, it returns the messages left in the mailbox without
-    /// waiting, then returns an error.
+    /// Then it takes a message from a timer that is due, and then a message
+    /// from the mailbox. During a drain, it returns the messages left in the
+    /// mailbox without waiting, then returns an error. Timers give no messages
+    /// after a stop or a drain request.
     ///
     /// Every 64 calls, `recv` yields once to the other tasks on the worker, even
     /// when a message is ready. A busy actor then cannot keep its worker to
@@ -114,9 +123,10 @@ impl<M: Message> Inbox<M> {
             }
 
             // Receive either a control command or an actual message, prioritizing
-            // control commands.
+            // control commands, then timer messages.
             let control = {
                 let control_rx = &self.control_rx;
+                let timers = &mut self.timers;
                 let delivery = &mut self.delivery;
 
                 let control_recv = async {
@@ -125,7 +135,15 @@ impl<M: Message> Inbox<M> {
                         .await
                         .expect("inbox retains an internal control sender so the control receiver cannot close before drop")
                 };
-                let message_recv = delivery.recv();
+                let message_recv = async move {
+                    let mailbox_recv = delivery.recv();
+                    pin_mut!(mailbox_recv);
+                    poll_fn(|cx| match timers.poll_next(cx) {
+                        Poll::Ready(message) => Poll::Ready(Ok(message)),
+                        Poll::Pending => mailbox_recv.as_mut().poll(cx),
+                    })
+                    .await
+                };
                 pin_mut!(control_recv, message_recv);
 
                 match select(control_recv, message_recv).await {
@@ -141,7 +159,8 @@ impl<M: Message> Inbox<M> {
     /// Returns the next message if one is ready, without waiting.
     ///
     /// Use it to handle a batch of waiting messages after one
-    /// [`recv`](Self::recv).
+    /// [`recv`](Self::recv). It reads only the mailbox. Timer messages come
+    /// from `recv`.
     ///
     /// # Errors
     ///
@@ -155,7 +174,9 @@ impl<M: Message> Inbox<M> {
     /// # use enactor::{Inbox, TryRecvError};
     /// // Wait for one message, then take every other message that is ready.
     /// async fn next_batch(inbox: &mut Inbox<u32>) -> Vec<u32> {
-    ///     let Ok(first) = inbox.recv().await else { return Vec::new() };
+    ///     let Ok(first) = inbox.recv().await else {
+    ///         return Vec::new();
+    ///     };
     ///     let mut batch = vec![first];
     ///     while let Ok(value) = inbox.try_recv() {
     ///         batch.push(value);

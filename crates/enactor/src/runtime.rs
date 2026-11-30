@@ -7,13 +7,11 @@
 //! loop used by Enactor.
 
 use std::num::NonZeroUsize;
-use std::time::Duration;
 
 use arty::core::{Thread, ThreadAware};
 use arty::task::{Context as TaskContext, JoinHandle};
-use futures::future::select;
 use thread_aware::{Unaware, unaware};
-use tick::{Clock, Timer};
+use tick::Clock;
 
 use crate::exit::LoopExit;
 use crate::inbox::{Channel, MessageStream};
@@ -34,10 +32,6 @@ pub(crate) type TaskData<M, B> = (ActorRuntime, Unaware<(Inbox<M>, B, ActorRef<M
 
 /// A spawned actor: its handle, its worker, and its task.
 pub(crate) type Dispatched<M> = (ActorRef<M>, PlacementToken, JoinHandle<Unaware<LoopExit>>);
-
-/// Values moved into the timer task of [`ActorRuntime::send_interval`]: the
-/// clock, the interval, the message factory, the actor, and the end of the actor.
-type IntervalData<M, F, E> = (Clock, Unaware<(Duration, F, ActorRef<M>, E)>);
 
 /// Default capacity for actor inboxes.
 ///
@@ -130,6 +124,11 @@ impl ActorRuntime {
     #[must_use]
     pub const fn capacity(&self) -> NonZeroUsize {
         self.capacity
+    }
+
+    /// Returns the clock of the Arty worker of this runtime.
+    pub(crate) fn clock(&self) -> &Clock {
+        self.cx.clock()
     }
 
     /// Spawns an actor on the worker of this runtime.
@@ -256,55 +255,6 @@ impl ActorRuntime {
         (actor_ref, placement, completion)
     }
 
-    /// Sends a new message to an actor at a fixed interval.
-    ///
-    /// `make_message` builds each message. A timer task on the worker of the
-    /// actor sends it every `interval`, measured by `clock`. Each send waits
-    /// for mailbox space before the next interval starts, so a slow actor
-    /// slows the timer and the messages do not pile up. The timer ends when the
-    /// actor ends, and it then drops `make_message`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use std::time::Duration;
-    /// # use enactor::{Actor, ActorRuntime, Context};
-    /// enum Message {
-    ///     Flush,
-    /// }
-    ///
-    /// struct Buffer;
-    ///
-    /// impl Actor for Buffer {
-    ///     type Message = Message;
-    ///
-    ///     async fn handle(&mut self, _message: Message, _ctx: &mut Context<Message>) {}
-    /// }
-    ///
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    /// let runtime = ActorRuntime::new(&cx);
-    /// let buffer = runtime.builder().spawn(Buffer);
-    ///
-    /// // Flush the buffer every second until it stops.
-    /// runtime.send_interval(&buffer, cx.clock(), Duration::from_secs(1), || Message::Flush);
-    /// buffer.stop().await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn send_interval<M, F>(&self, actor: &ActorWithPlacement<M>, clock: &Clock, interval: Duration, make_message: F)
-    where
-        M: crate::Message,
-        F: Fn() -> M + Send + 'static,
-    {
-        let data = (
-            clock.clone(),
-            unaware((interval, make_message, actor.actor().clone(), actor.exit())),
-        );
-        // Dropping the join handle does not cancel the timer task.
-        let _ = self.spawn_internal_task(Some(Placement::SameThreadAs(actor.placement().clone())), data, Self::run_interval);
-    }
-
     /// Sends `supervisor` a message when `actor` ends.
     ///
     /// `notify` turns the [`ActorExit`] of `actor` into a message for the
@@ -390,30 +340,6 @@ impl ActorRuntime {
         }
     }
 
-    async fn run_interval<M, F, E>(data: IntervalData<M, F, E>)
-    where
-        M: crate::Message,
-        F: Fn() -> M + Send + 'static,
-        E: Future<Output = ActorExit> + Send,
-    {
-        let (clock, timer_data) = data;
-        let (interval, make_message, actor, exit) = timer_data.into_inner();
-        let mut timer = Timer::new(&clock, interval);
-
-        let ticks = async move {
-            loop {
-                let _tick = timer.next().await;
-                if actor.tell(make_message()).await.is_err() {
-                    break;
-                }
-            }
-        };
-        // End with the actor, so the timer task does not keep `make_message`
-        // and the actor handle until a tick that can be far away.
-        futures::pin_mut!(ticks, exit);
-        let _first_to_finish = select(ticks, exit).await;
-    }
-
     async fn run_monitor<E, S, F>(data: Unaware<(E, ActorRef<S>, F)>)
     where
         E: Future<Output = ActorExit>,
@@ -436,7 +362,8 @@ impl ActorRuntime {
     {
         let (runtime, local) = data;
         let (mut inbox, mut actor, actor_ref) = local.into_inner();
-        let mut ctx = Context::new(actor_ref, runtime);
+        let timers = inbox.timer_starter();
+        let mut ctx = Context::new(actor_ref, runtime, timers);
 
         while let Ok(message) = inbox.recv().await {
             actor.handle(message, &mut ctx).await;
@@ -460,7 +387,8 @@ impl ActorRuntime {
     {
         let (runtime, local) = data;
         let (mut inbox, body, actor_ref) = local.into_inner();
-        let ctx = Context::new(actor_ref, runtime);
+        let timers = inbox.timer_starter();
+        let ctx = Context::new(actor_ref, runtime, timers);
 
         body(&mut inbox, &ctx).await;
 

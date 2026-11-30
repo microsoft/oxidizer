@@ -3,16 +3,22 @@
 
 //! Context passed to [`Actor::handle`](crate::Actor::handle).
 
+use std::time::Duration;
+
+use futures::stream;
+use tick::Timer;
+
 use super::{ActorId, ActorRef};
 use crate::inbox::{Control, Signal};
+use crate::timer::{TimerHandle, TimerStarter};
 use crate::{ActorRuntime, Inbox, Message};
 
 /// Gives a handler access to its own actor.
 ///
 /// The runtime passes a `Context` to every call of
 /// [`Actor::handle`](crate::Actor::handle). Use it to get a handle to this
-/// actor, to spawn child actors on the same worker, or to stop or drain this
-/// actor after the current message.
+/// actor, to spawn child actors on the same worker, to start timers, or to
+/// stop or drain this actor after the current message.
 ///
 /// A stop or drain request takes effect only through the context that the
 /// actor loop owns. A copy cannot reach that loop, so `Context` does not
@@ -46,15 +52,17 @@ use crate::{ActorRuntime, Inbox, Message};
 pub struct Context<M: Message> {
     actor_ref: ActorRef<M>,
     runtime: ActorRuntime,
+    timers: TimerStarter<M>,
     control: Option<Control>,
 }
 
 impl<M: Message> Context<M> {
     /// Initializes the context for a running actor.
-    pub(crate) const fn new(actor_ref: ActorRef<M>, runtime: ActorRuntime) -> Self {
+    pub(crate) const fn new(actor_ref: ActorRef<M>, runtime: ActorRuntime, timers: TimerStarter<M>) -> Self {
         Self {
             actor_ref,
             runtime,
+            timers,
             control: None,
         }
     }
@@ -62,7 +70,7 @@ impl<M: Message> Context<M> {
     /// Returns a handle to this actor.
     ///
     /// Clone the handle to give it to another actor or task, for example so
-    /// that a timer task can send a message back to this actor later.
+    /// that another actor can send messages back to this actor.
     ///
     /// # Examples
     ///
@@ -137,6 +145,120 @@ impl<M: Message> Context<M> {
     #[must_use]
     pub const fn runtime(&self) -> &ActorRuntime {
         &self.runtime
+    }
+
+    /// Sends `message` to this actor once, after `delay`.
+    ///
+    /// The delay starts when the actor next waits for a message. For an
+    /// [`Actor`](crate::Actor), that is when the current handler returns. The
+    /// clock of the Arty runtime measures the delay.
+    ///
+    /// A timer message does not use mailbox space. The actor gets it before
+    /// any message in the mailbox, but after a stop or drain request. After a
+    /// stop or drain request, timers give no more messages. Use the returned
+    /// [`TimerHandle`] to cancel the timer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use enactor::{Actor, Context, TimerHandle};
+    ///
+    /// enum Message {
+    ///     Start,
+    ///     Done,
+    ///     TimedOut,
+    /// }
+    ///
+    /// struct Job {
+    ///     deadline: Option<TimerHandle>,
+    /// }
+    ///
+    /// impl Actor for Job {
+    ///     type Message = Message;
+    ///
+    ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
+    ///         match message {
+    ///             // Give the job 30 seconds to finish.
+    ///             Message::Start => {
+    ///                 self.deadline =
+    ///                     Some(ctx.start_timer(Duration::from_secs(30), Message::TimedOut));
+    ///             }
+    ///             Message::Done => {
+    ///                 if let Some(deadline) = self.deadline.take() {
+    ///                     deadline.cancel();
+    ///                 }
+    ///             }
+    ///             Message::TimedOut => ctx.stop(),
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn start_timer(&self, delay: Duration, message: M) -> TimerHandle {
+        let delay = self.runtime.clock().delay(delay);
+        self.timers.start(stream::once(async move {
+            delay.await;
+            message
+        }))
+    }
+
+    /// Sends this actor a message from `make_message` every `period`.
+    ///
+    /// Each period starts when the actor next waits for a message after it
+    /// gets the previous timer message. A slow handler therefore delays the
+    /// next timer message, and timer messages do not pile up. A period of less
+    /// than 1 millisecond counts as 1 millisecond. In every other way, the
+    /// timer works like [`start_timer`](Self::start_timer).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use enactor::{Actor, Context, TimerHandle};
+    ///
+    /// enum Message {
+    ///     Push(String),
+    ///     Flush,
+    /// }
+    ///
+    /// struct Batcher {
+    ///     lines: Vec<String>,
+    ///     flush: Option<TimerHandle>,
+    /// }
+    ///
+    /// impl Actor for Batcher {
+    ///     type Message = Message;
+    ///
+    ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
+    ///         match message {
+    ///             Message::Push(line) => {
+    ///                 // Start to flush every second when the first line arrives.
+    ///                 if self.flush.is_none() {
+    ///                     self.flush =
+    ///                         Some(ctx.start_interval(Duration::from_secs(1), || Message::Flush));
+    ///                 }
+    ///                 self.lines.push(line);
+    ///             }
+    ///             Message::Flush => {
+    ///                 println!("flushing {} lines", self.lines.len());
+    ///                 self.lines.clear();
+    ///             }
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn start_interval<F>(&self, period: Duration, make_message: F) -> TimerHandle
+    where
+        F: FnMut() -> M + Send + 'static,
+    {
+        let timer = Timer::new(self.runtime.clock(), period);
+        self.timers
+            .start(stream::unfold((timer, make_message), |(mut timer, mut make_message)| async move {
+                let _tick = timer.next().await;
+                Some((make_message(), (timer, make_message)))
+            }))
     }
 
     /// Stops this actor after the current message.
