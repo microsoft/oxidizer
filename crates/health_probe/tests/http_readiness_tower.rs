@@ -26,6 +26,23 @@ fn reports_readiness() {
 }
 
 #[test]
+fn ignores_request_metadata() {
+    let (monitor, _component, _publisher) = monitor_in(Health::Healthy);
+    let request = Request::builder()
+        .method(http::Method::PATCH)
+        .uri("/ignored?source=test")
+        .header("x-ignored", "value")
+        .body("ignored")
+        .unwrap();
+
+    let response = block_on(service(monitor).oneshot(request)).unwrap();
+
+    assert_eq!(response.status(), http::StatusCode::OK);
+    assert_eq!(response.body(), "true");
+    assert_headers(response.headers());
+}
+
+#[test]
 fn reads_current_state_for_each_request() {
     let (monitor, _component, mut publisher) = monitor_in(Health::Unhealthy);
     let mut observer = monitor.clone();
