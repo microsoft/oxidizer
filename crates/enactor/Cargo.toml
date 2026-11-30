@@ -34,10 +34,10 @@ all-features = true
 
 [dependencies]
 arty = { workspace = true, features = ["rt"] }
-flume = { workspace = true, features = ["async"] }
 futures = { workspace = true, features = ["std"] }
 ohno = { workspace = true }
 oneshot = { workspace = true, features = ["std", "async"] }
+performables = { workspace = true }
 thread_aware = { workspace = true, features = ["std", "derive"] }
 tick = { workspace = true }
 

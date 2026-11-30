@@ -132,10 +132,9 @@ impl<M: Message> Inbox<M> {
                 let delivery = &mut self.delivery;
 
                 let control_recv = async {
-                    control_rx
-                        .recv()
-                        .await
-                        .expect("the actor context holds a control sender while the inbox receives, so the control queue cannot close first")
+                    control_rx.recv().await.expect(
+                        "the actor context holds a control sender while the inbox receives, so the control queue cannot close first",
+                    )
                 };
                 let message_recv = async move {
                     let mailbox_recv = delivery.recv();
@@ -150,7 +149,13 @@ impl<M: Message> Inbox<M> {
 
                 match select(control_recv, message_recv).await {
                     Either::Left((control, _)) => control,
-                    Either::Right((result, _)) => return result,
+                    Either::Right((Ok(message), _)) => return Ok(message),
+                    // A stop or drain request from a handle queues itself before
+                    // it closes the mailbox, so read the request that closed it.
+                    Either::Right((Err(RecvError), _)) => match control_rx.try_recv() {
+                        Ok(control) => control,
+                        Err(_) => return Err(RecvError),
+                    },
                 }
             };
 
@@ -209,10 +214,9 @@ impl<M: Message> Inbox<M> {
         self.state.get()
     }
 
-    fn transition(&self, control: Control) -> State {
-        let next = self.state().transition(control);
-        self.state.set(next);
-        next
+    fn transition(&self, control: Control) {
+        let Control::Signal(signal) = control;
+        self.request(signal);
     }
 
     fn try_recv_control(&self) -> Option<Control> {
@@ -242,23 +246,25 @@ impl<M: Message> Inbox<M> {
         }
     }
 
-    /// Closes the message queue and applies `signal` at once.
+    /// Closes the mailbox and applies `signal` at once.
     ///
     /// After a drain, the inbox delivers the buffered messages, then stops.
-    /// After a stop, it delivers nothing more.
+    /// After a stop, it delivers nothing more. The inbox closes the mailbox
+    /// itself, before it reads the mailbox again. So a drain delivers every
+    /// message that a send put in the mailbox, even a send on another thread
+    /// that raced with the request.
     pub(crate) fn request(&self, signal: Signal) {
         self.delivery.close();
-        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "The inbox then waits on a closed mailbox, so an actor that stops or drains itself never ends and each test that waits for it hangs.")]
         self.state.set(signal.apply(self.state()));
     }
 
     /// Ends delivery after a receive-loop body returns, and reports how the loop ended.
     ///
-    /// Buffered messages are dropped now. Otherwise they would stay in the
-    /// channel until every sender drops, and an ask that waits for one of them
-    /// would wait forever. A drain that left messages unread did not finish, so
-    /// it counts as a stop. The inbox closes the mailbox when it drops.
+    /// The mailbox closes first, so senders on other threads cannot keep it
+    /// full while the inbox drops what is left. A drain that left messages
+    /// unread did not finish, so it counts as a stop.
     pub(crate) fn finish(&self) -> LoopExit {
+        self.delivery.close();
         let unread = std::iter::from_fn(|| self.delivery.try_recv().ok()).count();
         match (self.exit(), unread) {
             (LoopExit::Drained, 0) => LoopExit::Drained,
@@ -267,23 +273,12 @@ impl<M: Message> Inbox<M> {
     }
 }
 
-impl<M: Message> Drop for Inbox<M> {
-    fn drop(&mut self) {
-        // Close first, so that no message arrives after the loop below. Closing
-        // also wakes the sends that wait for space, and they get their messages back.
-        // #[gamma::skip(stmt.delete_call, reason = "The loop below also wakes waiting sends. Without the close, only a send from another thread between the loop and the drop of the receiver keeps its message, which a test cannot reach.")]
-        self.delivery.close();
-        // Closing does not release queued payloads while sender handles remain.
-        std::iter::from_fn(|| self.delivery.try_recv().ok()).for_each(drop);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::pin::pin;
     use std::task::{Context as TaskContext, Poll, Waker};
 
-    use super::{Channel, Control, Inbox, Signal, TryRecvError};
+    use super::{Channel, Control, Inbox, LoopExit, Signal, TryRecvError, TrySendError};
 
     #[test]
     fn recv_observes_stop_while_waiting() {
@@ -358,5 +353,61 @@ mod tests {
         assert_eq!(inbox.try_recv(), Ok(7));
         assert_eq!(inbox.try_recv(), Ok(8));
         assert!(matches!(inbox.try_recv(), Err(TryRecvError::Closed)));
+    }
+
+    #[test]
+    fn recv_reads_the_request_that_closed_the_mailbox() {
+        let (message_tx, message_rx) = Channel::<u8>::bounded(1);
+        let (control_tx, control_rx) = Channel::unbounded();
+        // This stream acts like `ActorRef::drain` on another thread. It queues the
+        // request and closes the mailbox after `recv` found no request, and
+        // before `recv` reads the mailbox.
+        let drain_from_another_thread = futures::stream::poll_fn(move |_| {
+            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+            message_tx.close();
+            Poll::Ready(None)
+        });
+        let mut inbox = Inbox::new(message_rx, control_rx, Some(Box::pin(drain_from_another_thread)));
+        let mut cx = TaskContext::from_waker(Waker::noop());
+
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
+        assert!(matches!(inbox.exit(), LoopExit::Drained));
+    }
+
+    #[test]
+    fn reading_a_drain_request_closes_the_mailbox() {
+        let (message_tx, message_rx) = Channel::<u8>::bounded(2);
+        let (control_tx, control_rx) = Channel::unbounded();
+        let inbox = Inbox::new(message_rx, control_rx, None);
+        message_tx.try_send(7).unwrap();
+        // The handle queued the request, but it has not closed the mailbox yet.
+        control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+
+        assert_eq!(inbox.try_recv(), Ok(7));
+        assert_eq!(message_tx.try_send(8), Err(TrySendError::Closed(8)));
+        assert_eq!(inbox.try_recv(), Err(TryRecvError::Closed));
+    }
+
+    #[test]
+    fn finish_closes_the_mailbox_before_it_drops_unread_messages() {
+        let (message_tx, message_rx) = Channel::<u8>::bounded(2);
+        let (_control_tx, control_rx) = Channel::unbounded();
+        let inbox = Inbox::new(message_rx, control_rx, None);
+        message_tx.try_send(7).unwrap();
+
+        assert!(matches!(inbox.finish(), LoopExit::Stopped));
+        assert_eq!(message_tx.try_send(8), Err(TrySendError::Closed(8)));
+    }
+
+    #[test]
+    fn recv_ends_when_the_mailbox_closes_without_a_request() {
+        let (message_tx, message_rx) = Channel::<u8>::bounded(1);
+        let (_control_tx, control_rx) = Channel::unbounded();
+        let mut inbox = Inbox::new(message_rx, control_rx, None);
+        message_tx.close();
+        let mut cx = TaskContext::from_waker(Waker::noop());
+
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
+        assert!(matches!(inbox.exit(), LoopExit::Stopped));
     }
 }

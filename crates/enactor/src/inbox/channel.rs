@@ -1,26 +1,21 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Flume-backed channels with Enactor-owned close and result semantics.
+//! Channels with Enactor-owned close and result semantics.
 //!
-//! The wrapper lets an inbox stop accepting new messages while it still owns
-//! its receiver. Actor APIs use crate-owned result types instead of flume types.
-//!
-//! A send that waits for space keeps its message itself, instead of handing it
-//! to a flume send future. Flume drops the message of a canceled send future,
-//! so a close could not give a waiting message back to its sender.
+//! The channels of `performables` hold the queue, the close flag, and the
+//! waiting tasks under one lock. A send that finds the channel closed gets its
+//! message back, and a send that you drop leaves the queue of waiting sends.
+//! The channels also record Seismograph telemetry when the `seismograph`
+//! feature of `performables` is on.
 
 use std::error::Error;
 use std::fmt;
-use std::future::poll_fn;
-use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll, Waker};
 
-use flume::{Receiver as FlumeReceiver, Sender as FlumeSender};
+use futures::FutureExt;
+use performables::sync::channel;
 
-/// A message rejected because all channel receivers were dropped.
+/// A message rejected because the channel is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SendError<T>(pub(crate) T);
 
@@ -29,7 +24,7 @@ pub(crate) struct SendError<T>(pub(crate) T);
 pub(crate) enum TrySendError<T> {
     /// The bounded channel has no available capacity.
     Full(T),
-    /// The channel is closed or disconnected.
+    /// The channel is closed.
     Closed(T),
 }
 
@@ -72,130 +67,43 @@ impl fmt::Display for TryRecvError {
 
 impl Error for TryRecvError {}
 
-#[derive(Debug)]
-struct ChannelState {
-    closed: AtomicBool,
-    /// Wakers of sends that wait for space or for the channel to close.
-    waiting_senders: Mutex<Vec<Waker>>,
-    /// Whether `waiting_senders` may hold a waker. A receive checks this flag
-    /// so that it takes the lock only when a send waits.
-    has_waiting_senders: AtomicBool,
-}
-
-impl ChannelState {
-    const fn new() -> Self {
-        Self {
-            closed: AtomicBool::new(false),
-            waiting_senders: Mutex::new(Vec::new()),
-            has_waiting_senders: AtomicBool::new(false),
-        }
-    }
-
-    fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        self.wake_senders();
-    }
-
-    fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
-    }
-
-    /// Registers a send that waits for space or for the channel to close.
-    fn register_sender(&self, waker: &Waker) {
-        // A poisoned list holds only wakers, which stay valid.
-        let mut waiting = self.waiting_senders.lock().unwrap_or_else(PoisonError::into_inner);
-        if !waiting.iter().any(|registered| registered.will_wake(waker)) {
-            waiting.push(waker.clone());
-        }
-        self.has_waiting_senders.store(true, Ordering::SeqCst);
-    }
-
-    /// Wakes every waiting send, after space frees up or the channel closes.
-    fn wake_senders(&self) {
-        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "The flag only lets a receive skip the lock when no send waits. Taking the lock finds the same empty list.")]
-        if !self.has_waiting_senders.load(Ordering::SeqCst) {
-            return;
-        }
-        let waiting = {
-            let mut waiting = self.waiting_senders.lock().unwrap_or_else(PoisonError::into_inner);
-            // #[gamma::skip(stmt.delete_call, literal.bool_flip, tag = "equivalent", reason = "A flag that stays true only makes the next receive take the lock and find no waker.")]
-            self.has_waiting_senders.store(false, Ordering::SeqCst);
-            std::mem::take(&mut *waiting)
-        };
-        for waker in waiting {
-            waker.wake();
-        }
-    }
-}
-
 /// Creates typed channel endpoints.
 #[derive(Debug)]
-pub(crate) struct Channel<T>(PhantomData<fn() -> T>);
+pub(crate) struct Channel<T>(std::marker::PhantomData<fn() -> T>);
 
 /// Sends values through a channel.
 #[derive(Debug)]
-pub(crate) struct Sender<T> {
-    inner: FlumeSender<T>,
-    state: Arc<ChannelState>,
-}
+pub(crate) struct Sender<T>(channel::Sender<T>);
 
 /// Receives values from a channel.
 #[derive(Debug)]
-pub(crate) struct Receiver<T> {
-    inner: FlumeReceiver<T>,
-    state: Arc<ChannelState>,
-}
+pub(crate) struct Receiver<T>(channel::Receiver<T>);
 
 impl<T> Clone for Sender<T> {
     fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-            state: Arc::clone(&self.state),
-        }
+        Self(self.0.clone())
     }
 }
 
 impl<T> Sender<T> {
-    /// Returns whether sends are closed or no receiver remains.
+    /// Returns whether the channel is closed or its receiver is gone.
     pub(crate) fn is_closed(&self) -> bool {
-        self.state.is_closed() || self.inner.is_disconnected()
+        self.0.is_closed()
     }
 
     /// Sends a value after waiting for bounded channel capacity.
     ///
-    /// A close wakes a waiting send, and the send returns its value. A receive
-    /// wakes it to try again.
+    /// A close wakes a waiting send, and the send returns its value.
     ///
     /// # Errors
     ///
-    /// Returns the original value if the channel is closed or disconnected.
-    pub(crate) async fn send(&self, message: T) -> Result<(), SendError<T>> {
-        let mut message = Some(message);
-        poll_fn(|cx| self.poll_send(&mut message, cx)).await
-    }
-
-    fn poll_send(&self, message: &mut Option<T>, cx: &Context<'_>) -> Poll<Result<(), SendError<T>>> {
-        let value = message
-            .take()
-            .expect("send polls this function until it returns Ready, and only Pending puts the value back");
-
-        // Register before the second attempt. A receive or a close that happens
-        // between the two attempts then still wakes this task.
-        let sent = self.try_send(value).or_else(|error| match error {
-            TrySendError::Full(value) => {
-                self.state.register_sender(cx.waker());
-                self.try_send(value)
-            }
-            closed @ TrySendError::Closed(_) => Err(closed),
-        });
-        match sent {
-            Ok(()) => Poll::Ready(Ok(())),
-            Err(TrySendError::Closed(value)) => Poll::Ready(Err(SendError(value))),
-            Err(TrySendError::Full(value)) => {
-                *message = Some(value);
-                Poll::Pending
-            }
-        }
+    /// Returns the original value if the channel is closed.
+    pub(crate) fn send(&self, message: T) -> impl Future<Output = Result<(), SendError<T>>> {
+        // Map the send future of `performables` instead of awaiting it in an
+        // `async fn`, which would keep another copy of the message.
+        self.0
+            .send_async(message)
+            .map(|result| result.map_err(|error| SendError(error.into_inner())))
     }
 
     /// Tries to send a value without waiting for channel capacity.
@@ -203,22 +111,21 @@ impl<T> Sender<T> {
     /// # Errors
     ///
     /// Returns [`TrySendError::Full`] if the bounded channel has no capacity,
-    /// or [`TrySendError::Closed`] if the channel is closed or disconnected.
+    /// or [`TrySendError::Closed`] if the channel is closed.
     pub(crate) fn try_send(&self, message: T) -> Result<(), TrySendError<T>> {
-        if self.state.is_closed() {
-            return Err(TrySendError::Closed(message));
-        }
-
-        match self.inner.try_send(message) {
-            Ok(()) => Ok(()),
-            Err(flume::TrySendError::Full(message)) => Err(TrySendError::Full(message)),
-            Err(flume::TrySendError::Disconnected(message)) => Err(TrySendError::Closed(message)),
-        }
+        self.0.try_send(message).map_err(|error| {
+            if error.is_full() {
+                TrySendError::Full(error.into_inner())
+            } else {
+                TrySendError::Closed(error.into_inner())
+            }
+        })
     }
 
     /// Closes the channel to new sends.
     pub(crate) fn close(&self) {
-        self.state.close();
+        // `false` means that the channel was already closed.
+        let _ = self.0.close();
     }
 }
 
@@ -230,63 +137,42 @@ impl<T> Receiver<T> {
     /// Returns [`TryRecvError::Empty`] if the channel is open but empty, or
     /// [`TryRecvError::Closed`] if it is closed and exhausted.
     pub(crate) fn try_recv(&self) -> Result<T, TryRecvError> {
-        match self.inner.try_recv() {
-            Ok(message) => {
-                self.state.wake_senders();
-                Ok(message)
+        self.0.try_recv().map_err(|error| {
+            if error.is_empty() {
+                TryRecvError::Empty
+            } else {
+                TryRecvError::Closed
             }
-            Err(flume::TryRecvError::Empty) if self.state.is_closed() => Err(TryRecvError::Closed),
-            Err(flume::TryRecvError::Empty) => Err(TryRecvError::Empty),
-            Err(flume::TryRecvError::Disconnected) => Err(TryRecvError::Closed),
-        }
+        })
     }
 
     /// Receives the next value.
     ///
     /// # Errors
     ///
-    /// Returns [`RecvError`] if every sender has disconnected.
+    /// Returns [`RecvError`] if the channel is closed and exhausted.
     pub(crate) async fn recv(&self) -> Result<T, RecvError> {
-        match self.inner.recv_async().await {
-            Ok(message) => {
-                self.state.wake_senders();
-                Ok(message)
-            }
-            Err(flume::RecvError::Disconnected) => Err(RecvError),
-        }
+        self.0.recv_async().await.map_err(|_closed| RecvError)
     }
 
     /// Closes the channel to new sends.
     pub(crate) fn close(&self) {
-        self.state.close();
+        // `false` means that the channel was already closed.
+        let _ = self.0.close();
     }
 }
 
 impl<T> Channel<T> {
     /// Creates a bounded channel.
     pub(crate) fn bounded(capacity: usize) -> (Sender<T>, Receiver<T>) {
-        let (tx, rx) = flume::bounded(capacity);
-        let state = Arc::new(ChannelState::new());
-        (
-            Sender {
-                inner: tx,
-                state: Arc::clone(&state),
-            },
-            Receiver { inner: rx, state },
-        )
+        let (tx, rx) = channel::bounded(capacity);
+        (Sender(tx), Receiver(rx))
     }
 
     /// Creates an unbounded channel.
     pub(crate) fn unbounded() -> (Sender<T>, Receiver<T>) {
-        let (tx, rx) = flume::unbounded();
-        let state = Arc::new(ChannelState::new());
-        (
-            Sender {
-                inner: tx,
-                state: Arc::clone(&state),
-            },
-            Receiver { inner: rx, state },
-        )
+        let (tx, rx) = channel::unbounded();
+        (Sender(tx), Receiver(rx))
     }
 }
 
@@ -297,7 +183,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
 
-    use super::{Channel, ChannelState, SendError, Sender, TrySendError};
+    use super::{Channel, SendError, TryRecvError, TrySendError};
 
     /// Records whether a waker was woken.
     #[derive(Default)]
@@ -334,11 +220,8 @@ mod tests {
         let mut cx = Context::from_waker(&waker);
         let mut send = pin!(tx.send(2));
         assert!(send.as_mut().poll(&mut cx).is_pending());
-        // A second poll with the same waker does not register it again.
-        assert!(send.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(tx.state.waiting_senders.lock().unwrap().len(), 1);
 
-        assert_eq!(rx.try_recv(), Ok(1));
+        assert_eq!(pin!(rx.recv()).poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(1)));
 
         assert!(flag.0.load(Ordering::SeqCst), "a receive must wake a waiting send");
         assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
@@ -346,42 +229,33 @@ mod tests {
     }
 
     #[test]
-    fn send_after_the_flume_receiver_drops_returns_the_value() {
-        // The receiver can drop after a send checks the closed flag and before
-        // the send reaches flume.
-        let (inner, flume_rx) = flume::bounded(1);
-        drop(flume_rx);
-        let tx = Sender {
-            inner,
-            state: Arc::new(ChannelState::new()),
-        };
+    fn try_send_tells_a_full_channel_from_a_closed_one() {
+        let (tx, rx) = Channel::<u32>::bounded(1);
+        tx.try_send(1).unwrap();
 
-        assert!(tx.is_closed());
-        assert!(matches!(tx.try_send(5), Err(TrySendError::Closed(5))));
+        assert_eq!(tx.try_send(2), Err(TrySendError::Full(2)));
+        rx.close();
+        assert_eq!(tx.try_send(3), Err(TrySendError::Closed(3)));
     }
 
     #[test]
-    fn close_marks_the_sender_closed_while_the_receiver_lives() {
-        let (tx, rx) = Channel::<u32>::bounded(1);
+    fn close_marks_the_sender_closed_and_keeps_buffered_values() {
+        let (tx, rx) = Channel::<u32>::bounded(2);
+        tx.try_send(1).unwrap();
         assert!(!tx.is_closed());
 
         rx.close();
 
         assert!(tx.is_closed());
+        assert_eq!((rx.try_recv(), rx.try_recv()), (Ok(1), Err(TryRecvError::Closed)));
     }
 
     #[test]
-    fn async_receive_wakes_a_waiting_send() {
+    fn try_recv_tells_an_empty_channel_from_a_closed_one() {
         let (tx, rx) = Channel::<u32>::bounded(1);
-        tx.try_send(1).unwrap();
-        let flag = Arc::new(WakeFlag::default());
-        let waker = Waker::from(Arc::clone(&flag));
-        let mut cx = Context::from_waker(&waker);
-        let mut send = pin!(tx.send(2));
-        assert!(send.as_mut().poll(&mut cx).is_pending());
 
-        assert_eq!(pin!(rx.recv()).poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(1)));
-
-        assert!(flag.0.load(Ordering::SeqCst), "a receive must wake a waiting send");
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        tx.close();
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
     }
 }

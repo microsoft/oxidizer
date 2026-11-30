@@ -1692,6 +1692,7 @@ dependencies = [
  "futures",
  "ohno 0.5.4",
  "oneshot",
+ "performables",
  "thread_aware",
  "tick",
 ]
