@@ -199,6 +199,9 @@ mod tests {
 
     #[test]
     fn server_debug_output_names_its_type() {
-        assert!(format!("{:?}", Telemetry::server(Sink::noop()).role).contains("Server"));
+        assert_eq!(
+            format!("{:?}", Telemetry::server(Sink::noop()).role),
+            "http_telemetry::server::layer::Server { .. }"
+        );
     }
 }

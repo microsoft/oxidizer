@@ -384,7 +384,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn assert_fetch_future_not_large() {
-        let client = HttpClient::new_fake(StatusCode::OK, Sink::noop());
+        let client = HttpClient::new_fake(StatusCode::OK);
 
         let future = client.get("http://example.com").fetch();
         let size = size_of_val(&future);
@@ -447,7 +447,7 @@ mod tests {
             assert_eq!(request.uri().to_string(), "https://example.com/path");
             HttpResponseBuilder::new_fake().status(StatusCode::IM_A_TEAPOT).build()
         });
-        let client = HttpClient::new_fake(fake, Sink::noop());
+        let client = HttpClient::new_fake(fake);
 
         let response = client.request("DELETE", "https://example.com/path").fetch().await.unwrap();
 
@@ -473,7 +473,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn test_request_handler_implementation() {
-        let client = HttpClient::new_fake(StatusCode::ACCEPTED, Sink::noop());
+        let client = HttpClient::new_fake(StatusCode::ACCEPTED);
 
         // Create a request.
         let request = Request::builder()
@@ -537,7 +537,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn test_invalid_uri_handling() {
-        let client = HttpClient::new_fake(StatusCode::OK, Sink::noop());
+        let client = HttpClient::new_fake(StatusCode::OK);
 
         let error = client.get("not a valid uri").fetch().await.unwrap_err();
 
@@ -553,14 +553,11 @@ mod tests {
         let uri = Uri::from_static("https://example.com/test");
         let uri_cloned = uri.clone();
 
-        let client = HttpClient::new_fake(
-            FakeHandler::from_fn(move |request| {
-                assert_eq!(request.method(), method);
-                assert_eq!(request.uri().path(), "/test");
-                HttpResponseBuilder::new_fake().build()
-            }),
-            Sink::noop(),
-        );
+        let client = HttpClient::new_fake(FakeHandler::from_fn(move |request| {
+            assert_eq!(request.method(), method);
+            assert_eq!(request.uri().path(), "/test");
+            HttpResponseBuilder::new_fake().build()
+        }));
 
         callback(&client, uri_cloned).fetch().await.unwrap();
     }

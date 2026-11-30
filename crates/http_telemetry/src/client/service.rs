@@ -95,13 +95,14 @@ impl<T: RequestHandler> Telemetry<T> {
         Either::Right(async move {
             match AssertUnwindSafe(response).catch_unwind().await {
                 Ok(Ok(response)) => {
+                    let duration_secs = guard.elapsed_secs();
                     if let Some(headers) = &mut guard.request.headers {
                         headers.set_response(client.response_header_fields.as_ref(), response.headers());
                     }
                     if client.response_body_media_types.matches(response.headers()) {
-                        Ok(emit_with_response_body(guard, response))
+                        Ok(emit_with_response_body(guard, response, duration_secs))
                     } else {
-                        guard.emit(RequestEnd::Complete(response.status(), response.version(), None));
+                        guard.emit_with_duration(RequestEnd::Complete(response.status(), response.version(), None), duration_secs);
                         Ok(response)
                     }
                 }

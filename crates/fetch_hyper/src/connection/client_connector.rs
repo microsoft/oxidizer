@@ -373,8 +373,13 @@ mod tests {
         let (failure, failure_events) = connect(&clock, base.clone(), ready(Err(HttpError::unavailable("failure-marker"))), None);
         let (timeout, timeout_events) = connect(&clock, base, pending(), None);
 
-        assert!(failure.unwrap_err().to_string().contains("failure-marker"));
-        assert!(timeout.unwrap_err().to_string().contains("server connection timeout"));
+        assert_eq!(
+            [failure.unwrap_err().to_string(), timeout.unwrap_err().to_string()],
+            [
+                "failure-marker",
+                "server connection timeout, endpoint: https://example.test/, connection timeout(s): 2",
+            ]
+        );
         assert_eq!(
             failure_events,
             [

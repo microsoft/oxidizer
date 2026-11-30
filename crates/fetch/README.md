@@ -469,15 +469,11 @@ A fake client can:
 
 ```rust
 
-// An application passes its own sink. `Sink::noop()` drops every event.
 // Always return a 200 response.
-let client = HttpClient::new_fake(StatusCode::OK, Sink::noop());
+let client = HttpClient::new_fake(StatusCode::OK);
 
 // Return a sequence of responses without bodies.
-let client = HttpClient::new_fake(
-    vec![StatusCode::OK, StatusCode::INTERNAL_SERVER_ERROR],
-    Sink::noop(),
-);
+let client = HttpClient::new_fake(vec![StatusCode::OK, StatusCode::INTERNAL_SERVER_ERROR]);
 
 // Create a fake response.
 let response = HttpResponseBuilder::new_fake()
@@ -487,7 +483,7 @@ let response = HttpResponseBuilder::new_fake()
     .expect("always succeeds");
 
 // Always return the same response.
-let client = HttpClient::new_fake(response, Sink::noop());
+let client = HttpClient::new_fake(response);
 
 // Use a synchronous or asynchronous custom handler.
 let fake_handler = FakeHandler::from_fn(|req| {
@@ -500,7 +496,7 @@ let fake_handler = FakeHandler::from_fn(|req| {
 });
 
 // Create a client that uses the custom handler.
-let client = HttpClient::new_fake(fake_handler, Sink::noop());
+let client = HttpClient::new_fake(fake_handler);
 ```
 
 ## Memory management with `BytesView`
@@ -722,7 +718,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbJFW6XjA55-0bjUzxY3ABxosbLC9xJGbN3mob_aP_6-G9FyJhZIeCZWJ5dGVzZjEuMTIuMYJoYnl0ZXNidWZmMC4xNS4wgmVmZXRjaGYwLjIyLjCCb2h0dHBfZXh0ZW5zaW9uc2YwLjE2LjCCZ2xheWVyZWRmMC4zLjEwgmhzZWF0YmVsdGYwLjEzLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb7xn0qNT2aX0bIgO2i2McSGcbeHaF1BmShGobDs6z96hqt91hZIeCZWJ5dGVzZjEuMTIuMYJoYnl0ZXNidWZmMC4xNS4wgmVmZXRjaGYwLjIyLjCCb2h0dHBfZXh0ZW5zaW9uc2YwLjE2LjCCZ2xheWVyZWRmMC4zLjEwgmhzZWF0YmVsdGYwLjEzLjCCbXRlbXBsYXRlZF91cmllMC43LjI
  [__link0]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient::post

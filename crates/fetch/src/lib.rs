@@ -543,17 +543,12 @@
 //! # use fetch::{HttpClient, HttpResponseBuilder};
 //! # use fetch::fake::FakeHandler;
 //! # use http::StatusCode;
-//! # use observed::Sink;
 //!
-//! // An application passes its own sink. `Sink::noop()` drops every event.
 //! // Always return a 200 response.
-//! let client = HttpClient::new_fake(StatusCode::OK, Sink::noop());
+//! let client = HttpClient::new_fake(StatusCode::OK);
 //!
 //! // Return a sequence of responses without bodies.
-//! let client = HttpClient::new_fake(
-//!     vec![StatusCode::OK, StatusCode::INTERNAL_SERVER_ERROR],
-//!     Sink::noop(),
-//! );
+//! let client = HttpClient::new_fake(vec![StatusCode::OK, StatusCode::INTERNAL_SERVER_ERROR]);
 //!
 //! // Create a fake response.
 //! let response = HttpResponseBuilder::new_fake()
@@ -563,7 +558,7 @@
 //!     .expect("always succeeds");
 //!
 //! // Always return the same response.
-//! let client = HttpClient::new_fake(response, Sink::noop());
+//! let client = HttpClient::new_fake(response);
 //!
 //! // Use a synchronous or asynchronous custom handler.
 //! let fake_handler = FakeHandler::from_fn(|req| {
@@ -576,7 +571,7 @@
 //! });
 //!
 //! // Create a client that uses the custom handler.
-//! let client = HttpClient::new_fake(fake_handler, Sink::noop());
+//! let client = HttpClient::new_fake(fake_handler);
 //! # }
 //! ```
 //!

@@ -106,9 +106,19 @@ mod tests {
 
     #[test]
     fn explicit_label_takes_precedence_over_target_path() {
+        use templated_uri::{EscapedString, templated};
+
+        #[templated(template = "/api/{user_id}/posts", unredacted)]
+        #[derive(Clone)]
+        struct UserPosts {
+            user_id: EscapedString,
+        }
+
         let mut extensions = Extensions::new();
         extensions.insert(UriTemplateLabel::new("/explicit"));
-        extensions.insert(PathAndQuery::from_static("/path"));
+        extensions.insert(PathAndQuery::from_template(UserPosts {
+            user_id: EscapedString::from_static("123"),
+        }));
 
         assert_eq!(
             extensions.uri_template_label().as_ref().map(UriTemplateLabel::as_str),

@@ -13,13 +13,17 @@ use super::request::{ClientRequest, RequestEnd};
 use crate::body_buffer::BodyBuffer;
 use crate::drop_guard::TelemetryDropGuard;
 
-/// Emits the event of the request whose handler returned `response`, whose body the layer logs. If the body streams, the
-/// event comes when the caller drops the body, and logs the bytes that the caller read.
-pub(crate) fn emit_with_response_body(mut guard: TelemetryDropGuard<ClientRequest>, response: HttpResponse) -> HttpResponse {
+/// Emits the event of the request whose handler returned `response` after `duration_secs`, and whose body the layer
+/// logs. If the body streams, the event comes when the caller drops the body, and logs the bytes that the caller read.
+pub(crate) fn emit_with_response_body(
+    mut guard: TelemetryDropGuard<ClientRequest>,
+    response: HttpResponse,
+    duration_secs: f64,
+) -> HttpResponse {
     let (status_code, version) = (response.status(), response.version());
     let mut buffer = BodyBuffer::new(guard.request.client.body_size_limit);
     if response.body().is_end_stream() {
-        guard.emit(RequestEnd::Complete(status_code, version, Some(&buffer)));
+        guard.emit_with_duration(RequestEnd::Complete(status_code, version, Some(&buffer)), duration_secs);
         return response;
     }
     response.map(|body| {
@@ -27,11 +31,10 @@ pub(crate) fn emit_with_response_body(mut guard: TelemetryDropGuard<ClientReques
             Ok(match content {
                 Content::Bytes(bytes) => {
                     buffer.push_last(&bytes);
-                    guard.emit(RequestEnd::Complete(status_code, version, Some(&buffer)));
+                    guard.emit_with_duration(RequestEnd::Complete(status_code, version, Some(&buffer)), duration_secs);
                     Content::Bytes(bytes)
                 }
                 Content::Streaming(inner) => {
-                    let duration_secs = guard.elapsed_secs();
                     let mut pending_event = PendingEvent {
                         guard,
                         status_code,

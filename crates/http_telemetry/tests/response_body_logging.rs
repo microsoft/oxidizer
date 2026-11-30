@@ -367,33 +367,43 @@ fn client_event_comes_at_handler_return_when_body_needs_no_copy() {
 
 #[test]
 fn client_duration_ends_when_handler_returns() {
-    let clock = ClockControl::new();
-    let (sink, capture) = common::capture_sink();
-    let handler = {
-        let clock = clock.clone();
-        Execute::new(move |request: HttpRequest| {
-            clock.advance(Duration::from_secs(2));
-            let (parts, body) = request.into_parts();
-            let mut response = HttpResponse::new(body);
-            *response.headers_mut() = parts.headers;
-            async move { Ok::<_, HttpError>(response) }
-        })
+    let logged_duration = |body: HttpBody| {
+        let clock = ClockControl::new();
+        let (sink, capture) = common::capture_sink();
+        let handler = {
+            let clock = clock.clone();
+            Execute::new(move |request: HttpRequest| {
+                clock.advance(Duration::from_secs(2));
+                let (parts, body) = request.into_parts();
+                let mut response = HttpResponse::new(body);
+                *response.headers_mut() = parts.headers;
+                async move { Ok::<_, HttpError>(response) }
+            })
+        };
+        let service = Telemetry::client(sink)
+            .clock(clock.to_simple_clock())
+            .response_body_media_types(["text/plain"])
+            .unwrap()
+            .layer(handler);
+
+        let body = service
+            .execute(request(Method::GET, "text/plain", body))
+            .unwrap_ready()
+            .unwrap()
+            .into_body();
+        clock.advance(Duration::from_secs(3));
+        read_to_end(body);
+        capture.single().log(CLIENT_DURATION).cloned()
     };
-    let service = Telemetry::client(sink)
-        .clock(clock.to_simple_clock())
-        .response_body_media_types(["text/plain"])
-        .unwrap()
-        .layer(handler);
 
-    let body = service
-        .execute(request(Method::GET, "text/plain", scripted([data("hello")])))
-        .unwrap_ready()
-        .unwrap()
-        .into_body();
-    clock.advance(Duration::from_secs(3));
-    read_to_end(body);
-
-    assert_eq!(capture.single().log(CLIENT_DURATION).cloned(), Some(Value::F64(2.0)));
+    assert_eq!(
+        [
+            logged_duration(scripted([data("hello")])),
+            logged_duration(HttpBodyBuilder::new_fake().text("hello")),
+            logged_duration(HttpBodyBuilder::new_fake().empty()),
+        ],
+        [Some(Value::F64(2.0)), Some(Value::F64(2.0)), Some(Value::F64(2.0))]
+    );
 }
 
 #[test]

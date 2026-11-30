@@ -555,9 +555,13 @@ fn client_finishes_at_handler_return_without_reading_body() {
 fn layer_and_middleware_debug_output_names_their_types() {
     let (sink, _capture) = common::capture_sink();
     let layer = server(sink);
-    let service = layer.layer(common::responding(StatusCode::OK));
+    let service = layer.layer(Echoing(StatusCode::OK));
 
-    assert!(format!("{layer:?}").contains("TelemetryLayer"));
-    assert!(format!("{service:?}").contains("Telemetry<"));
-    assert!(format!("{service:?}").contains("inner: Responding"));
+    assert_eq!(
+        [format!("{layer:?}"), format!("{service:?}")],
+        [
+            "http_telemetry::telemetry::TelemetryLayer<http_telemetry::server::layer::Server> { .. }",
+            "http_telemetry::telemetry::Telemetry<server_events::common::Echoing> { inner: Echoing(200), .. }",
+        ]
+    );
 }

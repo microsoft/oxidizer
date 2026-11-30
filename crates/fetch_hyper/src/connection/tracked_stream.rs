@@ -49,6 +49,10 @@ impl<T> TrackedStream<T> {
 
 impl<T> Drop for TrackedStream<T> {
     fn drop(&mut self) {
+        // Emit nothing while the thread panics, because a panic in a processor now aborts the process.
+        if std::thread::panicking() {
+            return;
+        }
         emit!(
             self.sink,
             ConnectionClosed {
@@ -179,6 +183,30 @@ mod tests {
                 .dimension("server.port", 443_u16)
                 .dimension("url.scheme", "https")
                 .metric(),
+        );
+    }
+
+    #[test]
+    fn drop_during_panic_emits_no_event() {
+        let (sink, processor) = test_emitter(TEST_ID);
+        let stream = TrackedStream {
+            inner: PanickingStream,
+            base_uri: BaseUri::from_static("https://example.com"),
+            info: frozen_info(0),
+            sink,
+            client_attributes: None,
+            connected: Connected::new(),
+        };
+
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _stream = stream;
+            panic!("the connection task panicked");
+        }))
+        .unwrap_err();
+
+        assert_eq!(
+            (*panic.downcast::<&str>().unwrap(), processor.len()),
+            ("the connection task panicked", 0)
         );
     }
 

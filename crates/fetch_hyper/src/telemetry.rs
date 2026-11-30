@@ -203,16 +203,16 @@ mod tests {
     use super::*;
 
     /// The name, the kind, the description, the unit and the bucket boundaries of an instrument.
-    type Instrument = (&'static str, InstrumentKind, &'static str, &'static str, &'static [f64]);
+    type Instrument = (&'static str, InstrumentKind, &'static str, &'static str, Option<&'static [f64]>);
 
     const SETUP_DURATION: Instrument = (
         "http.client.connection.setup.duration",
         InstrumentKind::Histogram,
         "The duration of setting up the connection.",
         "s",
-        &[
+        Some(&[
             0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0, 25.0, 50.0,
-        ],
+        ]),
     );
 
     const CONNECTION_DURATION: Instrument = (
@@ -220,7 +220,7 @@ mod tests {
         InstrumentKind::Histogram,
         "The total duration of the connection from establishment to close.",
         "s",
-        &[0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0],
+        Some(&[0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0]),
     );
 
     #[test]

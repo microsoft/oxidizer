@@ -391,8 +391,9 @@ pub use observed_macros::Enrichment;
 ///
 /// A `histogram` also accepts `boundaries`, a `&'static [f64]` expression with
 /// the bucket boundaries of the histogram. An exporter that creates an
-/// OpenTelemetry histogram passes them to it. OpenTelemetry requires finite
-/// values in strictly increasing order:
+/// OpenTelemetry histogram passes them to it, and an empty list asks for a
+/// histogram without buckets. OpenTelemetry requires finite values in strictly
+/// increasing order, so other values fail the build:
 ///
 /// ```text
 /// const BOUNDARIES: &[f64] = &[0.1, 0.5, 1.0];

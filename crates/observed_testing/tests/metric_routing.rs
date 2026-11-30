@@ -463,5 +463,5 @@ fn histogram_boundaries_reach_processor() {
 
     emit!(sink, Timed { duration: 0.5 });
 
-    assert_eq!(processor.single_event().field_metrics()[0].metric().boundaries(), BOUNDARIES);
+    assert_eq!(processor.single_event().field_metrics()[0].metric().boundaries(), Some(BOUNDARIES));
 }

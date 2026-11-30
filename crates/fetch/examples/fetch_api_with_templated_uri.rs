@@ -4,7 +4,6 @@
 //! Uses templated URIs for a REST client with several endpoints.
 
 use fetch::{BaseUri, HttpClient};
-use observed::Sink;
 use ohno::AppError;
 use templated_uri::EscapedString;
 use tick::ClockControl;
@@ -108,9 +107,8 @@ mod api {
 async fn main() -> Result<(), AppError> {
     let crate_name = EscapedString::from_static("serde");
 
-    // An application passes its own sink. `Sink::noop()` drops every event.
-    let client = HttpClient::new_fake(crates_io_fake_handler(crate_name.to_string()), Sink::noop())
-        .with_base_uri(BaseUri::from_static("https://crates.io/"));
+    let client =
+        HttpClient::new_fake(crates_io_fake_handler(crate_name.to_string())).with_base_uri(BaseUri::from_static("https://crates.io/"));
 
     let watch = ClockControl::new().to_clock().stopwatch();
     let api_client = api::CratesClient::new(client);

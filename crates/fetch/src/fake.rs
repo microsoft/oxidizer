@@ -102,11 +102,9 @@ impl HttpClient {
     /// ```
     /// # use fetch::HttpClient;
     /// # use http::StatusCode;
-    /// # use observed::Sink;
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// // An application passes its own sink. `Sink::noop()` drops every event.
     /// // Always return one status code.
-    /// let client = HttpClient::new_fake(StatusCode::OK, Sink::noop());
+    /// let client = HttpClient::new_fake(StatusCode::OK);
     ///
     /// // Send a request without network I/O.
     /// let response = client.get("https://example.com").fetch().await?;
@@ -116,8 +114,8 @@ impl HttpClient {
     /// ```
     ///
     /// This method requires `test-util` outside test builds.
-    pub fn new_fake(handler: impl Into<FakeHandler>, sink: Sink) -> Self {
-        Self::builder_fake(handler, FakeDeps::new(sink))
+    pub fn new_fake(handler: impl Into<FakeHandler>) -> Self {
+        Self::builder_fake(handler, FakeDeps::new(Sink::noop()))
             .insecure_allow_http()
             .minimal_pipeline()
             .build()
@@ -143,7 +141,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn ctor_fake_ok() {
-        let client = HttpClient::new_fake(StatusCode::INTERNAL_SERVER_ERROR, Sink::noop());
+        let client = HttpClient::new_fake(StatusCode::INTERNAL_SERVER_ERROR);
 
         let response = client.get("http://example.com").fetch().await.unwrap();
 

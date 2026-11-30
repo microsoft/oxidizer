@@ -81,7 +81,7 @@ pub(crate) struct Measurement {
     pub(crate) kind: InstrumentKind,
     pub(crate) description: &'static str,
     pub(crate) unit: &'static str,
-    pub(crate) boundaries: &'static [f64],
+    pub(crate) boundaries: Option<&'static [f64]>,
     pub(crate) value: Value,
 }
 
@@ -92,7 +92,7 @@ pub(crate) fn duration(value: f64) -> Measurement {
         kind: InstrumentKind::Histogram,
         description: "Duration of HTTP server requests.",
         unit: "s",
-        boundaries: DURATION_BOUNDARIES,
+        boundaries: Some(DURATION_BOUNDARIES),
         value: Value::F64(value),
     }
 }
@@ -104,7 +104,7 @@ pub(crate) fn client_duration(value: f64) -> Measurement {
         kind: InstrumentKind::Histogram,
         description: "Duration of HTTP client requests.",
         unit: "s",
-        boundaries: DURATION_BOUNDARIES,
+        boundaries: Some(DURATION_BOUNDARIES),
         value: Value::F64(value),
     }
 }
@@ -116,7 +116,7 @@ pub(crate) fn total_duration(value: f64) -> Measurement {
         kind: InstrumentKind::Histogram,
         description: "Total duration of HTTP client requests, including all retries and hedged attempts.",
         unit: "s",
-        boundaries: DURATION_BOUNDARIES,
+        boundaries: Some(DURATION_BOUNDARIES),
         value: Value::F64(value),
     }
 }
@@ -624,6 +624,7 @@ pub(crate) fn responding_after(clock: &ClockControl, elapsed: Duration, status: 
 
 /// Responds to each request with its status, and with the version, the headers and the body of the
 /// request. It does not allocate, so a benchmark can build the response body before the measurement.
+#[derive(Debug)]
 pub(crate) struct Echoing(pub(crate) StatusCode);
 
 impl Service<HttpRequest> for Echoing {
