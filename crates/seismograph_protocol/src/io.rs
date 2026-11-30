@@ -740,6 +740,16 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "native filesystem failures are exercised by native and careful tests")]
+    fn native_enumeration_reports_a_missing_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let io = MonitorIo::new_native();
+        let error = io.entries(&root.path().join("missing")).unwrap_err();
+        assert_eq!(error.kind(), std_io::ErrorKind::NotFound);
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore = "native clock and file side effects are exercised by native and careful tests")]
     fn native_wait_and_snapshot_persistence_have_observable_effects() {
         let io = MonitorIo::new_native();

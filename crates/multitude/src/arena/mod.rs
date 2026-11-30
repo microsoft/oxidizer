@@ -210,6 +210,7 @@ impl Arena<Global> {
     /// };
     /// assert_eq!(*arena.alloc(1), 1);
     /// ```
+    // #[gamma::skip(fn_value.ok_default, tag = "equivalent", reason = "Both paths construct the same lazy Global arena with the default configuration, without allocating a chunk.")]
     #[inline]
     pub fn try_new() -> Result<Self, AllocError> {
         Self::try_new_in(Global)
@@ -706,7 +707,7 @@ impl<A: Allocator + Clone> Arena<A> {
         // SAFETY: `acquire` returns a refcount-1 chunk; the +1 moves into the
         // new mutator.
         let new_mutator = unsafe { ChunkMutator::<A>::from_owned(new_chunk) };
-        self.current.drop_replace(new_mutator);
+        let _ = self.current.replace(new_mutator);
         self.next_class.set(self.next_class.get().saturating_inc());
         Ok(())
     }

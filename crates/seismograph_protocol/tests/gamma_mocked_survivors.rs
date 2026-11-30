@@ -331,6 +331,7 @@ fn gamma_survivor_peek_preserves_bytes_clones_share_close_and_errors() {
     right.write_all(b"xy").unwrap();
     left.read_exact(&mut bytes[..2]).unwrap();
     assert_eq!(&bytes[..2], b"xy");
+    right.write_all(b"z").unwrap();
     let clone = left.try_clone().unwrap();
     clone.close().unwrap();
     assert_eq!(left.read(&mut bytes).unwrap_err().kind(), io::ErrorKind::ConnectionAborted);

@@ -604,4 +604,14 @@ mod tests {
 
         assert_eq!(slice, [1, 2, 3]);
     }
+
+    #[test]
+    fn oversized_clone_returns_the_initialized_slice_in_one_attempt() {
+        let arena = Arena::builder().max_normal_alloc(4096).build();
+        let input = alloc::vec![alloc::string::String::from("first"); 512];
+
+        let slice = arena.refill_or_alloc_oversized_slice_clone(&input).unwrap().unwrap();
+
+        assert_eq!(slice, input.as_slice());
+    }
 }
