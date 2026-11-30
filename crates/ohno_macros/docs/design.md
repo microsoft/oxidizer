@@ -442,8 +442,11 @@ anchored at the struct's `ident`.
 ### Every rejection and its anchor
 
 The wording of each message lives in the source. Direct output tests under
-`crates/ohno_macros/tests/diagnostic_output.rs` pin message variants not already
-covered by the expansion snapshots. This table records what is rejected and
+`crates/ohno_macros/tests/ohno_macros_diagnostic_output.rs` pin selected
+message and
+source-range contracts. Expansion snapshots under
+`crates/ohno_macros_impl/tests/public_api.rs` record complete emitted output.
+This table records what is rejected and
 where the diagnostic points, which is the part R4 constrains; it does not
 restate the text, which would be a second copy that nothing checks.
 
@@ -486,7 +489,8 @@ rejections for `#[error]`, `#[no_debug]` and `#[no_constructors]` come from one
 check over a bare marker attribute, so they cannot drift apart.
 
 The direct output tests separate macro invocations that each break one rule.
-A future case that breaks several rules in one struct will report all of them.
+The whole-expansion snapshot suite covers inputs that break several independent
+rules in one invocation.
 
 ## Testing
 
@@ -494,6 +498,8 @@ The regression boundary is the public API of `ohno_macros_impl`.
 `crates/ohno_macros_impl/tests/public_api.rs` calls `derive_error`, `enrich_err`
 and `error` — the same three functions the shim delegates to, taking the same
 arguments — and snapshots the pretty-printed expansion of each case with `insta`.
+`crates/ohno_macros/tests/ohno_macros_diagnostic_output.rs` has a narrower
+role: it checks selected diagnostic messages and source ranges directly.
 
 Those three functions take `proc_macro2::TokenStream`, so a test can call them;
 the `#[proc_macro]` entry points above them cannot be called at all. An input
@@ -530,7 +536,8 @@ pretty-printed output also keeps the expected value readable as Rust rather than
 as the space-separated token soup a `TokenStream` renders to.
 
 A rejection snapshot carries every diagnostic the input produces, not the first,
-so accumulation cannot regress silently.
+so accumulation cannot regress silently. The direct diagnostic suite checks only
+one selected diagnostic per controlled invocation.
 
 There are no phase-local tests. Nothing feeds an `Ast` to validation or a
 hand-built `Model` to generation, so a `Model` that no real input produces cannot
@@ -558,9 +565,9 @@ rule when it is not one.
 
 **The generated code is only ever compiled from `crates/ohno`.** Neither macro
 crate's own tree compiles an expansion. The expansion snapshots assert the shape
-of tokens. Direct diagnostic output tests assert messages that have distinct
-syntax or attribute-to-derive behavior without asking a compiler process to
-format the error. The integration tests and the crate's rustdoc examples run
-`rustc` over successful expansions.
+of tokens and preserve all diagnostics from an invocation. Direct diagnostic
+output tests assert selected messages and source ranges without asking a
+compiler process to format the error. The integration tests and the crate's
+rustdoc examples run `rustc` over successful expansions.
 A change that keeps every snapshot green and breaks the tests under
 `crates/ohno/tests/` is a broken change.

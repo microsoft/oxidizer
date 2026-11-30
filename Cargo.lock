@@ -3844,6 +3844,7 @@ version = "0.5.5"
 dependencies = [
  "ohno_macros_impl 0.5.5",
  "proc-macro2",
+ "syn 3.0.9",
 ]
 
 [[package]]

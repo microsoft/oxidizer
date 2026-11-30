@@ -5,8 +5,9 @@
 
 use std::ops::Range;
 
+use fundle_macros_impl::bundle;
 use proc_macro2::TokenStream;
-use syn::{ItemStruct, parse_quote};
+use syn::{ItemMacro, ItemStruct, LitStr, parse_quote, parse2};
 
 mod util;
 
@@ -22,12 +23,16 @@ struct Diagnostic {
 /// Expands one invalid input and returns its message and source range.
 #[expect(clippy::unwrap_used, reason = "test fixture failures use unwrap for concise backtraces")]
 fn diagnostic(input: &str) -> Diagnostic {
-    let tokens = input.parse().unwrap();
-    let output = fundle_macros_impl::bundle(TokenStream::new(), tokens).unwrap_or_else(|error| error.to_compile_error());
-    let item: syn::ItemMacro = syn::parse2(output).unwrap();
-    let ident = item.mac.path.segments.last().unwrap().ident.clone();
+    let input = input.parse().unwrap();
+    let output = bundle(TokenStream::new(), input).unwrap_or_else(|error| error.to_compile_error());
+    let output: ItemMacro = parse2(output).unwrap();
+    let ident = output.mac.path.segments.last().unwrap().ident.clone();
     assert_eq!(ident, "compile_error");
-    let message: syn::LitStr = syn::parse2(item.mac.tokens).unwrap();
+    let message: LitStr = parse2(output.mac.tokens).unwrap();
+
+    // Syn stores the source start on the macro name and the source end on the
+    // generated literal, so both spans are needed for a multi-token item.
+    // https://docs.rs/syn/3.0.9/src/syn/error.rs.html#360-406
     Diagnostic {
         message: message.value(),
         range: ident.span().byte_range().start..message.span().byte_range().end,

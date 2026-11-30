@@ -7,7 +7,8 @@ packages: `ohno_macros`, the proc-macro crate the compiler sees, and
 "Two crates" section of `design.md` for why the split exists.
 
 The authority for behavior is `crates/ohno/tests/**` and the direct diagnostic
-output tests in `crates/ohno_macros/tests/diagnostic_output.rs`. The crate's own
+output tests in
+`crates/ohno_macros/tests/ohno_macros_diagnostic_output.rs`. The crate's own
 rustdoc examples compile expansions too, but they illustrate the surface rather
 than constrain it. The expansion snapshots in
 `crates/ohno_macros_impl/tests/public_api.rs` pin the shape of the tokens the
@@ -130,8 +131,8 @@ Rejected, by the macro rather than by the expansion:
 
 Diagnostics point at what the user wrote, and any diagnostic spanning more than
 one token is built with `syn::Error::new_spanned`. The direct output tests pin
-messages that the expansion snapshots do not already cover in
-`crates/ohno_macros/tests/diagnostic_output.rs`.
+messages and source ranges in
+`crates/ohno_macros/tests/ohno_macros_diagnostic_output.rs`.
 
 Full statement, including the argument-rooting rules: `error_display.md`.
 

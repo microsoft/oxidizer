@@ -3,14 +3,14 @@
 
 //! Pins trait contracts that protect Internity's serialization boundary.
 
-#![cfg(feature = "serde")]
-
 use internity::Sym;
+#[cfg(feature = "std")]
+use internity::ThreadedLexicon;
 use serde::Serialize;
-use serde::de::{Deserialize, DeserializeOwned};
+use serde::de::Deserialize;
 use static_assertions::assert_not_impl_any;
 
-assert_not_impl_any!(Sym: Serialize, Deserialize<'static>, DeserializeOwned);
+assert_not_impl_any!(Sym: Serialize, Deserialize<'static>);
 
 #[cfg(feature = "std")]
-assert_not_impl_any!(internity::ThreadedLexicon: Serialize);
+assert_not_impl_any!(ThreadedLexicon: Serialize);

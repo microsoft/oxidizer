@@ -17,7 +17,7 @@ fn an_empty_bundle_builds() {
 }
 
 #[test]
-fn dependency_fields_are_copied_from_an_as_ref_source() {
+fn builds_owned_dependencies_from_an_as_ref_source() {
     let dependencies = Dependencies::from(Box::new(String::from("expected")));
 
     assert_eq!(dependencies.value, "expected");

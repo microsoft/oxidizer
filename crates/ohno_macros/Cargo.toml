@@ -39,6 +39,7 @@ ohno_macros_impl = { path = "../ohno_macros_impl", default-features = false, ver
 
 [dev-dependencies]
 proc-macro2 = { workspace = true, features = ["span-locations"] }
+syn = { workspace = true, features = ["parsing", "proc-macro"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

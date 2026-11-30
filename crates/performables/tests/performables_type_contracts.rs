@@ -32,6 +32,10 @@ assert_impl_all!(NotifyWait<'static>: UnwindSafe, RefUnwindSafe);
 
 struct MissingAsyncMethod;
 
+/// Provides methods only when the library type has no inherent async method.
+///
+/// An inherent method would take precedence in method lookup and make the
+/// `MissingAsyncMethod` type assertion fail.
 trait LockFallback {
     fn lock_async(&self) -> MissingAsyncMethod {
         MissingAsyncMethod
@@ -65,7 +69,12 @@ trait BarrierFallback {
 
 impl BarrierFallback for Barrier<Sync> {}
 
-fn release_capability_is_private<M: Mode>() {
+/// Requires each release method to keep its inferred capability parameter.
+///
+/// `_` infers the private capability type from `Mode::mutex_release` and the
+/// related functions. The assignment asserts that each signature has that
+/// second parameter.
+fn require_release_capability_parameter<M: Mode>() {
     let _: fn(&mut MutexGuard<'_, u64, M>, _) = M::mutex_release::<u64>;
     let _: fn(&mut RwLockReadGuard<'_, u64, M>, _) = M::rwlock_release_read::<u64>;
     let _: fn(&mut RwLockWriteGuard<'_, u64, M>, _) = M::rwlock_release_write::<u64>;
@@ -81,7 +90,10 @@ fn sync_types_do_not_expose_async_wait_methods() {
     let _: MissingAsyncMethod = lock.write_async();
 
     let condition = Condvar::<Sync>::new();
-    let _: MissingAsyncMethod = condition.wait_async(mutex.lock());
+    let check_wait = || {
+        let _: MissingAsyncMethod = condition.wait_async(mutex.lock());
+    };
+    _ = check_wait;
 
     let barrier = Barrier::<Sync>::new(1);
     let _: MissingAsyncMethod = barrier.wait_async();
@@ -97,7 +109,10 @@ fn async_types_expose_async_wait_methods() {
     drop(lock.write_async());
 
     let condition = Condvar::<Async>::new();
-    drop(condition.wait_async(mutex.lock()));
+    let check_wait = || {
+        drop(condition.wait_async(mutex.lock()));
+    };
+    _ = check_wait;
 
     let barrier = Barrier::<Async>::new(1);
     drop(barrier.wait_async());
@@ -105,6 +120,13 @@ fn async_types_expose_async_wait_methods() {
 
 #[test]
 fn release_functions_require_the_private_capability() {
-    release_capability_is_private::<Sync>();
-    release_capability_is_private::<Async>();
+    require_release_capability_parameter::<Sync>();
+    require_release_capability_parameter::<Async>();
+}
+
+#[test]
+fn per_numa_arc_constructs_non_sync_values_for_local_use() {
+    let value = Arc::<Cell<u64>, PerNuma>::new_with(|| Cell::new(42));
+
+    assert_eq!(value.get(), 42);
 }

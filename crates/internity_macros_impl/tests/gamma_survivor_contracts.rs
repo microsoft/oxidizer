@@ -6,9 +6,9 @@
 use std::ops::Range;
 
 use internity_macros_impl::{derive_deserialize_in, derive_serialize_in};
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use syn::parse_quote;
+use syn::{ItemMacro, LitStr, parse_quote, parse2};
 
 /// A macro-owned diagnostic and the source range that it marks.
 #[derive(Debug, Eq, PartialEq)]
@@ -39,7 +39,16 @@ fn gamma_round2_unknown_byte_names_and_numeric_indices_are_ignored_by_default() 
     syn::parse2::<syn::File>(output).unwrap();
 }
 
-#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test fixture failures use unwrap for concise backtraces")]
+fn decode_diagnostic(output: TokenStream) -> (Ident, LitStr) {
+    let item: ItemMacro = parse2(output).unwrap();
+    let ident = item.mac.path.segments.last().unwrap().ident.clone();
+    assert_eq!(ident, "compile_error");
+    let message: LitStr = parse2(item.mac.tokens).unwrap();
+
+    (ident, message)
+}
+
 fn diagnostic(input: TokenStream, serialize: bool) -> String {
     let root = parse_quote!(::internity);
     let output = if serialize {
@@ -47,21 +56,21 @@ fn diagnostic(input: TokenStream, serialize: bool) -> String {
     } else {
         derive_deserialize_in(input, &root)
     };
-    let item: syn::ItemMacro = syn::parse2(output).unwrap();
-    assert_eq!(item.mac.path.segments.last().unwrap().ident, "compile_error");
-    syn::parse2::<syn::LitStr>(item.mac.tokens).unwrap().value()
+    decode_diagnostic(output).1.value()
 }
 
-/// Expands source text and returns its message and source range.
+/// Parses source text so reported byte offsets remain tied to the same input.
 #[expect(clippy::unwrap_used, reason = "test fixture failures use unwrap for concise backtraces")]
 fn diagnostic_from_str(input: &str) -> Diagnostic {
     let root = parse_quote!(::internity);
-    let tokens = input.parse().unwrap();
-    let output = derive_serialize_in(tokens, &root);
-    let item: syn::ItemMacro = syn::parse2(output).unwrap();
-    let ident = item.mac.path.segments.last().unwrap().ident.clone();
-    assert_eq!(ident, "compile_error");
-    let message: syn::LitStr = syn::parse2(item.mac.tokens).unwrap();
+    let input = input.parse().unwrap();
+    let output = derive_serialize_in(input, &root);
+    let (ident, message) = decode_diagnostic(output);
+
+    // Syn stores the first input token's span on `compile_error` and the
+    // last input token's span on the message. Both endpoints reconstruct
+    // the source range for a multi-token field type.
+    // https://docs.rs/syn/3.0.9/src/syn/error.rs.html#360-406
     Diagnostic {
         message: message.value(),
         range: ident.span().byte_range().start..message.span().byte_range().end,
@@ -530,12 +539,8 @@ fn serialize_in_reports_skip_serializing_if_on_named_and_tuple_fields() {
         ),
     ] {
         let start = input.find(range_text).unwrap();
-        assert_eq!(
-            diagnostic_from_str(input),
-            Diagnostic {
-                message: expected.to_owned(),
-                range: start..start + range_text.len(),
-            }
-        );
+        let actual = diagnostic_from_str(input);
+        assert_eq!(actual.message.as_str(), expected);
+        assert_eq!(actual.range, start..start + range_text.len());
     }
 }

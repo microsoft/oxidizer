@@ -5,7 +5,9 @@
 
 use std::ops::Range;
 
+use ohno_macros_impl::{derive_error, error as expand_error_attribute};
 use proc_macro2::{TokenStream, TokenTree};
+use syn::LitStr;
 
 /// A macro-owned diagnostic and the source range that it marks.
 #[derive(Debug, Eq, PartialEq)]
@@ -23,18 +25,18 @@ fn tokens(input: &str) -> TokenStream {
 
 /// Expands a direct derive input and returns only its diagnostics.
 fn derive_diagnostic(input: &str) -> Diagnostic {
-    let output = ohno_macros_impl::derive_error(tokens(input));
+    let output = derive_error(tokens(input));
     diagnostic(output).expect("derive output must contain a compile_error")
 }
 
 /// Runs the attribute rewrite and subsequent derive expansion.
 fn attribute_diagnostic(input: &str) -> Diagnostic {
-    let expanded = ohno_macros_impl::error(TokenStream::new(), tokens(input));
+    let expanded = expand_error_attribute(TokenStream::new(), tokens(input));
     if let Some(emitted) = diagnostic(expanded.clone()) {
         return emitted;
     }
 
-    let output = ohno_macros_impl::derive_error(expanded);
+    let output = derive_error(expanded);
     diagnostic(output).expect("derive output must contain a compile_error")
 }
 
@@ -56,12 +58,15 @@ fn diagnostic(tokens: TokenStream) -> Option<Diagnostic> {
         let Some(TokenTree::Group(group)) = tokens.next() else {
             panic!("compile_error must contain a token group");
         };
-        let Some(TokenTree::Literal(message)) = group.stream().into_iter().next() else {
-            panic!("compile_error must contain a string literal");
-        };
+        let message: LitStr =
+            syn::parse2(group.stream()).unwrap_or_else(|error| panic!("compile_error must contain a string literal: {error}"));
 
+        // Syn stores the first input token's span on `compile_error` and the
+        // last input token's span on the message. Both endpoints reconstruct
+        // the source range for multi-token diagnostics.
+        // https://docs.rs/syn/3.0.9/src/syn/error.rs.html#360-406
         return Some(Diagnostic {
-            message: message.to_string(),
+            message: message.value(),
             range: ident.span().byte_range().start..message.span().byte_range().end,
         });
     }
@@ -74,7 +79,7 @@ fn assert_diagnostic(actual: &Diagnostic, input: &str, range_text: &str, occurre
     assert_eq!(
         actual,
         &Diagnostic {
-            message: format!("{message:?}"),
+            message: message.to_owned(),
             range: start..start + range_text.len(),
         },
         "input: {input}"
@@ -150,7 +155,7 @@ struct InjectedIndexError(String);"#,
 }
 
 #[test]
-fn display_rejects_self_prefixes_and_unsupported_roots_at_the_full_term() {
+fn display_rejects_self_prefixes_and_unsupported_roots() {
     let unsupported = "`#[display(...)]` positional arguments are implicitly scoped to `self`, \
          so each argument must be rooted in a field or method of `self`";
     let self_prefixed = "`#[display(...)]` positional arguments are implicitly scoped to `self`, \

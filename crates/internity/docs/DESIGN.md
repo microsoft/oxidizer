@@ -508,16 +508,17 @@ documented guard semantics plus the behavioral and property tests above.
 Reading the loom results as model-checking the shipped lock would be a
 mistake, which is why the target is named for sketches.
 
-**Type and derive contracts.** Three design guarantees constrain what callers
-can serialize. Static trait assertions pin that a bare `Sym` implements neither
-`Serialize` nor `Deserialize`. They also pin that a live `ThreadedLexicon` does
-not implement `Serialize`. These assertions force callers through the
-reader-aware `SerializeIn` path and the explicit `freeze` snapshot boundary.
+**Type and derive contracts.** Static trait assertions pin that a bare `Sym`
+implements neither `Serialize` nor `Deserialize`. They also pin that a live
+`ThreadedLexicon` does not implement `Serialize`. Callers serialize and
+deserialize individual symbol values through `SerializeIn` and `DeserializeIn`
+with a reader. For a live lexicon, callers freeze the lexicon and serialize the
+resulting reader with `SerializeReader`.
 
-Macro-owned tests feed named and tuple fields to the public `SerializeIn`
-expansion entry point. The tests compare the emitted diagnostic for
-`skip_serializing_if` with the supported message. This keeps the ordinary Serde
-wire schema and the `SerializeIn` wire schema aligned.
+Macro-owned tests call the implementation function that expands `SerializeIn`
+for named and tuple fields. They check the diagnostic message and source range
+for `skip_serializing_if`. This keeps the ordinary Serde wire schema and the
+`SerializeIn` wire schema aligned.
 
 **Derive parity and derive regressions.** `serde_attr_parity.rs` pins the
 property that makes the derives usable at all: for each supported field-schema

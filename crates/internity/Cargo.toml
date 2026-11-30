@@ -111,10 +111,6 @@ name = "derive_regressions"
 required-features = ["serde"]
 
 [[test]]
-name = "type_contracts"
-required-features = ["serde"]
-
-[[test]]
 name = "cross_width_handles"
 required-features = ["std", "serde"]
 

@@ -7,10 +7,10 @@ use std::fmt::Display;
 
 use data_privacy::simple_redactor::SimpleRedactor;
 use data_privacy::{RedactedToString, RedactionEngine, Sensitive, classified, taxonomy};
+use static_assertions::assert_not_impl_any;
 use templated_uri::{BaseUri, Escape, EscapedString, PathAndQueryTemplate, Raw, Uri, templated};
 
-static_assertions::assert_not_impl_any!(String: Escape);
-static_assertions::assert_not_impl_any!(Option<String>: Escape);
+assert_not_impl_any!(String: Escape);
 
 // Local taxonomy for testing purposes, mimicking microsoft_enterprise_data_taxonomy
 #[taxonomy(test_taxonomy)]

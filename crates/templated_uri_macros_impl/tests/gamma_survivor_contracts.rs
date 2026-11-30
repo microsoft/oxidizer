@@ -5,6 +5,8 @@
 
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
+use syn::spanned::Spanned;
+use syn::{Expr, ExprCall, Member, Stmt};
 use templated_uri_macros_impl::{raw_derive_impl, templated_paq_impl, uri_param_derive_impl};
 
 #[test]
@@ -80,24 +82,26 @@ fn diagnostics(tokens: TokenStream) -> Vec<String> {
     messages
 }
 
-/// Returns the source range of the generated `escape_into` call.
-fn escape_into_range(tokens: TokenStream) -> std::ops::Range<usize> {
-    fn find(tokens: TokenStream) -> Option<std::ops::Range<usize>> {
+/// Returns the source range and syntax of the generated `escape_into` call.
+fn escape_into_call(tokens: TokenStream) -> (std::ops::Range<usize>, ExprCall) {
+    fn find(tokens: TokenStream) -> Option<ExprCall> {
         let tokens = tokens.into_iter().collect::<Vec<_>>();
 
         if let Some(ident_index) = tokens
             .iter()
             .position(|token| matches!(token, TokenTree::Ident(ident) if ident == "escape_into"))
         {
-            // `::templated_uri::Escape::escape_into` has eight tokens before the method name.
-            let start = ident_index
-                .checked_sub(8)
-                .expect("generated escape_into call must carry its qualified path");
             let end = (ident_index..tokens.len())
                 .find(|&index| matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == ';'))
                 .expect("generated escape_into call must end with a semicolon");
 
-            return Some(tokens[start].span().byte_range().start..tokens[end].span().byte_range().end);
+            for start in 0..=ident_index {
+                let call_tokens: TokenStream = tokens[start..=end].iter().cloned().collect();
+                let Ok(Stmt::Expr(Expr::Call(call), Some(_))) = syn::parse2(call_tokens) else {
+                    continue;
+                };
+                return Some(call);
+            }
         }
 
         for token in tokens {
@@ -110,7 +114,8 @@ fn escape_into_range(tokens: TokenStream) -> std::ops::Range<usize> {
         None
     }
 
-    find(tokens).expect("expansion must call escape_into")
+    let call = find(tokens).expect("expansion must call escape_into");
+    (call.span().byte_range(), call)
 }
 
 #[test]
@@ -205,12 +210,28 @@ fn restricted_required_and_optional_fields_call_escape_on_the_inner_value() {
     let required = r"struct Example { a: String }";
     let required_output = templated_paq_impl(&quote!(template = "/{a}", unredacted), required.parse().unwrap());
     let required_start = required.find("String").unwrap();
-    assert_eq!(escape_into_range(required_output), required_start..required_start + "String".len());
+    let (required_range, required_call) = escape_into_call(required_output);
+    assert_eq!(required_range, required_start..required_start + "String".len());
+    assert!(matches!(
+        required_call.args.first(),
+        Some(Expr::Reference(reference))
+            if matches!(
+                &*reference.expr,
+                Expr::Field(field)
+                    if matches!(&*field.base, Expr::Path(path) if path.path.is_ident("self"))
+                        && matches!(&field.member, Member::Named(name) if name == "a")
+            )
+    ));
 
     let optional = r"struct Example { a: Option<String> }";
     let optional_output = templated_paq_impl(&quote!(template = "/{a}", unredacted), optional.parse().unwrap());
     let optional_start = optional.find("String").unwrap();
-    assert_eq!(escape_into_range(optional_output), optional_start..optional_start + "String".len());
+    let (optional_range, optional_call) = escape_into_call(optional_output);
+    assert_eq!(optional_range, optional_start..optional_start + "String".len());
+    assert!(matches!(
+        optional_call.args.first(),
+        Some(Expr::Path(path)) if path.qself.is_none() && path.path.segments.len() == 1
+    ));
 }
 
 #[test]
