@@ -7,8 +7,11 @@ These fields take `bytesbuf::mem::OpaqueMemory`, which wraps any `MemoryShared` 
 Client request builders and custom transport factories use the selected provider.
 Transports can also accept request bodies that already own storage from another provider.
 
-`TokioDeps` and the bundled Hyper transport require the application-owned
-provider. They do not create a global pool.
+Production clients use `TokioDeps::new` and `HttpClient::builder_tokio`.
+This path requires an application-owned provider. `TokioDeps::default`,
+`TokioDeps::with_clock`, and `HttpClient::new_tokio` are convenience APIs for
+examples and demos. They create a separate `GlobalPool` instead of using an
+application-selected provider.
 Fake clients can receive a provider through `FakeDeps::memory`. Their default
 test support reuses the test binary's shared provider.
 

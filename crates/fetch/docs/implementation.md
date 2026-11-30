@@ -9,6 +9,10 @@ This path keeps one provider choice across client and transport construction wit
 The Tokio constructor copies `TokioDeps::memory` into `CustomDeps`.
 Its handler passes the context's body builder to `HyperTransportBuilder`.
 The standalone Hyper builder requires a caller-supplied body builder.
+Production setup goes through `HttpClient::builder_tokio` with dependencies
+from `TokioDeps::new`. `TokioDeps::default`, `TokioDeps::with_clock`, and
+`HttpClient::new_tokio` only support short examples and demos and create their
+own provider.
 Fake constructors copy `FakeDeps::memory`. The test-only default clones the
 shared provider from `HttpBodyBuilder::new_fake`.
 

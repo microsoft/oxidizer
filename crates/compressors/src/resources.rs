@@ -6,7 +6,9 @@
 //! Compression needs a memory provider for output and a pool for reusable engine state.
 //! [`Resources`] stores shared handles to both.
 
-use bytesbuf::mem::{MemoryShared, OpaqueMemory};
+use std::sync::OnceLock;
+
+use bytesbuf::mem::{GlobalPool, MemoryShared, OpaqueMemory};
 use thread_aware::{Thread, ThreadAware};
 
 use crate::pool::Pool;
@@ -16,6 +18,11 @@ use crate::pool::Pool;
 /// A builder describes engine behavior. `Resources` supplies memory and reusable engine state.
 /// Keep one value per application or per subsystem with separate memory accounting. Clones share
 /// the same memory provider and engine pool.
+///
+/// Production services should construct this type with [`new`][Self::new] and supply an
+/// application-owned memory provider. [`Default::default`] and [`global`][Self::global] are
+/// convenience APIs for examples and demos. They use a library-owned global pool and do not
+/// expose an application's provider policy.
 ///
 /// # Recycling
 ///
@@ -94,6 +101,17 @@ impl Resources {
         self
     }
 
+    /// Returns shared demo resources that use the library's global memory pool.
+    ///
+    /// Use this convenience method for examples and demos. Production services should create
+    /// resources with [`new`][Self::new] and pass an application-owned memory provider.
+    #[must_use]
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<Resources> = OnceLock::new();
+
+        GLOBAL.get_or_init(|| Self::new(global_memory().clone()))
+    }
+
     /// The memory provider output buffers are drawn from.
     ///
     /// Also the provider to build input with, so that a message is allocated out of the same memory
@@ -113,6 +131,15 @@ impl Resources {
     }
 }
 
+/// Creates demo resources that use the library's global memory pool.
+///
+/// Production services should use [`Resources::new`] and pass an application-owned provider.
+impl Default for Resources {
+    fn default() -> Self {
+        Self::global().clone()
+    }
+}
+
 /// Relocates the memory provider but keeps the shared engine pool.
 impl ThreadAware for Resources {
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
@@ -124,14 +151,22 @@ impl ThreadAware for Resources {
     }
 }
 
+/// Returns the library-owned memory provider used by convenience APIs.
+fn global_memory() -> &'static GlobalPool {
+    static MEMORY: OnceLock<GlobalPool> = OnceLock::new();
+
+    MEMORY.get_or_init(GlobalPool::new)
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::MEMORY;
 
     #[test]
     fn recycling_is_on_by_default_and_its_capacity_is_adjustable() {
-        let recycling = Resources::new(crate::testing::memory().clone());
+        let recycling = Resources::new(MEMORY.clone());
         assert!(recycling.pool().capacity() > 0, "recycling must be the default");
 
         let plain = recycling.with_pool_capacity(0);

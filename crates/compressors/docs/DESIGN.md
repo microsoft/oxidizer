@@ -125,7 +125,12 @@ stream, so output is provisional until the decompressor reports that it is done.
 A builder describes engine behavior. Keep one `Resources` value per application,
 or per subsystem that needs separate memory accounting. The application
 creates or selects the memory provider and passes it to `Resources::new`.
-The crate does not create a provider.
+Production services use this constructor so the application controls provider
+lifetime and configuration.
+
+`Resources::global` and `Resources::default` are convenience APIs for examples
+and demos. They share a library-owned `GlobalPool` and cannot express an
+application's provider policy.
 
 Recycling is enabled by default. Each engine-building API therefore takes
 `Resources` instead of only a memory provider. `with_pool_capacity` sets the
@@ -170,8 +175,8 @@ default. A build that names no format still gets `Compression`, the builders,
 
 ## Design tenets
 
-- Buffers come from the application's memory provider. The crate does not
-  create a general-purpose provider.
+- Production buffers come from the application's memory provider. Convenience
+  APIs for examples and demos can use the crate-owned global provider.
 - Nothing is flattened or copied that the underlying buffers can express
   directly.
 - What is bounded is what the caller retains.
