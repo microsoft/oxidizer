@@ -83,12 +83,18 @@ impl Drop for ScriptedStream {
 #[derive(Clone)]
 struct ScriptedMonitor {
     healthy: Arc<AtomicBool>,
+    changes: Arc<Mutex<VecDeque<oneshot::Receiver<()>>>>,
 }
 
 impl ScriptedMonitor {
     fn healthy() -> Self {
+        Self::with_changes([])
+    }
+
+    fn with_changes(changes: impl IntoIterator<Item = oneshot::Receiver<()>>) -> Self {
         Self {
             healthy: Arc::new(AtomicBool::new(true)),
+            changes: Arc::new(Mutex::new(changes.into_iter().collect())),
         }
     }
 
@@ -107,7 +113,11 @@ impl HealthMonitor for ScriptedMonitor {
     }
 
     async fn changed(&mut self) {
-        std::future::pending::<()>().await;
+        let change = self.changes.lock().unwrap().pop_front();
+        match change {
+            Some(change) => change.await.unwrap(),
+            None => std::future::pending().await,
+        }
     }
 }
 
@@ -306,19 +316,20 @@ runtime_test!(health_change_cancels_retry_wait, {
 });
 
 runtime_test!(healthy_report_change_keeps_retry_waiting, {
-    let (_component, mut monitor, mut publisher) = healthy_fixture().await;
-    let mut retry_monitor = monitor.clone();
+    let (healthy_change, wait_healthy) = oneshot::channel();
+    let (unhealthy_change, wait_unhealthy) = oneshot::channel();
+    let mut monitor = ScriptedMonitor::with_changes([wait_healthy, wait_unhealthy]);
+    let monitor_control = monitor.clone();
     let clock = Clock::new_frozen();
-    let wait = tokio::spawn(async move { wait_before_retry(&mut retry_monitor, &clock).await });
+    let mut wait = Box::pin(wait_before_retry(&mut monitor, &clock));
 
-    tokio::task::yield_now().await;
-    publisher.publish(Health::Healthy, [("revision", "2")]);
-    monitor.changed().await;
-    tokio::task::yield_now().await;
-    assert!(!wait.is_finished());
+    assert!(matches!(futures::poll!(wait.as_mut()), Poll::Pending));
+    healthy_change.send(()).unwrap();
+    assert!(matches!(futures::poll!(wait.as_mut()), Poll::Pending));
 
-    publish_and_wait(&mut publisher, &mut monitor, Health::Unhealthy).await;
-    timeout(TEST_TIMEOUT, wait).await.unwrap().unwrap();
+    monitor_control.set(Health::Unhealthy);
+    unhealthy_change.send(()).unwrap();
+    assert!(matches!(futures::poll!(wait.as_mut()), Poll::Ready(())));
 });
 
 runtime_test!(health_change_after_rebind_failure_stops_rebinding, {

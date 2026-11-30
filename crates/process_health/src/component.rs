@@ -449,6 +449,32 @@ mod tests {
     }
 
     #[test]
+    fn registration_drop_sends_the_component_id_to_the_worker() {
+        let (work, pending) = mpsc::channel();
+        let (shared, actor) = ComponentShared::new(Arc::from("clients"), 7, work, Arc::default());
+
+        drop(actor);
+        drop(shared);
+
+        assert!(matches!(pending.try_recv(), Ok(Work::Remove(7, 1))));
+    }
+
+    #[test]
+    fn publisher_keeps_registration_after_component_handle_drops() {
+        use crate::Aggregator;
+
+        let root = Aggregator::new(Sink::noop());
+        let component = root.component("clients");
+        let shared = Arc::clone(&component.owner.shared);
+        let publisher = component.publisher();
+
+        drop(component);
+        assert!(shared.is_registered());
+        drop(publisher);
+        assert!(!shared.is_registered());
+    }
+
+    #[test]
     fn publisher_registration_initializes_and_enqueues_its_slot() {
         let process_blockers = Arc::new(ProcessBlockers::default());
         let (work, pending) = mpsc::channel();
@@ -554,8 +580,9 @@ mod tests {
 
         publisher.publish(Health::Healthy, Vec::<Attribute>::new());
 
+        futures::executor::block_on(component.changed());
         assert!(
-            result.recv().unwrap(),
+            result.try_recv().unwrap(),
             "process notifications must run outside component reservations"
         );
     }

@@ -32,7 +32,7 @@ all-features = true
 [features]
 default = []
 http-readiness-tower = ["dep:http", "dep:tower-service"]
-tcp-readiness-tokio = ["dep:tick", "dep:tokio"]
+tcp-readiness-tokio = ["dep:tick", "dep:tokio", "tick/tokio"]
 
 [dependencies]
 http = { workspace = true, optional = true }
@@ -47,7 +47,7 @@ futures = { workspace = true, features = ["async-await", "executor"] }
 http.workspace = true
 observed = { path = "../observed" }
 testing_aids = { path = "../testing_aids" }
-tick = { path = "../tick", default-features = false, features = ["test-util", "tokio"] }
+tick = { path = "../tick", default-features = false, features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tower = { workspace = true, features = ["util"] }
 tower-service.workspace = true
