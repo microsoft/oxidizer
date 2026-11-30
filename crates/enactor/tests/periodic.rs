@@ -10,7 +10,7 @@ use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorRuntime, Context};
 use flume as mpsc;
 use futures::stream;
-use tick::ClockControl;
+use tick::{ClockControl, FutureExt};
 
 /// Lets other tasks on this worker run once.
 async fn yield_now() {
@@ -199,4 +199,26 @@ async fn stopping_actor_cancels_periodic_delivery(cx: TaskContext) {
     yield_runtime(&cx).await;
 
     assert!(rx.try_recv().is_err(), "stopped actor should not run timer work");
+}
+
+#[arty::test]
+async fn ended_actor_releases_its_periodic_message_factory(cx: TaskContext) {
+    // The clock never moves, so the timer never ticks again.
+    let clock = ClockControl::new().to_clock();
+    let runtime = ActorRuntime::new(&cx);
+    let (tx, _rx) = mpsc::bounded(4);
+    let actor = runtime.builder().spawn(SinkActor { tx });
+    let (factory_alive, factory_dropped) = oneshot::channel::<()>();
+    runtime.send_interval(&actor, &clock, Duration::from_secs(1), move || {
+        let _ = &factory_alive;
+        TestMessage::FastTick
+    });
+
+    actor.stop().await.unwrap();
+
+    factory_dropped
+        .timeout(cx.clock(), Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap_err();
 }

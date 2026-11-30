@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use arty::core::{Thread, ThreadAware};
 use arty::task::{Context as TaskContext, JoinHandle};
+use futures::future::select;
 use thread_aware::{Unaware, unaware};
 use tick::{Clock, Timer};
 
@@ -35,6 +36,10 @@ pub(crate) type TaskData<M, B> = (ActorRuntime, Unaware<(Inbox<M>, B, ActorRef<M
 
 /// A spawned actor: its handle, its worker, and its task.
 pub(crate) type Dispatched<M> = (ActorRef<M>, PlacementToken, JoinHandle<Unaware<LoopExit>>);
+
+/// Values moved into the timer task of [`ActorRuntime::send_interval`]: the
+/// clock, the interval, the message factory, the actor, and the end of the actor.
+type IntervalData<M, F, E> = (Clock, Unaware<(Duration, F, ActorRef<M>, E)>);
 
 /// Default capacity for actor inboxes.
 ///
@@ -258,8 +263,8 @@ impl ActorRuntime {
     /// `make_message` builds each message. A timer task on the worker of the
     /// actor sends it every `interval`, measured by `clock`. Each send waits
     /// for mailbox space before the next interval starts, so a slow actor
-    /// slows the timer and the messages do not pile up. The timer ends at the
-    /// first tick after the mailbox of the actor closes.
+    /// slows the timer and the messages do not pile up. The timer ends when the
+    /// actor ends, and it then drops `make_message`.
     ///
     /// # Examples
     ///
@@ -294,13 +299,12 @@ impl ActorRuntime {
         M: crate::Message,
         F: Fn() -> M + Send + 'static,
     {
-        let data = (clock.clone(), unaware((interval, make_message, actor.actor().clone())));
-        // Dropping the join handle does not cancel the timer task.
-        let _ = self.spawn_internal_task(
-            Some(Placement::SameThreadAs(actor.placement().clone())),
-            data,
-            Self::run_interval::<M, F>,
+        let data = (
+            clock.clone(),
+            unaware((interval, make_message, actor.actor().clone(), actor.exit())),
         );
+        // Dropping the join handle does not cancel the timer task.
+        let _ = self.spawn_internal_task(Some(Placement::SameThreadAs(actor.placement().clone())), data, Self::run_interval);
     }
 
     /// Sends `supervisor` a message when `actor` ends.
@@ -394,21 +398,28 @@ impl ActorRuntime {
         }
     }
 
-    async fn run_interval<M, F>(data: (Clock, Unaware<(Duration, F, ActorRef<M>)>))
+    async fn run_interval<M, F, E>(data: IntervalData<M, F, E>)
     where
         M: crate::Message,
         F: Fn() -> M + Send + 'static,
+        E: Future<Output = ActorExit> + Send,
     {
         let (clock, timer_data) = data;
-        let (interval, make_message, actor) = timer_data.into_inner();
+        let (interval, make_message, actor, exit) = timer_data.into_inner();
         let mut timer = Timer::new(&clock, interval);
 
-        loop {
-            let _tick = timer.next().await;
-            if actor.tell(make_message()).await.is_err() {
-                break;
+        let ticks = async move {
+            loop {
+                let _tick = timer.next().await;
+                if actor.tell(make_message()).await.is_err() {
+                    break;
+                }
             }
-        }
+        };
+        // End with the actor, so the timer task does not keep `make_message`
+        // and the actor handle until a tick that can be far away.
+        futures::pin_mut!(ticks, exit);
+        let _first_to_finish = select(ticks, exit).await;
     }
 
     async fn run_monitor<E, S, F>(data: Unaware<(E, ActorRef<S>, F)>)
