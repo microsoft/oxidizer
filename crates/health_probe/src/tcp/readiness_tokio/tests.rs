@@ -189,10 +189,16 @@ fn spawn_server(io: ScriptedIo, monitor: Monitor, clock: Clock) -> JoinHandle<io
     })
 }
 
-runtime_test!(retries_accept_and_rebind_errors, {
+runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
     let io = ScriptedIo::new(
         [BindStep::Ready, BindStep::Error(io::ErrorKind::AddrInUse), BindStep::Ready],
-        [AcceptStep::Error(io::ErrorKind::ConnectionAborted), AcceptStep::Pending],
+        [
+            AcceptStep::Error(io::ErrorKind::ConnectionAborted),
+            AcceptStep::Error(io::ErrorKind::ConnectionReset),
+            AcceptStep::Error(io::ErrorKind::ConnectionRefused),
+            AcceptStep::Error(io::ErrorKind::Other),
+            AcceptStep::Pending,
+        ],
     );
     let (_component, monitor, _publisher) = healthy_fixture().await;
     let clock = ClockControl::new().auto_advance_timers(true).to_clock();
@@ -200,7 +206,7 @@ runtime_test!(retries_accept_and_rebind_errors, {
 
     timeout(TEST_TIMEOUT, async {
         io.wait_for_bind_calls(3).await;
-        io.wait_for_accept_calls(2).await;
+        io.wait_for_accept_calls(5).await;
     })
     .await
     .unwrap();

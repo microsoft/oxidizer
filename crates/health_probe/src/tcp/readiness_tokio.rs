@@ -20,7 +20,7 @@ use health::{Health, Monitor};
 use tick::Clock;
 use tokio::net::{TcpListener, TcpStream};
 
-/// Delay before retrying an accept failure.
+/// Delay before retrying a listener-level accept failure.
 ///
 /// The delay prevents resource-exhaustion errors from causing a tight loop. A short
 /// delay keeps the readiness outage visible while allowing the process to recover.
@@ -71,7 +71,8 @@ impl TcpIo for TokioTcp {
 /// The function binds `address` only while the aggregate state is [`Health::Healthy`].
 /// It closes accepted connections and continues to listen. When the state becomes
 /// degraded or unhealthy, it drops the listener until the process recovers. It also
-/// drops and reopens the listener after an accept failure.
+/// keeps listening after a peer-specific accept failure. A listener-level failure
+/// drops and reopens the listener.
 ///
 /// Cancel this future to stop the server and release the address.
 ///
@@ -144,6 +145,13 @@ async fn serve_with<I: TcpIo + Send + Sync, M: HealthMonitor + Send>(
                 accepted = io.accept(&listener) => {
                     match accepted {
                         Ok(stream) => drop(stream),
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::ConnectionAborted
+                                    | io::ErrorKind::ConnectionRefused
+                                    | io::ErrorKind::ConnectionReset
+                            ) => {}
                         Err(_) => break true,
                     }
                 }
