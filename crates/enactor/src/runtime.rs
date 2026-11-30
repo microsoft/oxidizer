@@ -85,7 +85,7 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is 
 #[derive(Debug, Clone)]
 pub struct ActorRuntime {
     cx: TaskContext,
-    inbox_capacity: NonZeroUsize,
+    capacity: NonZeroUsize,
 }
 
 impl ActorRuntime {
@@ -93,12 +93,12 @@ impl ActorRuntime {
     ///
     /// Actors that you spawn with no placement run on the worker of `cx`.
     /// Mailboxes hold 31 messages until you call
-    /// [`with_inbox_capacity`](Self::with_inbox_capacity).
+    /// [`with_capacity`](Self::with_capacity).
     #[must_use]
     pub fn new(cx: &TaskContext) -> Self {
         Self {
             cx: cx.clone(),
-            inbox_capacity: DEFAULT_CAPACITY,
+            capacity: DEFAULT_CAPACITY,
         }
     }
 
@@ -115,21 +115,21 @@ impl ActorRuntime {
     /// # #[arty::main]
     /// # async fn main(cx: arty::task::Context) {
     /// let capacity = NonZeroUsize::new(128).expect("128 is not zero");
-    /// let runtime = ActorRuntime::new(&cx).with_inbox_capacity(capacity);
+    /// let runtime = ActorRuntime::new(&cx).with_capacity(capacity);
     ///
-    /// assert_eq!(runtime.inbox_capacity(), capacity);
+    /// assert_eq!(runtime.capacity(), capacity);
     /// # }
     /// ```
     #[must_use]
-    pub const fn with_inbox_capacity(mut self, capacity: NonZeroUsize) -> Self {
-        self.inbox_capacity = capacity;
+    pub const fn with_capacity(mut self, capacity: NonZeroUsize) -> Self {
+        self.capacity = capacity;
         self
     }
 
     /// Returns the mailbox capacity that spawns from this runtime use.
     #[must_use]
-    pub const fn inbox_capacity(&self) -> NonZeroUsize {
-        self.inbox_capacity
+    pub const fn capacity(&self) -> NonZeroUsize {
+        self.capacity
     }
 
     /// Spawns an actor on the worker of this runtime.
@@ -142,7 +142,7 @@ impl ActorRuntime {
     where
         A: Actor,
     {
-        self.dispatch(None, self.inbox_capacity, actor, None).0
+        self.dispatch(None, self.capacity, actor, None).0
     }
 
     /// Spawns an actor written as a receive loop on the worker of this runtime.
@@ -154,7 +154,7 @@ impl ActorRuntime {
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        self.dispatch_with(None, self.inbox_capacity, body, None).0
+        self.dispatch_with(None, self.capacity, body, None).0
     }
 
     /// Spawns an actor on a worker that the runtime picks.

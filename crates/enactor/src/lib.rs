@@ -123,7 +123,7 @@
 //! delay a stop.
 //!
 //! A mailbox holds 31 messages unless you change it.
-//! [`ActorRuntime::with_inbox_capacity`] sets the capacity for every later spawn
+//! [`ActorRuntime::with_capacity`] sets the capacity for every later spawn
 //! from that runtime. [`ActorSpawner::capacity`] sets it for one spawn.
 //!
 //! # Placement

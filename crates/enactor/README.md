@@ -130,7 +130,7 @@ control queue before it takes the next message, so a full mailbox does not
 delay a stop.
 
 A mailbox holds 31 messages unless you change it.
-[`ActorRuntime::with_inbox_capacity`][__link30] sets the capacity for every later spawn
+[`ActorRuntime::with_capacity`][__link30] sets the capacity for every later spawn
 from that runtime. [`ActorSpawner::capacity`][__link31] sets it for one spawn.
 
 ## Placement
@@ -246,7 +246,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link28]: macro@ask_t
  [__link29]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::tell
  [__link3]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef
- [__link30]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::with_inbox_capacity
+ [__link30]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::with_capacity
  [__link31]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSpawner::capacity
  [__link32]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::spawn
  [__link33]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::spawn_anywhere

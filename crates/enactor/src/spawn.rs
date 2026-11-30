@@ -419,7 +419,7 @@ impl<M: Message> AsRef<ActorRef<M>> for ActorWithPlacement<M> {
 /// | Option | Default |
 /// | --- | --- |
 /// | [`placement`](Self::placement) | The worker of the runtime |
-/// | [`capacity`](Self::capacity) | [`ActorRuntime::inbox_capacity`] |
+/// | [`capacity`](Self::capacity) | [`ActorRuntime::capacity`] |
 /// | [`stream`](Self::stream) | No stream |
 ///
 /// # Examples
@@ -471,7 +471,7 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
         Self {
             runtime,
             placement: None,
-            capacity: runtime.inbox_capacity(),
+            capacity: runtime.capacity(),
             stream: NoStream,
         }
     }
@@ -625,7 +625,7 @@ impl<M: Message> ActorSpawner<'_, WithStream<M>> {
 impl<S> ActorSpawner<'_, S> {
     /// Sets the mailbox capacity for this spawn.
     ///
-    /// The value replaces [`ActorRuntime::inbox_capacity`] for this actor only.
+    /// The value replaces [`ActorRuntime::capacity`] for this actor only.
     /// A larger mailbox lets senders run further ahead of the actor. A smaller
     /// one makes [`ActorRef::tell`] wait sooner.
     #[must_use]
@@ -660,7 +660,7 @@ mod tests {
         let runtime = ActorRuntime::new(&cx);
 
         assert_eq!(runtime.builder().capacity.get(), 31);
-        let runtime = runtime.with_inbox_capacity(NonZeroUsize::new(63).unwrap());
+        let runtime = runtime.with_capacity(NonZeroUsize::new(63).unwrap());
         assert_eq!(runtime.builder().capacity.get(), 63);
         assert_eq!(runtime.builder().capacity(NonZeroUsize::new(7).unwrap()).capacity.get(), 7);
     }
