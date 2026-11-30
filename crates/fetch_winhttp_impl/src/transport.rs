@@ -162,8 +162,6 @@ pub(crate) struct TransportInputs {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use bytesbuf::mem::OpaqueMemory;
-
     use std::ffi::c_void;
     use std::panic::{RefUnwindSafe, UnwindSafe};
     use std::sync::Arc;
@@ -171,6 +169,7 @@ mod tests {
     use std::time::Duration;
 
     use bytesbuf::BytesView;
+    use bytesbuf::mem::OpaqueMemory;
     use fetch::options::TransportOptions;
     use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder, Recovery, RecoveryInfo};
     use layered::Service;

@@ -7,9 +7,8 @@
 //! dispatch through the full `fetch` pipeline.
 
 #![cfg(windows)]
-use std::sync::LazyLock;
-
 use std::future::Future as _;
+use std::sync::LazyLock;
 use std::task::{Context, Poll};
 use std::time::Duration;
 

@@ -622,9 +622,7 @@ struct ZeroPortError;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use bytesbuf::mem::OpaqueMemory;
     use std::collections::VecDeque;
-
     use std::panic::{RefUnwindSafe, UnwindSafe};
     use std::pin::Pin;
     use std::ptr::NonNull;
@@ -635,6 +633,7 @@ mod tests {
     use std::{slice, thread};
 
     use bytesbuf::BytesView;
+    use bytesbuf::mem::OpaqueMemory;
     use fetch::options::{ConnectionLifetime, ConnectionPoolOptions, Http2Options, RequestFilter, TransportOptions};
     use fetch::{HttpBodyBuilder, HttpError, HttpRequest};
     use http::header::HeaderValue;

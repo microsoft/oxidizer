@@ -4,10 +4,8 @@
 //! Integration tests for the Serialization API.
 
 #![cfg(feature = "serialize")]
-use std::sync::LazyLock;
-
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use bytesbuf::mem::{CallbackMemory, GlobalPool, OpaqueMemory};
 use bytesbuf::{BytesBuf, BytesView};

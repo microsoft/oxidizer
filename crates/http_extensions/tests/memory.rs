@@ -5,8 +5,7 @@
 //!
 //! Explicit reservations use different ordinary sizes to distinguish access paths, not pool boundaries.
 
-use std::sync::LazyLock;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use bytesbuf::mem::testing::TransparentMemory;
 use bytesbuf::mem::{GlobalPool, HasMemory, Memory, OpaqueMemory};

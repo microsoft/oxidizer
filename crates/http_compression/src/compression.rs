@@ -375,8 +375,8 @@ impl CompressionLayer<Server> {
     /// ```
     /// # #[cfg(feature = "gzip")] {
     /// use bytesbuf::mem::GlobalPool;
-    /// use compressors::{Level, Resources};
     /// use compressors::format::Format;
+    /// use compressors::{Level, Resources};
     /// use http_compression::Compression;
     /// let layer = Compression::server(Resources::new(GlobalPool::new()))
     ///     .compress_responses(&[Format::Gzip])

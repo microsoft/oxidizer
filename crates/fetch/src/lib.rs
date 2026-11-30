@@ -880,11 +880,12 @@ pub mod documentation;
 // unit test in this crate runs. This keeps `tracing` emission paths executing
 // deterministically (never poisoned into the "disabled" state) and lets per-test
 // thread-local subscribers compose safely. See `docs/tracing-tests.md`.
+#[cfg(test)]
+use std::sync::LazyLock;
+
 /// Supplies the one general-purpose provider used by the unit-test binary.
 #[cfg(test)]
 use bytesbuf::mem::GlobalPool;
-#[cfg(test)]
-use std::sync::LazyLock;
 #[cfg(test)]
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 

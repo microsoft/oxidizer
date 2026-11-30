@@ -321,10 +321,11 @@ pub use transform::{Codec, DecodeOutcome, Encoder, TransformCodec, TransformEnco
 #[cfg(test)]
 testing_aids::init_tracing!();
 
+#[cfg(test)]
+use std::sync::LazyLock;
+
 /// Supplies the one general-purpose provider used by the unit-test binary.
 #[cfg(test)]
 use bytesbuf::mem::GlobalPool;
-#[cfg(test)]
-use std::sync::LazyLock;
 #[cfg(test)]
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);

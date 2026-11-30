@@ -1140,11 +1140,7 @@ mod tests {
     #[test]
     fn cancellation_retains_read_and_write_operations_until_handle_closing() {
         for buffer in [
-            OperationBuffer::read(
-                crate::MEMORY.clone().reserve(8),
-                NonNull::<u8>::dangling().as_ptr().addr(),
-                8,
-            ),
+            OperationBuffer::read(crate::MEMORY.clone().reserve(8), NonNull::<u8>::dangling().as_ptr().addr(), 8),
             OperationBuffer::write(BytesView::copied_from_slice(b"outstanding", &crate::MEMORY.clone()), 11),
         ] {
             let (mut guard, context, contexts, session, closes) = installed();

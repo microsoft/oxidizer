@@ -4,9 +4,8 @@
 //! Integration tests for moving a client between threads.
 
 use std::assert_eq;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, LazyLock};
 
 use bytes::Bytes;
 use bytesbuf::mem::GlobalPool;

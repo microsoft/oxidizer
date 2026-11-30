@@ -329,9 +329,8 @@ impl fmt::Debug for Pool {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use crate::testing::RESOURCES;
-
     use super::*;
+    use crate::testing::RESOURCES;
 
     #[test]
     fn nov6_zero_capacity_resources_reuse_the_process_wide_disabled_pool() {

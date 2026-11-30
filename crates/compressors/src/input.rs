@@ -83,9 +83,8 @@ impl<const N: usize> InputData for &[u8; N] {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use crate::testing::RESOURCES;
-
     use super::*;
+    use crate::testing::RESOURCES;
 
     #[test]
     fn a_view_is_passed_through_unchanged() {

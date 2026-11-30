@@ -7,8 +7,7 @@
 #![cfg(not(miri))] // The compression backends exercised here are excluded from Miri.
 
 use std::num::NonZeroU64;
-use std::sync::LazyLock;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use bytesbuf::BytesView;
 use bytesbuf::mem::GlobalPool;

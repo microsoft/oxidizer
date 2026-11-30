@@ -76,11 +76,12 @@ mod transport;
 #[cfg(not(windows))]
 mod linux;
 
+#[cfg(all(windows, any(test, feature = "private-test-util")))]
+use std::sync::LazyLock;
+
 /// Supplies the one general-purpose provider for WinHTTP test support.
 #[cfg(all(windows, any(test, feature = "private-test-util")))]
 use bytesbuf::mem::GlobalPool;
-#[cfg(all(windows, any(test, feature = "private-test-util")))]
-use std::sync::LazyLock;
 #[cfg(all(windows, any(test, feature = "private-test-util")))]
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 

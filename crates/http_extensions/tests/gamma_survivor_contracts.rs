@@ -6,7 +6,6 @@
 use std::sync::LazyLock;
 
 use bytesbuf::mem::GlobalPool;
-
 use futures::executor::block_on;
 use http::{Method, Version};
 use http_extensions::routing::{BaseUriConflict, RequestUris, Router, RouterContext};

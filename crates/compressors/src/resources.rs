@@ -43,9 +43,8 @@ use crate::pool::Pool;
 /// ```
 /// # #[cfg(feature = "gzip")]
 /// # {
-/// use compressors::{Resources, gzip};
-///
 /// use bytesbuf::mem::GlobalPool;
+/// use compressors::{Resources, gzip};
 ///
 /// // The application owns the provider and passes it to the library.
 /// let resources = Resources::new(GlobalPool::new());

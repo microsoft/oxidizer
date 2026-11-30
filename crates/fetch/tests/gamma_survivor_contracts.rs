@@ -7,7 +7,6 @@
 use std::sync::LazyLock;
 
 use bytesbuf::mem::GlobalPool;
-
 use fetch::fake::FakeHandler;
 use fetch::handlers::Buffering;
 use fetch::{HttpBodyBuilder, HttpClient, HttpError, HttpResponseBuilder};

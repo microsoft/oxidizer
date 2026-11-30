@@ -4,13 +4,11 @@
 //! Idle timeout behavior for streaming and transformed HTTP bodies.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
-use std::sync::LazyLock;
-
 use std::cell::Cell;
 use std::marker::PhantomPinned;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 

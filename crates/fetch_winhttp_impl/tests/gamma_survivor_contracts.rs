@@ -6,9 +6,8 @@
 #![cfg(all(windows, feature = "private-test-util"))]
 use std::sync::LazyLock;
 
-use bytesbuf::mem::GlobalPool;
-
 use bytes::Bytes;
+use bytesbuf::mem::GlobalPool;
 use fetch_winhttp_impl::testing::{ResponseFrame, ResponsePlan, ResponseScript, collect_frames};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 

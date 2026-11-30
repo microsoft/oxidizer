@@ -7,9 +7,8 @@
 //! production code. Module-local helpers stay where they are used.
 
 use std::num::NonZeroUsize;
-use std::sync::Arc;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use bytesbuf::mem::{CallbackMemory, GlobalPool};
 use bytesbuf::{BytesBuf, BytesView};

@@ -87,9 +87,8 @@ impl Output {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    use crate::testing::MEMORY;
-
     use super::*;
+    use crate::testing::MEMORY;
 
     #[test]
     fn into_data_returns_bytes_only_for_data() {
