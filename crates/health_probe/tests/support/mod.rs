@@ -14,12 +14,12 @@ pub(crate) fn monitor_in(state: Health) -> (Monitor, Component, Publisher) {
     let component = aggregator.component("database");
     let monitor = aggregator.monitor();
     let publisher = component.publisher_with(state, [("case", state.to_string())]);
-    wait_until(|| monitor.state() == state);
+    wait_until(|| monitor.health() == state);
     (monitor, component, publisher)
 }
 
 pub(crate) fn wait_for_monitor(monitor: &Monitor, state: Health) {
-    wait_until(|| monitor.state() == state);
+    wait_until(|| monitor.health() == state);
 }
 
 pub(crate) fn expected(state: Health) -> (StatusCode, &'static str) {

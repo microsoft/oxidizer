@@ -35,14 +35,14 @@ trait TcpIo {
 }
 
 trait HealthMonitor {
-    fn state(&self) -> Health;
+    fn health(&self) -> Health;
     fn changed(&mut self) -> impl Future<Output = ()> + Send;
 }
 
 #[expect(clippy::use_self, reason = "qualified calls avoid recursive trait dispatch")]
 impl HealthMonitor for Monitor {
-    fn state(&self) -> Health {
-        Monitor::state(self)
+    fn health(&self) -> Health {
+        Monitor::health(self)
     }
 
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Removing the monitor wait makes the unhealthy server loop non-yielding, so no asynchronous test timeout can observe it.")]
@@ -110,13 +110,13 @@ async fn serve_with<I: TcpIo + Send + Sync, M: HealthMonitor + Send>(
     let mut bound_once = false;
 
     'server: loop {
-        while monitor.state() != Health::Healthy {
+        while monitor.health() != Health::Healthy {
             monitor.changed().await;
         }
 
         let listener = loop {
             // #[gamma::skip(cond.always_true, cond.negate, relational.ne_to_eq, tag = "timeout", reason = "These mutations turn the healthy bind loop into non-yielding repetition before another future can be polled.")]
-            if monitor.state() != Health::Healthy {
+            if monitor.health() != Health::Healthy {
                 // #[gamma::skip(loop.break_value_default, tag = "equivalent", reason = "Option's default value is None for every listener type.")]
                 break None;
             }
@@ -134,7 +134,7 @@ async fn serve_with<I: TcpIo + Send + Sync, M: HealthMonitor + Send>(
         let Some(listener) = listener else {
             continue 'server;
         };
-        if monitor.state() != Health::Healthy {
+        if monitor.health() != Health::Healthy {
             continue;
         }
 
@@ -142,7 +142,7 @@ async fn serve_with<I: TcpIo + Send + Sync, M: HealthMonitor + Send>(
             tokio::select! {
                 biased;
                 () = monitor.changed() => {
-                    if monitor.state() != Health::Healthy {
+                    if monitor.health() != Health::Healthy {
                         break false;
                     }
                 }
@@ -177,7 +177,7 @@ async fn wait_before_retry(monitor: &mut (impl HealthMonitor + Send), clock: &Cl
         tokio::select! {
             biased;
             () = monitor.changed() => {
-                if monitor.state() != Health::Healthy {
+                if monitor.health() != Health::Healthy {
                     return;
                 }
             }

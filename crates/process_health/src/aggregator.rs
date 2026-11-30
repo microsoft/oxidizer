@@ -3,7 +3,7 @@
 
 use std::any::type_name;
 use std::fmt::{self, Debug, Formatter};
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::vec;
 
@@ -30,18 +30,18 @@ use crate::{Component, Health, Monitor, Report};
 /// # futures::executor::block_on(async {
 /// let aggregator = Aggregator::new(Sink::noop());
 /// let mut monitor = aggregator.monitor();
-/// assert_eq!(monitor.state(), Health::Unhealthy);
+/// assert_eq!(monitor.health(), Health::Unhealthy);
 ///
 /// let database = aggregator.component("database");
 /// let cache = aggregator.component("cache");
 /// let _database_publisher = database.publisher();
 /// let mut cache_publisher = cache.publisher();
-/// while monitor.state() != Health::Healthy {
+/// while monitor.health() != Health::Healthy {
 ///     monitor.changed().await;
 /// }
 ///
 /// cache_publisher.degraded("evicting");
-/// while monitor.state() != Health::Degraded {
+/// while monitor.health() != Health::Degraded {
 ///     monitor.changed().await;
 /// }
 ///
@@ -91,7 +91,7 @@ impl Clone for Aggregator {
 impl Debug for Aggregator {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
-            .field("state", &self.shared.state())
+            .field("state", &self.shared.health())
             .finish_non_exhaustive()
     }
 }
@@ -110,7 +110,7 @@ pub(crate) struct AggregatorShared {
     next_component: AtomicU64,
     registry: Mutex<HashMap<Arc<str>, RegistryEntry>>,
     worker: Arc<Worker>,
-    blockers: Arc<AtomicUsize>,
+    blockers: Arc<ProcessBlockers>,
     health: AtomicU8,
     changes: WatchSender<()>,
 }
@@ -120,6 +120,24 @@ pub(crate) fn next_id(counter: &AtomicU64) -> u64 {
     counter
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .expect("health registration IDs exhausted")
+}
+
+#[derive(Default)]
+pub(crate) struct ProcessBlockers(Mutex<usize>);
+
+impl ProcessBlockers {
+    pub(crate) fn update(&self, update: impl FnOnce(&mut usize)) {
+        update(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn publish_if_unblocked(&self, publish: impl FnOnce()) -> bool {
+        let blockers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if *blockers != 0 {
+            return false;
+        }
+        publish();
+        true
+    }
 }
 
 struct RegistryEntry {
@@ -149,7 +167,7 @@ impl AggregatorShared {
         })
     }
 
-    pub(crate) fn state(&self) -> Health {
+    pub(crate) fn health(&self) -> Health {
         if self.worker.is_running() {
             // Acquire: observe the snapshot published by the worker.
             Health::from_index(self.health.load(Ordering::Acquire))
@@ -213,12 +231,17 @@ impl ProcessAggregate {
     }
 
     pub(crate) fn set(&mut self, id: u64, state: Health) {
+        let changed = self.set_deferred(id, state);
+        self.notify(changed);
+    }
+
+    pub(crate) fn set_deferred(&mut self, id: u64, state: Health) -> bool {
         if let Some(previous) = self.components.insert(id, state) {
             self.counts[previous.index()] -= 1;
         }
 
         self.counts[state.index()] += 1;
-        self.refresh(true);
+        self.refresh_deferred(true)
     }
 
     pub(crate) fn remove(&mut self, id: u64, blockers: usize) {
@@ -229,26 +252,47 @@ impl ProcessAggregate {
         self.counts[previous.index()] -= 1;
         if let Some(root) = self.root.upgrade() {
             // The worker reevaluates readiness below, so releasing these vetoes needs no wake.
-            let before = root.blockers.fetch_sub(blockers, Ordering::SeqCst);
-            debug_assert!(before >= blockers, "retirement cannot release another registration's reservations");
+            root.blockers.update(|process_blockers| {
+                debug_assert!(
+                    *process_blockers >= blockers,
+                    "retirement cannot release another registration's reservations"
+                );
+                *process_blockers -= blockers;
+            });
         }
-        self.refresh(true);
+        let changed = self.refresh_deferred(true);
+        self.notify(changed);
     }
 
     /// Even a turn that only removes an unseen publisher can release a deferred recovery.
     pub(crate) fn refresh(&self, report_changed: bool) {
+        let changed = self.refresh_deferred(report_changed);
+        self.notify(changed);
+    }
+
+    pub(crate) fn refresh_deferred(&self, report_changed: bool) -> bool {
         if let Some(root) = self.root.upgrade() {
             let state = Health::worst(&self.counts);
             let mut changed = report_changed;
-            // SeqCst orders the readiness check with failures and recoveries across components.
-            if state != Health::Healthy || root.blockers.load(Ordering::SeqCst) == 0 {
+            let mut publish = || {
                 let bits = health_bits(state);
                 // Release: publish the state before waking readers.
                 changed |= root.health.swap(bits, Ordering::Release) != bits;
+            };
+            if state == Health::Healthy {
+                _ = root.blockers.publish_if_unblocked(publish);
+            } else {
+                publish();
             }
-            if changed {
-                root.changes.send_replace(());
-            }
+            changed
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn notify(&self, changed: bool) {
+        if changed && let Some(root) = self.root.upgrade() {
+            root.changes.send_replace(());
         }
     }
 }
@@ -302,21 +346,21 @@ mod tests {
         let _second_healthy = second.publisher();
         advance(&mut first_actor);
         advance(&mut second_actor);
-        assert_eq!(monitor.state(), Health::Unhealthy);
+        assert_eq!(monitor.health(), Health::Unhealthy);
 
         first_writer.publish(Health::Unhealthy, [("revision", "3")]);
         let mut second_writer = second.publisher();
         second_writer.publish(Health::Unhealthy, [("revision", "4")]);
         first_writer.publish(Health::Healthy, [("revision", "5")]);
         advance(&mut first_actor);
-        assert_eq!(first.state(), Health::Healthy);
-        assert_eq!(monitor.state(), Health::Unhealthy);
+        assert_eq!(first.health(), Health::Healthy);
+        assert_eq!(monitor.health(), Health::Unhealthy);
         // This writer was never in a snapshot. Its removal must release the root even
         // though the second component has no report change to publish.
         drop(second_writer);
         advance(&mut second_actor);
         assert_eq!(monitor.changed().now_or_never(), Some(()));
-        assert_eq!(monitor.state(), Health::Healthy);
+        assert_eq!(monitor.health(), Health::Healthy);
         drop(second.publisher());
         advance(&mut second_actor);
         assert!(
@@ -348,7 +392,7 @@ mod tests {
                 model.remove(id, 0);
             }
             assert_eq!(monitor.changed().now_or_never(), Some(()));
-            assert_eq!(monitor.state(), expected);
+            assert_eq!(monitor.health(), expected);
         }
     }
 
@@ -365,13 +409,13 @@ mod tests {
             // The component notification acknowledges its own turn, independently of the root state.
             publisher.degraded("retrying");
             block_on(reporting.changed());
-            assert_eq!(reporting.state(), Health::Degraded);
-            assert_eq!(monitor.state(), Health::Unhealthy);
+            assert_eq!(reporting.health(), Health::Degraded);
+            assert_eq!(monitor.health(), Health::Unhealthy);
 
             drop(empty);
             publisher.degraded("retrying again");
             block_on(reporting.changed());
-            assert_eq!(monitor.state(), Health::Degraded);
+            assert_eq!(monitor.health(), Health::Degraded);
         });
     }
 
@@ -412,6 +456,17 @@ mod tests {
         drop(root.component("retired"));
         let _live = root.component("live");
         assert!(!root.shared.registry.lock().unwrap().contains_key("retired"));
+    }
+
+    #[test]
+    fn healthy_process_publication_holds_the_reservation_gate() {
+        let blockers = ProcessBlockers::default();
+
+        assert!(blockers.publish_if_unblocked(|| {
+            assert!(matches!(blockers.0.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+        }));
+        blockers.update(|count| *count = 1);
+        assert!(!blockers.publish_if_unblocked(|| panic!("blocked recovery must not publish")));
     }
 
     #[test]

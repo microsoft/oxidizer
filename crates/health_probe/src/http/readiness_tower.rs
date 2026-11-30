@@ -26,7 +26,7 @@ impl<B> Service<Request<B>> for Readiness {
     }
 
     fn call(&mut self, _request: Request<B>) -> Self::Future {
-        ready(Ok(super::readiness(self.monitor.state(), str::to_owned)))
+        ready(Ok(super::readiness(self.monitor.health(), str::to_owned)))
     }
 }
 

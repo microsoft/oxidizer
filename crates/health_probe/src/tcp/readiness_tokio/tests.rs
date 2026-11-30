@@ -98,7 +98,7 @@ impl ScriptedMonitor {
 }
 
 impl HealthMonitor for ScriptedMonitor {
-    fn state(&self) -> Health {
+    fn health(&self) -> Health {
         if self.healthy.load(Ordering::SeqCst) {
             Health::Healthy
         } else {
@@ -192,7 +192,7 @@ async fn healthy_fixture() -> (Component, Monitor, Publisher) {
     let component = aggregator.component("database");
     let mut monitor = aggregator.monitor();
     let publisher = component.publisher();
-    while monitor.state() != Health::Healthy {
+    while monitor.health() != Health::Healthy {
         monitor.changed().await;
     }
     (component, monitor, publisher)
@@ -200,7 +200,7 @@ async fn healthy_fixture() -> (Component, Monitor, Publisher) {
 
 async fn publish_and_wait(publisher: &mut Publisher, monitor: &mut Monitor, state: Health) {
     publisher.publish(state, Vec::<Attribute>::new());
-    while monitor.state() != state {
+    while monitor.health() != state {
         monitor.changed().await;
     }
 }
