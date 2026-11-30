@@ -597,7 +597,7 @@ mod tests {
         assert_same_syntax(&preserved.block, &input.block);
         let expected: ItemFn = syn::parse_quote! {
             /// Workload documentation.
-            #[cfg(feature = "enabled")]
+            #[cfg(any(test, feature = "enabled"))]
             #[cfg_attr(unix, cold, cfg_attr(feature = "nested", cfg(all())))]
             #[inline(never)]
             fn expected() {}
@@ -773,7 +773,7 @@ mod tests {
         for function in functions {
             let input: ItemFn = syn::parse2(quote! {
                 /// Workload documentation.
-                #[cfg(feature = "enabled")]
+                #[cfg(any(test, feature = "enabled"))]
                 #[cfg_attr(unix, cold, bench::one(1), inline(always), cfg_attr(feature = "nested", cfg(all()), benches::many(iter = 1..=2)))]
                 #[inline(always)]
                 #[bench::ordinary(1)]
@@ -806,7 +806,7 @@ mod tests {
             assert_eq!(ordinary_modules.len(), 1);
             let ordinary = ordinary_modules[0];
             let expected_conditions: ItemFn = syn::parse_quote! {
-                #[cfg(feature = "enabled")]
+                #[cfg(any(test, feature = "enabled"))]
                 #[cfg_attr(unix, cfg_attr(feature = "nested", cfg(all())))]
                 #[cfg(target_os = "linux")]
                 fn expected() {}
@@ -880,8 +880,8 @@ mod tests {
     #[test]
     fn conditional_cases_are_forwarded_only_to_the_adapter() {
         let mut function: ItemFn = syn::parse_quote! {
-            #[cfg(feature = "enabled")]
-            #[cfg_attr(feature = "enabled", cold, bench::one(1), cfg_attr(unix, benches::many(iter = 1..=2)))]
+            #[cfg(any(test, feature = "enabled"))]
+            #[cfg_attr(any(test, feature = "enabled"), cold, bench::one(1), cfg_attr(unix, benches::many(iter = 1..=2)))]
             #[inline(always)]
             fn workload(value: u64) -> u64 { value }
         };

@@ -324,7 +324,7 @@ pub fn find_either(bytes: &[u8], first: u8, second: u8) -> Option<usize> {
 /// ));
 /// # }
 /// ```
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(any(test, feature = "benchmarking"), any(test, feature = "test-util")))]
 #[must_use]
 pub fn backend() -> Backend {
     dispatch::backend()
@@ -351,7 +351,7 @@ pub fn backend() -> Backend {
 /// assert_eq!(backend_for(0), Backend::Scalar);
 /// # }
 /// ```
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(any(test, feature = "benchmarking"), any(test, feature = "test-util")))]
 #[must_use]
 pub fn backend_for(len: usize) -> Backend {
     dispatch::backend_for(len)
@@ -380,7 +380,7 @@ pub fn backend_for(len: usize) -> Backend {
 /// assert_eq!(backend_for(simd_threshold() - 1), Backend::Scalar);
 /// # }
 /// ```
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(any(test, feature = "benchmarking"), any(test, feature = "test-util")))]
 #[must_use]
 pub const fn simd_threshold() -> usize {
     dispatch::SIMD_THRESHOLD
@@ -398,7 +398,7 @@ pub const fn simd_threshold() -> usize {
 /// assert_eq!(format!("{:?}", Backend::Scalar), "Scalar");
 /// # }
 /// ```
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(any(test, feature = "benchmarking"), any(test, feature = "test-util")))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {
     /// Generic safe Rust.
@@ -415,14 +415,14 @@ pub enum Backend {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[cfg(all(
-        any(feature = "benchmarking", feature = "test-util"),
+        any(any(test, feature = "benchmarking"), any(test, feature = "test-util")),
         any(target_arch = "x86", target_arch = "x86_64")
     ))]
     use std::arch;
     use std::time::Duration;
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(any(test, feature = "std")))]
     use std::vec;
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(any(test, feature = "std")))]
     use std::vec::Vec;
 
     use super::*;
@@ -817,7 +817,7 @@ mod tests {
             });
     }
 
-    #[cfg(any(feature = "benchmarking", feature = "test-util"))]
+    #[cfg(any(any(test, feature = "benchmarking"), any(test, feature = "test-util")))]
     #[test]
     fn backend_helpers_report_threshold_dispatch() {
         let expected_threshold = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {

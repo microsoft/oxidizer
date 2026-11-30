@@ -479,7 +479,7 @@ mod tests {
                         ["chat", "superchat"]
                     );
 
-                    #[cfg(feature = "http")]
+                    #[cfg(any(test, feature = "http"))]
                     {
                         let mut map = http::HeaderMap::new();
                         for name in [SecWebSocketProtocol::name(), SecWebSocketExtensions::name()] {
@@ -517,7 +517,7 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "http")]
+        #[cfg(any(test, feature = "http"))]
         for wires in [["", " \t", ",, "], ["", "chat", "not valid"], ["", "chat", "x; p=\"unterminated"]] {
             let mut map = http::HeaderMap::new();
             for name in [SecWebSocketProtocol::name(), SecWebSocketExtensions::name()] {

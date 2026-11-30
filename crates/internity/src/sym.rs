@@ -16,19 +16,19 @@ use core::num::NonZeroU32;
 ///
 /// Six bits yields 64 shards and leaves 26 bits for the per-shard index
 /// (approximately 67 million entries per shard).
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 pub(crate) const SHARD_BITS: u32 = 6;
 
 /// Number of shards.
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 pub(crate) const NUM_SHARDS: usize = 1 << SHARD_BITS;
 
 /// Number of bits used for the per-shard index.
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 pub(crate) const LOCAL_BITS: u32 = 32 - SHARD_BITS;
 
 /// Mask covering the per-shard index bits. Also the maximum 1-based index.
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 pub(crate) const LOCAL_MASK: u32 = (1 << LOCAL_BITS) - 1;
 
 /// A compact handle to an interned string.
@@ -56,7 +56,7 @@ pub struct Sym(NonZeroU32);
 
 impl Sym {
     /// Packs a shard index and a 1-based local index into a `Sym`.
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     #[inline]
     pub(crate) fn pack(shard: usize, local1: u32) -> Self {
         debug_assert!(shard < NUM_SHARDS);
@@ -68,7 +68,7 @@ impl Sym {
     }
 
     /// The owning shard index.
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     #[inline]
     pub(crate) fn shard(self) -> usize {
         (self.0.get() >> LOCAL_BITS) as usize
@@ -80,7 +80,7 @@ impl Sym {
     /// this crate produced (packed indices are 1-based) but *can* for a foreign or
     /// crafted handle — callers resolving untrusted handles must treat `0` as
     /// out of range rather than subtracting.
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     #[inline]
     pub(crate) fn local1(self) -> u32 {
         self.0.get() & LOCAL_MASK
@@ -88,7 +88,7 @@ impl Sym {
 
     /// The 0-based per-shard index. Only valid for a `Sym` this crate produced
     /// (where the low bits are `>= 1`); for foreign handles use [`local1`](Sym::local1).
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     #[inline]
     pub(crate) fn local(self) -> u32 {
         self.local1() - 1
@@ -180,7 +180,7 @@ impl core::fmt::Debug for Sym {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, any(test, feature = "std")))]
 mod tests {
     use super::*;
 

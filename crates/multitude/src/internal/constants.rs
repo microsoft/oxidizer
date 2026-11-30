@@ -124,7 +124,7 @@ impl SizeClass {
 #[inline(never)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg_attr(
-    not(feature = "std"),
+    not(any(test, feature = "std")),
     allow(
         clippy::panic,
         reason = "no_std aborts by panicking during unwinding because process::abort is unavailable"
@@ -137,11 +137,11 @@ pub(crate) fn refcount_overflow_abort() -> ! {
     {
         panic!("multitude: refcount overflow (test)");
     }
-    #[cfg(all(feature = "std", not(test)))]
+    #[cfg(all(any(test, feature = "std"), not(test)))]
     {
         std::process::abort();
     }
-    #[cfg(all(not(feature = "std"), not(test)))]
+    #[cfg(all(not(any(test, feature = "std")), not(test)))]
     {
         struct ForceAbort;
         impl Drop for ForceAbort {

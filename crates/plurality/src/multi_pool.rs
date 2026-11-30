@@ -615,7 +615,7 @@ impl<A: Allocator + Clone> MultiPool<A> {
     /// # }
     /// # }
     /// ```
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "stats")))]
     #[must_use]
     pub fn stats(&self) -> crate::PoolStats {

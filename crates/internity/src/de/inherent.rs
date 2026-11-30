@@ -68,7 +68,7 @@ impl<S: BuildHasher> LocalLexicon<S> {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl<S: BuildHasher> crate::ThreadedLexicon<S> {
     /// Deserialize a value, interning its [`Sym`](crate::Sym) fields concurrently.
     ///

@@ -3,18 +3,18 @@
 
 use std::fmt;
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-conditional",
-    feature = "headers-content-length",
-    feature = "headers-content-type",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-content-length"),
+    any(test, feature = "headers-content-type"),
+    any(test, feature = "headers-cors"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 use std::iter;
 
@@ -22,82 +22,82 @@ use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, V
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-cache-control",
-    feature = "headers-conditional",
-    feature = "headers-content-length",
-    feature = "headers-content-type",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-cache-control"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-content-length"),
+    any(test, feature = "headers-content-type"),
+    any(test, feature = "headers-cors"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 use crate::DecodeMode;
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-cache-control",
-    feature = "headers-conditional",
-    feature = "headers-content-length",
-    feature = "headers-content-type",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-cache-control"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-content-length"),
+    any(test, feature = "headers-content-type"),
+    any(test, feature = "headers-cors"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 use crate::Field;
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-conditional",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 use crate::SingleValueField;
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-cache-control",
-    feature = "headers-conditional",
-    feature = "headers-content-length",
-    feature = "headers-content-type",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-set-cookie",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-cache-control"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-content-length"),
+    any(test, feature = "headers-content-type"),
+    any(test, feature = "headers-cors"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-set-cookie"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 use crate::headers::*;
 use crate::sink::{EncodedValues, FieldSensitivity};
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-cache-control",
-    feature = "headers-conditional",
-    feature = "headers-content-length",
-    feature = "headers-content-type",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-set-cookie",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-cache-control"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-content-length"),
+    any(test, feature = "headers-content-type"),
+    any(test, feature = "headers-cors"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-set-cookie"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 use crate::source::{FieldLines, FieldSource, MAX_CUSTOM_FIELD_BYTES, MAX_CUSTOM_FIELD_LINES};
 use crate::{DecodeErrorKind, FieldName, FieldValue, FieldValueRef};
@@ -499,20 +499,20 @@ fn deserialize_field_values<'de, D: Deserializer<'de>>(deserializer: D) -> Resul
 }
 
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-cache-control",
-    feature = "headers-conditional",
-    feature = "headers-content-length",
-    feature = "headers-content-type",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-set-cookie",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-cache-control"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-content-length"),
+    any(test, feature = "headers-content-type"),
+    any(test, feature = "headers-cors"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-set-cookie"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 fn deserialize_field_values_for<'de, D: Deserializer<'de>>(
     name: Option<&'static FieldName>,
@@ -572,7 +572,7 @@ impl<'de> Deserialize<'de> for FieldName {
         if let Ok(name) = Self::try_from_bytes(&value) {
             return Ok(name);
         }
-        #[cfg(feature = "http")]
+        #[cfg(any(test, feature = "http"))]
         if let Ok(name) = http::HeaderName::from_lowercase(value.as_bytes()) {
             return Ok(Self::from(name));
         }
@@ -605,40 +605,40 @@ impl<'de> Deserialize<'de> for EncodedValues {
 }
 
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-cache-control",
-    feature = "headers-conditional",
-    feature = "headers-content-length",
-    feature = "headers-content-type",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-set-cookie",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-cache-control"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-content-length"),
+    any(test, feature = "headers-content-type"),
+    any(test, feature = "headers-cors"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-set-cookie"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 struct SerdeSource {
     values: Vec<FieldValue>,
 }
 
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-cache-control",
-    feature = "headers-conditional",
-    feature = "headers-content-length",
-    feature = "headers-content-type",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-set-cookie",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-cache-control"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-content-length"),
+    any(test, feature = "headers-content-type"),
+    any(test, feature = "headers-cors"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-set-cookie"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 impl FieldSource for SerdeSource {
     fn lines(&self, name: &'static FieldName) -> Option<FieldLines<'_>> {
@@ -647,15 +647,15 @@ impl FieldSource for SerdeSource {
 }
 
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-conditional",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 fn serialize_single_owned<H, S>(value: &H::Owned, serializer: S) -> Result<S::Ok, S::Error>
 where
@@ -666,19 +666,19 @@ where
 }
 
 #[cfg(any(
-    feature = "headers-authorization",
-    feature = "headers-cache-control",
-    feature = "headers-conditional",
-    feature = "headers-content-length",
-    feature = "headers-content-type",
-    feature = "headers-cors",
-    feature = "headers-etag",
-    feature = "headers-location",
-    feature = "headers-negotiation",
-    feature = "headers-range",
-    feature = "headers-security",
-    feature = "headers-user-agent",
-    feature = "headers-websocket",
+    any(test, feature = "headers-authorization"),
+    any(test, feature = "headers-cache-control"),
+    any(test, feature = "headers-conditional"),
+    any(test, feature = "headers-content-length"),
+    any(test, feature = "headers-content-type"),
+    any(test, feature = "headers-cors"),
+    any(test, feature = "headers-etag"),
+    any(test, feature = "headers-location"),
+    any(test, feature = "headers-negotiation"),
+    any(test, feature = "headers-range"),
+    any(test, feature = "headers-security"),
+    any(test, feature = "headers-user-agent"),
+    any(test, feature = "headers-websocket"),
 ))]
 fn deserialize_owned<'de, H, D>(deserializer: D) -> Result<H::Owned, D::Error>
 where
@@ -733,117 +733,117 @@ macro_rules! serde_values_owned {
 }
 
 serde_single_owned!(
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (Host, HostOwned),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (Server, ServerOwned),
-    #[cfg(feature = "headers-range")]
+    #[cfg(any(test, feature = "headers-range"))]
     (ContentRange, ContentRangeOwned),
-    #[cfg(feature = "headers-range")]
+    #[cfg(any(test, feature = "headers-range"))]
     (Range, RangeOwned),
-    #[cfg(feature = "headers-etag")]
+    #[cfg(any(test, feature = "headers-etag"))]
     (ETag, ETagOwned),
-    #[cfg(feature = "headers-location")]
+    #[cfg(any(test, feature = "headers-location"))]
     (Location, LocationOwned),
-    #[cfg(feature = "headers-user-agent")]
+    #[cfg(any(test, feature = "headers-user-agent"))]
     (UserAgent, UserAgentOwned),
-    #[cfg(feature = "headers-conditional")]
+    #[cfg(any(test, feature = "headers-conditional"))]
     (IfModifiedSince, IfModifiedSinceOwned),
-    #[cfg(feature = "headers-conditional")]
+    #[cfg(any(test, feature = "headers-conditional"))]
     (IfUnmodifiedSince, IfUnmodifiedSinceOwned),
-    #[cfg(feature = "headers-conditional")]
+    #[cfg(any(test, feature = "headers-conditional"))]
     (IfRange, IfRangeOwned),
-    #[cfg(feature = "headers-conditional")]
+    #[cfg(any(test, feature = "headers-conditional"))]
     (LastModified, LastModifiedOwned),
-    #[cfg(feature = "headers-security")]
+    #[cfg(any(test, feature = "headers-security"))]
     (StrictTransportSecurity, StrictTransportSecurityOwned),
-    #[cfg(feature = "headers-security")]
+    #[cfg(any(test, feature = "headers-security"))]
     (XContentTypeOptions, XContentTypeOptionsOwned),
-    #[cfg(feature = "headers-websocket")]
+    #[cfg(any(test, feature = "headers-websocket"))]
     (SecWebSocketAccept, SecWebSocketAcceptOwned),
-    #[cfg(feature = "headers-websocket")]
+    #[cfg(any(test, feature = "headers-websocket"))]
     (SecWebSocketKey, SecWebSocketKeyOwned),
-    #[cfg(feature = "headers-authorization")]
+    #[cfg(any(test, feature = "headers-authorization"))]
     (Authorization<Basic>, AuthorizationOwned<Basic>),
-    #[cfg(feature = "headers-authorization")]
+    #[cfg(any(test, feature = "headers-authorization"))]
     (Authorization<Bearer>, AuthorizationOwned<Bearer>),
 );
 
 serde_values_owned!(
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (AcceptOwned, values),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (AcceptEncodingOwned, values),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (AcceptLanguageOwned, values),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (AllowOwned, values),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (VaryOwned, values),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlAllowHeadersOwned, field_values),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlAllowMethodsOwned, field_values),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlExposeHeadersOwned, field_values),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlRequestHeadersOwned, field_values),
-    #[cfg(feature = "headers-security")]
+    #[cfg(any(test, feature = "headers-security"))]
     (ContentSecurityPolicyOwned, field_values),
-    #[cfg(feature = "headers-security")]
+    #[cfg(any(test, feature = "headers-security"))]
     (ReferrerPolicyOwned, field_values),
 );
 
-#[cfg(feature = "headers-cache-control")]
+#[cfg(any(test, feature = "headers-cache-control"))]
 impl Serialize for CacheControlOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_field_values(self.field_values(), serializer)
     }
 }
 
-#[cfg(feature = "headers-range")]
+#[cfg(any(test, feature = "headers-range"))]
 impl Serialize for AcceptRangesOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_field_values(self.field_values(), serializer)
     }
 }
 
-#[cfg(feature = "headers-content-type")]
+#[cfg(any(test, feature = "headers-content-type"))]
 impl Serialize for ContentTypeOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_field_values(iter::once(self.field_value()), serializer)
     }
 }
 
-#[cfg(feature = "headers-conditional")]
+#[cfg(any(test, feature = "headers-conditional"))]
 impl Serialize for IfMatchOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_field_values(self.field_values(), serializer)
     }
 }
 
-#[cfg(feature = "headers-conditional")]
+#[cfg(any(test, feature = "headers-conditional"))]
 impl Serialize for IfNoneMatchOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_field_values(self.field_values(), serializer)
     }
 }
 
-#[cfg(feature = "headers-websocket")]
+#[cfg(any(test, feature = "headers-websocket"))]
 impl Serialize for SecWebSocketExtensionsOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_field_values(self.field_values(), serializer)
     }
 }
 
-#[cfg(feature = "headers-websocket")]
+#[cfg(any(test, feature = "headers-websocket"))]
 impl Serialize for SecWebSocketProtocolOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_field_values(self.field_values(), serializer)
     }
 }
 
-#[cfg(feature = "headers-websocket")]
+#[cfg(any(test, feature = "headers-websocket"))]
 impl Serialize for SecWebSocketVersionOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let value = self.field_value();
@@ -852,88 +852,88 @@ impl Serialize for SecWebSocketVersionOwned {
 }
 
 serde_deserialize_owned!(
-    #[cfg(feature = "headers-cache-control")]
+    #[cfg(any(test, feature = "headers-cache-control"))]
     (CacheControl, CacheControlOwned),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (Accept, AcceptOwned),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (AcceptEncoding, AcceptEncodingOwned),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (AcceptLanguage, AcceptLanguageOwned),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (Allow, AllowOwned),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (Host, HostOwned),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (Server, ServerOwned),
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     (Vary, VaryOwned),
-    #[cfg(feature = "headers-range")]
+    #[cfg(any(test, feature = "headers-range"))]
     (AcceptRanges, AcceptRangesOwned),
-    #[cfg(feature = "headers-range")]
+    #[cfg(any(test, feature = "headers-range"))]
     (ContentRange, ContentRangeOwned),
-    #[cfg(feature = "headers-range")]
+    #[cfg(any(test, feature = "headers-range"))]
     (Range, RangeOwned),
-    #[cfg(feature = "headers-etag")]
+    #[cfg(any(test, feature = "headers-etag"))]
     (ETag, ETagOwned),
-    #[cfg(feature = "headers-location")]
+    #[cfg(any(test, feature = "headers-location"))]
     (Location, LocationOwned),
-    #[cfg(feature = "headers-user-agent")]
+    #[cfg(any(test, feature = "headers-user-agent"))]
     (UserAgent, UserAgentOwned),
-    #[cfg(feature = "headers-content-type")]
+    #[cfg(any(test, feature = "headers-content-type"))]
     (ContentType, ContentTypeOwned),
-    #[cfg(feature = "headers-conditional")]
+    #[cfg(any(test, feature = "headers-conditional"))]
     (IfMatch, IfMatchOwned),
-    #[cfg(feature = "headers-conditional")]
+    #[cfg(any(test, feature = "headers-conditional"))]
     (IfNoneMatch, IfNoneMatchOwned),
-    #[cfg(feature = "headers-conditional")]
+    #[cfg(any(test, feature = "headers-conditional"))]
     (IfModifiedSince, IfModifiedSinceOwned),
-    #[cfg(feature = "headers-conditional")]
+    #[cfg(any(test, feature = "headers-conditional"))]
     (IfUnmodifiedSince, IfUnmodifiedSinceOwned),
-    #[cfg(feature = "headers-conditional")]
+    #[cfg(any(test, feature = "headers-conditional"))]
     (IfRange, IfRangeOwned),
-    #[cfg(feature = "headers-conditional")]
+    #[cfg(any(test, feature = "headers-conditional"))]
     (LastModified, LastModifiedOwned),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlAllowHeaders, AccessControlAllowHeadersOwned),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlAllowMethods, AccessControlAllowMethodsOwned),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlExposeHeaders, AccessControlExposeHeadersOwned),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlRequestHeaders, AccessControlRequestHeadersOwned),
-    #[cfg(feature = "headers-security")]
+    #[cfg(any(test, feature = "headers-security"))]
     (ContentSecurityPolicy, ContentSecurityPolicyOwned),
-    #[cfg(feature = "headers-security")]
+    #[cfg(any(test, feature = "headers-security"))]
     (ReferrerPolicy, ReferrerPolicyOwned),
-    #[cfg(feature = "headers-security")]
+    #[cfg(any(test, feature = "headers-security"))]
     (StrictTransportSecurity, StrictTransportSecurityOwned),
-    #[cfg(feature = "headers-security")]
+    #[cfg(any(test, feature = "headers-security"))]
     (XContentTypeOptions, XContentTypeOptionsOwned),
-    #[cfg(feature = "headers-websocket")]
+    #[cfg(any(test, feature = "headers-websocket"))]
     (SecWebSocketAccept, SecWebSocketAcceptOwned),
-    #[cfg(feature = "headers-websocket")]
+    #[cfg(any(test, feature = "headers-websocket"))]
     (SecWebSocketExtensions, SecWebSocketExtensionsOwned),
-    #[cfg(feature = "headers-websocket")]
+    #[cfg(any(test, feature = "headers-websocket"))]
     (SecWebSocketKey, SecWebSocketKeyOwned),
-    #[cfg(feature = "headers-websocket")]
+    #[cfg(any(test, feature = "headers-websocket"))]
     (SecWebSocketProtocol, SecWebSocketProtocolOwned),
-    #[cfg(feature = "headers-websocket")]
+    #[cfg(any(test, feature = "headers-websocket"))]
     (SecWebSocketVersion, SecWebSocketVersionOwned),
-    #[cfg(feature = "headers-authorization")]
+    #[cfg(any(test, feature = "headers-authorization"))]
     (Authorization<Basic>, AuthorizationOwned<Basic>),
-    #[cfg(feature = "headers-authorization")]
+    #[cfg(any(test, feature = "headers-authorization"))]
     (Authorization<Bearer>, AuthorizationOwned<Bearer>),
 );
 
-#[cfg(feature = "headers-cors")]
+#[cfg(any(test, feature = "headers-cors"))]
 impl Serialize for AccessControlAllowCredentialsOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_field_values(iter::once(FieldValueRef::new(b"true")), serializer)
     }
 }
 
-#[cfg(feature = "headers-cors")]
+#[cfg(any(test, feature = "headers-cors"))]
 impl Serialize for AccessControlMaxAgeOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let value = FieldValue::from(self.seconds());
@@ -941,21 +941,21 @@ impl Serialize for AccessControlMaxAgeOwned {
     }
 }
 
-#[cfg(feature = "headers-cors")]
+#[cfg(any(test, feature = "headers-cors"))]
 impl Serialize for AccessControlAllowOriginOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_field_values(iter::once(self.field_value().as_field_value_ref()), serializer)
     }
 }
 
-#[cfg(feature = "headers-cors")]
+#[cfg(any(test, feature = "headers-cors"))]
 impl Serialize for AccessControlRequestMethodOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serialize_field_values(iter::once(self.field_value()), serializer)
     }
 }
 
-#[cfg(feature = "headers-content-length")]
+#[cfg(any(test, feature = "headers-content-length"))]
 impl Serialize for ContentLengthOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let value = FieldValue::from(self.get());
@@ -964,19 +964,19 @@ impl Serialize for ContentLengthOwned {
 }
 
 serde_deserialize_owned!(
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlAllowCredentials, AccessControlAllowCredentialsOwned),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlMaxAge, AccessControlMaxAgeOwned),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlAllowOrigin, AccessControlAllowOriginOwned),
-    #[cfg(feature = "headers-cors")]
+    #[cfg(any(test, feature = "headers-cors"))]
     (AccessControlRequestMethod, AccessControlRequestMethodOwned),
-    #[cfg(feature = "headers-content-length")]
+    #[cfg(any(test, feature = "headers-content-length"))]
     (ContentLength, ContentLengthOwned),
 );
 
-#[cfg(feature = "headers-set-cookie")]
+#[cfg(any(test, feature = "headers-set-cookie"))]
 impl Serialize for SetCookieOwned {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(self.iter().map(|value| SerializedFieldValue {
@@ -986,7 +986,7 @@ impl Serialize for SetCookieOwned {
     }
 }
 
-#[cfg(feature = "headers-set-cookie")]
+#[cfg(any(test, feature = "headers-set-cookie"))]
 impl<'de> Deserialize<'de> for SetCookieOwned {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let source = SerdeSource {
@@ -1005,7 +1005,7 @@ impl<'de> Deserialize<'de> for SetCookieOwned {
     }
 }
 
-#[cfg(feature = "headers-set-cookie")]
+#[cfg(any(test, feature = "headers-set-cookie"))]
 #[cfg_attr(coverage_nightly, coverage(off))] // Nonempty SerdeSource always provides Set-Cookie lines.
 fn nonempty_set_cookie_missing<E: serde::de::Error>() -> E {
     E::custom(
@@ -1021,7 +1021,7 @@ mod tests {
         pub(super) static FAIL_NEXT_TOTAL_BYTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
-    #[cfg(feature = "headers-negotiation")]
+    #[cfg(any(test, feature = "headers-negotiation"))]
     #[test]
     fn gamma_afternoon_public_deserialization_propagates_aggregate_size_overflow() {
         let value = crate::sink::EncodedValues::single(crate::FieldValue::from_static("text/plain"));

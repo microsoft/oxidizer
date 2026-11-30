@@ -379,7 +379,7 @@ mod tests {
     }
 
     use std::hint;
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(any(test, feature = "std")))]
     use std::vec::Vec;
 
     use super::*;

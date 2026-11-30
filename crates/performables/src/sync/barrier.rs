@@ -358,7 +358,7 @@ mod tests {
         );
     }
     #[test]
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     fn gamma_round2_native_barrier_tracks_each_phase_transition_and_completion_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 

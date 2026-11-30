@@ -1460,7 +1460,7 @@ mod tests {
         assert!(worker.monitoring.is_none());
     }
 
-    #[cfg(all(feature = "test-util", not(miri)))]
+    #[cfg(all(any(test, feature = "test-util"), not(miri)))]
     #[test]
     fn monitoring_cycles_only_park_when_waiting_and_leave_idle_polls_unobserved() {
         use seismograph_runtime::RuntimeHandle;

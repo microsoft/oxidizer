@@ -1300,9 +1300,9 @@ mod tests {
 
     use std::arch;
     use std::time::Duration;
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(any(test, feature = "std")))]
     use std::vec;
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(any(test, feature = "std")))]
     use std::vec::Vec;
 
     use super::*;

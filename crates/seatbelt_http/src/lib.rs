@@ -6,7 +6,12 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seatbelt_http/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seatbelt_http/favicon.ico")]
 #![cfg_attr(
-    not(all(feature = "retry", feature = "timeout", feature = "breaker", feature = "hedging")),
+    not(all(
+        any(test, feature = "retry"),
+        any(test, feature = "timeout"),
+        any(test, feature = "breaker"),
+        any(test, feature = "hedging")
+    )),
     expect(
         rustdoc::broken_intra_doc_links,
         reason = "intra-doc links break when not all features are enabled"
@@ -49,24 +54,24 @@ use http_extensions::{HttpRequest, HttpResponse};
 /// HTTP specialization of [`ResilienceContext`][seatbelt::ResilienceContext].
 pub type HttpResilienceContext = seatbelt::ResilienceContext<HttpRequest, http_extensions::Result<HttpResponse>>;
 
-#[cfg(feature = "timeout")]
+#[cfg(any(test, feature = "timeout"))]
 pub mod timeout;
 
-#[cfg(feature = "retry")]
+#[cfg(any(test, feature = "retry"))]
 pub mod retry;
 
-#[cfg(feature = "hedging")]
+#[cfg(any(test, feature = "hedging"))]
 pub mod hedging;
 
-#[cfg(feature = "breaker")]
+#[cfg(any(test, feature = "breaker"))]
 pub mod breaker;
 
-#[cfg(any(feature = "retry", feature = "hedging", feature = "breaker"))]
+#[cfg(any(any(test, feature = "retry"), any(test, feature = "hedging"), any(test, feature = "breaker")))]
 mod http_recovery;
-#[cfg(any(feature = "retry", feature = "hedging", feature = "breaker"))]
+#[cfg(any(any(test, feature = "retry"), any(test, feature = "hedging"), any(test, feature = "breaker")))]
 pub use http_recovery::HttpRecovery;
 
-#[cfg(any(feature = "retry", feature = "hedging"))]
+#[cfg(any(any(test, feature = "retry"), any(test, feature = "hedging")))]
 mod http_clone;
-#[cfg(any(feature = "retry", feature = "hedging"))]
+#[cfg(any(any(test, feature = "retry"), any(test, feature = "hedging")))]
 pub use http_clone::HttpClone;

@@ -80,6 +80,14 @@ required-features = ["query"]
 name = "query_allocations"
 required-features = ["query"]
 
+[[test]]
+name = "gamma_round2_query"
+required-features = ["query"]
+
+[[test]]
+name = "gamma_survivor_query"
+required-features = ["query"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

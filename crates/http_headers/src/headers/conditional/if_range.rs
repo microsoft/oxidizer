@@ -407,7 +407,7 @@ mod tests {
                     assert_eq!(hash(&owned), hash(&constructed));
                 }
 
-                #[cfg(all(feature = "serde", feature = "headers-conditional"))]
+                #[cfg(all(any(test, feature = "serde"), any(test, feature = "headers-conditional")))]
                 {
                     let serialized = serde_json::to_string(&constructed).unwrap();
                     let decoded: IfRangeOwned = serde_json::from_str(&serialized).unwrap();

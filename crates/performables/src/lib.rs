@@ -37,7 +37,7 @@ pub mod sync;
 
 mod error;
 #[cfg(test)]
-#[cfg(feature = "seismograph")]
+#[cfg(any(test, feature = "seismograph"))]
 mod gamma_round2_telemetry;
 mod telemetry;
 

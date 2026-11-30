@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(not(any(test, feature = "std")), no_std)]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![doc(hidden)]
@@ -45,14 +45,14 @@ mod x86;
 #[cfg(target_arch = "aarch64")]
 mod arm;
 
-#[cfg(all(feature = "benchmarking", feature = "std"))]
+#[cfg(all(any(test, feature = "benchmarking"), any(test, feature = "std")))]
 pub mod tracking;
 
 /// Direct reference-backend access for differential benchmarks.
-#[cfg(feature = "benchmarking")]
+#[cfg(any(test, feature = "benchmarking"))]
 pub mod benchmarking;
 
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(any(test, feature = "benchmarking"), any(test, feature = "test-util")))]
 #[doc(inline)]
 pub use api::{Backend, backend, backend_for, simd_threshold};
 #[doc(inline)]

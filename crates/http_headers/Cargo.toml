@@ -71,7 +71,7 @@ http = { workspace = true, optional = true }
 http_headers_simd = { workspace = true, features = ["std"] }
 httpdate = { workspace = true, optional = true }
 idna = { workspace = true, optional = true, features = ["compiled_data", "std"] }
-itoa.workspace = true
+itoa = { workspace = true }
 serde = { workspace = true, optional = true, features = ["derive", "std"] }
 sha1 = { workspace = true, optional = true, features = ["std"] }
 smallvec = { workspace = true, features = ["const_new"] }
@@ -89,8 +89,9 @@ fluent-uri = { workspace = true, features = ["ipv_future"] }
 headers = { workspace = true }
 http = { workspace = true }
 httpdate = { workspace = true }
+http_headers_simd = { path = "../http_headers_simd", features = ["benchmarking", "std"] }
 idna = { workspace = true, features = ["compiled_data", "std"] }
-metabench = { workspace = true }
+metabench = { path = "../metabench" }
 paste = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
@@ -177,6 +178,170 @@ required-features = ["benchmarking", "http"]
 name = "http_headers_policy_shapes"
 harness = false
 required-features = ["benchmarking", "http"]
+
+[[test]]
+name = "access_control_allow_credentials"
+required-features = ["http", "headers-cors"]
+
+[[test]]
+name = "axum_example"
+required-features = ["http", "headers-cache-control", "headers-user-agent"]
+
+[[test]]
+name = "benchmark_ownership"
+required-features = ["http", "headers-content-length", "headers-content-type"]
+
+[[test]]
+name = "bolero_fuzz"
+required-features = ["headers-all"]
+
+[[test]]
+name = "collection_traits"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "conformance_api"
+required-features = ["headers-all"]
+
+[[test]]
+name = "content_type_identity"
+required-features = ["headers-content-type", "serde"]
+
+[[test]]
+name = "core_api"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "cors_iteration"
+required-features = ["headers-cors"]
+
+[[test]]
+name = "cors_tokens"
+required-features = ["headers-cors", "http"]
+
+[[test]]
+name = "decode_mode_parity"
+required-features = ["headers-all"]
+
+[[test]]
+name = "documentation_examples"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "duration_precision"
+required-features = ["headers-cors", "headers-cache-control", "headers-security", "http"]
+
+[[test]]
+name = "feature_boundaries"
+required-features = ["headers-conditional", "headers-range"]
+
+[[test]]
+name = "field_lines_iteration"
+required-features = ["http"]
+
+[[test]]
+name = "field_value_allocations"
+required-features = ["http"]
+
+[[test]]
+name = "gamma_afternoon_errors"
+required-features = ["headers-all", "http", "serde"]
+
+[[test]]
+name = "gamma_afternoon_survivors"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "gamma_nov6_contracts"
+required-features = ["headers-range", "headers-cache-control", "headers-websocket"]
+
+[[test]]
+name = "gamma_round2_survivors"
+required-features = ["headers-all", "http", "serde"]
+
+[[test]]
+name = "gamma_survivors"
+required-features = ["headers-all", "http", "serde"]
+
+[[test]]
+name = "header_families"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "host_debug"
+required-features = ["headers-negotiation"]
+
+[[test]]
+name = "host_origin_components"
+required-features = ["headers-negotiation", "headers-cors"]
+
+[[test]]
+name = "hsts_syntax"
+required-features = ["headers-security"]
+
+[[test]]
+name = "http_map"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "http_messages"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "location"
+required-features = ["headers-location", "http"]
+
+[[test]]
+name = "moved_public_api"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "negotiation_semantics"
+required-features = ["headers-negotiation", "http"]
+
+[[test]]
+name = "negotiation_source_stability"
+required-features = ["headers-negotiation", "http"]
+
+[[test]]
+name = "owned_token_lists"
+required-features = ["headers-negotiation"]
+
+[[test]]
+name = "range_invariants"
+required-features = ["headers-range", "serde"]
+
+[[test]]
+name = "raw_source_validation"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "response_failures"
+required-features = ["headers-all"]
+
+[[test]]
+name = "sec_web_socket_version"
+required-features = ["http", "headers-websocket"]
+
+[[test]]
+name = "serde"
+required-features = ["headers-all", "serde", "http"]
+
+[[test]]
+name = "source_limits"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "support_api"
+required-features = ["headers-all", "http"]
+
+[[test]]
+name = "typed_tokens"
+required-features = ["headers-negotiation", "http"]
+
+[[test]]
+name = "websocket_source_limits"
+required-features = ["headers-websocket", "http"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

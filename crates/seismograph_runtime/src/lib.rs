@@ -229,7 +229,7 @@ impl RuntimeHandle {
     /// # Errors
     ///
     /// Returns an error for invalid limits or a runtime that already stopped.
-    #[cfg(feature = "test-util")]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn capture_with_timeout(&self, options: snapshot::CaptureOptions) -> Result<Runtime, seismograph::Error> {
         self.validate_capture(&options)?;
         Ok(without_recording(|| collection::capture_with_timeout(&self.control, options)))

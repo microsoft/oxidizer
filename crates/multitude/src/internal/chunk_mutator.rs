@@ -115,7 +115,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// Free byte count between the bump cursor and the payload end.
     /// Stats helper; empty-mutator sentinels saturate to 0. Reported as `u32`
     /// because chunk capacity is far below `u32::MAX`.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[inline]
     pub(crate) fn wasted_tail_for_stats(&self) -> u32 {
         let top = self.end.get().as_ptr() as usize;
@@ -534,7 +534,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// DST form of [`Self::try_alloc_arc_value`]. The caller writes metadata
     /// before the returned value pointer and initializes the payload.
     #[inline]
-    #[cfg(feature = "dst")]
+    #[cfg(any(test, feature = "dst"))]
     pub(crate) fn try_alloc_arc_dst<S: super::thin_dst::Strong>(
         &self,
         payload_bytes: usize,
@@ -670,7 +670,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     #[inline]
     pub(crate) fn forget_into_chunk(self) -> Option<NonNull<Chunk<A>>> {
         let chunk = self.chunk;
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         if let Some(chunk) = chunk {
             // SAFETY: chunk is live; the mutator still holds its +1
             // (ownership transfers to the caller via `mem::forget` below).
@@ -693,7 +693,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
         let Some(chunk) = self.chunk else {
             return;
         };
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         {
             // SAFETY: the mutator still owns its +1 and the chunk is live.
             unsafe { Chunk::<A>::record_retire(chunk, self.wasted_tail_for_stats()) };
@@ -716,7 +716,7 @@ impl<A: Allocator + Clone> Drop for ChunkMutator<A> {
         };
         // SAFETY: chunk is live; we hold one refcount ticket.
         unsafe {
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             {
                 // Record wasted tail before `dec_ref`; release may happen
                 // immediately and subtract the stashed value.
@@ -799,7 +799,7 @@ mod tests {
         assert!(empty.try_alloc_prefixed_slice_payload::<u8>(usize::MAX).is_none());
     }
 
-    #[cfg(feature = "dst")]
+    #[cfg(any(test, feature = "dst"))]
     #[test]
     fn gamma_round2_dst_reservations_and_growth_rejection_preserve_the_exact_cursor() {
         use crate::internal::thin_dst::AtomicStrong;
@@ -1040,7 +1040,7 @@ mod tests {
         assert_eq!(mutator.bump.get(), before);
     }
 
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[test]
     fn gamma_survivor_mutator_wasted_tail_saturates_without_dereferencing_sentinels() {
         let empty = empty_mutator();

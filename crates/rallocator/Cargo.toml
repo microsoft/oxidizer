@@ -19,7 +19,7 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/rallocator"
 autobenches = false
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-libc.workspace = true
+libc = { workspace = true }
 
 [package.metadata.docs.rs]
 default-target = "x86_64-unknown-linux-gnu"
@@ -42,11 +42,11 @@ exclude = true
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO"] }
 
 [dependencies]
-seismograph.workspace = true
-seismograph_rallocator.workspace = true
+seismograph = { workspace = true }
+seismograph_rallocator = { workspace = true }
 
 [dev-dependencies]
-criterion.workspace = true
+criterion = { workspace = true }
 
 [[bench]]
 name = "rallocator_telemetry"

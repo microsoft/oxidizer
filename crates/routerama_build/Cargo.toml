@@ -58,6 +58,26 @@ name = "generator_scaling"
 harness = false
 required-features = ["codegen"]
 
+[[test]]
+name = "gamma_round2_codegen"
+required-features = ["codegen"]
+
+[[test]]
+name = "gamma_survivor_generation"
+required-features = ["codegen"]
+
+[[test]]
+name = "gamma_survivor_macro"
+required-features = ["codegen"]
+
+[[test]]
+name = "generator"
+required-features = ["codegen"]
+
+[[test]]
+name = "macro_impl"
+required-features = ["codegen"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

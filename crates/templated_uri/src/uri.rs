@@ -328,7 +328,7 @@ impl TryFrom<String> for Uri {
 /// privacy-classified type with no plain [`Display`](std::fmt::Display)/[`Serialize`](serde::Serialize),
 /// so values are read in but never serialized back out as plain text. Use the
 /// redaction APIs to render a [`Uri`].
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de> serde::Deserialize<'de> for Uri {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
@@ -729,7 +729,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(all(test, any(test, feature = "serde")))]
 mod serde_tests {
     use super::Uri;
 

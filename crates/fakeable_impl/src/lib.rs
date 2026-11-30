@@ -18,7 +18,7 @@ mod lifetimes;
 use args::FakeableArgs;
 #[cfg(any(test, feature = "mockall"))]
 use lifetimes::add_explicit_lifetimes;
-#[cfg(feature = "mockall")]
+#[cfg(any(test, feature = "mockall"))]
 use lifetimes::{count_nested_elided_references, type_contains_bound_lifetimes, type_contains_implicit_higher_ranked_elision};
 
 /// Gates fakes on unit tests and, optionally, a consumer feature.
@@ -373,13 +373,13 @@ fn process_impl(args: &FakeableArgs, item_impl: &ItemImpl) -> proc_macro2::Token
             .into_compile_error();
         }
 
-        #[cfg(not(feature = "mockall"))]
+        #[cfg(not(any(test, feature = "mockall")))]
         {
             return syn::Error::new_spanned(item_impl, "generate_mockall_fake requires the fakeable `mockall` feature")
                 .into_compile_error();
         }
 
-        #[cfg(feature = "mockall")]
+        #[cfg(any(test, feature = "mockall"))]
         {
             let cfg_attrs: Vec<_> = item_impl.attrs.iter().filter(|attr| attr.path().is_ident("cfg")).collect();
             let fake_name = struct_name.to_string();
@@ -1186,7 +1186,7 @@ fn trait_path_contains_wrapper_sensitive_type(path: &syn::Path, service_name: &p
 /// Converts an async function signature to a non-async function with impl Future return type because
 /// for methods with impl Future return types, mockall supports futures to be returned by mocks, unlike
 /// for async methods, for which it only supports returning values that are wrapped in immediate futures.
-#[cfg(feature = "mockall")]
+#[cfg(any(test, feature = "mockall"))]
 fn convert_async_to_impl_future(sig: &syn::Signature) -> proc_macro2::TokenStream {
     // Extract the original return type
     let output_type = match &sig.output {
@@ -1202,7 +1202,7 @@ fn convert_async_to_impl_future(sig: &syn::Signature) -> proc_macro2::TokenStrea
     quote! { #converted }
 }
 
-#[cfg(feature = "mockall")]
+#[cfg(any(test, feature = "mockall"))]
 fn validate_mockall_method(method: &syn::ImplItemFn, is_delegated: bool) -> Result<(), syn::Error> {
     if !is_delegated {
         return Ok(());
@@ -1308,7 +1308,7 @@ fn validate_mockall_method(method: &syn::ImplItemFn, is_delegated: bool) -> Resu
 }
 
 /// Generates a mockall mock! macro for the given impl block.
-#[cfg(feature = "mockall")]
+#[cfg(any(test, feature = "mockall"))]
 fn generate_mockall_fake(
     item_impl: &ItemImpl,
     fake_name: &str,
@@ -1464,7 +1464,7 @@ fn rewrite_expect_meta(meta: &mut Meta) {
     }
 }
 
-#[cfg(all(test, feature = "mockall"))]
+#[cfg(all(test, any(test, feature = "mockall")))]
 #[path = "../tests/output_verification.rs"]
 mod output_verification;
 

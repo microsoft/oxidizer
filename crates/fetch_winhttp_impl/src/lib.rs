@@ -65,7 +65,7 @@ mod telemetry;
 // hosts. Scaffolding rather than transport code, so it is exempt from the coverage
 // and mutation obligations the rest of the crate carries. Keep the fixture path
 // in `exclude-files` in the root `gamma.toml`.
-#[cfg(all(windows, feature = "private-test-util"))]
+#[cfg(all(windows, any(test, feature = "private-test-util")))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod testing;
 #[cfg(windows)]

@@ -468,8 +468,7 @@ fn variant_ident(name: &str) -> Ident {
     if is_valid_variant(name) && name != "resolve" {
         Ident::new(name, Span::call_site())
     } else {
-        let sanitized: String =
-            name.chars()
+        let sanitized: String = name.chars()
                 // #[gamma::skip(logical.or_remove_left, reason = "An underscore rejected by the predicate is replaced with the identical underscore")]
                 .map(|c| {
                     if c ==

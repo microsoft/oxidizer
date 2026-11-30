@@ -49,8 +49,17 @@ futures = { workspace = true, features = ["executor"] }
 http_extensions = { path = "../http_extensions", features = ["test-util"] }
 layered = { path = "../layered" }
 ohno = { workspace = true }
+seatbelt = { path = "../seatbelt", features = ["breaker", "hedging", "retry", "timeout"] }
 templated_uri = { path = "../templated_uri" }
 tick = { path = "../tick", features = ["test-util"] }
+
+[[test]]
+name = "clone_strategy"
+required-features = ["retry", "hedging"]
+
+[[test]]
+name = "gamma_survivor_routing"
+required-features = ["retry"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

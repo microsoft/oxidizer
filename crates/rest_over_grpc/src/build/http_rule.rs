@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use http_path_template::PathTemplate;
-#[cfg(feature = "build")]
+#[cfg(any(test, feature = "build"))]
 use http_path_template::Segment;
 use routerama::HttpMethod;
 
@@ -215,7 +215,7 @@ impl HttpRule {
     /// decoding from a descriptor to classify which captures target `enum`
     /// fields (all bindings share the one request message, so a field path is an
     /// enum regardless of which binding captures it).
-    #[cfg(feature = "build")]
+    #[cfg(any(test, feature = "build"))]
     pub(crate) fn path_variable_field_paths(&self) -> Vec<Vec<String>> {
         let mut paths: Vec<Vec<String>> = Vec::new();
         let primary = PathTemplate::parse(&self.pattern, http_path_template::Grammar::default().with_segment_affixes())
@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(routes[0].method().as_str(), "GET");
     }
 
-    #[cfg(feature = "build")]
+    #[cfg(any(test, feature = "build"))]
     #[test]
     fn path_variable_field_paths_collects_variable_and_affix_captures() {
         let template = PathTemplate::parse("/v1/shelves/{shelf}/img-{id}.png", Grammar::default().with_segment_affixes())

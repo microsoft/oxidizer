@@ -136,7 +136,7 @@ fn gamma_survivor_chunk_exact_layout_header_counts_links_and_cleanup() {
         unsafe { Chunk::set_next(chunk, ptr::null_mut()) };
         // SAFETY: the link still belongs to the live initialized chunk.
         assert!(unsafe { Chunk::next(chunk) }.is_null());
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         {
             assert_eq!(reference.wasted_at_retire(), 0);
             reference.set_wasted_at_retire(17);

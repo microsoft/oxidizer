@@ -272,7 +272,7 @@ mod tests {
         let borrowed: Vec<_> = bytes.into_iter().map(FieldValueRef::new).collect();
         assert_validated_iteration_matches_checked(&FieldLines::from_borrowed(&FieldName::Accept, &borrowed).unwrap());
 
-        #[cfg(feature = "http")]
+        #[cfg(any(test, feature = "http"))]
         {
             let mut map = http::HeaderMap::new();
             for line in bytes {

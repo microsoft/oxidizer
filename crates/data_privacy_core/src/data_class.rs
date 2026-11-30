@@ -4,7 +4,7 @@
 use core::fmt::Display;
 use std::borrow::Cow;
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 use serde_core::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 /// The identity of a well-known data class.
@@ -76,14 +76,14 @@ impl IntoDataClass for DataClass {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl Serialize for DataClass {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de> Deserialize<'de> for DataClass {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct DataClassVisitor;
@@ -232,7 +232,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(all(test, any(test, feature = "serde")))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod serde_tests {
     use super::*;

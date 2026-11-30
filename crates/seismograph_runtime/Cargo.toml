@@ -32,12 +32,16 @@ all-features = true
 test-util = ["tick/test-util"]
 
 [dependencies]
-seismograph.workspace = true
-tick.workspace = true
+seismograph = { workspace = true }
+tick = { workspace = true }
 
 [dev-dependencies]
-static_assertions.workspace = true
+static_assertions = { workspace = true }
 tick = { path = "../tick", features = ["test-util"] }
+
+[[test]]
+name = "on_demand"
+required-features = ["test-util"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

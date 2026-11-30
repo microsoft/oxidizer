@@ -104,7 +104,7 @@ fn collection_status(result: Result<InspectionStatus, InspectionError>) -> TaskC
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    #[cfg(all(feature = "test-util", not(miri)))]
+    #[cfg(all(any(test, feature = "test-util"), not(miri)))]
     use std::sync::mpsc;
 
     use super::*;
@@ -130,7 +130,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "test-util", not(miri)))]
+    #[cfg(all(any(test, feature = "test-util"), not(miri)))]
     #[test]
     fn worker_bridge_preserves_demand_failures_and_thread_local_lifecycle() {
         use seismograph_runtime::RuntimeMetadata;

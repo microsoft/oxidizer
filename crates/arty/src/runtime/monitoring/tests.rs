@@ -182,7 +182,7 @@ fn monitored_tasks_forward_poll_observers() {
     runtime.stop().unwrap();
 }
 
-#[cfg(feature = "macros")]
+#[cfg(any(test, feature = "macros"))]
 #[arty_macros::test(monitor = enabled)]
 async fn test_macro_can_enable_monitoring(cx: crate::task::Context) {
     let _recording = RecorderGuard::new();

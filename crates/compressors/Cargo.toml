@@ -100,6 +100,18 @@ harness = false
 name = "compressors_codec"
 required-features = ["brotli", "deflate", "futures-stream", "gzip", "zlib", "zstd"]
 
+[[test]]
+name = "gamma_survivors"
+required-features = ["deflate", "gzip", "brotli", "zstd", "futures-stream"]
+
+[[test]]
+name = "gzip"
+required-features = ["gzip"]
+
+[[test]]
+name = "public_api"
+required-features = ["brotli", "deflate", "gzip", "zlib", "zstd"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

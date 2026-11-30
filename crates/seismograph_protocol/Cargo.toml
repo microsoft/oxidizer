@@ -18,7 +18,7 @@ include.workspace = true
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_protocol"
 
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
+libc = { workspace = true }
 
 [package.metadata.docs.rs]
 features = ["test-util"]
@@ -44,11 +44,31 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dependencies]
-getrandom.workspace = true
-tempfile.workspace = true
+getrandom = { workspace = true }
+tempfile = { workspace = true }
 
 [dev-dependencies]
-tempfile.workspace = true
+tempfile = { workspace = true }
+
+[[test]]
+name = "gamma_mocked_survivors"
+required-features = ["test-util"]
+
+[[test]]
+name = "gamma_round2_wire"
+required-features = ["test-util"]
+
+[[test]]
+name = "local_ipc"
+required-features = ["test-util"]
+
+[[test]]
+name = "monitor_io"
+required-features = ["test-util"]
+
+[[test]]
+name = "unix_authorization"
+required-features = ["test-util"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

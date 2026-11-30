@@ -5,7 +5,7 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
-    not(all(feature = "rt", feature = "macros", feature = "test-util")),
+    not(all(any(test, feature = "rt"), any(test, feature = "macros"), any(test, feature = "test-util"))),
     expect(
         rustdoc::broken_intra_doc_links,
         reason = "feature-gated items are unavailable in partial documentation builds"
@@ -81,7 +81,7 @@
 //!   [`ClockControl`](crate::time::ClockControl).
 //!   Enable it in dev-dependencies, not production dependencies.
 
-#[cfg(all(test, feature = "macros", not(miri)))]
+#[cfg(all(test, any(test, feature = "macros"), not(miri)))]
 extern crate self as arty;
 
 use arty_io_core as _;
@@ -199,7 +199,7 @@ use arty_io_core as _;
 /// }
 /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
 /// ```
-#[cfg(feature = "macros")]
+#[cfg(any(test, feature = "macros"))]
 #[doc(inline)]
 pub use arty_macros::main;
 /// Runs an async test on an Arty runtime.
@@ -306,7 +306,7 @@ pub use arty_macros::main;
 ///     assert_eq!(watch.elapsed(), Duration::from_secs(35));
 /// }
 /// ```
-#[cfg(feature = "macros")]
+#[cfg(any(test, feature = "macros"))]
 #[doc(inline)]
 pub use arty_macros::test;
 

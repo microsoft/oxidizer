@@ -806,7 +806,7 @@ impl<T: ?Sized + fmt::Display, M: Mode> fmt::Display for RwLockWriteGuard<'_, T,
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     fn gamma_round2_blocking_async_rwlock_pre_records_each_contention_once_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 

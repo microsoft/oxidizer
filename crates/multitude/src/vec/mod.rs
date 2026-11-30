@@ -89,7 +89,7 @@ mod gamma_survivor_tests {
         assert_eq!(checked.as_slice(), &[1, 2, 3, 4, 5]);
     }
 
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[test]
     fn gamma_survivor_vector_reclaim_exact_capacity_and_failure_state() {
         let arena = Arena::builder().with_capacity(4096).build();
@@ -269,7 +269,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
                         .expect("dedicated oversized chunk sized to fit growable buffer")
                         .into_raw_buffer()
                 })?;
-                #[cfg(feature = "stats")]
+                #[cfg(any(test, feature = "stats"))]
                 if old_cap > 0 {
                     self.arena.record_relocation();
                 }
@@ -287,7 +287,7 @@ impl<'a, T, A: Allocator + Clone> Vec<'a, T, A> {
             }
             self.arena.refill(refill_hint)?;
         };
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         if old_cap > 0 {
             self.arena.record_relocation();
         }

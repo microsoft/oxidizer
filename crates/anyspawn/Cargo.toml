@@ -46,7 +46,7 @@ tokio = { workspace = true, features = ["rt"], optional = true }
 [dev-dependencies]
 arty = { path = "../arty", default-features = false, features = ["rt"] }
 criterion = { workspace = true }
-ctor = { workspace = true }
+ctor = { workspace = true, features = ["proc_macro"] }
 futures = { workspace = true, features = ["executor"] }
 many_cpus = { workspace = true }
 observed = { path = "../observed" }
@@ -54,7 +54,7 @@ observed_testing = { path = "../observed_testing" }
 static_assertions = { workspace = true }
 testing_aids = { path = "../testing_aids" }
 thread_aware = { path = "../thread_aware", default-features = false, features = ["test-utils"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
 
 [[test]]
 name = "arty"
@@ -80,6 +80,14 @@ required-features = ["arty"]
 [[example]]
 name = "anyspawn_tokio"
 required-features = ["tokio"]
+
+[[test]]
+name = "gamma_survivor_spawner"
+required-features = ["tokio"]
+
+[[test]]
+name = "observed"
+required-features = ["observed", "arty", "tokio"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

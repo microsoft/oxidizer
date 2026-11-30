@@ -6,14 +6,14 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "memory")]
+#[cfg(any(test, feature = "memory"))]
 use cachet_memory::{InMemoryCache, InMemoryCacheBuilder};
 use tick::Clock;
 
 use super::buildable::Buildable;
 use super::fallback::FallbackBuilder;
 use super::sealed::{CacheTierBuilder, Sealed};
-#[cfg(feature = "memory")]
+#[cfg(any(test, feature = "memory"))]
 use crate::eviction::EvictionHook;
 use crate::policy::InsertPolicy;
 use crate::telemetry::CacheTelemetry;
@@ -48,7 +48,7 @@ pub struct CacheBuilder<K, V, CT = ()> {
     pub(crate) clock: Clock,
     pub(crate) telemetry: CacheTelemetry,
     pub(crate) stampede_protection: bool,
-    #[cfg(feature = "memory")]
+    #[cfg(any(test, feature = "memory"))]
     pub(crate) eviction_hook: Option<Arc<EvictionHook>>,
     pub(crate) _phantom: PhantomData<(K, V)>,
 }
@@ -63,7 +63,7 @@ impl<K, V> CacheBuilder<K, V, ()> {
             clock,
             telemetry: CacheTelemetry::new(),
             stampede_protection: false,
-            #[cfg(feature = "memory")]
+            #[cfg(any(test, feature = "memory"))]
             eviction_hook: None,
             _phantom: PhantomData,
         }
@@ -98,7 +98,7 @@ impl<K, V> CacheBuilder<K, V, ()> {
             clock: self.clock,
             telemetry: self.telemetry,
             stampede_protection: self.stampede_protection,
-            #[cfg(feature = "memory")]
+            #[cfg(any(test, feature = "memory"))]
             eviction_hook: self.eviction_hook,
             _phantom: PhantomData,
         }
@@ -118,7 +118,7 @@ impl<K, V> CacheBuilder<K, V, ()> {
     /// let clock = Clock::new_tokio();
     /// let cache = Cache::builder::<String, i32>(clock).memory().build();
     /// ```
-    #[cfg(feature = "memory")]
+    #[cfg(any(test, feature = "memory"))]
     #[must_use]
     pub fn memory(self) -> CacheBuilder<K, V, InMemoryCache<K, V>>
     where
@@ -152,7 +152,7 @@ impl<K, V> CacheBuilder<K, V, ()> {
     ///     .memory_with(|b| b.max_capacity(1_000).with_eviction_telemetry())
     ///     .build();
     /// ```
-    #[cfg(feature = "memory")]
+    #[cfg(any(test, feature = "memory"))]
     #[must_use]
     pub fn memory_with<F>(mut self, configure: F) -> CacheBuilder<K, V, InMemoryCache<K, V>>
     where
@@ -186,7 +186,7 @@ impl<K, V> CacheBuilder<K, V, ()> {
     ///     .ttl(Duration::from_secs(300))
     ///     .build();
     /// ```
-    #[cfg(feature = "service")]
+    #[cfg(any(test, feature = "service"))]
     #[must_use]
     pub fn service<S>(self, service: S) -> CacheBuilder<K, V, cachet_service::ServiceAdapter<K, V, S>>
     where
@@ -383,7 +383,7 @@ where
 mod tests {
 
     #[test]
-    #[cfg(feature = "memory")]
+    #[cfg(any(test, feature = "memory"))]
     fn gamma_round2_memory_builder_installs_an_eviction_hook_only_when_requested() {
         let clock = tick::Clock::new_frozen();
         let plain = crate::Cache::builder::<i32, i32>(clock.clone()).memory_with(|builder| builder);

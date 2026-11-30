@@ -120,7 +120,7 @@ pub(crate) fn capture(runtime: &Arc<RuntimeControl>, options: CaptureOptions) ->
     )
 }
 
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) fn capture_with_timeout(runtime: &Arc<RuntimeControl>, options: CaptureOptions) -> Runtime {
     capture_with(
         runtime,
@@ -493,7 +493,7 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "test-util")]
+    #[cfg(any(test, feature = "test-util"))]
     #[test]
     fn forced_timeout_marks_an_unanswered_worker_without_waiting() {
         let runtime = register_runtime(RuntimeMetadata::new("forced-timeout", 1));

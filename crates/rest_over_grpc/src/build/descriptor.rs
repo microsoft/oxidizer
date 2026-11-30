@@ -74,7 +74,7 @@ pub(crate) fn definitions_from_descriptor(
         if !package.is_empty() {
             definition.set_module_name(&package);
         }
-        #[cfg(feature = "build-openapi")]
+        #[cfg(any(test, feature = "build-openapi"))]
         let mut openapi = super::openapi::Builder::default();
         let mut has_methods = false;
         for method in service.methods() {
@@ -105,7 +105,7 @@ pub(crate) fn definitions_from_descriptor(
                 }
             }
 
-            #[cfg(feature = "build-openapi")]
+            #[cfg(any(test, feature = "build-openapi"))]
             {
                 for route in &rule.clone().lower() {
                     openapi.add_operation(route, &input, &output, method.is_server_streaming());
@@ -121,7 +121,7 @@ pub(crate) fn definitions_from_descriptor(
         }
 
         if has_methods {
-            #[cfg(feature = "build-openapi")]
+            #[cfg(any(test, feature = "build-openapi"))]
             definition.set_openapi(openapi);
             definitions.push(definition);
         }
@@ -594,7 +594,7 @@ mod tests {
     use std::{env, fs, process};
 
     use super::*;
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     use crate::build::OpenApiInfo;
     use crate::build::generator::CodegenOptions;
     use crate::build::{Generator, compile_fds};
@@ -1976,7 +1976,7 @@ mod tests {
         assert!(code.contains("trait Blank"), "{code}");
     }
 
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn write_merges_openapi_specs_for_services_sharing_a_module() {

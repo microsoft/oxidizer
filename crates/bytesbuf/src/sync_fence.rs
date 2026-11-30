@@ -87,7 +87,7 @@ mod tests {
     use super::trace::Trace;
     use crate::BytesView;
     use crate::mem::BlockSize;
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     use crate::mem::GlobalPool;
 
     #[test]
@@ -110,7 +110,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     #[test]
     fn gamma_nov4_pool_blocks_acquire_only_on_final_release() {
         let pool = GlobalPool::new();

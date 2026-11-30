@@ -129,6 +129,14 @@ harness = false
 name = "router_resolve_cg"
 required-features = ["test-util"]
 
+[[test]]
+name = "gamma_survivor_contracts"
+required-features = ["json"]
+
+[[test]]
+name = "memory"
+required-features = ["json"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

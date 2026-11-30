@@ -74,16 +74,16 @@ tracing = { workspace = true, optional = true }
 alloc_tracker = { workspace = true }
 benchmarking = { path = "../benchmarking" }
 criterion = { workspace = true }
-ctor = { workspace = true }
+ctor = { workspace = true, features = ["proc_macro"] }
 fastrand = { workspace = true }
 futures = { workspace = true, features = ["executor"] }
 futures-util = { workspace = true, features = ["alloc"] }
 http = { workspace = true }
 insta = { workspace = true, features = ["json"] }
-jiff = { workspace = true, default-features = true, features = ["serde"] }
+jiff = { workspace = true, default-features = true, features = ["std", "serde"] }
 layered = { path = "../layered", features = ["tower-service", "dynamic-service"] }
-observed_destination_core = { workspace = true }
-observed_destination_stdout = { workspace = true }
+observed_destination_core = { path = "../observed_destination_core" }
+observed_destination_stdout = { path = "../observed_destination_stdout" }
 ohno = { workspace = true, features = ["app-err"] }
 opentelemetry = { workspace = true, default-features = false, features = ["metrics"] }
 opentelemetry_sdk = { workspace = true, default-features = false, features = ["metrics", "testing", "experimental_metrics_custom_reader"] }
@@ -208,6 +208,46 @@ required-features = ["breaker"]
 name = "hedging_cg"
 harness = false
 required-features = ["hedging"]
+
+[[test]]
+name = "breaker"
+required-features = ["breaker"]
+
+[[test]]
+name = "chaos_injection"
+required-features = ["chaos-injection"]
+
+[[test]]
+name = "chaos_latency"
+required-features = ["chaos-latency"]
+
+[[test]]
+name = "configuration"
+required-features = ["breaker", "retry", "timeout", "hedging", "chaos-latency", "chaos-injection", "serde"]
+
+[[test]]
+name = "fallback"
+required-features = ["fallback"]
+
+[[test]]
+name = "gamma_survivor_contracts"
+required-features = ["retry", "timeout", "hedging", "chaos-latency", "tower-service", "breaker", "serde", "logs", "fallback", "chaos-injection", "metrics"]
+
+[[test]]
+name = "hedging"
+required-features = ["hedging", "tower-service"]
+
+[[test]]
+name = "public_types"
+required-features = ["breaker", "serde"]
+
+[[test]]
+name = "retry"
+required-features = ["retry", "metrics"]
+
+[[test]]
+name = "timeout"
+required-features = ["timeout"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

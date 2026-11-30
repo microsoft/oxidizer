@@ -45,6 +45,7 @@ testing_aids = { path = "../testing_aids" }
 
 [[test]]
 name = "gamma_survivor_expansion"
+required-features = ["mockall"]
 path = "tests/gamma_survivor_expansion.rs"
 
 # >>> anvil-managed: anvil-lints

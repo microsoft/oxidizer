@@ -500,7 +500,7 @@ mod tests {
             Wrapper::Raw
         }
 
-        #[cfg(all(not(test), feature = "zlib", not(feature = "deflate")))]
+        #[cfg(all(not(test), any(test, feature = "zlib"), not(any(test, feature = "deflate"))))]
         fn wrapper() -> Wrapper {
             Wrapper::Zlib
         }

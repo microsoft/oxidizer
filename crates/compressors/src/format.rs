@@ -90,7 +90,12 @@ impl Format {
     #[cfg_attr(
         all(
             not(any(test, feature = "deflate")),
-            any(feature = "brotli", feature = "gzip", feature = "zlib", feature = "zstd")
+            any(
+                any(test, feature = "brotli"),
+                any(test, feature = "gzip"),
+                any(test, feature = "zlib"),
+                any(test, feature = "zstd")
+            )
         ),
         expect(
             clippy::unnecessary_wraps,
@@ -481,7 +486,7 @@ impl DecompressorBuilder<()> {
     /// Returns a [`BuildError`] if the chosen format's engine rejects the
     /// configuration.
     #[cfg_attr(
-        not(feature = "zstd"),
+        not(any(test, feature = "zstd")),
         expect(
             clippy::unnecessary_wraps,
             reason = "zstd is the only format whose decompressor engine can reject a configuration, and it is not enabled"

@@ -236,7 +236,7 @@ mod dyn_route;
 #[path = "extract_helpers.rs"]
 mod extract_helpers;
 mod literal_edge;
-#[cfg(feature = "query")]
+#[cfg(any(test, feature = "query"))]
 pub mod query;
 mod raw_match;
 mod raw_resolver;

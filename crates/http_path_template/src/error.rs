@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use core::fmt;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 use std::backtrace::{Backtrace, BacktraceStatus};
 
 /// The specific structural failure behind a [`ParseError`]. Kept crate-internal;
@@ -66,7 +66,7 @@ impl ParseErrorKind {
 enum MaybeBacktrace {
     /// A captured backtrace, boxed to keep [`ParseError`] small. Only produced
     /// when backtrace capture is enabled.
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     Captured(#[expect(dead_code, reason = "captured for Debug output and RUST_BACKTRACE diagnostics")] alloc::boxed::Box<Backtrace>),
     /// Backtrace capture was disabled or unsupported, so no allocation was made.
     Disabled,
@@ -74,13 +74,13 @@ enum MaybeBacktrace {
 
 impl MaybeBacktrace {
     /// Captures a backtrace, allocating only if capture is actually enabled.
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     fn capture() -> Self {
         Self::from_backtrace(Backtrace::capture())
     }
 
     /// Returns [`MaybeBacktrace::Disabled`]; backtrace capture is unavailable without `std`.
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(any(test, feature = "std")))]
     #[cfg_attr(coverage_nightly, coverage(off))] // no_std-only path (AGENTS.md, "no_std Support").
     fn capture() -> Self {
         Self::Disabled
@@ -88,7 +88,7 @@ impl MaybeBacktrace {
 
     /// Wraps a `std::backtrace::Backtrace`, boxing it only when it
     /// actually captured frames.
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     fn from_backtrace(backtrace: Backtrace) -> Self {
         match backtrace.status() {
             BacktraceStatus::Captured => Self::Captured(alloc::boxed::Box::new(backtrace)),
@@ -101,7 +101,7 @@ impl MaybeBacktrace {
     /// Unconditionally captures a backtrace, ignoring the `RUST_BACKTRACE`
     /// setting. Used only in tests to exercise the [`MaybeBacktrace::Captured`]
     /// path regardless of the environment.
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(all(test, any(test, feature = "std")))]
     fn force_capture() -> Self {
         Self::from_backtrace(Backtrace::force_capture())
     }
@@ -221,7 +221,7 @@ impl fmt::Display for ParseError {
 
 impl core::error::Error for ParseError {}
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, any(test, feature = "std")))]
 mod tests {
     use super::*;
 

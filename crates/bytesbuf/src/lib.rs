@@ -627,7 +627,7 @@
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/bytesbuf/favicon.ico")]
 
 extern crate alloc;
-#[cfg(all(feature = "std", not(test)))]
+#[cfg(all(any(test, feature = "std"), not(test)))]
 extern crate std;
 
 // The root level contains "byte sequence" types, whereas the closely related
@@ -638,7 +638,7 @@ pub mod mem;
 
 mod buf;
 mod buf_put;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 mod buf_writer;
 #[cfg(any(test, feature = "bytes-compat"))]
@@ -652,11 +652,11 @@ mod telemetry;
 mod vec;
 mod view;
 mod view_get;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 mod view_read;
 
 pub use buf::{BytesBuf, BytesBufRemaining, BytesBufVectoredWrite};
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub use buf_writer::BytesBufWriter;
 pub use constants::MAX_INLINE_SPANS;

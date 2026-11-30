@@ -40,7 +40,7 @@ mod block;
 mod block_ref;
 
 mod callback_memory;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 mod global;
 mod has_memory;
 mod memory;
@@ -50,7 +50,7 @@ mod opaque_memory;
 pub use block::{Block, BlockSize};
 pub use block_ref::{BlockMeta, BlockRef, BlockRefDynamic, BlockRefDynamicWithMeta, BlockRefVTable};
 pub use callback_memory::CallbackMemory;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub use global::GlobalPool;
 pub use has_memory::HasMemory;
