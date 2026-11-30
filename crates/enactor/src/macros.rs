@@ -15,7 +15,7 @@
 /// # #[derive(Debug, PartialEq, Eq)] struct User;
 /// # enum Message { Lookup(UserId, Reply<User>) }
 /// # async fn example(actor: ActorRef<Message>, id: UserId) -> Result<User, AskError> {
-///    let user = enactor::ask!(actor, Message::Lookup(id)).await?;
+/// let user = enactor::ask!(actor, Message::Lookup(id)).await?;
 /// # Ok(user)
 /// # }
 /// ```

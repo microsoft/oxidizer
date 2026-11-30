@@ -379,7 +379,10 @@ where
     ///
     /// // An actor that does not answer within 100 ms counts as unhealthy.
     /// async fn is_healthy(service: &ActorRef<Message>, clock: &Clock) -> Result<bool, AskError> {
-    ///     match service.ask_timeout(Message::Health, clock, Duration::from_millis(100)).await {
+    ///     match service
+    ///         .ask_timeout(Message::Health, clock, Duration::from_millis(100))
+    ///         .await
+    ///     {
     ///         Err(error) if error.is_timeout() => Ok(false),
     ///         other => other,
     ///     }
@@ -413,8 +416,14 @@ where
     ///     Lookup(u64, Reply<Option<String>>),
     /// }
     ///
-    /// async fn name_of(users: &ActorRef<Message>, id: u64, clock: &Clock) -> Result<Option<String>, AskError> {
-    ///     users.ask_with_timeout(Message::Lookup, id, clock, Duration::from_secs(1)).await
+    /// async fn name_of(
+    ///     users: &ActorRef<Message>,
+    ///     id: u64,
+    ///     clock: &Clock,
+    /// ) -> Result<Option<String>, AskError> {
+    ///     users
+    ///         .ask_with_timeout(Message::Lookup, id, clock, Duration::from_secs(1))
+    ///         .await
     /// }
     /// ```
     pub async fn ask_with_timeout<A, R>(

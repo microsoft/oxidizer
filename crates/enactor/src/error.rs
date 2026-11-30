@@ -81,7 +81,11 @@ pub struct AskTimeoutError {
 ///     Price(String, Reply<u64>),
 /// }
 ///
-/// async fn price(quotes: &ActorRef<Message>, item: String, clock: &Clock) -> Result<u64, &'static str> {
+/// async fn price(
+///     quotes: &ActorRef<Message>,
+///     item: String,
+///     clock: &Clock,
+/// ) -> Result<u64, &'static str> {
 ///     quotes
 ///         .ask_with_timeout(Message::Price, item, clock, Duration::from_secs(1))
 ///         .await
