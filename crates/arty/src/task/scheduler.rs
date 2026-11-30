@@ -173,6 +173,35 @@ impl Scheduler {
         })
     }
 
+    /// Returns the worker that the runtime chooses for the next task.
+    ///
+    /// The runtime chooses workers in turn for [`spawn_anywhere`](Self::spawn_anywhere).
+    /// This method takes the next worker in that same order and moves the
+    /// order on, as a `spawn_anywhere` call does. Use it when you need to know
+    /// the worker before you submit the task: pass the worker to
+    /// [`spawn_at`](Self::spawn_at), or keep it to place related tasks on the
+    /// same worker.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(all(feature = "macros", feature = "rt"))]
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
+    /// let worker = cx.scheduler().next_worker();
+    /// let task = cx
+    ///     .scheduler()
+    ///     .spawn_at(&worker, (), |()| async { std::thread::current().id() });
+    /// assert_eq!(task.await?, worker.id());
+    /// # Ok(())
+    /// # }
+    /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
+    /// ```
+    #[must_use]
+    pub fn next_worker(&self) -> Thread {
+        self.dispatcher.next_worker()
+    }
+
     /// Submits a task to a worker chosen by the runtime and relocates its data.
     ///
     /// Arty relocates `data` from this scheduler's worker before calling `f` on

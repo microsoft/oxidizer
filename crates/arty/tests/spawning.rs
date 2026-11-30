@@ -35,6 +35,22 @@ fn assert_send_sync() {
 }
 
 #[test]
+fn next_worker_takes_turns_with_spawn_anywhere() {
+    let runtime = Runtime::builder()
+        .workers(arty::runtime::policy::WorkersPolicy::exactly(2))
+        .build()
+        .unwrap();
+    let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
+
+    let first = scheduler.next_worker();
+    let second = scheduler.next_worker();
+    // With two workers, the third choice in the shared order is the first worker again.
+    let third = scheduler.spawn_anywhere((), |()| async { thread::current().id() }).join().unwrap();
+
+    assert_eq!((second.id() == first.id(), third), (false, first.id()));
+}
+
+#[test]
 fn spawned_future_preserves_mutable_self_borrows_across_polls() {
     let runtime = Runtime::builder()
         .workers(arty::runtime::policy::WorkersPolicy::exactly(1))
