@@ -48,7 +48,7 @@ impl Signal {
 
     /// The individual publisher's state, before component aggregation.
     #[must_use]
-    pub const fn state(&self) -> Health {
+    pub const fn health(&self) -> Health {
         self.state
     }
 

@@ -258,7 +258,7 @@ mod tests {
         thread.join().unwrap();
         let report = futures::executor::block_on(component.report());
         assert_eq!(report.publisher_count(Health::Healthy), 1);
-        assert_eq!(report.signals(Health::Healthy).next().unwrap().0.state(), Health::Healthy);
+        assert_eq!(report.signals(Health::Healthy).next().unwrap().0.health(), Health::Healthy);
         assert!(!worker.is_running());
     }
 
@@ -313,7 +313,7 @@ mod tests {
         struct Fail(Component);
         impl Wake for Fail {
             fn wake(self: Arc<Self>) {
-                if self.0.state() == Health::Healthy {
+                if self.0.health() == Health::Healthy {
                     panic_any(Initial);
                 }
                 panic_any(Secondary);

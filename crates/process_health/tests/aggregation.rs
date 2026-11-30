@@ -58,7 +58,7 @@ fn receive<T>(receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvTimeoutError>
 
 fn wait_for_component(component: &mut Component, state: Health) {
     block_on(async {
-        while component.state() != state {
+        while component.health() != state {
             component.changed().await;
         }
     });
@@ -66,7 +66,7 @@ fn wait_for_component(component: &mut Component, state: Health) {
 
 fn wait_for_monitor(monitor: &mut Monitor, state: Health) {
     block_on(async {
-        while monitor.state() != state {
+        while monitor.health() != state {
             monitor.changed().await;
         }
     });
@@ -76,11 +76,11 @@ fn wait_for_monitor(monitor: &mut Monitor, state: Health) {
 fn empty_aggregator_and_component_are_unhealthy() {
     let aggregator = Aggregator::new(Sink::noop());
     let monitor = aggregator.monitor();
-    assert_eq!(monitor.state(), Health::Unhealthy);
+    assert_eq!(monitor.health(), Health::Unhealthy);
 
     let component = aggregator.component("database");
-    assert_eq!(component.state(), Health::Unhealthy);
-    assert_eq!(monitor.state(), Health::Unhealthy);
+    assert_eq!(component.health(), Health::Unhealthy);
+    assert_eq!(monitor.health(), Health::Unhealthy);
 }
 
 #[test]
@@ -111,14 +111,14 @@ fn worst_publisher_and_component_win() {
 
     replica.degraded("lagging");
     wait_for_monitor(&mut monitor, Health::Degraded);
-    assert_eq!(database.state(), Health::Degraded);
-    assert_eq!(monitor.state(), Health::Degraded);
+    assert_eq!(database.health(), Health::Degraded);
+    assert_eq!(monitor.health(), Health::Degraded);
 
     primary.publish(Health::Unhealthy, Vec::<Attribute>::new());
     wait_for_monitor(&mut monitor, Health::Unhealthy);
-    assert_eq!(database.state(), Health::Unhealthy);
-    assert_eq!(cache.state(), Health::Healthy);
-    assert_eq!(monitor.state(), Health::Unhealthy);
+    assert_eq!(database.health(), Health::Unhealthy);
+    assert_eq!(cache.health(), Health::Healthy);
+    assert_eq!(monitor.health(), Health::Unhealthy);
 
     primary.publish(Health::Healthy, Vec::<Attribute>::new());
     replica.publish(Health::Healthy, Vec::<Attribute>::new());
@@ -236,7 +236,7 @@ fn publisher_keeps_registration_during_an_in_flight_publish() {
     let mut publisher = component.publisher();
     block_on(component.changed());
     let mut monitor = aggregator.monitor();
-    assert_eq!(monitor.state(), Health::Healthy);
+    assert_eq!(monitor.health(), Health::Healthy);
 
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -408,7 +408,7 @@ fn every_handle_has_its_own_cursor() {
     block_on(component.changed());
     block_on(component_clone.changed());
     monitor.changed().unwrap_pending();
-    assert_eq!(monitor.state(), Health::Healthy);
+    assert_eq!(monitor.health(), Health::Healthy);
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn relocated_handles_observe_updates_from_the_original_publisher() {
             ready.send(()).unwrap();
             wait_for_monitor(&mut monitor, Health::Degraded);
             wait_for_component(&mut subsystem, Health::Degraded);
-            assert_eq!(monitor.state(), Health::Degraded);
+            assert_eq!(monitor.health(), Health::Degraded);
         });
         relocated.recv().unwrap();
         publisher.degraded("slow replica");
@@ -483,7 +483,7 @@ fn monitor_keeps_reading_reports_after_the_aggregator_handle_drops() {
     publisher.publish(Health::Degraded, [("reason", Box::<str>::from("slow replica"))]);
     block_on(changed.as_mut());
     block_on(async {
-        while monitor.state() != Health::Degraded {
+        while monitor.health() != Health::Degraded {
             monitor.changed().await;
         }
         let report = monitor.reports().await.next().expect("database remains registered");
@@ -509,7 +509,7 @@ fn readiness_fails_closed_when_a_consumer_panics_on_the_worker() {
     struct Observe(Monitor, mpsc::Sender<Health>);
     impl Wake for Observe {
         fn wake(self: Arc<Self>) {
-            self.1.send(self.0.state()).unwrap();
+            self.1.send(self.0.health()).unwrap();
         }
     }
 
@@ -537,7 +537,7 @@ fn readiness_fails_closed_when_a_consumer_panics_on_the_worker() {
     let mut probe = aggregator.component("probe");
     let _probe_publisher = probe.publisher();
     block_on(probe.changed());
-    assert_eq!(startup_monitor.state(), Health::Healthy);
+    assert_eq!(startup_monitor.health(), Health::Healthy);
     let monitor = aggregator.monitor();
     let observer_monitor = monitor.clone();
     let mut waiting_monitor = monitor.clone();
@@ -557,12 +557,12 @@ fn readiness_fails_closed_when_a_consumer_panics_on_the_worker() {
     let exited = receive(&panic_started).unwrap();
     assert_eq!(receive(&states), Ok(Health::Unhealthy));
     assert_eq!(receive(&exited), Err(mpsc::RecvTimeoutError::Disconnected));
-    assert_eq!(monitor.state(), Health::Unhealthy);
-    assert_eq!(component.state(), Health::Unhealthy);
+    assert_eq!(monitor.health(), Health::Unhealthy);
+    assert_eq!(component.health(), Health::Unhealthy);
     assert!(pending.as_mut().poll(&mut Context::from_waker(&observer)).is_ready());
     drop(pending);
     cursor.changed().unwrap_pending();
-    assert_eq!(block_on(component.report()).state(), Health::Healthy);
+    assert_eq!(block_on(component.report()).health(), Health::Healthy);
 }
 
 #[test]
@@ -595,7 +595,7 @@ fn reports_select_signals_by_state() {
     // First read the detailed signals after the component no longer has either publisher.
     drop((primary, replica));
     wait_for_component(&mut database, Health::Unhealthy);
-    assert_eq!(report.state(), Health::Degraded);
+    assert_eq!(report.health(), Health::Degraded);
     assert_eq!(report.publisher_count(Health::Degraded), 2);
     assert_eq!(report.signals(Health::Degraded).next().unwrap().1, 2);
     assert_eq!(report.signals(Health::Degraded).count(), 1);

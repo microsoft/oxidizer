@@ -29,10 +29,10 @@
 //! let mut publisher = backend.publisher();
 //!
 //! publisher.degraded("connection pool exhausted");
-//! while monitor.state() != Health::Degraded {
+//! while monitor.health() != Health::Degraded {
 //!     monitor.changed().await;
 //! }
-//! assert_eq!(monitor.state(), Health::Degraded);
+//! assert_eq!(monitor.health(), Health::Degraded);
 //! # });
 //! ```
 //!
@@ -63,7 +63,7 @@
 //! let mut monitor = aggregator.monitor();
 //! let mut publisher = backend.publisher();
 //! publisher.degraded("connection pool exhausted");
-//! while monitor.state() != Health::Degraded {
+//! while monitor.health() != Health::Degraded {
 //!     monitor.changed().await;
 //! }
 //!

@@ -38,7 +38,7 @@ impl Snapshot {
     pub(crate) fn collect<'a>(signals: impl IntoIterator<Item = &'a Arc<Signal>>) -> Self {
         let mut snapshot = Self::default();
         for signal in signals {
-            snapshot.signals[signal.state().index()].publishers.push(Arc::clone(signal));
+            snapshot.signals[signal.health().index()].publishers.push(Arc::clone(signal));
         }
         snapshot
     }
@@ -47,7 +47,7 @@ impl Snapshot {
         self.signals.each_ref().map(|bucket| bucket.publishers.len())
     }
 
-    pub(crate) fn state(&self) -> Health {
+    pub(crate) fn health(&self) -> Health {
         Health::worst(&self.counts())
     }
 }
@@ -80,7 +80,7 @@ impl Snapshot {
 ///     database.changed().await;
 /// };
 /// assert_eq!(report.name(), "database");
-/// assert_eq!(report.state(), Health::Degraded);
+/// assert_eq!(report.health(), Health::Degraded);
 /// assert_eq!(report.publisher_count(Health::Healthy), 1);
 /// assert_eq!(report.signals(Health::Healthy).count(), 1);
 ///
@@ -101,7 +101,7 @@ impl Report {
     pub(crate) fn new(name: Arc<str>, snapshot: Arc<Snapshot>) -> Self {
         Self {
             name,
-            state: snapshot.state(),
+            state: snapshot.health(),
             counts: snapshot.counts(),
             snapshot,
         }
@@ -115,7 +115,7 @@ impl Report {
 
     /// Returns the aggregate component state.
     #[must_use]
-    pub const fn state(&self) -> Health {
+    pub const fn health(&self) -> Health {
         self.state
     }
 
@@ -166,7 +166,7 @@ mod tests {
         let snapshot = Snapshot::collect(&signals);
 
         let report = Report::new(Arc::from("clients"), Arc::new(snapshot));
-        assert_eq!(report.state(), Health::Degraded);
+        assert_eq!(report.health(), Health::Degraded);
         assert_eq!(report.publisher_count(Health::Degraded), 3);
         let groups: Vec<_> = report.signals(Health::Degraded).collect();
         assert_eq!(groups.len(), 2);
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn empty_snapshot_is_unhealthy() {
-        assert_eq!(Snapshot::collect([]).state(), Health::Unhealthy);
+        assert_eq!(Snapshot::collect([]).health(), Health::Unhealthy);
     }
 
     #[test]

@@ -37,10 +37,10 @@ let mut monitor = aggregator.monitor();
 let mut publisher = backend.publisher();
 
 publisher.degraded("connection pool exhausted");
-while monitor.state() != Health::Degraded {
+while monitor.health() != Health::Degraded {
     monitor.changed().await;
 }
-assert_eq!(monitor.state(), Health::Degraded);
+assert_eq!(monitor.health(), Health::Degraded);
 ```
 
 Publishing updates the local [`Signal`][__link9] immediately. Aggregation runs in the background.
@@ -69,7 +69,7 @@ let backend = aggregator.component("backend");
 let mut monitor = aggregator.monitor();
 let mut publisher = backend.publisher();
 publisher.degraded("connection pool exhausted");
-while monitor.state() != Health::Degraded {
+while monitor.health() != Health::Degraded {
     monitor.changed().await;
 }
 
@@ -100,7 +100,7 @@ read the reports, await [`Monitor::changed`][__link15], and repeat.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/process_health">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbX_4VzDhABZgbJ8ZXfu_ETgEbKOKR4xiqBGIbY88hYsWFXpZhZIGCbnByb2Nlc3NfaGVhbHRoZTAuMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbKVUR5mzmcSEbnXnforQ_T9EbN6TSEWkN29EbuYQYd5uWYINhZIGCbnByb2Nlc3NfaGVhbHRoZTAuMS4w
  [__link0]: https://docs.rs/process_health/0.1.0/process_health/?search=Publisher
  [__link1]: https://docs.rs/process_health/0.1.0/process_health/?search=Component
  [__link10]: https://docs.rs/process_health/0.1.0/process_health/?search=Monitor::changed
