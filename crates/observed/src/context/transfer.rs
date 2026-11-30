@@ -34,6 +34,10 @@ use crate::enrichment::{ApplyState, Enrichment, EnrichmentTransfer, Guard};
 ///
 /// See the [Enrichment - cross-thread transfer](crate#transferring-enrichment-across-threads-and-tasks)
 /// section for the full workflow.
+///
+/// Arty users can use the
+/// [`observed_arty`](https://docs.rs/observed_arty/latest/observed_arty/) crate
+/// to transfer this context automatically.
 #[derive(Clone, thread_aware::ThreadAware)]
 #[must_use]
 pub struct Transfer {
@@ -120,7 +124,7 @@ impl Transfer {
     }
 }
 
-/// Restores the prior enrichment when it is dropped.
+/// Restores the prior enrichment when the guard is dropped.
 ///
 /// The guard belongs to the thread that created it. It cannot move to another
 /// thread.
@@ -131,6 +135,7 @@ pub struct TransferGuard {
 
 impl std::fmt::Debug for TransferGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The held guard contains enrichment state that Debug must not expose.
         f.debug_struct(type_name::<Self>()).finish_non_exhaustive()
     }
 }

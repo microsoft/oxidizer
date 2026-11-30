@@ -7,11 +7,12 @@
 
 //! Integrates an Observed sink with the Arty runtime.
 //!
+//! Enrichment is key-value context that Observed adds to events in a scope.
 //! Call [`ObservedExt::enable_observed`] with an [`observed::Sink`] before you
-//! submit a task. The first integration feature transfers enrichment into Arty
-//! async tasks. It captures the enrichment at submission time, restores it for
-//! each task poll, and removes it after the poll. Blocking functions submitted
-//! through `spawn_blocking` are not covered.
+//! submit a task. The integration captures enrichment at submission time,
+//! applies it during each async task poll, and restores the prior worker
+//! context after the poll. Blocking functions submitted through
+//! `spawn_blocking` are not covered.
 //!
 //! Enable the integration on a runtime builder:
 //!
@@ -43,16 +44,15 @@
 //! ```
 //!
 //! Live registration runs immediately on the calling worker and is queued on
-//! other workers. An async task submitted on another worker before it processes
-//! that queue is not covered. Configure the runtime builder when every async
-//! task must receive the integration.
+//! other workers. A worker does not capture enrichment for tasks that it
+//! submits before it processes that queue. Configure the runtime builder when
+//! every async task must receive the integration.
 //!
 //! Arty runs the task-spawn callback on the submitting worker when one exists.
-//! Submissions from outside the runtime use Arty's worker-neutral callback.
-//! Arty moves the captured transfer to the target worker, creates the poll
-//! observer there, and keeps that observer on the target worker.
+//! For submissions from outside the runtime, the callback captures enrichment
+//! from the submitting thread.
 //!
-//! Enrichment added inside the task stays above the transferred enrichment.
+//! Readers see transferred enrichment before enrichment added inside the task.
 //! The integration restores the previous worker enrichment after every poll.
 
 mod extensions;

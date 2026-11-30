@@ -22,6 +22,7 @@ use observed_arty::ObservedExt as _;
 #[derive(Enrichment)]
 struct RequestContext {
     #[dimension(log = "request.id")]
+    // The value below is synthetic. Do not mark user data as unredacted.
     #[unredacted]
     request_id: &'static str,
 }
@@ -39,7 +40,7 @@ impl EventProcessor for PrintingProcessor {
 
     fn process(&self, event: &EventView<'_>) {
         let mut enrichment_names = Vec::new();
-        let _ = event.visit_enrichments(&mut |description, _get_value| {
+        _ = event.visit_enrichments(&mut |description, _get_value| {
             enrichment_names.push(description.field_name());
             ControlFlow::Continue(())
         });
@@ -51,7 +52,7 @@ impl EventProcessor for PrintingProcessor {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn main() -> Result<(), ohno::AppError> {
     let sink = Sink::builder("example").processors(vec![Arc::new(PrintingProcessor)]).build();
     let runtime = Runtime::builder()
         .workers(WorkersPolicy::exactly(2))
@@ -73,12 +74,12 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .spawn_at(&target, child_sink, |sink| async move {
                     emit!(sink, TaskObserved);
                 })
-                .await
-                .expect("the child task must complete");
+                .await?;
+            Ok::<(), arty::task::JoinError>(())
         }
         .enrich(&sink, RequestContext { request_id: "request-42" })
-        .await;
-    })?;
+        .await
+    })??;
 
     runtime.stop()?;
     Ok(())

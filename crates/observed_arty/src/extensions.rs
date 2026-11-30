@@ -3,27 +3,27 @@
 
 use std::task::Poll;
 
+use arty::core::{Thread, ThreadAware};
 use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn};
 use arty::runtime::{RuntimeBuilder, RuntimeControl};
 use observed::Sink;
 use observed::context::{Transfer, TransferGuard};
-use thread_aware::ThreadAware;
 
 /// Configures Observed sink integration for an Arty runtime.
 ///
 /// Its private fields let later releases add configuration without changing
 /// [`ObservedExt::enable_observed`].
 ///
-/// Clone this value when another owner needs it. It intentionally does not
-/// implement `Copy`, so later configuration fields do not inherit implicit
-/// copying without an explicit API decision.
-#[derive(Clone, Debug, ThreadAware)]
+/// Pass an owned or borrowed [`Sink`] directly to
+/// [`ObservedExt::enable_observed`], or use this type for explicit
+/// configuration.
+#[derive(Clone, Debug)]
 pub struct ObservedOptions {
     sink: Sink,
 }
 
 impl ObservedOptions {
-    /// Creates configuration for `sink`.
+    /// Creates configuration that captures task enrichment from `sink`.
     #[must_use]
     pub const fn new(sink: Sink) -> Self {
         Self { sink }
@@ -89,14 +89,27 @@ impl ObservedExt for &RuntimeControl {
     }
 }
 
-fn task_spawn(options: ObservedOptions) -> HookFn<TaskSpawn, ObservedOptions> {
-    HookFn::new(options, capture_enrichment)
+#[derive(Clone)]
+struct SpawnHookData {
+    options: ObservedOptions,
 }
 
-fn capture_enrichment(event: &mut TaskSpawn, options: &ObservedOptions) {
-    event.observe_with(options.sink.transfer_context(), ObservedTask::new);
+impl ThreadAware for SpawnHookData {
+    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
+        self.options.sink.relocate(source, destination);
+    }
 }
 
+fn task_spawn(options: ObservedOptions) -> HookFn<TaskSpawn, SpawnHookData> {
+    HookFn::new(SpawnHookData { options }, capture_enrichment)
+}
+
+fn capture_enrichment(event: &mut TaskSpawn, data: &SpawnHookData) {
+    event.observe_with(data.options.sink.transfer_context(), ObservedTask::new);
+}
+
+/// Keeps the submission snapshot across polls and the worker guard only during
+/// the active poll.
 struct ObservedTask {
     transfer: Transfer,
     guard: Option<TransferGuard>,

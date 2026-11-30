@@ -5,10 +5,8 @@
 
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
-mod support;
-
 use std::future::poll_fn;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::thread::ThreadId;
 
@@ -16,33 +14,14 @@ use arty::core::{Thread, ThreadAware};
 use arty::runtime::Runtime;
 use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn};
 use arty::runtime::policy::WorkersPolicy;
+use observed::Sink;
 use observed::context::{Transfer, TransferGuard};
 use observed::enrichment::{EnrichFnExt, EnrichFutureExt, Enrichment, EnrichmentEntry};
-use observed::metadata::EventDescription;
-use observed::processing::{EventProcessor, EventView};
-use observed::{FlushError, Sink};
 use observed_arty::{ObservedExt as _, ObservedOptions};
-use static_assertions::{assert_impl_all, assert_not_impl_any};
-use support::stop_bounded;
+use static_assertions::assert_impl_all;
+use testing_aids::execute_or_abandon;
 
 assert_impl_all!(ObservedOptions: Clone, Send, Sync);
-assert_not_impl_any!(ObservedOptions: Copy);
-
-struct IgnoreEvents;
-
-impl EventProcessor for IgnoreEvents {
-    fn is_interested(&self, _description: &EventDescription) -> bool {
-        false
-    }
-
-    fn process(&self, _event: &EventView<'_>) {
-        unreachable!("the processor rejects every event")
-    }
-
-    fn flush(&self) -> Result<(), FlushError> {
-        Ok(())
-    }
-}
 
 struct Layer(&'static str, i64);
 
@@ -53,7 +32,7 @@ impl Enrichment for Layer {
 }
 
 fn sink() -> Sink {
-    Sink::builder("observed_arty_test").processors(vec![Arc::new(IgnoreEvents)]).build()
+    Sink::builder("observed_arty_test").build()
 }
 
 fn active_keys(sink: &Sink) -> Vec<String> {
@@ -72,7 +51,7 @@ struct RestorationLog(Arc<Mutex<Vec<RestorationObservation>>>);
 
 impl RestorationLog {
     fn take(&self) -> Vec<RestorationObservation> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -92,7 +71,9 @@ impl ThreadAware for RestorationProbeFactory {
 
 struct RestorationProbe {
     sink: Sink,
+    /// Context that must remain active on the worker outside task polls.
     worker_context: Transfer,
+    /// Keeps the worker context active while the adapter's poll guard runs.
     guard: Option<TransferGuard>,
     observations: RestorationLog,
 }
@@ -114,15 +95,12 @@ impl TaskObserver for RestorationProbe {
     }
 
     fn poll_end(&mut self, outcome: Poll<()>) {
-        self.observations
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(RestorationObservation {
-                thread: std::thread::current().id(),
-                outcome,
-                keys: active_keys(&self.sink),
-            });
+        let observation = RestorationObservation {
+            thread: std::thread::current().id(),
+            outcome,
+            keys: active_keys(&self.sink),
+        };
+        self.observations.0.lock().unwrap_or_else(PoisonError::into_inner).push(observation);
         self.guard = None;
     }
 }
@@ -135,14 +113,18 @@ fn restoration_probe(factory: RestorationProbeFactory) -> HookFn<TaskSpawn, Rest
     })
 }
 
+fn stop_bounded(runtime: Runtime) {
+    execute_or_abandon(move || runtime.stop()).unwrap().unwrap();
+}
+
 #[test]
 fn options_convert_from_sink() {
     let sink = sink();
-    let owned = ObservedOptions::from(sink.clone());
-    let borrowed = ObservedOptions::from(&sink);
-
-    assert_eq!(owned.sink().id(), sink.id());
-    assert_eq!(borrowed.sink().id(), sink.id());
+    (|| {
+        assert_eq!(active_keys(ObservedOptions::from(sink.clone()).sink()), ["shared"]);
+        assert_eq!(active_keys(ObservedOptions::from(&sink).sink()), ["shared"]);
+    })
+    .enrich(&sink, Layer("shared", 1))();
 }
 
 #[test]
@@ -150,6 +132,7 @@ fn builder_transfers_nested_enrichment_to_another_worker_and_restores_context() 
     let sink = sink();
     let observations = RestorationLog::default();
     let worker_context = (|| sink.transfer_context()).enrich(&sink, Layer("worker", 0))();
+    // The probe runs after the Observed observer removes the task context.
     let runtime = Runtime::builder()
         .workers(WorkersPolicy::exactly(2))
         .on(restoration_probe(RestorationProbeFactory {
@@ -176,8 +159,8 @@ fn builder_transfers_nested_enrichment_to_another_worker_and_restores_context() 
             async {
                 scheduler
                     .spawn_at(&target, sink.clone(), |sink| {
-                        let task_sink = sink.clone();
                         let mut polls = 0;
+                        let task_sink = sink.clone();
                         poll_fn(move |cx| {
                             assert_eq!(active_keys(&task_sink), ["parent", "child"]);
                             polls += 1;
@@ -248,10 +231,12 @@ fn runtime_control_enables_transfer_for_later_local_tasks() {
         .block_on(async |cx| {
             cx.control().enable_observed(sink.clone());
             async {
-                let task_sink = sink.clone();
                 cx.scheduler()
-                    .spawn(move |_| async move {
-                        assert_eq!(active_keys(&task_sink), ["control"]);
+                    .spawn({
+                        let task_sink = sink.clone();
+                        move |_| async move {
+                            assert_eq!(active_keys(&task_sink), ["control"]);
+                        }
                     })
                     .await
                     .unwrap();

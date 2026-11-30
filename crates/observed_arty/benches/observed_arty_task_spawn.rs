@@ -6,6 +6,7 @@
 //! Runtime setup and warm-up are outside measurement. Each workload measures
 //! 4096 tasks. The local workload spawns and awaits sequential children on one
 //! worker. The remote workload submits 64 batches of 64 tasks to four workers.
+//! These settings match the Arty task-spawn benchmark for direct comparison.
 //! Use Criterion for the wall-clock comparison. Native probes include
 //! multithreaded scheduler activity, so their instruction counts are not
 //! isolated task-spawn costs.
@@ -51,6 +52,7 @@ impl Workload {
 #[derive(Debug)]
 struct Case {
     runtime: Runtime,
+    /// Reuses one allocation for each batch of remote join handles.
     handles: Vec<JoinHandle<()>>,
     workload: Workload,
 }
