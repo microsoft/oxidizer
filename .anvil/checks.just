@@ -5,245 +5,14 @@
 # Regenerate with cargo-anvil to update this file.
 
 # Compute modified, affected, and required package files with cargo-delta.
-# Compute the impact set and write its clean cache or dirty local output.
 [group("anvil")]
-[script("pwsh", "-NoProfile")]
-anvil-impact:
-    $ErrorActionPreference = 'Stop'
-    if ($env:ANVIL_IMPACT_INVOCATION_ID -notmatch '^\d+$') {
-        Write-Error "anvil-impact: ANVIL_IMPACT_INVOCATION_ID must be a numeric Just process id"
-        exit 2
-    }
-    # Exit 2 = invalid caller configuration (bad ANVIL_IMPACT), distinct from
-    # the generic 1 used for operational failures -- see _anvil-impact-snapshot.
-    if ($env:ANVIL_IMPACT -and $env:ANVIL_IMPACT -notin @('off', 'consume')) {
-        [Console]::Error.WriteLine("anvil: ANVIL_IMPACT='$($env:ANVIL_IMPACT)' is not recognized (expected 'off', 'consume', or unset).")
-        exit 2
-    }
-    if ($env:ANVIL_IMPACT -eq 'off') { exit 0 }
-    if ($env:ANVIL_IMPACT -eq 'consume') {
-        $inputDir = if ($env:ANVIL_IMPACT_INPUT_DIR) { $env:ANVIL_IMPACT_INPUT_DIR } else { 'target/anvil/impact' }
-        # consume = trust an already-downloaded cache verbatim, so assert the
-        # cache is actually present. If the CI download ever stops landing at
-        # target/anvil/impact/ (renamed artifact, a missing download step, or
-        # an adopter invoking the group action directly), every scoped check
-        # would otherwise silently widen to --workspace and the pipeline would
-        # stay green. Fail loudly instead. (Presence only -- freshness stays a
-        # deliberate non-goal in consume mode.)
-        $missing = @('modified', 'affected', 'required') |
-            Where-Object { -not (Test-Path -LiteralPath (Join-Path $inputDir "$_.packages") -PathType Leaf) }
-        if ($missing.Count -gt 0) {
-            Write-Error "anvil-impact: ANVIL_IMPACT=consume but the input impact cache is missing ($($missing -join ', ') package file(s) absent under $inputDir). A complete cache holds modified.packages, affected.packages and required.packages. The read directory is ANVIL_IMPACT_INPUT_DIR when set, otherwise target/anvil/impact -- check that variable if the path above is not where you expected. Supply a complete impact cache before scoped checks run."
-            exit 1
-        }
-        exit 0
-    }
-
-    $dirtyChanges = @(git status --porcelain -- . ':(exclude)target/' | Where-Object { $_ })
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    $dirty = $dirtyChanges.Count -gt 0
-    $cloudCompute = ($env:GITHUB_ACTIONS -eq 'true') -or ($env:TF_BUILD -eq 'True')
-    if ($dirty -and $cloudCompute) {
-        Write-Error 'anvil-impact: cloud impact computation requires a clean working tree; restore or commit all checkout changes before running the impact job.'
-        exit 1
-    }
-    $cleanImpactDir = 'target/anvil/impact'
-    $dirtyImpactRoot = 'target/anvil/impact-dirty'
-    $impactDir = if ($dirty) {
-        Join-Path $dirtyImpactRoot ([System.Guid]::NewGuid().ToString('N'))
-    } else {
-        $cleanImpactDir
-    }
-    $workspaceHash = [Convert]::ToHexString(
-        [System.Security.Cryptography.SHA256]::HashData(
-            [System.Text.Encoding]::UTF8.GetBytes((Get-Location).Path)
-        )
-    )
-    $publicationMutex = [System.Threading.Mutex]::new($false, "anvil-impact-publication-$workspaceHash")
-    if (-not $dirty) {
-        try {
-            [void]$publicationMutex.WaitOne()
-            foreach ($marker in @(
-                (Join-Path $dirtyImpactRoot "active-$env:ANVIL_IMPACT_INVOCATION_ID"),
-                (Join-Path $dirtyImpactRoot 'active')
-            )) {
-                if (Test-Path -LiteralPath $marker -PathType Leaf) {
-                    Remove-Item -LiteralPath $marker -Force -ErrorAction Stop
-                }
-            }
-        } finally {
-            $publicationMutex.ReleaseMutex()
-        }
-    } else {
-        $invocationMarker = Join-Path $dirtyImpactRoot "active-$env:ANVIL_IMPACT_INVOCATION_ID"
-    }
-    & "{{ just_executable() }}" _anvil-impact-snapshot $impactDir
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    if ($dirty) {
-        $publishDirty = {
-            try {
-                [void]$publicationMutex.WaitOne()
-                [System.IO.Directory]::CreateDirectory($dirtyImpactRoot) | Out-Null
-                foreach ($marker in @($invocationMarker, (Join-Path $dirtyImpactRoot 'active'))) {
-                    $pendingMarker = Join-Path $dirtyImpactRoot "pending-$([System.Guid]::NewGuid().ToString('N'))"
-                    Set-Content -LiteralPath $pendingMarker -Value $impactDir -Encoding UTF8 -NoNewline
-                    [System.IO.File]::Move($pendingMarker, $marker, $true)
-                }
-
-                $activeGenerations = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-                foreach ($marker in @(Get-ChildItem -LiteralPath $dirtyImpactRoot -File -Filter 'active*' -ErrorAction SilentlyContinue)) {
-                    if ($marker.Name -match '^active-(\d+)$') {
-                        $invocationProcess = Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue
-                        if (-not $invocationProcess) {
-                            Remove-Item -LiteralPath $marker.FullName -Force -ErrorAction Stop
-                            continue
-                        }
-                    }
-                    $markerGeneration = "$(Get-Content -Raw -LiteralPath $marker.FullName)".Trim()
-                    if ($markerGeneration) {
-                        [void]$activeGenerations.Add((Resolve-Path -LiteralPath $markerGeneration).Path)
-                    }
-                }
-
-                # Eight is intentionally generous relative to the tiny local
-                # cache cost and keeps cleanup bounded without thrashing.
-                $completedGenerations = @(Get-ChildItem -LiteralPath $dirtyImpactRoot -Directory -ErrorAction SilentlyContinue |
-                    Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'complete') -PathType Leaf } |
-                    Sort-Object -Property LastWriteTimeUtc -Descending)
-                $retiredGenerations = @($completedGenerations | Select-Object -Skip 8)
-                $abandonedGenerations = @(Get-ChildItem -LiteralPath $dirtyImpactRoot -Directory -ErrorAction SilentlyContinue |
-                    Where-Object {
-                        if (Test-Path -LiteralPath (Join-Path $_.FullName 'complete') -PathType Leaf) { return $false }
-                        $producerFile = Join-Path $_.FullName 'producer.pid'
-                        if (-not (Test-Path -LiteralPath $producerFile -PathType Leaf)) { return $false }
-                        $producerId = 0
-                        [void][int]::TryParse("$(Get-Content -Raw -LiteralPath $producerFile)".Trim(), [ref]$producerId)
-                        $producerId -gt 0 -and -not (Get-Process -Id $producerId -ErrorAction SilentlyContinue)
-                    })
-                foreach ($oldGeneration in @($retiredGenerations + $abandonedGenerations | Sort-Object -Unique FullName)) {
-                    if ($activeGenerations.Contains($oldGeneration.FullName)) { continue }
-                    $generationMutex = [System.Threading.Mutex]::new($false, "anvil-impact-generation-$($oldGeneration.Name)")
-                    $locked = $false
-                    try {
-                        $locked = $generationMutex.WaitOne(0)
-                        if ($locked -and (Test-Path -LiteralPath $oldGeneration.FullName -PathType Container)) {
-                            Remove-Item -LiteralPath $oldGeneration.FullName -Recurse -Force -ErrorAction Stop
-                        }
-                    } catch [System.UnauthorizedAccessException] {
-                        # Leave the generation for a later cleanup pass.
-                    } catch [System.IO.IOException] {
-                        # Leave the generation for a later cleanup pass.
-                    } finally {
-                        if ($locked) { $generationMutex.ReleaseMutex() }
-                        $generationMutex.Dispose()
-                    }
-                }
-            } finally {
-                $publicationMutex.ReleaseMutex()
-            }
-        }
-    }
-    $deltaConfigDirty = $dirty -and (@(git status --porcelain -- .delta.toml | Where-Object { $_ }).Count -gt 0)
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    $baselineImpactDir = if ($dirty) { $impactDir } else { $cleanImpactDir }
-    $snapDir = Join-Path $impactDir 'snapshots'
-    $baselineSnapDir = Join-Path $baselineImpactDir 'snapshots'
-    $baselineJson = Join-Path $baselineSnapDir 'baseline.json'
-    $currentJson = Join-Path $snapDir 'current.json'
-    $baselineKeyFile = Join-Path $baselineSnapDir 'baseline.key'
-    $currentKeyFile = Join-Path $snapDir 'current.key'
-    $packageFiles = @('modified', 'affected', 'required') | ForEach-Object { Join-Path $impactDir "$_.packages" }
-    $impactStateFile = Join-Path $impactDir 'impact.state'
-    $invocationRoot = 'target/anvil/impact-invocations'
-    $invocationDir = Join-Path $invocationRoot $env:ANVIL_IMPACT_INVOCATION_ID
-    $publishInvocation = {
-        try {
-            [void]$publicationMutex.WaitOne()
-            [System.IO.Directory]::CreateDirectory($invocationRoot) | Out-Null
-            $pending = Join-Path $invocationRoot "pending-$([System.Guid]::NewGuid().ToString('N'))"
-            [System.IO.Directory]::CreateDirectory($pending) | Out-Null
-            foreach ($packageFile in $packageFiles) {
-                Copy-Item -LiteralPath $packageFile -Destination (Join-Path $pending (Split-Path $packageFile -Leaf)) -Force
-            }
-            if (Test-Path -LiteralPath $invocationDir -PathType Container) {
-                Remove-Item -LiteralPath $invocationDir -Recurse -Force
-            }
-            [System.IO.Directory]::Move($pending, $invocationDir)
-            foreach ($oldInvocation in @(Get-ChildItem -LiteralPath $invocationRoot -Directory -ErrorAction SilentlyContinue)) {
-                $invocationId = 0
-                if (-not [int]::TryParse($oldInvocation.Name, [ref]$invocationId)) { continue }
-                if ($invocationId -eq [int]$env:ANVIL_IMPACT_INVOCATION_ID) { continue }
-                if (-not (Get-Process -Id $invocationId -ErrorAction SilentlyContinue)) {
-                    Remove-Item -LiteralPath $oldInvocation.FullName -Recurse -Force -ErrorAction SilentlyContinue
-                }
-            }
-        } finally {
-            $publicationMutex.ReleaseMutex()
-        }
-    }
-
-    if ($dirty) {
-        Write-Host "anvil-impact: using fresh impact for $($dirtyChanges.Count) uncommitted change(s) in the local working tree" -ForegroundColor Yellow
-    }
-
-    $wantState = $null
-    if (-not $dirty) {
-        $wantState = ("$(Get-Content -Raw $baselineKeyFile)".Trim()) + ' ' + ("$(Get-Content -Raw $currentKeyFile)".Trim())
-        $fresh = (Test-Path $impactStateFile) -and `
-            ("$(Get-Content -Raw $impactStateFile)".Trim() -eq $wantState) -and `
-            (@($packageFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }).Count -eq 0)
-        if ($fresh) {
-            Write-Host 'anvil-impact: package selections up to date (cache hit)'
-            & $publishInvocation
-            exit 0
-        }
-    }
-
-    if (Test-Path (Join-Path $baselineSnapDir 'baseline-no-workspace')) {
-        Write-Host 'anvil-impact: baseline has no workspace; selecting the current workspace'
-        $metadata = (& cargo metadata --no-deps --format-version 1 | Out-String) | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0) { Write-Error 'anvil-impact: cargo metadata failed'; exit 1 }
-        $members = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-        foreach ($id in $metadata.workspace_members) { [void]$members.Add([string]$id) }
-        $specs = @($metadata.packages | Where-Object { $members.Contains([string]$_.id) } | ForEach-Object { "$($_.name)@$($_.version)" } | Sort-Object)
-        Set-Content -LiteralPath (Join-Path $impactDir 'modified.packages') -Value '' -Encoding UTF8 -NoNewline
-        foreach ($tier in @('affected', 'required')) {
-            Set-Content -LiteralPath (Join-Path $impactDir "$tier.packages") -Value ($specs -join "`n") -Encoding UTF8 -NoNewline
-        }
-    } else {
-        $deltaArgs = @()
-        if (Test-Path '.delta.toml') { $deltaArgs = @('--config', (Resolve-Path '.delta.toml').Path) }
-        $stableArgs = @({{ anvil_stable_toolchain_arg }})
-        foreach ($tier in @('modified', 'affected', 'required')) {
-            $output = Join-Path $impactDir "$tier.packages"
-            $args = @('delta') + $deltaArgs + @(
-                'impact', '--baseline', $baselineJson, '--current', $currentJson,
-                "--$tier", '--format', 'packages', '--output', $output
-            )
-            & cargo @stableArgs @args
-            if ($LASTEXITCODE -ne 0) { Write-Error "anvil-impact: cargo delta impact --$tier failed"; exit 1 }
-            if (-not (Test-Path -LiteralPath $output -PathType Leaf)) {
-                Set-Content -LiteralPath $output -Value '' -Encoding UTF8 -NoNewline
-            }
-            Write-Host "anvil-impact: $tier -> $output"
-        }
-    }
-
-    if (-not $dirty) {
-        Set-Content -LiteralPath $impactStateFile -Value $wantState -Encoding UTF8 -NoNewline
-    }
-    & $publishInvocation
-    if ($dirty) {
-        $generationMutex = [System.Threading.Mutex]::new($false, "anvil-impact-generation-$(Split-Path $impactDir -Leaf)")
-        try {
-            [void]$generationMutex.WaitOne()
-            New-Item -ItemType File -Path (Join-Path $impactDir 'complete') -Force | Out-Null
-            & $publishDirty
-        } finally {
-            $generationMutex.ReleaseMutex()
-            $generationMutex.Dispose()
-        }
-    }
+[env("RUSTUP_TOOLCHAIN", anvil_impact_toolchain)]
+[env("GIT_LFS_SKIP_SMUDGE", "1")]
+anvil-impact: (_check-tool "cargo-delta" cargo_delta_version if anvil_impact_mode == "" { "true" } else { "false" }) (_anvil-impact-consume-file "modified") (_anvil-impact-consume-file "affected") (_anvil-impact-consume-file "required")
+    @{{ anvil_impact_skip_prefix }}{{ if path_exists(".delta.toml") { "# repository impact configuration available" } else { "echo " + quote("anvil-impact: warning: no .delta.toml found; cargo-delta defaults may under-scope checks. Restore the repository's impact configuration for conservative scoping.") } }}
+    {{ anvil_impact_skip_prefix }}cargo delta {{ anvil_impact_config_arg }} impact --base-ref {{ quote(anvil_base_ref) }} --modified --format packages --output {{ quote(anvil_impact_input_dir + "/modified.packages") }}
+    {{ anvil_impact_skip_prefix }}cargo delta {{ anvil_impact_config_arg }} impact --base-ref {{ quote(anvil_base_ref) }} --affected --format packages --output {{ quote(anvil_impact_input_dir + "/affected.packages") }}
+    {{ anvil_impact_skip_prefix }}cargo delta {{ anvil_impact_config_arg }} impact --base-ref {{ quote(anvil_base_ref) }} --required --format packages --output {{ quote(anvil_impact_input_dir + "/required.packages") }}
 
 # Build all workspace targets and features, optionally for one package or profile.
 [arg("package", long, pattern='(?:[A-Za-z0-9_.-]+)?')]
@@ -279,8 +48,8 @@ anvil-cargo-hack: anvil-cargo-hack-validate-prereqs anvil-impact
     cargo each {{ anvil_required_selection }} --once -- cargo {{ anvil_stable_toolchain_arg }} hack '{packages}' --feature-powerset --depth 2 check
 
 # Verify Cargo manifests are sorted and formatted consistently.
-anvil-cargo-sort: anvil-cargo-sort-validate-prereqs anvil-impact
-    cargo each {{ anvil_modified_selection }} --once -- cargo {{ anvil_stable_toolchain_arg }} sort --workspace --grouped --check --check-format
+anvil-cargo-sort: anvil-cargo-sort-validate-prereqs
+    cargo each --workspace --once -- cargo {{ anvil_stable_toolchain_arg }} sort --workspace --grouped --check --check-format
 
 # Compile each affected package independently with and without default features.
 anvil-check-all-targets: anvil-check-all-targets-validate-prereqs anvil-impact
@@ -294,6 +63,13 @@ anvil-clippy: anvil-clippy-validate-prereqs anvil-impact
 # Validate dependency licenses, bans, sources, and advisories.
 anvil-deny: anvil-deny-validate-prereqs
     cargo each --workspace --once -- cargo {{ anvil_stable_toolchain_arg }} deny check
+
+anvil_test_feature_policy := justfile_directory() + "/.anvil/deny-test-features.json"
+
+# Reject test-only features in dependencies and defaults of publishable packages.
+[group("anvil")]
+anvil-deny-test-features: anvil-deny-test-features-validate-prereqs
+    cargo ensure-no-test-features --manifest-path {{ quote(justfile_directory() + "/Cargo.toml") }} {{ if path_exists(anvil_test_feature_policy) { "--policy " + quote(anvil_test_feature_policy) } else { "" } }}
 
 # Build required-package documentation with rustdoc warnings denied.
 [arg("open", long, value="true")]
@@ -325,25 +101,30 @@ anvil-examples package="" example="" timeout="30": anvil-examples-validate-prere
 anvil-external-types: anvil-external-types-validate-prereqs anvil-impact
     cargo +{{ rust_nightly_external_types }} each {{ anvil_affected_selection }} --filter target-kind:lib --keep-going -- cargo +{{ rust_nightly_external_types }} check-external-types --manifest-path '{manifest}'
 
-# Check or fix Rust formatting for modified workspace packages.
+# Check or fix Rust formatting across the workspace.
 [group("anvil")]
 [arg("fix", long, value="true")]
-anvil-fmt fix="false": anvil-fmt-validate-prereqs anvil-impact
-    cargo +{{ rust_nightly }} each {{ anvil_modified_selection }} --keep-going -- cargo +{{ rust_nightly }} fmt --manifest-path '{manifest}' {{ if fix == "true" { "" } else { "--check" } }}
+anvil-fmt fix="false": anvil-fmt-validate-prereqs
+    cargo +{{ rust_nightly }} fmt --all {{ if fix == "true" { "" } else { "--check" } }}
 
 # Verify source files carry the required license header.
-anvil-license-headers: anvil-license-headers-validate-prereqs anvil-impact
-    cargo each {{ anvil_modified_selection }} --once -- cargo {{ anvil_stable_toolchain_arg }} heather
+anvil-license-headers: anvil-license-headers-validate-prereqs
+    cargo each --workspace --once -- cargo {{ anvil_stable_toolchain_arg }} heather
 
 # Run affected tests and enforce coverage policy in supported feature modes.
+[script("pwsh", "-NoProfile")]
 anvil-llvm-cov: anvil-llvm-cov-validate-prereqs anvil-impact
-    # Windows GitHub runners exhaust their temporary D: drive when one gate run
-    # retains both feature configurations. Sequential runs preserve the LCOV
-    # artifacts and let cargo-coverage-gate remove each large scratch target.
     foreach ($path in @('target/coverage/lcov-all-features.info', 'target/coverage/lcov-no-default.info', 'target/coverage/lcov-merged.info')) { if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force } }
-    {{ if os() == "windows" && env("RUNNER_ARCH", "") != "ARM64" { "& cargo +" + rust_nightly + " each " + anvil_affected_selection + " --once -- " + anvil_coverage_gate_command + " " + anvil_explicit_package_args + " run --configuration all-features --coverage-dir target/coverage --no-coverage-target aarch64-pc-windows-msvc; $code = $LASTEXITCODE; if ($code -notin @(0, 1)) { exit $code }; Get-ChildItem 'target/coverage-gate' -Directory -Filter 'run-*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force" } else { "& cargo +" + rust_nightly + " each " + anvil_affected_selection + " --once -- " + anvil_coverage_gate_command + " " + anvil_explicit_package_args + " run --configuration all-features --configuration no-default-features --coverage-dir target/coverage --no-coverage-target aarch64-pc-windows-msvc; $code = $LASTEXITCODE; if ($code -notin @(0, 1)) { exit $code }; $allFeatures = Test-Path -LiteralPath 'target/coverage/lcov-all-features.info'; $noDefault = Test-Path -LiteralPath 'target/coverage/lcov-no-default.info'; if ($allFeatures -and $noDefault) { & 'scripts/merge-lcov.ps1' -InputPath @('target/coverage/lcov-all-features.info', 'target/coverage/lcov-no-default.info') -OutputPath 'target/coverage/lcov-merged.info'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; exit $code" } }}
-    {{ if os() == "windows" && env("RUNNER_ARCH", "") != "ARM64" { "& cargo +" + rust_nightly + " each " + anvil_affected_selection + " --once -- " + anvil_coverage_gate_command + " " + anvil_explicit_package_args + " run --configuration no-default-features --coverage-dir target/coverage --no-coverage-target aarch64-pc-windows-msvc; $code = $LASTEXITCODE; if ($code -notin @(0, 1)) { exit $code }; $allFeatures = Test-Path -LiteralPath 'target/coverage/lcov-all-features.info'; $noDefault = Test-Path -LiteralPath 'target/coverage/lcov-no-default.info'; if (-not ($allFeatures -and $noDefault)) { exit $code }; & 'scripts/merge-lcov.ps1' -InputPath @('target/coverage/lcov-all-features.info', 'target/coverage/lcov-no-default.info') -OutputPath 'target/coverage/lcov-merged.info'; if (-not $?) { exit 1 }; exit 0" } else { "# combined collection already ran" } }}
-    {{ if os() == "windows" && env("RUNNER_ARCH", "") != "ARM64" { "& cargo +" + rust_nightly + " each " + anvil_affected_selection + " --once -- " + anvil_coverage_gate_command + " " + anvil_explicit_package_args + " --lcov target/coverage/lcov-all-features.info --lcov target/coverage/lcov-no-default.info" } else { "# combined collection already evaluated both reports" } }}
+    & cargo +{{ rust_nightly }} each {{ anvil_affected_selection }} --once -- {{ anvil_coverage_gate_command }} {{ anvil_explicit_package_args }} run --configuration all-features --configuration no-default-features --coverage-dir target/coverage --no-coverage-target aarch64-pc-windows-msvc
+    $code = $LASTEXITCODE
+    if ($code -notin @(0, 1)) { exit $code }
+    $allFeatures = Test-Path -LiteralPath 'target/coverage/lcov-all-features.info'
+    $noDefault = Test-Path -LiteralPath 'target/coverage/lcov-no-default.info'
+    if ($allFeatures -and $noDefault) {
+        & 'scripts/merge-lcov.ps1' -InputPath @('target/coverage/lcov-all-features.info', 'target/coverage/lcov-no-default.info') -OutputPath 'target/coverage/lcov-merged.info'
+        if (-not $?) { exit 1 }
+    }
+    exit $code
 
 # Run affected Loom test targets with the Loom configuration.
 anvil-loom: anvil-loom-validate-prereqs anvil-impact
@@ -391,20 +172,9 @@ anvil-readme fix="false": (_anvil-readme if fix == "true" { "generate" } else { 
 anvil-readme-check: (_anvil-readme "check")
 
 # Check spelling in source comments and documentation.
-[script("pwsh", "-NoProfile")]
 anvil-spellcheck: anvil-spellcheck-validate-prereqs
-    $ErrorActionPreference = 'Stop'
-    $output_file = 'target/spelling.dic'
-    $filtered_lines = @()
-    if (Test-Path '.spelling') {
-        $lines = Get-Content '.spelling' | Sort-Object
-        $filtered_lines = @($lines | Where-Object { $_ -notmatch '^\d+$' -and $_ -ne '' })
-    }
-    $line_count = $filtered_lines.Count
-    [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($output_file)) | Out-Null
-    @($line_count) + $filtered_lines | Set-Content $output_file
-    & cargo each --workspace --once -- cargo {{ anvil_stable_toolchain_arg }} spellcheck --cfg spellcheck.toml check --code 1
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    cargo spellcheck-helper prepare-dictionary --input .spelling --output target/spelling.dic
+    cargo each --workspace --once -- cargo {{ anvil_stable_toolchain_arg }} spellcheck --cfg spellcheck.toml check --code 1
 
 # Check required packages for unused normal and development dependencies.
 anvil-udeps: anvil-udeps-validate-prereqs anvil-impact

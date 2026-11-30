@@ -27,6 +27,14 @@ Move repository requirements to supported Anvil configuration where possible.
 Do not preserve an entire generated file to retain obsolete pins or comments.
 Send general runner fixes upstream rather than maintaining permanent local copies.
 
+Cargo Anvil 0.29.1 does not include the container bootstrap repair that this
+repository uses. The local `anvil-container-setup` region installs both the
+minimum supported Rust version (MSRV) and any checkout toolchain before it
+installs tools. Cargo Anvil
+therefore reports this managed region as a refusal during `--dry-run`.
+Remove the local region after a Cargo Anvil release includes the upstream
+repair. Then run `cargo anvil` and require a clean `cargo anvil --dry-run`.
+
 External GitHub Actions require full-length commit SHA pins with release-version
 comments, including actions with immutable releases.
 Local action and workflow references remain local paths.
@@ -41,9 +49,7 @@ That compilation counts toward the execution timeout.
 
 Coverage collection uses `cargo coverage-gate run` on the pinned nightly toolchain.
 It runs both `--all-features` and `--no-default-features` configurations.
-On Windows x64, the workflow collects those configurations in sequence.
-This releases the large scratch target before the next collection and reduces
-the peak disk use. The gate still evaluates both LCOV reports together.
+The pinned cargo-coverage-gate release bounds intermediate profile storage.
 The local gate evaluates the separate filtered feature reports under
 `target/coverage`. CI uploads a merged report with union line coverage so
 Codecov applies the same coverage semantics as the gate.
@@ -54,8 +60,9 @@ filter cannot classify.
 
 PR runtime analysis runs Careful and Loom as separate jobs for each
 operating-system target. Miri also runs in two deterministic package shards
-per target. This keeps the full-workspace Miri workload below the six-hour
-GitHub-hosted job limit without removing any runtime check.
+per target. Scheduled Miri profiles use the same two-shard partition. This
+keeps the full-workspace Miri workload below the six-hour GitHub-hosted job
+limit without removing any runtime check.
 
 Package-isolated all-target checks run in scheduled validation, not in the
 generated PR tiers. This division follows the standard Anvil catalog.

@@ -45,6 +45,10 @@ allowed_external_types = [
 [package.metadata.docs.rs]
 all-features = true
 
+# Rustdoc resolves public trait links through this dependency.
+[package.metadata.unused-deps]
+allowed = ["bytes"]
+
 # `testing_aids::init_tracing!` expands to `#[::ctor::ctor]`. cargo-machete does not scan
 # macro expansions, so it reports `ctor` as unused.
 [package.metadata.cargo-machete]
@@ -121,7 +125,7 @@ layered = { workspace = true, features = [
 
 # TLS related crates
 native-tls = { workspace = true, features = ["alpn"], optional = true }
-ohno.workspace = true
+ohno = { workspace = true }
 opentelemetry = { workspace = true, features = ["futures", "metrics"] }
 opentelemetry-semantic-conventions = { workspace = true, features = [
     "semconv_experimental",
@@ -159,9 +163,9 @@ compressors = { path = "../compressors", features = [
     "zstd",
 ] }
 criterion = { workspace = true }
-ctor = { workspace = true }
+ctor = { workspace = true, features = ["proc_macro"] }
 data_privacy = { path = "../data_privacy" }
-fastrand.workspace = true
+fastrand = { workspace = true }
 fetch_hyper = { path = "../fetch_hyper", features = ["rustls", "native-tls"] }
 fetch_tls = { path = "../fetch_tls", features = ["rustls", "native-tls"] }
 futures = { workspace = true, features = ["executor", "std"] }
@@ -170,8 +174,8 @@ http_extensions = { path = "../http_extensions", features = ["test-util", "json"
 hyper-util = { workspace = true, features = ["tokio", "http1", "http2", "client-legacy"] }
 insta = { workspace = true }
 native-tls = { workspace = true, features = ["alpn"] }
-observed_destination_core = { workspace = true }
-observed_destination_stdout = { workspace = true }
+observed_destination_core = { path = "../observed_destination_core" }
+observed_destination_stdout = { path = "../observed_destination_stdout" }
 ohno = { workspace = true, features = ["test-util", "app-err"] }
 opentelemetry_sdk = { workspace = true, features = [
     "metrics",

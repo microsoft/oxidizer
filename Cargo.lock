@@ -303,7 +303,6 @@ dependencies = [
  "plurality 0.2.4",
  "seismograph_runtime",
  "static_assertions",
- "thread_aware",
  "thread_aware_core",
  "tick",
 ]
@@ -3804,7 +3803,6 @@ dependencies = [
  "data_privacy",
  "observed",
  "opentelemetry",
- "tick",
 ]
 
 [[package]]
@@ -5250,7 +5248,6 @@ dependencies = [
  "seismograph_protocol",
  "seismograph_rallocator",
  "seismograph_runtime",
- "tempfile",
 ]
 
 [[package]]

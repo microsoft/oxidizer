@@ -201,6 +201,9 @@ jobs:
           name: anvil-impact-${{ startsWith(matrix.os, 'linux') && 'Linux' || 'Windows' }}
           path: target/anvil/impact
       - uses: ./.anvil/github/actions/run-group
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
         with:
           group: pr-test
           publish_commit_statuses: ${{ inputs.publish_commit_statuses }}
@@ -266,8 +269,7 @@ jobs:
       contents: read
       statuses: write
     # Stricter-runtime correctness: miri + careful + loom.
-    # Runtime checks compile per host target and can surface OS/arch-specific
-    # bugs. Separate Careful and Loom jobs plus two Miri package shards keep
+    # Separate Careful and Loom jobs plus two Miri package shards keep
     # full-workspace Miri below the six-hour GitHub-hosted job limit.
     needs: [impact-linux, impact-windows]
     strategy:
@@ -298,7 +300,7 @@ jobs:
           $shard = [int]'${{ endsWith(matrix.check, '1') && '1' || '0' }}'
           $specs = @(Get-Content -LiteralPath 'target/anvil/impact/affected.packages' |
               Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-              Sort-Object -CaseSensitive)
+              Sort-Object -CaseSensitive -Unique)
           $selected = @(
               for ($index = 0; $index -lt $specs.Count; $index++) {
                   if ($index % 2 -eq $shard) {
