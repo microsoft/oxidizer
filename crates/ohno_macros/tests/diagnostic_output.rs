@@ -5,15 +5,20 @@
 
 use proc_macro2::{TokenStream, TokenTree};
 
+/// Parses a test input into the token form accepted by the macro implementation.
+fn tokens(input: &str) -> TokenStream {
+    input.parse().expect("test input must parse as a token stream")
+}
+
 /// Expands a direct derive input and returns only its diagnostics.
 fn derive_diagnostics(input: &str) -> Vec<String> {
-    let output = ohno_macros_impl::derive_error(input.parse().unwrap());
+    let output = ohno_macros_impl::derive_error(tokens(input));
     diagnostics(output)
 }
 
 /// Runs the attribute rewrite and subsequent derive expansion.
 fn attribute_diagnostics(input: &str) -> Vec<String> {
-    let expanded = ohno_macros_impl::error("".parse().unwrap(), input.parse().unwrap());
+    let expanded = ohno_macros_impl::error(TokenStream::new(), tokens(input));
     let emitted = diagnostics(expanded.clone());
     if !emitted.is_empty() {
         return emitted;
@@ -24,9 +29,10 @@ fn attribute_diagnostics(input: &str) -> Vec<String> {
 }
 
 /// Extracts messages from `compile_error!` expansions.
+#[expect(clippy::panic, reason = "malformed compile_error output is a test failure in the token parser")]
 fn diagnostics(tokens: TokenStream) -> Vec<String> {
     let mut found = Vec::new();
-    let mut tokens = tokens.into_iter().peekable();
+    let mut tokens = tokens.into_iter();
 
     while let Some(token) = tokens.next() {
         match token {
@@ -84,13 +90,13 @@ fn display_diagnostics_cover_distinct_output_contracts() {
 fn derive_marker_diagnostics_report_the_marker_attribute() {
     for marker in ["#[error(nonsense)]", r#"#[error = "nonsense"]"#, "#[error(generated)]"] {
         let input = format!(
-            r#"
+            r"
                 struct MarkerError {{
                     path: String,
                     {marker}
                     inner: ohno::OhnoCore,
                 }}
-            "#
+            "
         );
 
         assert_eq!(
@@ -104,13 +110,13 @@ fn derive_marker_diagnostics_report_the_marker_attribute() {
 #[test]
 fn error_attribute_hides_the_injected_tuple_core_from_display() {
     let valid = ohno_macros_impl::error(
-        "".parse().unwrap(),
-        r#"
+        TokenStream::new(),
+        tokens(
+            r#"
             #[display("bad path: {0}")]
             struct DeclaredIndexError(pub String);
-        "#
-        .parse()
-        .unwrap(),
+        "#,
+        ),
     );
     assert!(!ohno_macros_impl::derive_error(valid).to_string().contains("compile_error"));
 
