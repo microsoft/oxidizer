@@ -47,8 +47,21 @@ struct ScriptedIoInner {
 
 enum BindStep {
     Ready,
+    ReadyTracked(Arc<AtomicBool>),
     WaitReady(oneshot::Receiver<()>),
     Error(io::ErrorKind),
+}
+
+struct ScriptedListener {
+    dropped: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for ScriptedListener {
+    fn drop(&mut self) {
+        if let Some(dropped) = &self.dropped {
+            dropped.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 enum AcceptStep {
@@ -132,7 +145,7 @@ impl ScriptedIo {
 }
 
 impl TcpIo for ScriptedIo {
-    type Listener = ();
+    type Listener = ScriptedListener;
     type Stream = ScriptedStream;
 
     fn bind(&self, _address: SocketAddr) -> impl Future<Output = io::Result<Self::Listener>> + Send {
@@ -141,10 +154,11 @@ impl TcpIo for ScriptedIo {
             inner.bind_calls.fetch_add(1, Ordering::SeqCst);
             let step = inner.binds.lock().unwrap().pop_front().unwrap();
             match step {
-                BindStep::Ready => Ok(()),
+                BindStep::Ready => Ok(ScriptedListener { dropped: None }),
+                BindStep::ReadyTracked(dropped) => Ok(ScriptedListener { dropped: Some(dropped) }),
                 BindStep::WaitReady(release) => {
                     release.await.unwrap();
-                    Ok(())
+                    Ok(ScriptedListener { dropped: None })
                 }
                 BindStep::Error(kind) => Err(io::Error::from(kind)),
             }
@@ -251,12 +265,23 @@ runtime_test!(accepted_connection_is_closed, {
 });
 
 runtime_test!(health_change_closes_listener_and_reopens_after_recovery, {
-    let io = ScriptedIo::new([BindStep::Ready, BindStep::Ready], [AcceptStep::Pending]);
+    let listener_dropped = Arc::new(AtomicBool::new(false));
+    let io = ScriptedIo::new(
+        [BindStep::ReadyTracked(Arc::clone(&listener_dropped)), BindStep::Ready],
+        [AcceptStep::Pending],
+    );
     let (_component, mut monitor, mut publisher) = healthy_fixture().await;
     let server = spawn_server(io.clone(), monitor.clone(), Clock::new_frozen());
 
     io.wait_for_accept_calls(1).await;
     publish_and_wait(&mut publisher, &mut monitor, Health::Unhealthy).await;
+    timeout(TEST_TIMEOUT, async {
+        while !listener_dropped.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     publish_and_wait(&mut publisher, &mut monitor, Health::Healthy).await;
     timeout(TEST_TIMEOUT, async {
         io.wait_for_bind_calls(2).await;
