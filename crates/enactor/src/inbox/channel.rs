@@ -112,11 +112,13 @@ impl ChannelState {
 
     /// Wakes every waiting send, after space frees up or the channel closes.
     fn wake_senders(&self) {
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "The flag only lets a receive skip the lock when no send waits. Taking the lock finds the same empty list.")]
         if !self.has_waiting_senders.load(Ordering::SeqCst) {
             return;
         }
         let waiting = {
             let mut waiting = self.waiting_senders.lock().unwrap_or_else(PoisonError::into_inner);
+            // #[gamma::skip(stmt.delete_call, literal.bool_flip, tag = "equivalent", reason = "A flag that stays true only makes the next receive take the lock and find no waker.")]
             self.has_waiting_senders.store(false, Ordering::SeqCst);
             std::mem::take(&mut *waiting)
         };
@@ -295,7 +297,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
 
-    use super::{Channel, SendError};
+    use super::{Channel, ChannelState, SendError, Sender, TrySendError};
 
     /// Records whether a waker was woken.
     #[derive(Default)]
@@ -332,11 +334,54 @@ mod tests {
         let mut cx = Context::from_waker(&waker);
         let mut send = pin!(tx.send(2));
         assert!(send.as_mut().poll(&mut cx).is_pending());
+        // A second poll with the same waker does not register it again.
+        assert!(send.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(tx.state.waiting_senders.lock().unwrap().len(), 1);
 
         assert_eq!(rx.try_recv(), Ok(1));
 
         assert!(flag.0.load(Ordering::SeqCst), "a receive must wake a waiting send");
         assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
         assert_eq!(rx.try_recv(), Ok(2));
+    }
+
+    #[test]
+    fn send_after_the_flume_receiver_drops_returns_the_value() {
+        // The receiver can drop after a send checks the closed flag and before
+        // the send reaches flume.
+        let (inner, flume_rx) = flume::bounded(1);
+        drop(flume_rx);
+        let tx = Sender {
+            inner,
+            state: Arc::new(ChannelState::new()),
+        };
+
+        assert!(tx.is_closed());
+        assert!(matches!(tx.try_send(5), Err(TrySendError::Closed(5))));
+    }
+
+    #[test]
+    fn close_marks_the_sender_closed_while_the_receiver_lives() {
+        let (tx, rx) = Channel::<u32>::bounded(1);
+        assert!(!tx.is_closed());
+
+        rx.close();
+
+        assert!(tx.is_closed());
+    }
+
+    #[test]
+    fn async_receive_wakes_a_waiting_send() {
+        let (tx, rx) = Channel::<u32>::bounded(1);
+        tx.try_send(1).unwrap();
+        let flag = Arc::new(WakeFlag::default());
+        let waker = Waker::from(Arc::clone(&flag));
+        let mut cx = Context::from_waker(&waker);
+        let mut send = pin!(tx.send(2));
+        assert!(send.as_mut().poll(&mut cx).is_pending());
+
+        assert_eq!(pin!(rx.recv()).poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(1)));
+
+        assert!(flag.0.load(Ordering::SeqCst), "a receive must wake a waiting send");
     }
 }

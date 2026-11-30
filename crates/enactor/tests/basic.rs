@@ -4,6 +4,7 @@
 //! Basic actor runtime tests.
 
 use std::collections::HashSet;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::time::Duration;
 
 use enactor::{Actor, ActorId, ActorRef, ActorRuntime, ActorWithPlacement, Context, Reply};
@@ -198,6 +199,18 @@ async fn clones_of_a_handle_are_equal(cx: arty::task::Context) {
     let clone = actor.clone();
 
     assert!(clone == actor);
+}
+
+#[arty::test]
+async fn handles_of_different_actors_are_not_equal_and_hash_differently(cx: arty::task::Context) {
+    let runtime = ActorRuntime::new(&cx);
+    let first: ActorRef<Identify> = runtime.spawn(IdActor);
+    let second: ActorRef<Identify> = runtime.spawn(IdActor);
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+
+    assert!(first != second);
+    assert_eq!(hasher.hash_one(&first), hasher.hash_one(first.clone()));
+    assert_ne!(hasher.hash_one(&first), hasher.hash_one(&second));
 }
 
 #[arty::test]

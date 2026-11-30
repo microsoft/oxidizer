@@ -7,8 +7,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use arty::task::Context as TaskContext;
-use enactor::{ActorExit, ActorRef, ActorRuntime, Context, Inbox, Reply};
+use enactor::{ActorExit, ActorRef, ActorRuntime, Context, Inbox, RecvError, Reply, TryRecvError};
 use futures::poll;
+
+use crate::support::within_turns;
 
 struct Gate {
     entered: oneshot::Sender<()>,
@@ -159,7 +161,7 @@ async fn body_receives_stream_items(cx: TaskContext) {
             let _ = sum.send(total);
         });
 
-    assert_eq!((summed.await.unwrap(), spawned.exit().await), (6, ActorExit::Stopped));
+    assert_eq!((within_turns(summed).await.unwrap(), spawned.exit().await), (6, ActorExit::Stopped));
 }
 
 #[arty::test]
@@ -205,4 +207,45 @@ async fn early_return_during_a_drain_reports_stopped(cx: TaskContext) {
     release.send(()).unwrap();
 
     assert_eq!(spawned.exit().await, ActorExit::Stopped);
+}
+
+#[arty::test]
+async fn try_recv_takes_ready_messages_without_waiting(cx: TaskContext) {
+    let (results_tx, results) = oneshot::channel();
+    let actor: ActorRef<u32> = ActorRuntime::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
+        let first = inbox.recv().await;
+        let _ = results_tx.send((first, inbox.try_recv(), inbox.try_recv()));
+    });
+
+    actor.tell(1).await.unwrap();
+    actor.tell(2).await.unwrap();
+
+    assert_eq!(results.await.unwrap(), (Ok(1), Ok(2), Err(TryRecvError::Empty)));
+}
+
+#[test]
+fn inbox_errors_say_why_no_message_came() {
+    let texts = [
+        RecvError.to_string(),
+        TryRecvError::Empty.to_string(),
+        TryRecvError::Closed.to_string(),
+    ];
+
+    assert_eq!(texts, ["the inbox is closed", "the inbox is empty", "the inbox is closed"]);
+}
+
+#[arty::test]
+async fn debug_output_names_the_parts_of_the_inbox_and_the_context(cx: TaskContext) {
+    let (output_tx, output) = oneshot::channel();
+    let _actor: ActorRef<u32> = ActorRuntime::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
+        let _ = output_tx.send((format!("{inbox:?}"), format!("{ctx:?}")));
+    });
+
+    let (inbox, ctx) = output.await.unwrap();
+
+    assert!(
+        ["Inbox {", "Delivery {", "Timers {"].iter().all(|part| inbox.contains(part)),
+        "{inbox}"
+    );
+    assert!(["Context {", "TimerStarter"].iter().all(|part| ctx.contains(part)), "{ctx}");
 }

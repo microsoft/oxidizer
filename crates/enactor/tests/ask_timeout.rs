@@ -94,8 +94,8 @@ async fn missing_reply_times_out(cx: TaskContext) {
     let error = actor.ask_timeout(Request::Hold, &rushing_clock(), TIMEOUT).await.unwrap_err();
 
     assert_eq!(
-        (error.is_timeout(), error.is_canceled(), is_tell_error(&error)),
-        (true, false, false)
+        (error.is_timeout(), error.is_canceled(), error.is_closed(), is_tell_error(&error)),
+        (true, false, false, false)
     );
 }
 

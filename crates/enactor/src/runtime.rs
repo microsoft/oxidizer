@@ -323,6 +323,7 @@ impl ActorRuntime {
     {
         let thread = self.select_worker(placement);
         let scheduler = self.cx.scheduler();
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "spawn_at to the current worker runs the task on the same worker. spawn only skips the dispatcher queue.")]
         let completion = if thread == *self.cx.thread() {
             scheduler.spawn(move |_| run(data))
         } else {
@@ -394,6 +395,7 @@ impl ActorRuntime {
 }
 
 impl ThreadAware for ActorRuntime {
+    // #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "arty::task::Context::relocate ignores its source argument.")]
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
         self.cx.relocate(source, destination);
     }

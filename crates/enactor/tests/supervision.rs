@@ -6,6 +6,8 @@
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRef, ActorRuntime, Context};
 
+use crate::support::within_turns;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Notice {
     monitor: u8,
@@ -72,7 +74,7 @@ async fn stop_sends_a_stopped_notice(cx: TaskContext) {
     worker.actor().stop().await.unwrap();
 
     assert_eq!(
-        notices.recv_async().await.unwrap(),
+        within_turns(notices.recv_async()).await.unwrap(),
         Notice {
             monitor: 1,
             exit: ActorExit::Stopped
@@ -90,7 +92,7 @@ async fn drain_sends_a_drained_notice(cx: TaskContext) {
     worker.actor().drain().await.unwrap();
 
     assert_eq!(
-        notices.recv_async().await.unwrap(),
+        within_turns(notices.recv_async()).await.unwrap(),
         Notice {
             monitor: 1,
             exit: ActorExit::Drained
@@ -108,7 +110,7 @@ async fn panic_sends_a_panicked_notice(cx: TaskContext) {
     worker.actor().tell(Command::Panic).await.unwrap();
 
     assert_eq!(
-        notices.recv_async().await.unwrap(),
+        within_turns(notices.recv_async()).await.unwrap(),
         Notice {
             monitor: 1,
             exit: ActorExit::Panicked
@@ -127,7 +129,7 @@ async fn monitor_after_exit_still_sends_a_notice(cx: TaskContext) {
     runtime.monitor(&worker, &supervisor, |exit| Notice { monitor: 1, exit });
 
     assert_eq!(
-        notices.recv_async().await.unwrap(),
+        within_turns(notices.recv_async()).await.unwrap(),
         Notice {
             monitor: 1,
             exit: ActorExit::Stopped
@@ -144,7 +146,10 @@ async fn two_monitors_each_send_one_notice(cx: TaskContext) {
     runtime.monitor(&worker, &supervisor, |exit| Notice { monitor: 2, exit });
 
     worker.actor().drain().await.unwrap();
-    let mut received = vec![notices.recv_async().await.unwrap(), notices.recv_async().await.unwrap()];
+    let mut received = vec![
+        within_turns(notices.recv_async()).await.unwrap(),
+        within_turns(notices.recv_async()).await.unwrap(),
+    ];
     received.sort_by_key(|notice| notice.monitor);
 
     assert_eq!(

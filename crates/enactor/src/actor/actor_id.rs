@@ -40,6 +40,7 @@ pub struct ActorId(NonZeroU64);
 impl ActorId {
     /// Allocates an id that no other actor in the process has.
     pub(crate) fn next() -> Self {
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Any step above zero keeps ids unique and increasing.")]
         let id = NEXT_ACTOR_ID.fetch_add(1, Ordering::Relaxed);
         Self(NonZeroU64::new(id).expect("ids start at 1, and the counter reaches 0 again only after 2^64 spawns"))
     }

@@ -395,6 +395,10 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
     let message = spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: original })).await.unwrap_err();
     let closed = spawned.try_tell(message).unwrap_err();
     assert!(matches!(closed, TryTellError::Closed(_)), "a closed inbox reports Closed");
+    assert_eq!(
+        (format!("{closed:?}"), closed.to_string()),
+        ("Closed(..)".to_owned(), "the actor inbox is closed".to_owned())
+    );
     if let LifecycleMessage::Ack(returned) = closed.into_message() {
         returned.ack.send(()).unwrap();
     }

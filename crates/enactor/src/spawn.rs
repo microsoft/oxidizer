@@ -351,10 +351,15 @@ impl<M: Message> ActorWithPlacement<M> {
     /// # use enactor::{ActorWithPlacement, CompletionTimeoutError};
     /// # use tick::Clock;
     /// // Give the writer 10 seconds to save its queue.
-    /// async fn shut_down(writer: &ActorWithPlacement<Vec<u8>>, clock: &Clock) -> Result<(), CompletionTimeoutError> {
+    /// async fn shut_down(
+    ///     writer: &ActorWithPlacement<Vec<u8>>,
+    ///     clock: &Clock,
+    /// ) -> Result<(), CompletionTimeoutError> {
     ///     // An error means that the writer already left its message loop.
     ///     let _ = writer.drain().await;
-    ///     writer.wait_for_completion(clock, Duration::from_secs(10)).await
+    ///     writer
+    ///         .wait_for_completion(clock, Duration::from_secs(10))
+    ///         .await
     /// }
     /// ```
     pub async fn wait_for_completion(&self, clock: &Clock, timeout: Duration) -> Result<(), CompletionTimeoutError> {
@@ -456,11 +461,12 @@ pub struct ActorSpawner<'rt, S = NoStream> {
     stream: S,
 }
 
-impl<S> fmt::Debug for ActorSpawner<'_, S> {
+impl<S: fmt::Debug> fmt::Debug for ActorSpawner<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ActorSpawner")
             .field("placement", &self.placement)
             .field("capacity", &self.capacity)
+            .field("stream", &self.stream)
             .finish_non_exhaustive()
     }
 }

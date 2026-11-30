@@ -42,9 +42,11 @@ const MESSAGES_PER_YIELD: u8 = 64;
 async fn yield_now() {
     let mut yielded = false;
     poll_fn(|cx| {
+        // #[gamma::skip(cond.always_false, tag = "timeout", reason = "The yield never completes, so every actor stops at its 65th receive and each test that waits for it hangs.")]
         if yielded {
             Poll::Ready(())
         } else {
+            // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "The yield never completes, so every actor stops at its 65th receive and each test that waits for it hangs.")]
             yielded = true;
             cx.waker().wake_by_ref();
             Poll::Pending
@@ -246,6 +248,7 @@ impl<M: Message> Inbox<M> {
     /// After a stop, it delivers nothing more.
     pub(crate) fn request(&self, signal: Signal) {
         self.delivery.close();
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "The inbox then waits on a closed mailbox, so an actor that stops or drains itself never ends and each test that waits for it hangs.")]
         self.state.set(signal.apply(self.state()));
     }
 
@@ -268,6 +271,7 @@ impl<M: Message> Drop for Inbox<M> {
     fn drop(&mut self) {
         // Close first, so that no message arrives after the loop below. Closing
         // also wakes the sends that wait for space, and they get their messages back.
+        // #[gamma::skip(stmt.delete_call, reason = "The loop below also wakes waiting sends. Without the close, only a send from another thread between the loop and the drop of the receiver keeps its message, which a test cannot reach.")]
         self.delivery.close();
         // Closing does not release queued payloads while sender handles remain.
         std::iter::from_fn(|| self.delivery.try_recv().ok()).for_each(drop);

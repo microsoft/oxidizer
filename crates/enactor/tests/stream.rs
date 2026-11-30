@@ -1,12 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorRuntime, Context};
 use flume as mpsc;
 use futures::stream;
+
+use crate::support::yield_now;
 
 #[derive(Debug)]
 struct SinkActor {
@@ -81,32 +84,43 @@ async fn empty_stream_actor(cx: TaskContext) {
     actor.stop().await.expect("actor should stop cleanly");
 }
 
-/// Handles every message at once, and reports when the first one arrives.
-struct BusyActor {
-    started: Option<oneshot::Sender<()>>,
+/// Counts the messages that it handles.
+struct CountingActor {
+    handled: Arc<AtomicUsize>,
 }
 
-impl Actor for BusyActor {
+impl Actor for CountingActor {
     type Message = u32;
 
     async fn handle(&mut self, _message: u32, _ctx: &mut Context<u32>) {
-        if let Some(started) = self.started.take() {
-            started.send(()).expect("the test waits for the first message");
-        }
+        self.handled.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 #[arty::test]
-async fn always_ready_stream_lets_other_tasks_on_the_worker_run(cx: TaskContext) {
-    let (started, first_message) = oneshot::channel();
+async fn busy_actor_yields_the_worker_after_every_64_messages(cx: TaskContext) {
+    let handled = Arc::new(AtomicUsize::new(0));
     let actor = ActorRuntime::new(&cx)
         .builder()
-        .stream(stream::repeat(0_u32))
-        .spawn(BusyActor { started: Some(started) });
+        .stream(stream::iter(0..256_u32))
+        .spawn(CountingActor {
+            handled: Arc::clone(&handled),
+        });
 
     // This task shares the worker with the actor, which always has a message
-    // ready. The task runs again only if the actor yields the worker.
-    first_message.await.unwrap();
+    // ready. The worker gives each of the two tasks one turn in each round, so
+    // every turn of this task sees the messages of one turn of the actor.
+    let mut seen = Vec::new();
+    for _ in 0..100 {
+        let count = handled.load(Ordering::Relaxed);
+        seen.push(count);
+        if count == 256 {
+            break;
+        }
+        yield_now().await;
+    }
+    let started = seen.iter().position(|&count| count != 0).unwrap_or(seen.len());
+
+    assert_eq!(seen[started..], [64, 128, 192, 256]);
     actor.stop().await.unwrap();
-    actor.wait_for_completion(cx.clock(), Duration::from_secs(5)).await.unwrap();
 }

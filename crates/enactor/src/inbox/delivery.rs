@@ -154,6 +154,19 @@ mod tests {
     }
 
     #[test]
+    fn recv_errors_when_channel_closes_while_stream_waits() {
+        let (tx, rx) = Channel::<u8>::bounded(1);
+        let mut delivery = Delivery::new(rx, Some(Box::pin(stream::pending())));
+        let mut cx = TaskContext::from_waker(Waker::noop());
+        let mut recv = pin!(delivery.recv());
+        assert!(recv.as_mut().poll(&mut cx).is_pending());
+
+        drop(tx);
+
+        assert_eq!(recv.as_mut().poll(&mut cx), Poll::Ready(Err(RecvError)));
+    }
+
+    #[test]
     fn try_recv_reads_only_the_channel() {
         let (tx, rx) = Channel::<u8>::bounded(4);
         let delivery = Delivery::new(rx, Some(stream_of(&[10])));
