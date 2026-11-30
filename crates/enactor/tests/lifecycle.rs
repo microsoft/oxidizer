@@ -3,11 +3,14 @@
 
 //! Tests for runtime lifecycle control behavior.
 
+mod shutdown;
+
+use std::num::NonZeroUsize;
 use std::task::Poll;
 use std::time::Duration;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorRuntime, Context};
+use enactor::{Actor, ActorRef, ActorRuntime, Context, TryTellFailure};
 use futures::{FutureExt, poll};
 
 /// Upper bound for completion waits that are expected to succeed.
@@ -338,6 +341,99 @@ async fn completion_timeout_uses_configured_duration(cx: TaskContext) {
         .wait_for_completion(cx.clock(), completion_timeout())
         .await
         .expect("task completes after release");
+}
+
+#[arty::test]
+async fn completion_releases_buffered_replies_while_sender_is_retained(cx: TaskContext) {
+    let runtime = ActorRuntime::from_builtins(&cx);
+    let actor = runtime.builder().spawn(LifecycleActor::default());
+    let retained = actor.actor().clone();
+    let release = block_lifecycle_actor(&retained).await;
+    let mut queued = buffer_lifecycle_messages(&retained, 1).await.pop().unwrap();
+    actor.stop().await.unwrap();
+    assert!(poll!(&mut queued).is_pending(), "the active handler still owns the inbox");
+
+    release.send(()).unwrap();
+    actor.wait_for_completion(cx.clock(), completion_timeout()).await.unwrap();
+
+    assert!(
+        matches!(poll!(&mut queued), Poll::Ready(Err(_))),
+        "actor completion must release queued messages without dropping retained senders"
+    );
+    assert!(retained.is_closed());
+}
+
+#[arty::test]
+async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
+    let runtime = ActorRuntime::from_builtins(&cx);
+    let spawned = runtime.builder().with_capacity(1).spawn(LifecycleActor::default());
+    let release = block_lifecycle_actor(spawned.actor()).await;
+    let (accepted, handled) = oneshot::channel();
+    assert!(spawned.try_tell(LifecycleMessage::Ack(Ack { ack: accepted })).is_ok());
+
+    let (original, received) = oneshot::channel();
+    let full = spawned.try_tell(LifecycleMessage::Ack(Ack { ack: original })).unwrap_err();
+    assert!(matches!(full, TryTellFailure::Full(_)), "a full inbox reports Full");
+    let mut pending = Box::pin(spawned.tell_owned(full.into_message()));
+    assert!(poll!(&mut pending).is_pending());
+    let (waiting, delivered) = oneshot::channel();
+    let mut pending_tell = Box::pin(spawned.tell(LifecycleMessage::Ack(Ack { ack: waiting })));
+    assert!(poll!(&mut pending_tell).is_pending());
+    release.send(()).unwrap();
+    assert!(pending.await.is_ok());
+    pending_tell.await.unwrap();
+    received.await.unwrap();
+    delivered.await.unwrap();
+    handled.await.unwrap();
+
+    spawned.drain().await.unwrap();
+    spawned.wait_for_completion(cx.clock(), completion_timeout()).await.unwrap();
+    let (original, received) = oneshot::channel();
+    let message = spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: original })).await.unwrap_err();
+    let closed = spawned.try_tell(message).unwrap_err();
+    assert!(matches!(closed, TryTellFailure::Closed(_)), "a closed inbox reports Closed");
+    if let LifecycleMessage::Ack(returned) = closed.into_message() {
+        returned.ack.send(()).unwrap();
+    }
+    received.await.unwrap();
+}
+
+struct Gated(Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>);
+
+impl Actor for Gated {
+    type Message = usize;
+
+    async fn handle(&mut self, _: usize, _ctx: &mut Context<usize>) {
+        if let Some((started, release)) = self.0.take() {
+            started.send(()).expect("the test keeps the observer alive");
+            release.await.expect("the test sends the release");
+        }
+    }
+}
+
+#[arty::test]
+async fn runtime_inbox_capacity_sets_the_spawn_default(cx: TaskContext) {
+    let default = ActorRuntime::from_builtins(&cx);
+    let custom = default.clone().with_inbox_capacity(NonZeroUsize::new(4).unwrap());
+    assert_eq!(custom.inbox_capacity().get(), 4);
+
+    for (runtime, expected, override_size) in [(&default, 31, None), (&custom, 4, None), (&custom, 2, Some(2))] {
+        let (started, ready) = oneshot::channel();
+        let (release, gate) = oneshot::channel();
+        let actor = Gated(Some((started, gate)));
+        let actor: ActorRef<usize> = match override_size {
+            Some(size) => runtime.builder().with_capacity(size).spawn(actor).into(),
+            None => runtime.spawn(actor),
+        };
+        actor.tell(0).await.unwrap();
+        ready.await.unwrap();
+        for value in 1..=expected {
+            actor.try_tell(value).unwrap();
+        }
+        assert!(matches!(actor.try_tell(expected + 1), Err(TryTellFailure::Full(value)) if value == expected + 1));
+        actor.stop().await.unwrap();
+        release.send(()).unwrap();
+    }
 }
 
 #[arty::test]

@@ -87,6 +87,11 @@ impl<T> Clone for Sender<T> {
 }
 
 impl<T> Sender<T> {
+    /// Returns whether sends are closed or no receiver remains.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.state.is_closed() || self.inner.is_disconnected()
+    }
+
     /// Sends a value after waiting for bounded channel capacity.
     ///
     /// # Errors

@@ -16,8 +16,11 @@ use tick::Clock;
 
 use crate::exit::LoopExit;
 use crate::inbox::MessageStream;
-use crate::runtime::{ActorRuntime, DEFAULT_CAPACITY, Dispatched};
-use crate::{Actor, ActorExit, ActorId, ActorRef, CompletionTimeoutError, Context, Inbox, Message, PlacementToken, TaskMeta};
+use crate::runtime::{ActorRuntime, Dispatched};
+use crate::{
+    Actor, ActorExit, ActorId, ActorRef, AskError, CompletionTimeoutError, Context, Inbox, Message, PlacementToken, Reply, TaskMeta,
+    TellError, TryTellFailure,
+};
 
 /// Completion of an actor task, shared by every clone of its handle.
 type Completion = Shared<BoxFuture<'static, Outcome>>;
@@ -99,7 +102,10 @@ impl<M: Message> fmt::Debug for WithStream<M> {
     }
 }
 
-/// An actor reference together with the worker-thread placement it was assigned.
+/// An actor reference with its worker-thread placement and completion observation.
+///
+/// Messaging methods delegate to [`ActorRef`] while retaining completion observation.
+/// Future-returning delegates add no async state machine around the underlying future.
 #[derive(Debug)]
 pub struct ActorWithPlacement<M: Message> {
     actor: ActorRef<M>,
@@ -136,6 +142,123 @@ impl<M: Message> ActorWithPlacement<M> {
     #[must_use]
     pub const fn id(&self) -> ActorId {
         self.actor.id()
+    }
+
+    /// Returns whether the actor no longer accepts messages, as with [`ActorRef::is_closed`].
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.actor.is_closed()
+    }
+
+    /// Sends a fire-and-forget message, as with [`ActorRef::tell`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TellError`] if the actor's inbox is closed.
+    pub fn tell(&self, message: M) -> impl Future<Output = Result<(), TellError>> {
+        self.actor.tell(message)
+    }
+
+    /// Waits for inbox capacity and returns the message if admission fails.
+    ///
+    /// See [`ActorRef::tell_owned`] for admission and shutdown race semantics.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original message if the inbox rejects the send.
+    pub fn tell_owned(&self, message: M) -> impl Future<Output = Result<(), M>> {
+        self.actor.tell_owned(message)
+    }
+
+    /// Tries to send without waiting for inbox capacity, as with [`ActorRef::try_tell`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the original message in [`TryTellFailure::Full`] or
+    /// [`TryTellFailure::Closed`] if the inbox cannot admit it.
+    pub fn try_tell(&self, message: M) -> Result<(), TryTellFailure<M>> {
+        self.actor.try_tell(message)
+    }
+
+    /// Sends a zero-payload ask and waits for its reply, as with [`ActorRef::ask`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AskError`] if admission fails or the reply is dropped.
+    pub fn ask<R>(&self, variant: fn(Reply<R>) -> M) -> impl Future<Output = Result<R, AskError>>
+    where
+        R: Send + 'static,
+    {
+        self.actor.ask(variant)
+    }
+
+    /// Sends a one-payload ask and waits for its reply, as with [`ActorRef::ask_with`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AskError`] if admission fails or the reply is dropped.
+    pub fn ask_with<A, R>(&self, variant: fn(A, Reply<R>) -> M, arg: A) -> impl Future<Output = Result<R, AskError>>
+    where
+        A: Send + 'static,
+        R: Send + 'static,
+    {
+        self.actor.ask_with(variant, arg)
+    }
+
+    /// Sends a zero-payload ask and waits up to `timeout`, as with [`ActorRef::ask_timeout`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`ActorRef::ask_timeout`].
+    pub fn ask_timeout<R>(&self, variant: fn(Reply<R>) -> M, clock: &Clock, timeout: Duration) -> impl Future<Output = Result<R, AskError>>
+    where
+        R: Send + 'static,
+    {
+        self.actor.ask_timeout(variant, clock, timeout)
+    }
+
+    /// Sends a one-payload ask and waits up to `timeout`, as with [`ActorRef::ask_with_timeout`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`ActorRef::ask_with_timeout`].
+    pub fn ask_with_timeout<A, R>(
+        &self,
+        variant: fn(A, Reply<R>) -> M,
+        payload: A,
+        clock: &Clock,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<R, AskError>>
+    where
+        A: Send + 'static,
+        R: Send + 'static,
+    {
+        self.actor.ask_with_timeout(variant, payload, clock, timeout)
+    }
+
+    /// Requests stop after the current message, as with [`ActorRef::stop`].
+    ///
+    /// This does not wait for actor exit. Use [`wait_for_completion`](Self::wait_for_completion)
+    /// or [`exit`](Self::exit) separately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TellError`] if the actor's control lane is closed.
+    pub fn stop(&self) -> impl Future<Output = Result<(), TellError>> {
+        self.actor.stop()
+    }
+
+    /// Closes the inbox and requests processing of queued messages before exit.
+    ///
+    /// Delegates to [`ActorRef::drain`]. This does not wait for actor exit.
+    /// Use [`wait_for_completion`](Self::wait_for_completion) or
+    /// [`exit`](Self::exit) separately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TellError`] if the actor's control lane is closed.
+    pub fn drain(&self) -> impl Future<Output = Result<(), TellError>> {
+        self.actor.drain()
     }
 
     /// Worker-thread placement assigned to the actor.
@@ -226,7 +349,7 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
         Self {
             runtime,
             task_meta: None,
-            capacity: DEFAULT_CAPACITY,
+            capacity: runtime.inbox_capacity().get(),
             stream: NoStream,
         }
     }
@@ -330,6 +453,8 @@ impl<S> ActorSpawner<'_, S> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::num::NonZeroUsize;
+
     use arty::task::Context as TaskContext;
 
     use super::ActorRuntime;
@@ -339,7 +464,9 @@ mod tests {
     async fn builder_uses_tuned_default_and_preserves_override(cx: TaskContext) {
         let runtime = ActorRuntime::from_builtins(&cx);
 
-        assert_eq!(runtime.builder().capacity, 224);
+        assert_eq!(runtime.builder().capacity, 31);
+        let runtime = runtime.with_inbox_capacity(NonZeroUsize::new(63).unwrap());
+        assert_eq!(runtime.builder().capacity, 63);
         assert_eq!(runtime.builder().with_capacity(7).capacity, 7);
     }
 

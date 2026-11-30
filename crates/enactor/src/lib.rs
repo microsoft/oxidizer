@@ -63,7 +63,8 @@
 //! Use [`ActorRuntime::spawn`] for current-thread placement,
 //! [`ActorRuntime::spawn_anywhere`] for runtime-selected placement, or
 //! [`ActorRuntime::builder`] for explicit placement, inbox capacity, or a
-//! stream-backed actor.
+//! stream-backed actor. [`ActorRuntime::with_inbox_capacity`] sets the inbox
+//! capacity for every later spawn from that runtime.
 //!
 //! Send fire-and-forget work with [`ActorRef::tell`] or [`tell!`](macro@tell).
 //! Use [`ActorRef::tell_owned`] or [`ActorRef::try_tell`] when a rejected
@@ -77,12 +78,21 @@
 //! covers the wait for mailbox capacity and the wait for the reply. A request
 //! that timed out can still be handled, because the mailbox may already own it.
 //!
+//! [`ActorWithPlacement`] has the same messaging methods as [`ActorRef`], and
+//! it can also wait for the actor to end. Its [`actor`](ActorWithPlacement::actor)
+//! accessor returns the [`ActorRef`] when you need one.
+//!
 //! # Lifecycle and supervision
 //!
 //! [`ActorWithPlacement::exit`] reports how an actor ended as an
 //! [`ActorExit`]: it stopped, it drained, it panicked, or the runtime aborted
 //! it. [`ActorRuntime::monitor`] sends that exit to a supervisor actor as a
 //! message, so the supervisor can start a new actor after a panic.
+//!
+//! [`Actor::on_shutdown`] runs after the inbox closes and before the actor
+//! ends. Use it to finish work that the actor owns. A stop or drain request
+//! does not wait for the actor to end, so wait with
+//! [`ActorWithPlacement::wait_for_completion`] or [`ActorWithPlacement::exit`].
 //!
 //! Each actor has an [`ActorId`] that no other actor in the process has.
 //! [`ActorRef`] handles compare and hash by that id.

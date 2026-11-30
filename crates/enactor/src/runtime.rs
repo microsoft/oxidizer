@@ -6,6 +6,7 @@
 //! [`ActorRuntime`] owns the default spawn path, placement selection, and actor
 //! loop used by Enactor.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -23,16 +24,20 @@ use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message, Placem
 /// Values moved into the task that runs one actor.
 ///
 /// The task gets a runtime, the actor's inbox, its behavior, and a handle to
-/// itself. The behavior is an [`Actor`] or a receive-loop body. When the actor
-/// runs on another worker, Arty relocates the runtime there, so the actor's own
-/// spawns with no placement stay on its worker.
+/// itself. The behavior is a boxed [`Actor`] or a receive-loop body. When the
+/// actor runs on another worker, Arty relocates the runtime there, so the
+/// actor's own spawns with no placement stay on its worker.
+///
+/// An actor is boxed: every layer between the spawn call and the actor loop
+/// keeps its own slot for these values until the task ends, so an inline actor
+/// would be stored once per layer.
 pub(crate) type TaskData<M, B> = (ActorRuntime, Unaware<(Inbox<M>, B, ActorRef<M>)>);
 
 /// A spawned actor: its handle, its worker, and its task.
 pub(crate) type Dispatched<M> = (ActorRef<M>, PlacementToken, JoinHandle<Unaware<LoopExit>>);
 
 /// Default capacity for actor inboxes.
-pub(crate) const DEFAULT_CAPACITY: usize = 224;
+const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is non-zero");
 
 /// Runtime used to spawn actors onto the Arty scheduler.
 ///
@@ -42,6 +47,7 @@ pub(crate) const DEFAULT_CAPACITY: usize = 224;
 pub struct ActorRuntime {
     cx: TaskContext,
     next_worker: Arc<AtomicUsize>,
+    inbox_capacity: NonZeroUsize,
 }
 
 impl ActorRuntime {
@@ -53,7 +59,23 @@ impl ActorRuntime {
         Self {
             cx: cx.clone(),
             next_worker: Arc::new(AtomicUsize::new(0)),
+            inbox_capacity: DEFAULT_CAPACITY,
         }
+    }
+
+    /// Sets the default data inbox limit for actors subsequently spawned by this runtime.
+    ///
+    /// Child actors that spawn through [`Context::runtime`] use the same limit.
+    #[must_use]
+    pub const fn with_inbox_capacity(mut self, capacity: NonZeroUsize) -> Self {
+        self.inbox_capacity = capacity;
+        self
+    }
+
+    /// Returns the data inbox limit used unless a spawn explicitly overrides it.
+    #[must_use]
+    pub const fn inbox_capacity(&self) -> NonZeroUsize {
+        self.inbox_capacity
     }
 
     /// Spawns an actor on the current core.
@@ -61,7 +83,7 @@ impl ActorRuntime {
     where
         A: Actor,
     {
-        self.dispatch(None, DEFAULT_CAPACITY, actor, None).0
+        self.dispatch(None, self.inbox_capacity.get(), actor, None).0
     }
 
     /// Spawns an actor written as a receive loop on the current core.
@@ -72,7 +94,7 @@ impl ActorRuntime {
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        self.dispatch_with(None, DEFAULT_CAPACITY, body, None).0
+        self.dispatch_with(None, self.inbox_capacity.get(), body, None).0
     }
 
     /// Spawns an actor on a runtime-selected core and returns its placement token.
@@ -103,7 +125,7 @@ impl ActorRuntime {
     where
         A: Actor,
     {
-        self.dispatch_task(task_meta, capacity, stream, actor, Self::run::<A>)
+        self.dispatch_task(task_meta, capacity, stream, Box::new(actor), Self::run::<A>)
     }
 
     /// Spawns a receive-loop body with the same options as [`dispatch`](Self::dispatch).
@@ -254,7 +276,7 @@ impl ActorRuntime {
     }
 
     /// Runs the actor loop until the inbox closes or the actor requests stop.
-    pub(crate) async fn run<A>(data: TaskData<A::Message, A>) -> Unaware<LoopExit>
+    pub(crate) async fn run<A>(data: TaskData<A::Message, Box<A>>) -> Unaware<LoopExit>
     where
         A: Actor,
     {
@@ -270,7 +292,10 @@ impl ActorRuntime {
             }
         }
 
-        unaware(inbox.exit())
+        let exit = inbox.exit();
+        drop(inbox);
+        actor.on_shutdown().await;
+        unaware(exit)
     }
 
     /// Runs a receive-loop body until it returns.
@@ -292,5 +317,40 @@ impl ActorRuntime {
 impl ThreadAware for ActorRuntime {
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
         self.cx.relocate(source, destination);
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::{ActorRuntime, TaskData};
+    use crate::{Actor, Context};
+
+    /// State size that would dominate every task layer if it were stored inline.
+    const LARGE_STATE: usize = 4096;
+
+    struct LargeActor {
+        state: [u8; LARGE_STATE],
+    }
+
+    impl Actor for LargeActor {
+        type Message = ();
+
+        async fn handle(&mut self, (): (), _ctx: &mut Context<()>) {
+            self.state[0] = self.state[0].wrapping_add(1);
+        }
+    }
+
+    fn returned_future_size<D, F>(_: fn(D) -> F) -> usize {
+        size_of::<F>()
+    }
+
+    #[test]
+    fn task_layers_hold_the_actor_by_pointer() {
+        let data = size_of::<TaskData<(), Box<LargeActor>>>();
+        assert!(data < LARGE_STATE / 8, "spawn data holds the actor inline: {data} bytes");
+
+        let run = returned_future_size(ActorRuntime::run::<LargeActor>);
+        assert!(run < LARGE_STATE / 4, "the actor loop holds the actor inline: {run} bytes");
     }
 }

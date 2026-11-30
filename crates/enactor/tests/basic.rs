@@ -4,8 +4,10 @@
 //! Basic actor runtime tests.
 
 use std::collections::HashSet;
+use std::error::Error;
+use std::time::Duration;
 
-use enactor::{Actor, ActorId, ActorRef, ActorRuntime, Context, Reply};
+use enactor::{Actor, ActorId, ActorRef, ActorRuntime, ActorWithPlacement, Context, Reply, TellError};
 
 struct Reset {
     ack: oneshot::Sender<()>,
@@ -14,6 +16,8 @@ struct Reset {
 enum Message {
     Ping(Reply<String>),
     Reset(Reset),
+    RoundTrip(Reset, Reply<Reset>),
+    Cancel(Reply<()>),
 }
 
 struct PongActor {
@@ -33,6 +37,10 @@ impl Actor for PongActor {
                 self.count = 0;
                 let _ = message.ack.send(());
             }
+            Message::RoundTrip(message, reply) => {
+                let _ = reply.send(message);
+            }
+            Message::Cancel(reply) => drop(reply),
         }
     }
 }
@@ -55,6 +63,115 @@ async fn basic_ping_pong(cx: arty::task::Context) {
     assert_eq!(reply, "pong #1");
 
     pong.stop().await.expect("stop failed");
+}
+
+#[arty::test]
+async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
+    let runtime = ActorRuntime::from_builtins(&cx);
+    let pong = runtime.builder().spawn(PongActor { count: 0 });
+
+    assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #1");
+    assert_eq!(pong.actor().ask(Message::Ping).await.unwrap(), "pong #2");
+    assert_eq!(pong.ask_timeout(Message::Ping, cx.clock(), Duration::from_secs(5)).await.unwrap(), "pong #3");
+
+    let (reset_tx, reset_rx) = oneshot::channel();
+    pong.tell(Message::Reset(Reset { ack: reset_tx })).await.unwrap();
+    reset_rx.await.unwrap();
+    assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #1");
+
+    let (reset_tx, reset_rx) = oneshot::channel();
+    assert!(pong.tell_owned(Message::Reset(Reset { ack: reset_tx })).await.is_ok());
+    reset_rx.await.unwrap();
+    assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #1");
+
+    let (ack, received) = oneshot::channel();
+    let returned = pong.ask_with(Message::RoundTrip, Reset { ack }).await.unwrap();
+    returned.ack.send(()).unwrap();
+    received.await.unwrap();
+
+    let (ack, received) = oneshot::channel();
+    let returned = pong
+        .ask_with_timeout(Message::RoundTrip, Reset { ack }, cx.clock(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    returned.ack.send(()).unwrap();
+    received.await.unwrap();
+
+    assert!(pong.ask(Message::Cancel).await.unwrap_err().is_canceled());
+    assert!(!pong.is_closed());
+    pong.stop().await.unwrap();
+    pong.wait_for_completion(cx.clock(), Duration::from_secs(5)).await.unwrap();
+    assert!(pong.is_closed());
+
+    pong.tell(Message::Cancel(Reply::channel().0)).await.unwrap_err();
+    let error = pong.ask(Message::Ping).await.unwrap_err();
+    assert!(error.source().is_some_and(<dyn Error>::is::<TellError>));
+    let (ack, _received) = oneshot::channel();
+    let error = pong.ask_with(Message::RoundTrip, Reset { ack }).await.err().unwrap();
+    assert!(error.source().is_some_and(<dyn Error>::is::<TellError>));
+    pong.stop().await.unwrap_err();
+    pong.drain().await.unwrap_err();
+}
+
+fn future_size<A: 'static, F>(_: impl FnOnce(&'static A) -> F) -> usize {
+    size_of::<F>()
+}
+
+#[test]
+fn retained_handle_futures_match_actor_ref_sizes() {
+    type Payload = [u8; 1024];
+    type Request = (Payload, Reply<()>);
+
+    for (method, reference, retained) in [
+        (
+            "tell",
+            future_size(|actor: &'static ActorRef<Payload>| actor.tell([0; 1024])),
+            future_size(|actor: &'static ActorWithPlacement<Payload>| actor.tell([0; 1024])),
+        ),
+        (
+            "tell_owned",
+            future_size(|actor: &'static ActorRef<Payload>| actor.tell_owned([0; 1024])),
+            future_size(|actor: &'static ActorWithPlacement<Payload>| actor.tell_owned([0; 1024])),
+        ),
+        (
+            "ask",
+            future_size(|actor: &'static ActorRef<Reply<()>>| actor.ask(std::convert::identity)),
+            future_size(|actor: &'static ActorWithPlacement<Reply<()>>| actor.ask(std::convert::identity)),
+        ),
+        (
+            "ask_with",
+            future_size(|actor: &'static ActorRef<Request>| actor.ask_with(|payload, reply| (payload, reply), [0; 1024])),
+            future_size(|actor: &'static ActorWithPlacement<Request>| actor.ask_with(|payload, reply| (payload, reply), [0; 1024])),
+        ),
+        (
+            "stop",
+            future_size(|actor: &'static ActorRef<Payload>| actor.stop()),
+            future_size(|actor: &'static ActorWithPlacement<Payload>| actor.stop()),
+        ),
+        (
+            "drain",
+            future_size(|actor: &'static ActorRef<Payload>| actor.drain()),
+            future_size(|actor: &'static ActorWithPlacement<Payload>| actor.drain()),
+        ),
+    ] {
+        assert_eq!(retained, reference, "{method} must not add another future state machine");
+    }
+}
+
+#[arty::test]
+async fn retained_handle_requests_remain_lazy(cx: arty::task::Context) {
+    let runtime = ActorRuntime::from_builtins(&cx);
+    let pong = runtime.builder().spawn(PongActor { count: 0 });
+    let stop = pong.stop();
+    let drain = pong.drain();
+    let ping = pong.ask(Message::Ping);
+
+    assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #1");
+    drop((stop, drain, ping));
+    assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #2");
+
+    pong.drain().await.unwrap();
+    pong.wait_for_completion(cx.clock(), Duration::from_secs(5)).await.unwrap();
 }
 
 enum Identify {

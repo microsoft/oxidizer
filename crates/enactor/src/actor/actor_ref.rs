@@ -110,6 +110,15 @@ impl<M> ActorRef<M>
 where
     M: Message,
 {
+    /// Returns whether the actor no longer accepts messages.
+    ///
+    /// Closure does not establish actor completion. A draining or stopped actor
+    /// can still own an active handler or queued messages.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.message_tx.is_closed()
+    }
+
     /// Sends a fire-and-forget message to the actor.
     pub fn tell(&self, message: M) -> impl Future<Output = Result<(), TellError>> {
         // Forward the inbox send future instead of awaiting it in an `async fn`,
@@ -236,6 +245,9 @@ where
     }
 
     /// Stops the actor after the current message finishes.
+    ///
+    /// Queued messages are discarded when the actor leaves its receive loop,
+    /// even while sender handles remain alive.
     pub async fn stop(&self) -> Result<(), TellError> {
         self.control_tx.stop().await?;
         self.message_tx.close();

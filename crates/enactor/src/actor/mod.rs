@@ -24,4 +24,13 @@ pub trait Actor: Send + 'static {
 
     /// Processes one message with exclusive access to the actor state.
     fn handle(&mut self, msg: Self::Message, ctx: &mut Context<Self::Message>) -> impl Future<Output = ()> + Send;
+
+    /// Completes owned work after the inbox closes and before actor completion.
+    ///
+    /// The default implementation does nothing. This hook does not run after
+    /// an unwinding handler panic, after the runtime aborts the actor task, or
+    /// after a process abort.
+    fn on_shutdown(&mut self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }

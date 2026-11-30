@@ -190,6 +190,9 @@ impl<M: Message> Drop for Inbox<M> {
     fn drop(&mut self) {
         self.delivery.close();
         self.control_rx.close();
+        // Closing does not release queued payloads while sender handles remain.
+        while self.delivery.try_recv().is_ok() {}
+        while self.control_rx.try_recv().is_ok() {}
     }
 }
 
