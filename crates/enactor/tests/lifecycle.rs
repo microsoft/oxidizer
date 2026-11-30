@@ -401,6 +401,28 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
     received.await.unwrap();
 }
 
+#[arty::test]
+async fn stop_returns_a_waiting_tell_owned_message_while_the_handler_runs(cx: TaskContext) {
+    let runtime = ActorRuntime::new(&cx);
+    let spawned = runtime.builder().capacity(NonZeroUsize::MIN).spawn(LifecycleActor::default());
+    let release = block_lifecycle_actor(spawned.actor()).await;
+    let (queued, _queued_rx) = oneshot::channel();
+    spawned.try_tell(LifecycleMessage::Ack(Ack { ack: queued })).unwrap();
+    let (waiting, waiting_rx) = oneshot::channel();
+    let mut pending = Box::pin(spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: waiting })));
+    assert!(poll!(&mut pending).is_pending());
+
+    spawned.stop().await.unwrap();
+
+    // The handler still runs and the inbox still exists, but the close wins.
+    let Poll::Ready(Err(LifecycleMessage::Ack(returned))) = poll!(&mut pending) else {
+        panic!("a close must give the waiting message back");
+    };
+    returned.ack.send(()).unwrap();
+    waiting_rx.await.unwrap();
+    release.send(()).unwrap();
+}
+
 struct Gated(Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>);
 
 impl Actor for Gated {
