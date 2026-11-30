@@ -22,6 +22,7 @@ allowed_external_types = [
     "bytesbuf::mem::opaque_memory::OpaqueMemory",
     "bytesbuf::mem::has_memory::HasMemory",
     "bytesbuf::mem::memory::Memory",
+    "bytesbuf::mem::memory_shared::MemoryShared",
     "data_privacy::redaction_engine::RedactionEngine",
     "fetch_options::*",
     "fetch_tls::*",

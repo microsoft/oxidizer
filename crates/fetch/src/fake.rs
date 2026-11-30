@@ -131,7 +131,7 @@ impl HttpClient {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
     use http::StatusCode;
     use http_extensions::FakeHandler;
@@ -179,12 +179,12 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn fake_builder_custom_clock() {
-        let clock = tick::ClockControl::new().auto_advance(Duration::from_secs(2)).to_clock();
+        let system_time = SystemTime::UNIX_EPOCH + Duration::from_secs(2);
+        let clock = tick::ClockControl::new_at(system_time).to_clock();
 
         let _client = HttpClient::builder_fake(FakeHandler::never_completes(), &clock)
-            .custom_pipeline(|root, ctx| {
-                let dbg = format!("{:?}", ctx.clock());
-                assert!(dbg.contains("kind: \"controlled\""));
+            .custom_pipeline(move |root, ctx| {
+                assert_eq!(ctx.clock().system_time(), system_time);
                 root
             })
             .build();

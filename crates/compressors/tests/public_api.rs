@@ -106,6 +106,16 @@ fn resources_expose_usable_memory() {
 }
 
 #[test]
+fn demo_resources_share_the_global_provider() {
+    let first = Resources::global();
+    let second = Resources::global();
+    assert!(std::ptr::eq(first, second));
+
+    let default = Resources::default();
+    assert!(default.memory().reserve(16).remaining_capacity() >= 16);
+}
+
+#[test]
 fn every_enabled_runtime_format_round_trips() {
     let payload = b"runtime selected format ".repeat(200);
 
