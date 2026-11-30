@@ -60,10 +60,6 @@ required-features = ["http-readiness-tower"]
 name = "http_readiness_tower"
 required-features = ["http-readiness-tower"]
 
-[[test]]
-name = "tcp_readiness_tokio"
-required-features = ["tcp-readiness-tokio"]
-
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

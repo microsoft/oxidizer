@@ -52,8 +52,19 @@ enum BindStep {
 }
 
 enum AcceptStep {
+    Ready(Arc<AtomicBool>),
     Error(io::ErrorKind),
     Pending,
+}
+
+struct ScriptedStream {
+    dropped: Arc<AtomicBool>,
+}
+
+impl Drop for ScriptedStream {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
 }
 
 #[derive(Clone)]
@@ -122,7 +133,7 @@ impl ScriptedIo {
 
 impl TcpIo for ScriptedIo {
     type Listener = ();
-    type Stream = ();
+    type Stream = ScriptedStream;
 
     fn bind(&self, _address: SocketAddr) -> impl Future<Output = io::Result<Self::Listener>> + Send {
         let inner = Arc::clone(&self.inner);
@@ -144,20 +155,18 @@ impl TcpIo for ScriptedIo {
         let inner = Arc::clone(&self.inner);
         async move {
             inner.accept_calls.fetch_add(1, Ordering::SeqCst);
-            let error = {
+            let step = {
                 let mut accepts = inner.accepts.lock().unwrap();
                 match accepts.front() {
-                    Some(AcceptStep::Error(kind)) => {
-                        let kind = *kind;
-                        accepts.pop_front();
-                        Some(kind)
-                    }
                     Some(AcceptStep::Pending) => None,
+                    Some(AcceptStep::Ready(_) | AcceptStep::Error(_)) => accepts.pop_front(),
                     None => panic!("test must script every accept outcome"),
                 }
             };
-            match error {
-                Some(kind) => Err(io::Error::from(kind)),
+            match step {
+                Some(AcceptStep::Ready(dropped)) => Ok(ScriptedStream { dropped }),
+                Some(AcceptStep::Error(kind)) => Err(io::Error::from(kind)),
+                Some(AcceptStep::Pending) => unreachable!(),
                 None => std::future::pending().await,
             }
         }
@@ -215,6 +224,33 @@ runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
     assert!(server.await.unwrap_err().is_cancelled());
 });
 
+runtime_test!(initial_bind_failure_is_returned, {
+    let io = ScriptedIo::new([BindStep::Error(io::ErrorKind::PermissionDenied)], std::iter::empty::<AcceptStep>());
+    let mut monitor = ScriptedMonitor::healthy();
+
+    let error = serve_with(io.clone(), &mut monitor, ADDRESS, &Clock::new_frozen())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(io.inner.bind_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(io.inner.accept_calls.load(Ordering::SeqCst), 0);
+});
+
+runtime_test!(accepted_connection_is_closed, {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let io = ScriptedIo::new([BindStep::Ready], [AcceptStep::Ready(Arc::clone(&dropped)), AcceptStep::Pending]);
+    let (_component, monitor, _publisher) = healthy_fixture().await;
+    let server = spawn_server(io.clone(), monitor, Clock::new_frozen());
+
+    io.wait_for_accept_calls(2).await;
+    assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(io.inner.bind_calls.load(Ordering::SeqCst), 1);
+
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+});
+
 runtime_test!(health_change_cancels_retry_wait, {
     let (_component, mut monitor, mut publisher) = healthy_fixture().await;
     let mut retry_monitor = monitor.clone();
@@ -245,7 +281,7 @@ runtime_test!(healthy_report_change_keeps_retry_waiting, {
 runtime_test!(health_change_after_rebind_failure_stops_rebinding, {
     let io = ScriptedIo::new(
         [BindStep::Ready, BindStep::Error(io::ErrorKind::AddrInUse)],
-        [AcceptStep::Error(io::ErrorKind::ConnectionAborted)],
+        [AcceptStep::Error(io::ErrorKind::Other)],
     );
     let (_component, mut monitor, mut publisher) = healthy_fixture().await;
     let control = ClockControl::new();
