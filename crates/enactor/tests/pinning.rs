@@ -123,3 +123,11 @@ async fn receive_loop_runs_on_the_worker_of_its_placement(cx: TaskContext) {
 
     assert_eq!(thread_rx.await.unwrap(), other.id());
 }
+
+#[arty::test(workers = 2)]
+async fn runtime_from_a_task_context_spawns_on_the_worker_of_that_task(cx: TaskContext) {
+    let rt = ActorRuntime::from(&cx);
+    let actor: ActorRef<ThreadMessage> = rt.spawn(ThreadActor { thread_id: None });
+
+    assert_eq!(actor.ask(ThreadMessage::Ping).await.unwrap(), thread::current().id());
+}

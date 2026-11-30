@@ -42,8 +42,9 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is 
 
 /// Spawns actors onto the workers of an Arty runtime.
 ///
-/// Create one from the [`Context`](arty::task::Context) of an Arty task. A
-/// spawn with no placement runs the actor on the worker of that task.
+/// Create one from the [`Context`](arty::task::Context) of an Arty task, with
+/// [`new`](Self::new) or with `From`. A spawn with no placement runs the actor
+/// on the worker of that task.
 ///
 /// A clone is cheap and uses the same Arty runtime. A spawn with
 /// [`Placement::Any`] takes the next worker in the order that
@@ -391,6 +392,13 @@ impl ActorRuntime {
         body(&mut inbox, &ctx).await;
 
         unaware(inbox.finish())
+    }
+}
+
+impl From<&TaskContext> for ActorRuntime {
+    /// Creates a runtime from the context of an Arty task, as [`ActorRuntime::new`] does.
+    fn from(cx: &TaskContext) -> Self {
+        Self::new(cx)
     }
 }
 
