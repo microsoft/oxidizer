@@ -16,6 +16,18 @@ import '.anvil/anvil.just'
 
 # Repository-specific utilities outside Cargo Anvil.
 
+# Pin release classification to keep planner output reproducible across machines.
+release_cargo_semver_checks_version := "0.51.0"
+
+# Release planning requires cargo-semver-checks, but the PR advisory no longer
+# belongs to the Anvil check catalog.
+[group("release-setup")]
+release-semver-checks-setup installer="install": (_install-tool "cargo-semver-checks" release_cargo_semver_checks_version installer)
+
+# Verify the release planner has its pinned cargo-semver-checks executable.
+[group("release-setup")]
+release-semver-checks-validate-prereqs: (_check-tool "cargo-semver-checks" release_cargo_semver_checks_version)
+
 # Test feature combinations excluded by all-features and no-default-features runs.
 [arg("package", long, pattern='(?:compressors|fetch)')]
 [script("pwsh", "-NoProfile")]

@@ -29,6 +29,11 @@ This document is the reference for the human-driven release tooling in
   requested packages are detected. The script must be run from an
   interactive terminal.
 
+  Before the first release operation, run
+  `just release-semver-checks-setup`. This command installs the
+  repository-pinned `cargo-semver-checks` tool. The release driver requires
+  this tool to classify public API changes.
+
   In every mode the same pipeline runs: plan resolution,
   cascade toward dependents, an interactive elevation review for any
   modified-but-unreleased dependencies, a final plan display, then
