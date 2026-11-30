@@ -25,7 +25,6 @@ use std::process;
 use argh::FromArgs;
 use fetch::HttpClient;
 use fetch::tls::{ClientIdentity, TlsOptions};
-use observed::Sink;
 use serde_json::Value;
 use tracing::info;
 
@@ -75,8 +74,8 @@ async fn main() -> Result<(), ohno::AppError> {
     info!("Loaded the client identity");
 
     // Build a rustls client with the client identity.
-    // An application passes its own sink. `Sink::noop()` drops every event.
-    let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::new(Sink::noop()))
+    // The sink prints the request events and the connection events.
+    let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::new(utils::print_sink()))
         .tls_options(TlsOptions::builder_rustls().client_identity(identity).build())
         .build();
 

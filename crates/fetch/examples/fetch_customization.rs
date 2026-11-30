@@ -10,7 +10,6 @@ use fetch::resilience::HttpClone;
 use fetch::resilience::retry::HttpRetryLayerExt;
 use fetch::{HttpClient, HttpResponse, HttpResponseBuilder, StatusExt};
 use http::StatusCode;
-use observed::Sink;
 
 #[path = "util/utils.rs"]
 mod utils;
@@ -32,8 +31,8 @@ async fn main() -> Result<(), ohno::AppError> {
             .build()
     });
 
-    // An application passes its own sink. `Sink::noop()` drops every event.
-    let client = HttpClient::builder_fake(fake_handler, FakeDeps::new(Sink::noop()))
+    // The sink prints the request events.
+    let client = HttpClient::builder_fake(fake_handler, FakeDeps::new(utils::print_sink()))
         .standard_pipeline(|pipeline, _context| {
             pipeline
                 // Increase the total timeout.

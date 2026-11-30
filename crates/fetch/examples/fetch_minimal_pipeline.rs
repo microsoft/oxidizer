@@ -6,18 +6,15 @@
 //! The minimal pipeline contains no middleware.
 
 use fetch::HttpClient;
-use observed::Sink;
 
 #[path = "util/utils.rs"]
 mod utils;
 
 #[tokio::main]
 async fn main() -> Result<(), ohno::AppError> {
-    utils::init_tracing();
-
     // This client uses no middleware.
-    // An application passes its own sink. `Sink::noop()` drops every event.
-    let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::new(Sink::noop()))
+    // The sink prints the connection events.
+    let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::new(utils::print_sink()))
         .minimal_pipeline()
         .build();
 

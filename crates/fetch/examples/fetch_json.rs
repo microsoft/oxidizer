@@ -7,7 +7,6 @@ use std::borrow::Cow;
 
 use fetch::{BaseUri, HttpClient};
 use templated_uri::{EscapedString, templated};
-use tick::ClockControl;
 
 use crate::crates_io_mock::crates_io_fake_handler;
 
@@ -27,8 +26,6 @@ async fn main() -> Result<(), ohno::AppError> {
     let client =
         HttpClient::new_fake(crates_io_fake_handler(crate_name.to_string())).with_base_uri(BaseUri::from_static("https://crates.io/"));
 
-    let watch = ClockControl::new().to_clock().stopwatch();
-
     let mut response = client
         .get(CrateUrl {
             crate_name: crate_name.clone(),
@@ -41,11 +38,8 @@ async fn main() -> Result<(), ohno::AppError> {
     let response = response.read()?;
 
     println!(
-        "crate: {}, downloads: {}, took: {} ms, description: '{}'",
-        crate_name,
-        response.model.downloads,
-        watch.elapsed().as_millis(),
-        response.model.description,
+        "crate: {}, downloads: {}, description: '{}'",
+        crate_name, response.model.downloads, response.model.description,
     );
 
     Ok(())

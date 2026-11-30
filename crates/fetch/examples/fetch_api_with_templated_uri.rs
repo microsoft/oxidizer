@@ -6,7 +6,6 @@
 use fetch::{BaseUri, HttpClient};
 use ohno::AppError;
 use templated_uri::EscapedString;
-use tick::ClockControl;
 
 use crate::crates_io_mock::crates_io_fake_handler;
 
@@ -110,18 +109,14 @@ async fn main() -> Result<(), AppError> {
     let client =
         HttpClient::new_fake(crates_io_fake_handler(crate_name.to_string())).with_base_uri(BaseUri::from_static("https://crates.io/"));
 
-    let watch = ClockControl::new().to_clock().stopwatch();
     let api_client = api::CratesClient::new(client);
     let crate_response = api_client.get_crate(crate_name.clone()).await?;
 
     println!("Single crate response:");
 
     println!(
-        "crate: {}, downloads: {}, took: {} ms, description: '{}'",
-        crate_name,
-        crate_response.model.downloads,
-        watch.elapsed().as_millis(),
-        crate_response.model.description,
+        "crate: {}, downloads: {}, description: '{}'",
+        crate_name, crate_response.model.downloads, crate_response.model.description,
     );
 
     let search_response = api_client.search_crates(crate_name).await?;

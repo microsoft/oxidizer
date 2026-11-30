@@ -24,7 +24,6 @@ use argh::FromArgs;
 use fetch::HttpClient;
 use fetch::tls::{ClientIdentity, TlsOptions};
 use fetch::tokio::TokioDeps;
-use observed::Sink;
 use serde_json::Value;
 use tracing::info;
 
@@ -77,8 +76,8 @@ async fn main() -> Result<(), ohno::AppError> {
     info!("Loaded the client identity");
 
     // Build a native TLS client with the client identity.
-    // An application passes its own sink. `Sink::noop()` drops every event.
-    let client = HttpClient::builder_tokio(TokioDeps::new(Sink::noop()))
+    // The sink prints the request events and the connection events.
+    let client = HttpClient::builder_tokio(TokioDeps::new(utils::print_sink()))
         .tls_options(TlsOptions::builder().client_identity(identity).build())
         .build();
 
