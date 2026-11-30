@@ -236,10 +236,6 @@ runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
         AcceptStep::Error(io::ErrorKind::ConnectionAborted),
         AcceptStep::Error(io::ErrorKind::ConnectionReset),
         AcceptStep::Error(io::ErrorKind::ConnectionRefused),
-        AcceptStep::Error(io::ErrorKind::HostUnreachable),
-        AcceptStep::Error(io::ErrorKind::NetworkDown),
-        AcceptStep::Error(io::ErrorKind::NetworkUnreachable),
-        AcceptStep::Error(io::ErrorKind::Unsupported),
     ];
     #[cfg(target_os = "linux")]
     accepts.extend([
