@@ -29,6 +29,19 @@ dependencies. Do not add test-only APIs to the default public surface.
 Use unit tests for implementation details that a supported public API cannot
 exercise. Keep these tests close to the implementation.
 
+## Test macro output directly
+
+Do not use `trybuild` in this workspace. It runs Cargo inside tests and
+requires workarounds for those builds. Its diagnostic output varies across
+compiler versions and sometimes across machines.
+
+Give a macro known input and assert on output that the macro controls. The
+output can be a generated value or an error message. Use direct assertions or
+`insta` snapshots.
+
+Do not compare diagnostics rendered by rustc. Keep one test if another test
+already covers the same behavior.
+
 ## Keep tests deterministic and fast
 
 Control all inputs and dependencies. Do not depend on test order, host state,
