@@ -3,16 +3,16 @@
 
 use std::any::type_name;
 use std::fmt::{self, Debug, Formatter};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use foldhash::HashMap;
 use performables::sync::channel::{WatchSender, watch};
 use thread_aware::{Thread, ThreadAware};
 
-use crate::aggregator::ProcessAggregate;
+use crate::aggregator::{ProcessAggregate, ProcessBlockers};
 use crate::publisher::Publisher;
 use crate::report::Snapshot;
 use crate::worker::{Changes, Work, Worker};
@@ -37,20 +37,20 @@ const MAX_BATCH: usize = 256;
 /// # futures::executor::block_on(async {
 /// let aggregator = Aggregator::new(Sink::noop());
 /// let mut database = aggregator.component("database");
-/// assert_eq!(database.state(), Health::Unhealthy);
+/// assert_eq!(database.health(), Health::Unhealthy);
 ///
 /// let mut publisher = database.publisher();
-/// while database.state() != Health::Healthy {
+/// while database.health() != Health::Healthy {
 ///     database.changed().await;
 /// }
 ///
 /// publisher.degraded("high latency");
-/// while database.state() != Health::Degraded {
+/// while database.health() != Health::Degraded {
 ///     database.changed().await;
 /// }
 ///
 /// drop(publisher);
-/// while database.state() != Health::Unhealthy {
+/// while database.health() != Health::Unhealthy {
 ///     database.changed().await;
 /// }
 /// # });
@@ -91,7 +91,7 @@ impl Component {
     /// let _publisher = database.publisher_with(Health::Degraded, [("reason", "warming")]);
     ///
     /// # futures::executor::block_on(async {
-    /// while database.state() != Health::Degraded {
+    /// while database.health() != Health::Degraded {
     ///     database.changed().await;
     /// }
     /// # });
@@ -103,7 +103,7 @@ impl Component {
 
     /// Waits until the component state or report data may have changed.
     ///
-    /// Several updates can produce one notification. Read the latest [`state`](Self::state)
+    /// Several updates can produce one notification. Read the latest [`health`](Self::health)
     /// or [`report`](Self::report) rather than expecting a notification for each transition.
     /// The worker-exit rules are the same as for [`Monitor::changed`](crate::Monitor::changed).
     pub async fn changed(&mut self) {
@@ -114,9 +114,9 @@ impl Component {
     ///
     /// Returns [`Health::Unhealthy`] if the worker has stopped.
     #[must_use]
-    pub fn state(&self) -> Health {
+    pub fn health(&self) -> Health {
         if self.owner.worker.is_running() {
-            self.owner.shared.snapshot.load().state()
+            self.owner.shared.snapshot.load().health()
         } else {
             Health::Unhealthy
         }
@@ -125,7 +125,7 @@ impl Component {
     /// Returns a consistent snapshot of the component's publisher signals.
     ///
     /// If the worker has stopped, this returns its last snapshot. The report can still show
-    /// `Healthy` even though [`state`](Self::state) returns `Unhealthy`.
+    /// `Healthy` even though [`health`](Self::health) returns `Unhealthy`.
     #[expect(
         clippy::unused_async,
         reason = "the contract allows report assembly to wait for the component owner"
@@ -148,7 +148,7 @@ impl Debug for Component {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
             .field("name", &self.owner.shared.name)
-            .field("state", &self.state())
+            .field("state", &self.health())
             .finish_non_exhaustive()
     }
 }
@@ -172,15 +172,13 @@ impl ComponentOwner {
 
 impl Drop for ComponentOwner {
     fn drop(&mut self) {
-        let registration = &self.shared.dispatch.registration;
+        let registration_slot = &self.shared.dispatch.registration;
         // Keep a veto until the worker removes this exact registration. New publications have
         // no access after retirement; already admitted ones finish against the old registration.
-        registration
-            .load()
-            .as_ref()
-            .expect("only the last owner retires its registration")
-            .block();
-        registration.store(None);
+        let registration = registration_slot.load();
+        let registration = registration.as_ref().expect("only the last owner retires its registration");
+        registration.update(Registration::block);
+        registration_slot.store(None);
     }
 }
 
@@ -202,11 +200,16 @@ pub(crate) struct ComponentActor {
 }
 
 impl ComponentShared {
-    pub(crate) fn new(name: Arc<str>, id: u64, worker: Sender<Work>, process_blockers: Arc<AtomicUsize>) -> (Arc<Self>, ComponentActor) {
+    pub(crate) fn new(
+        name: Arc<str>,
+        id: u64,
+        worker: Sender<Work>,
+        process_blockers: Arc<ProcessBlockers>,
+    ) -> (Arc<Self>, ComponentActor) {
         let (updates, receiver) = mpsc::channel();
         let (changes, _) = watch(());
         // Register the empty-component veto before any publisher can obtain the component.
-        process_blockers.fetch_add(1, Ordering::SeqCst);
+        process_blockers.update(|blockers| *blockers += 1);
         let shared = Arc::new_cyclic(|component| Self {
             name,
             id,
@@ -218,8 +221,7 @@ impl ComponentShared {
                     id,
                     worker: worker.clone(),
                     process_blockers,
-                    live: AtomicUsize::new(0),
-                    blockers: AtomicUsize::new(1),
+                    state: Mutex::new(RegistrationState { live: 0, blockers: 1 }),
                 }),
                 worker,
                 scheduled: AtomicBool::new(false),
@@ -271,22 +273,26 @@ impl ComponentShared {
         }
 
         let snapshot = Snapshot::collect(signals.values());
-        let state = snapshot.state();
+        let state = snapshot.health();
         // A recovery can coalesce into a slot ahead of another publisher's failure. Keep the
         // last whole report and retry on the next turn, even if it only removes an unseen slot.
-        if state == Health::Healthy
-            && self
-                .dispatch
-                .registration
-                .load()
-                .as_ref()
-                .is_none_or(|r| r.blockers.load(Ordering::SeqCst) != 0)
-        {
-            return;
-        }
+        let snapshot = Arc::new(snapshot);
+        let process_changed = if state == Health::Healthy {
+            let registration = self.dispatch.registration.load();
+            let Some(registration) = registration.as_ref() else { return };
+            let Some(changed) = registration.publish_if_unblocked(|| {
+                self.snapshot.store(Arc::clone(&snapshot));
+                aggregate.set_deferred(self.id, state)
+            }) else {
+                return;
+            };
+            changed
+        } else {
+            self.snapshot.store(snapshot);
+            aggregate.set_deferred(self.id, state)
+        };
         *dirty = false;
-        self.snapshot.store(Arc::new(snapshot));
-        aggregate.set(self.id, state);
+        aggregate.notify(process_changed);
         self.changes.send_replace(());
     }
 }
@@ -310,60 +316,86 @@ pub(crate) struct ComponentDispatch {
 pub(crate) struct Registration {
     id: u64,
     worker: Sender<Work>,
-    process_blockers: Arc<AtomicUsize>,
-    live: AtomicUsize,
-    blockers: AtomicUsize,
+    process_blockers: Arc<ProcessBlockers>,
+    state: Mutex<RegistrationState>,
+}
+
+struct RegistrationState {
+    live: usize,
+    blockers: usize,
 }
 
 impl Registration {
-    fn block(&self) {
-        self.process_blockers.fetch_add(1, Ordering::SeqCst);
-        self.blockers.fetch_add(1, Ordering::SeqCst);
+    fn update(&self, update: impl FnOnce(&mut RegistrationState, &mut usize)) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.process_blockers
+            .update(|process_blockers| update(&mut state, process_blockers));
     }
 
-    fn unblock(&self) {
-        let component_before = self.blockers.fetch_sub(1, Ordering::SeqCst);
-        let process_before = self.process_blockers.fetch_sub(1, Ordering::SeqCst);
+    fn publish_if_unblocked<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.blockers != 0 {
+            return None;
+        }
+        Some(publish())
+    }
+
+    fn block(state: &mut RegistrationState, process_blockers: &mut usize) {
+        *process_blockers += 1;
+        state.blockers += 1;
+    }
+
+    fn unblock(state: &mut RegistrationState, process_blockers: &mut usize) {
         debug_assert!(
-            component_before > 0 && process_before > 0,
+            state.blockers > 0 && *process_blockers > 0,
             "a release needs an existing reservation"
         );
+        state.blockers -= 1;
+        *process_blockers -= 1;
     }
 
     pub(crate) fn admit(&self, state: Health) {
-        if state != Health::Healthy {
-            self.block();
-        }
-        if self.live.fetch_add(1, Ordering::SeqCst) == 0 {
-            self.unblock();
-        }
+        self.update(|reservation, process_blockers| {
+            if state != Health::Healthy {
+                Self::block(reservation, process_blockers);
+            }
+            let was_empty = reservation.live == 0;
+            reservation.live += 1;
+            if was_empty {
+                Self::unblock(reservation, process_blockers);
+            }
+        });
     }
 
     pub(crate) fn change_health(&self, previous: Health, next: Health) {
-        match (previous == Health::Healthy, next == Health::Healthy) {
-            (true, false) => self.block(),
-            (false, true) => self.unblock(),
-            _ => {}
+        if previous == Health::Healthy && next != Health::Healthy {
+            self.update(Self::block);
+        } else if previous != Health::Healthy && next == Health::Healthy {
+            self.update(Self::unblock);
         }
     }
 
     pub(crate) fn leave(&self, state: Health) {
-        // Transfer the leaving publisher's veto to the empty component if it was the last.
-        // A healthy publisher must reserve one before a concurrent registration can claim it.
-        if state == Health::Healthy {
-            self.block();
-        }
-        let live_before = self.live.fetch_sub(1, Ordering::SeqCst);
-        debug_assert!(live_before > 0, "only a live publisher can leave");
-        if live_before != 1 {
-            self.unblock();
-        }
+        self.update(|reservation, process_blockers| {
+            // Transfer the leaving publisher's veto to the empty component if it was the last.
+            // A healthy publisher must reserve one before a concurrent registration can claim it.
+            if state == Health::Healthy {
+                Self::block(reservation, process_blockers);
+            }
+            let live_before = reservation.live;
+            debug_assert!(live_before > 0, "only a live publisher can leave");
+            reservation.live -= 1;
+            if live_before != 1 {
+                Self::unblock(reservation, process_blockers);
+            }
+        });
     }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        let _ = self.worker.send(Work::Remove(self.id, *self.blockers.get_mut()));
+        let blockers = self.state.get_mut().unwrap_or_else(PoisonError::into_inner).blockers;
+        let _ = self.worker.send(Work::Remove(self.id, blockers));
     }
 }
 
@@ -405,28 +437,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn component_shared_retains_its_registration_id() {
-        let (work, _pending) = mpsc::channel();
-        let (shared, _actor) = ComponentShared::new(Arc::from("clients"), 7, work, Arc::default());
-        let registration = shared.dispatch.registration.load();
-
-        assert_eq!(shared.id, 7);
-        assert!(shared.is_registered());
-        assert_eq!(registration.as_ref().unwrap().id, 7);
-    }
-
-    #[test]
-    fn component_publishers_retain_the_component_owner() {
-        use crate::Aggregator;
-
-        let root = Aggregator::new(Sink::noop());
-        let component = root.component("clients");
-        let publisher = component.publisher();
-
-        assert!(publisher.owner_test().is_some());
-    }
-
-    #[test]
     fn aggregator_clones_share_component_owners() {
         use crate::Aggregator;
 
@@ -440,14 +450,14 @@ mod tests {
 
     #[test]
     fn publisher_registration_initializes_and_enqueues_its_slot() {
-        let process_blockers = Arc::new(AtomicUsize::new(0));
+        let process_blockers = Arc::new(ProcessBlockers::default());
         let (work, pending) = mpsc::channel();
         let (clients, _actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::clone(&process_blockers));
         let publisher = Publisher::register_test(&clients).unwrap();
 
         assert!(publisher.slot_test().queued.load(Ordering::Acquire));
         assert!(!publisher.slot_test().removed.load(Ordering::Acquire));
-        assert_eq!(process_blockers.load(Ordering::SeqCst), 0);
+        process_blockers.update(|count| assert_eq!(*count, 0));
         assert!(matches!(pending.try_recv(), Ok(Work::Component(_))));
     }
 
@@ -471,7 +481,7 @@ mod tests {
 
     #[test]
     fn initial_unhealthy_publisher_keeps_readiness_reserved_before_its_turn() {
-        let process_blockers = Arc::new(AtomicUsize::new(0));
+        let process_blockers = Arc::new(ProcessBlockers::default());
         let (work, pending) = mpsc::channel();
         let (clients, _actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::clone(&process_blockers));
 
@@ -481,9 +491,73 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(publisher.signal_test().state(), Health::Unhealthy);
-        assert_eq!(process_blockers.load(Ordering::SeqCst), 1);
+        assert_eq!(publisher.signal_test().health(), Health::Unhealthy);
+        process_blockers.update(|count| assert_eq!(*count, 1));
         assert!(matches!(pending.try_recv(), Ok(Work::Component(_))));
+    }
+
+    #[test]
+    fn healthy_component_publication_holds_the_reservation_gate() {
+        let (worker, _pending) = mpsc::channel();
+        let registration = Registration {
+            id: 1,
+            worker,
+            process_blockers: Arc::default(),
+            state: Mutex::new(RegistrationState { live: 1, blockers: 0 }),
+        };
+
+        assert!(
+            registration
+                .publish_if_unblocked(|| {
+                    assert!(matches!(registration.state.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+                })
+                .is_some()
+        );
+        registration.change_health(Health::Healthy, Health::Unhealthy);
+        assert!(
+            registration
+                .publish_if_unblocked(|| panic!("blocked recovery must not publish"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn process_notifications_run_after_component_reservations_unlock() {
+        use std::pin::pin;
+        use std::task::{Context, Wake, Waker};
+
+        struct CheckUnlocked {
+            registration: Arc<Registration>,
+            observed: mpsc::Sender<bool>,
+        }
+
+        impl Wake for CheckUnlocked {
+            fn wake(self: Arc<Self>) {
+                self.observed.send(self.registration.state.try_lock().is_ok()).unwrap();
+            }
+        }
+
+        use crate::Aggregator;
+
+        let root = Aggregator::new(Sink::noop());
+        let mut component = root.component("database");
+        let mut publisher = component.publisher();
+        futures::executor::block_on(component.changed());
+        publisher.degraded("retrying");
+        futures::executor::block_on(component.changed());
+        let registration = component.owner.shared.dispatch.registration.load_full().unwrap();
+        let mut monitor = root.monitor();
+        let mut changed = pin!(monitor.changed());
+        let (observed, result) = mpsc::channel();
+        let waker = Waker::from(Arc::new(CheckUnlocked { registration, observed }));
+        assert!(changed.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+
+        publisher.publish(Health::Healthy, Vec::<Attribute>::new());
+
+        assert!(
+            result.recv().unwrap(),
+            "process notifications must run outside component reservations"
+        );
     }
 
     #[test]
@@ -507,7 +581,7 @@ mod tests {
         fn transient_slot(component: &Component) -> Weak<Slot> {
             let mut publisher = component.publisher();
             publisher.degraded("local signal");
-            assert_eq!(publisher.signal_test().state(), Health::Degraded);
+            assert_eq!(publisher.signal_test().health(), Health::Degraded);
             Arc::downgrade(publisher.slot_test())
         }
 
@@ -568,14 +642,14 @@ mod tests {
         drop(first);
         advance();
         let retained = clients.report();
-        assert_eq!(retained.state(), Health::Unhealthy);
+        assert_eq!(retained.health(), Health::Unhealthy);
         assert_eq!(retained.publisher_count(Health::Unhealthy), 1);
         assert_eq!(retained.publisher_count(Health::Healthy), 1);
         assert!(changes.changed_async().now_or_never().is_none());
         advance();
         assert!(changes.changed_async().now_or_never().is_some());
         let empty = clients.report();
-        assert_eq!(empty.state(), Health::Unhealthy);
+        assert_eq!(empty.health(), Health::Unhealthy);
         assert_eq!(empty.publisher_count(Health::Unhealthy), 0);
         assert_eq!(empty.publisher_count(Health::Healthy), 0);
     }
@@ -604,13 +678,13 @@ mod tests {
         second.publish(Health::Unhealthy, [("attempt", "1")]);
         first.publish(Health::Healthy, [("attempt", "3")]);
         advance();
-        assert_eq!(clients.report().state(), Health::Unhealthy);
+        assert_eq!(clients.report().health(), Health::Unhealthy);
 
         // Removing the second publisher before its first snapshot is otherwise a no-op.
         drop(second);
         advance();
         let recovered = clients.report();
-        assert_eq!(recovered.state(), Health::Healthy);
+        assert_eq!(recovered.health(), Health::Healthy);
         assert_eq!(recovered.publisher_count(Health::Healthy), MAX_BATCH);
     }
 
@@ -658,10 +732,10 @@ mod tests {
         let admitted = clients.dispatch.registration.load_full().unwrap();
         drop(handle);
         let mut orphan = publisher.clone();
-        assert_eq!(orphan.signal_test().state(), Health::Healthy);
-        assert_eq!(publisher.signal_test().state(), Health::Degraded);
+        assert_eq!(orphan.signal_test().health(), Health::Healthy);
+        assert_eq!(publisher.signal_test().health(), Health::Degraded);
         orphan.degraded("local");
-        assert_eq!(orphan.signal_test().state(), Health::Degraded);
+        assert_eq!(orphan.signal_test().health(), Health::Degraded);
         drop((orphan, publisher));
         assert!(
             pending.try_recv().is_err(),

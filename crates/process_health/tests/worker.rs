@@ -64,7 +64,11 @@ fn process_and_component_snapshots_follow_registration_publication_and_removal()
     };
     let mut clients = root.component("clients");
     flush();
-    assert_eq!(reader.state(), Health::Unhealthy, "a newly registered empty component is unhealthy");
+    assert_eq!(
+        reader.health(),
+        Health::Unhealthy,
+        "a newly registered empty component is unhealthy"
+    );
     assert_eq!(block_on(reader.reports()).count(), 2);
 
     let writer = clients.clone();
@@ -73,17 +77,17 @@ fn process_and_component_snapshots_follow_registration_publication_and_removal()
     publisher.publish(Health::Degraded, [("load", "7")]);
     let clone = publisher.clone();
     flush();
-    assert_eq!(clients.state(), Health::Degraded);
-    assert_eq!(reader.state(), Health::Degraded);
+    assert_eq!(clients.health(), Health::Degraded);
+    assert_eq!(reader.health(), Health::Degraded);
     let report = block_on(clients.report());
     assert_eq!(report.publisher_count(Health::Healthy), 1, "the clone contributes independently");
     drop(publisher);
     flush();
-    assert_eq!(reader.state(), Health::Healthy);
+    assert_eq!(reader.health(), Health::Healthy);
     drop(clone);
     flush();
-    assert_eq!(reader.state(), Health::Unhealthy);
+    assert_eq!(reader.health(), Health::Unhealthy);
     drop((clients, writer));
     flush();
-    assert_eq!(reader.state(), Health::Healthy, "removal leaves just the healthy probe");
+    assert_eq!(reader.health(), Health::Healthy, "removal leaves just the healthy probe");
 }

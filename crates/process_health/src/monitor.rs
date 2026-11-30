@@ -28,7 +28,7 @@ use crate::{Health, Report};
 /// let database = aggregator.component("database");
 /// let mut monitor = aggregator.monitor();
 /// let _publisher = database.publisher();
-/// while monitor.state() != Health::Healthy {
+/// while monitor.health() != Health::Healthy {
 ///     monitor.changed().await;
 /// }
 /// # });
@@ -45,7 +45,7 @@ impl Monitor {
 
     /// Waits until the aggregate state or report data may have changed.
     ///
-    /// Several updates can produce one notification. Read the latest [`state`](Self::state)
+    /// Several updates can produce one notification. Read the latest [`health`](Self::health)
     /// or [`reports`](Self::reports) rather than expecting a notification for each transition.
     /// If the worker stops, each handle subscribed before it stopped observes one final change.
     /// Later waits stay pending. A new subscription after the worker stops receives no notification.
@@ -62,15 +62,15 @@ impl Monitor {
     /// While a waker blocks the worker, this returns the last published state.
     /// Returns [`Health::Unhealthy`] if the worker has stopped.
     #[must_use]
-    pub fn state(&self) -> Health {
-        self.shared.state()
+    pub fn health(&self) -> Health {
+        self.shared.health()
     }
 
     /// Returns one immutable report per registered component.
     ///
     /// Each report describes one component at one point in time. Reports for different components
     /// can come from different times. If the worker has stopped, each report describes the
-    /// component's last snapshot. Use [`state`](Self::state) for current readiness. Iteration order
+    /// component's last snapshot. Use [`health`](Self::health) for current readiness. Iteration order
     /// is unspecified.
     #[expect(
         clippy::unused_async,
@@ -93,7 +93,7 @@ impl Clone for Monitor {
 impl Debug for Monitor {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
-            .field("state", &self.state())
+            .field("state", &self.health())
             .finish_non_exhaustive()
     }
 }

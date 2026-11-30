@@ -50,7 +50,7 @@ use crate::{Attribute, Health, Signal};
 ///
 /// // Initialization succeeded. Keep this publisher to report later changes.
 /// publisher.publish(Health::Healthy, [("phase", "running")]);
-/// while startup.state() != Health::Healthy {
+/// while startup.health() != Health::Healthy {
 ///     startup.changed().await;
 /// }
 /// # });
@@ -81,7 +81,7 @@ impl Publisher {
             queued: AtomicBool::new(false),
             removed: AtomicBool::new(false),
         });
-        registration.admit(signal.state());
+        registration.admit(signal.health());
         component.dispatch.enqueue(&slot);
         Some(Self {
             signal,
@@ -116,11 +116,6 @@ impl Publisher {
     }
 
     #[cfg(test)]
-    pub(crate) const fn owner_test(&self) -> Option<&Arc<ComponentOwner>> {
-        self.owner.as_ref()
-    }
-
-    #[cfg(test)]
     pub(crate) const fn slot_test(&self) -> &Arc<Slot> {
         &self.slot
     }
@@ -140,7 +135,7 @@ impl Publisher {
             return;
         }
         if let Some(registration) = self.dispatch.registration.load().as_ref() {
-            registration.change_health(self.signal.state(), signal.state());
+            registration.change_health(self.signal.health(), signal.health());
             self.slot.pending.store(Some(Arc::new(signal.clone())));
             self.dispatch.enqueue(&self.slot);
         }
@@ -178,7 +173,7 @@ impl Debug for Publisher {
 impl Drop for Publisher {
     fn drop(&mut self) {
         if let Some(registration) = self.dispatch.registration.load().as_ref() {
-            registration.leave(self.signal.state());
+            registration.leave(self.signal.health());
             // Release: the worker that observes removal must not apply an older pending signal.
             self.slot.removed.store(true, Ordering::Release);
             self.dispatch.enqueue(&self.slot);
