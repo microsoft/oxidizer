@@ -88,6 +88,34 @@ windows-sys = { workspace = true, features = [
 name = "memory_providers"
 required-features = ["test-util", "std"]
 
+[[test]]
+name = "buffers"
+required-features = ["std"]
+
+[[test]]
+name = "conversions"
+required-features = ["bytes-compat"]
+
+[[test]]
+name = "gamma_round2_metrics"
+required-features = ["std", "bytes-compat"]
+
+[[test]]
+name = "gamma_round2_views"
+required-features = ["seismograph", "test-util", "bytes-compat"]
+
+[[test]]
+name = "gamma_survivor_buffers"
+required-features = ["test-util", "bytes-compat"]
+
+[[test]]
+name = "memory"
+required-features = ["std"]
+
+[[test]]
+name = "views"
+required-features = ["std"]
+
 [[bench]]
 name = "buf"
 harness = false
@@ -158,34 +186,6 @@ required-features = ["std"]
 [[example]]
 name = "bb_static_data"
 required-features = ["test-util"]
-
-[[test]]
-name = "buffers"
-required-features = ["std"]
-
-[[test]]
-name = "conversions"
-required-features = ["bytes-compat"]
-
-[[test]]
-name = "gamma_round2_metrics"
-required-features = ["std", "bytes-compat"]
-
-[[test]]
-name = "gamma_round2_views"
-required-features = ["seismograph", "test-util", "bytes-compat"]
-
-[[test]]
-name = "gamma_survivor_buffers"
-required-features = ["test-util", "bytes-compat"]
-
-[[test]]
-name = "memory"
-required-features = ["std"]
-
-[[test]]
-name = "views"
-required-features = ["std"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

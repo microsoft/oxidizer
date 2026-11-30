@@ -68,6 +68,14 @@ required-features = ["tokio"]
 name = "handle"
 required-features = ["tokio"]
 
+[[test]]
+name = "gamma_survivor_spawner"
+required-features = ["tokio"]
+
+[[test]]
+name = "observed"
+required-features = ["observed", "arty", "tokio"]
+
 [[bench]]
 name = "spawner"
 harness = false
@@ -80,14 +88,6 @@ required-features = ["arty"]
 [[example]]
 name = "anyspawn_tokio"
 required-features = ["tokio"]
-
-[[test]]
-name = "gamma_survivor_spawner"
-required-features = ["tokio"]
-
-[[test]]
-name = "observed"
-required-features = ["observed", "arty", "tokio"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

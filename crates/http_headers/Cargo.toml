@@ -88,8 +88,8 @@ criterion = { workspace = true }
 fluent-uri = { workspace = true, features = ["ipv_future"] }
 headers = { workspace = true }
 http = { workspace = true }
-httpdate = { workspace = true }
 http_headers_simd = { path = "../http_headers_simd", features = ["benchmarking", "std"] }
+httpdate = { workspace = true }
 idna = { workspace = true, features = ["compiled_data", "std"] }
 metabench = { path = "../metabench" }
 paste = { workspace = true }

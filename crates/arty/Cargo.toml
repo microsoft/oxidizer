@@ -125,42 +125,6 @@ name = "panic"
 required-features = ["rt", "macros"]
 path = "tests/panic/main.rs"
 
-[[bench]]
-name = "arty_scheduling"
-harness = false
-required-features = ["rt"]
-
-[[bench]]
-name = "arty_contention"
-harness = false
-required-features = ["rt"]
-
-[[bench]]
-name = "arty_inspection"
-harness = false
-required-features = ["rt"]
-
-[[bench]]
-name = "arty_spawn_allocations"
-harness = false
-required-features = ["rt"]
-
-[[example]]
-name = "arty_advanced"
-required-features = ["rt"]
-
-[[example]]
-name = "arty_basic"
-required-features = ["macros"]
-
-[[example]]
-name = "arty_io"
-required-features = ["macros"]
-
-[[example]]
-name = "arty_hooks"
-required-features = ["macros"]
-
 [[test]]
 name = "behavior_contracts"
 required-features = ["rt", "macros", "test-util"]
@@ -240,6 +204,42 @@ required-features = ["rt", "macros"]
 [[test]]
 name = "worker_wait_guards"
 required-features = ["rt"]
+
+[[bench]]
+name = "arty_scheduling"
+harness = false
+required-features = ["rt"]
+
+[[bench]]
+name = "arty_contention"
+harness = false
+required-features = ["rt"]
+
+[[bench]]
+name = "arty_inspection"
+harness = false
+required-features = ["rt"]
+
+[[bench]]
+name = "arty_spawn_allocations"
+harness = false
+required-features = ["rt"]
+
+[[example]]
+name = "arty_advanced"
+required-features = ["rt"]
+
+[[example]]
+name = "arty_basic"
+required-features = ["macros"]
+
+[[example]]
+name = "arty_io"
+required-features = ["macros"]
+
+[[example]]
+name = "arty_hooks"
+required-features = ["macros"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

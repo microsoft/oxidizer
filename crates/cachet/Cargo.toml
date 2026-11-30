@@ -128,6 +128,62 @@ required-features = ["memory", "logs"]
 name = "no_subscriber"
 required-features = ["memory", "logs", "test-util"]
 
+[[test]]
+name = "builder"
+required-features = ["memory"]
+
+[[test]]
+name = "cache_builders"
+required-features = ["logs"]
+
+[[test]]
+name = "cache_operations"
+required-features = ["seismograph"]
+
+[[test]]
+name = "cache"
+required-features = ["memory", "service", "logs"]
+
+[[test]]
+name = "fallback"
+required-features = ["memory", "logs"]
+
+[[test]]
+name = "future_size"
+required-features = ["memory"]
+
+[[test]]
+name = "gamma_round2_request_ids"
+required-features = ["test-util"]
+
+[[test]]
+name = "gamma_survivor_contracts"
+required-features = ["logs", "service"]
+
+[[test]]
+name = "refresh"
+required-features = ["logs"]
+
+[[test]]
+name = "serialization_contracts"
+required-features = ["serialize"]
+
+[[test]]
+name = "serialize"
+required-features = ["serialize"]
+
+[[test]]
+name = "telemetry"
+required-features = ["logs"]
+
+[[test]]
+name = "transform"
+required-features = ["test-util"]
+
+[[test]]
+name = "wrapper"
+required-features = ["memory"]
+
 [[example]]
 name = "simple"
 required-features = ["memory"]
@@ -191,62 +247,6 @@ required-features = ["memory", "logs"]
 [[example]]
 name = "serialization"
 required-features = ["memory", "serialize"]
-
-[[test]]
-name = "builder"
-required-features = ["memory"]
-
-[[test]]
-name = "cache_builders"
-required-features = ["logs"]
-
-[[test]]
-name = "cache_operations"
-required-features = ["seismograph"]
-
-[[test]]
-name = "cache"
-required-features = ["memory", "service", "logs"]
-
-[[test]]
-name = "fallback"
-required-features = ["memory", "logs"]
-
-[[test]]
-name = "future_size"
-required-features = ["memory"]
-
-[[test]]
-name = "gamma_round2_request_ids"
-required-features = ["test-util"]
-
-[[test]]
-name = "gamma_survivor_contracts"
-required-features = ["logs", "service"]
-
-[[test]]
-name = "refresh"
-required-features = ["logs"]
-
-[[test]]
-name = "serialization_contracts"
-required-features = ["serialize"]
-
-[[test]]
-name = "serialize"
-required-features = ["serialize"]
-
-[[test]]
-name = "telemetry"
-required-features = ["logs"]
-
-[[test]]
-name = "transform"
-required-features = ["test-util"]
-
-[[test]]
-name = "wrapper"
-required-features = ["memory"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

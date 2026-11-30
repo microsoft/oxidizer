@@ -223,7 +223,15 @@ required-features = ["chaos-latency"]
 
 [[test]]
 name = "configuration"
-required-features = ["breaker", "retry", "timeout", "hedging", "chaos-latency", "chaos-injection", "serde"]
+required-features = [
+    "breaker",
+    "retry",
+    "timeout",
+    "hedging",
+    "chaos-latency",
+    "chaos-injection",
+    "serde",
+]
 
 [[test]]
 name = "fallback"
@@ -231,7 +239,19 @@ required-features = ["fallback"]
 
 [[test]]
 name = "gamma_survivor_contracts"
-required-features = ["retry", "timeout", "hedging", "chaos-latency", "tower-service", "breaker", "serde", "logs", "fallback", "chaos-injection", "metrics"]
+required-features = [
+    "retry",
+    "timeout",
+    "hedging",
+    "chaos-latency",
+    "tower-service",
+    "breaker",
+    "serde",
+    "logs",
+    "fallback",
+    "chaos-injection",
+    "metrics",
+]
 
 [[test]]
 name = "hedging"
