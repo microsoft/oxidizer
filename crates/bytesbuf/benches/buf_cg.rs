@@ -33,6 +33,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::hint::black_box;
+    use std::num::NonZero;
 
     use bytesbuf::mem::testing::{FixedBlockMemory, TransparentMemory};
     use bytesbuf::{BytesBuf, BytesView};
@@ -43,16 +44,16 @@ mod linux {
     const WRITE: &[u8] = &[0xAB; 16];
 
     // Match the Criterion cycle size: a short copy with enough branch and reference-count work to measure.
-    const FREEZE_BLOCK_SIZE: u32 = 64;
-    const FREEZE_FULL_DATA: &[u8] = &[0xAB; FREEZE_BLOCK_SIZE as usize];
-    const FREEZE_PARTIAL_DATA: &[u8] = &[0xAB; FREEZE_BLOCK_SIZE as usize - 1];
+    const FREEZE_BLOCK_SIZE: NonZero<u32> = NonZero::new(64).expect("the benchmark block size is nonzero");
+    const FREEZE_FULL_DATA: &[u8] = &[0xAB; FREEZE_BLOCK_SIZE.get() as usize];
+    const FREEZE_PARTIAL_DATA: &[u8] = &[0xAB; FREEZE_BLOCK_SIZE.get() as usize - 1];
 
     fn reserved() -> BytesBuf {
         TransparentMemory::new().reserve(RESERVE_BYTES)
     }
 
     fn freeze_reserved() -> BytesBuf {
-        FixedBlockMemory::new(FREEZE_BLOCK_SIZE.try_into().unwrap()).reserve(FREEZE_BLOCK_SIZE as usize)
+        FixedBlockMemory::new(FREEZE_BLOCK_SIZE).reserve(FREEZE_BLOCK_SIZE.get() as usize)
     }
 
     // Fused single-slice write of a small slice.
