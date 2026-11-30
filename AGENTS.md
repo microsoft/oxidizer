@@ -15,6 +15,15 @@ Crate README files are auto-generated via `just anvil-readme --fix`. Do not manu
 
 Use the project `writing-tests` skill when you add or change tests.
 
+Do not use `trybuild` in this workspace. It runs Cargo inside tests and
+requires workarounds for those builds. Its diagnostic output varies across
+compiler versions and sometimes across machines.
+
+For macro tests, give the macro known input and assert on output that the
+macro controls, such as a generated value or an error message. Use direct
+assertions or `insta` snapshots. Do not compare rustc's rendered diagnostics.
+If another test already covers the same behavior, keep one test.
+
 ## Executing `just` commands
 
 Use each Anvil recipe's `--package PACKAGE_NAME` option when it supports package
