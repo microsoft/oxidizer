@@ -481,7 +481,7 @@ fn buffered_compression_sets_content_length_through_the_direct_limit() {
         // Check MAX_DIRECT_COMPRESSION_INPUT_LEN and one byte above it.
         for (size, buffered) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
             let body = BytesView::from(vec![b'x'; size]);
-            let handler = Compression::server()
+            let handler = Compression::server(RESOURCES.clone())
                 .compress_responses(&[Format::Gzip])
                 .layer(FakeHandler::from_fn(move |_| {
                     HttpResponseBuilder::new_fake().status(StatusCode::OK).bytes(body.clone()).build()
@@ -490,7 +490,7 @@ fn buffered_compression_sets_content_length_through_the_direct_limit() {
             let content_length = response.headers().get(CONTENT_LENGTH).cloned();
             let compressed = response.into_body().into_bytes().await.unwrap();
             assert_eq!(content_length, buffered.then(|| HeaderValue::from(compressed.len())));
-            let plain = compressors::format::decompress(Format::Gzip, compressed, Resources::global()).unwrap();
+            let plain = compressors::format::decompress(Format::Gzip, compressed, &RESOURCES).unwrap();
             assert_eq!(plain.len(), size);
             assert!(plain.slices().all(|(slice, _)| slice.iter().all(|&byte| byte == b'x')));
         }

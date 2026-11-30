@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use bytesbuf::mem::{GlobalPool, HasMemory, Memory, OpaqueMemory};
 use bytesbuf::{BytesBuf, BytesView};
 use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
+#[cfg(feature = "test-util")]
 use fetch::fake::FakeDeps;
 use fetch::{HttpBodyBuilder, HttpClient, HttpRequest, HttpResponse};
 use futures::executor::block_on;
@@ -133,6 +134,7 @@ fn custom_memory_reaches_requests_responses_and_client_memory() {
 
 /// Makes sure fake clients forward body and direct reservations to their provider.
 #[test]
+#[cfg(feature = "test-util")]
 fn fake_memory_reaches_request_bodies_and_client_memory() {
     let reservations = Arc::new(Mutex::new(Vec::new()));
     let clones = Arc::new(Mutex::new(0));
