@@ -28,10 +28,12 @@
 //!
 //! `fetch` emits its request telemetry as the client events of
 //! [`http_telemetry`](https://docs.rs/http_telemetry/latest/http_telemetry/), through the sink of its
-//! deps. The [standard pipeline](crate::pipeline::StandardRequestPipeline) emits one attempt event
-//! for each attempt, which records `http.client.request.duration`, and one total event for each
-//! request, which records `http.client.request.total_duration`. Request durations are in seconds,
-//! like the connection durations.
+//! deps. The [standard pipeline](crate::pipeline::StandardRequestPipeline) emits one event for each
+//! request it sends, retries included, which records `http.client.request.duration`, and one total
+//! event for each request with all its retries, which records `http.client.request.total_duration`.
+//! Request durations are in seconds, like the connection durations. The
+//! [client metrics](https://docs.rs/http_telemetry/latest/http_telemetry/#client-metrics) of
+//! `http_telemetry` list the attributes and the bucket boundaries of both histograms.
 //!
 //! A custom pipeline emits request events only if it stacks the layer of
 //! [`PipelineContext::client_telemetry`](crate::pipeline::PipelineContext::client_telemetry). A

@@ -268,7 +268,8 @@
 //! |---|---|---|---|
 //! | `http.client.request.duration` | Histogram | `s` | Duration of HTTP client requests. |
 //!
-//! Its bucket boundaries are those of `http.server.request.duration`.
+//! Its bucket boundaries are 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5 and
+//! 10 seconds, as for `http.server.request.duration`.
 //!
 //! | Attribute | Type | Description | Examples | Presence |
 //! |---|---|---|---|---|
