@@ -2757,7 +2757,7 @@ mod tests {
                     Ok(())
                 },
                 #[cfg(target_os = "linux")]
-                perf_fifos: NATIVE_PERF_FIFOS,
+                perf_fifos: TEST_PERF_FIFOS,
             }));
             Self(previous_sources, previous_trace)
         }
@@ -2768,6 +2768,28 @@ mod tests {
             TEST_CHILD_SOURCES.set(self.0);
             CHILD_TRACE.set(std::mem::take(&mut self.1));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    const TEST_PERF_FIFOS: PerfFifoOps = PerfFifoOps {
+        directory: || writable_perf_directory((NATIVE_PERF_FIFOS.directory)()?),
+        create: |path, mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            assert_eq!(mode.bits(), 0o600);
+            (NATIVE_PERF_FIFOS.create)(path, mode)?;
+            // The umask can narrow the requested mode before the guard opens the FIFO.
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        },
+        ..NATIVE_PERF_FIFOS
+    };
+
+    #[cfg(target_os = "linux")]
+    fn writable_perf_directory(directory: tempfile::TempDir) -> io::Result<tempfile::TempDir> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+        Ok(directory)
     }
 
     fn in_memory_probe_bytes(path: &Path) -> Vec<u8> {
@@ -5445,12 +5467,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[cfg_attr(miri, ignore = "native FIFO creation and file permissions are exercised natively")]
     fn native_perf_launcher_binds_private_fifo_paths_to_the_authorized_worker() {
-        use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
-
-        fn make_writable(directory: tempfile::TempDir) -> io::Result<tempfile::TempDir> {
-            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
-            Ok(directory)
-        }
+        use std::os::unix::fs::FileTypeExt as _;
 
         fn inspect_spawn(command: &Command) -> Box<dyn WorkerProcess> {
             let env = command_env(command);
@@ -5496,15 +5513,8 @@ mod tests {
         let mut sources = TEST_CHILD_SOURCES.get().unwrap();
         sources.spawn = |command| Ok(inspect_spawn(command));
         sources.create_directory = |path| fs::create_dir_all(path);
-        sources.perf_fifos.directory = || make_writable((NATIVE_PERF_FIFOS.directory)()?);
-        sources.perf_fifos.create = |path, mode| {
-            assert_eq!(mode.bits(), 0o600);
-            (NATIVE_PERF_FIFOS.create)(path, mode)?;
-            // The umask can narrow the requested mode before the guard opens the FIFO.
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        };
         TEST_CHILD_SOURCES.set(Some(sources));
-        let root = make_writable(tempfile::tempdir().unwrap()).unwrap();
+        let root = writable_perf_directory(tempfile::tempdir().unwrap()).unwrap();
         let artifact = root.path().join("nested").join("perf.json");
         let status = launch_perf_worker_native(
             Path::new("worker"),
@@ -5607,7 +5617,7 @@ mod tests {
         TEST_CHILD_SOURCES.set(Some(TestChildSources {
             perf_fifos: PerfFifoOps {
                 directory: || Err(io::ErrorKind::StorageFull.into()),
-                ..NATIVE_PERF_FIFOS
+                ..native.perf_fifos
             },
             ..native
         }));
@@ -5616,7 +5626,7 @@ mod tests {
         TEST_CHILD_SOURCES.set(Some(TestChildSources {
             perf_fifos: PerfFifoOps {
                 directory: || tempfile::Builder::new().prefix("perf,").tempdir(),
-                ..NATIVE_PERF_FIFOS
+                ..native.perf_fifos
             },
             ..native
         }));
@@ -5633,9 +5643,9 @@ mod tests {
                         if path.file_name() == Some(OsStr::new(FAIL_AT.get())) {
                             return Err(io::ErrorKind::AlreadyExists.into());
                         }
-                        (NATIVE_PERF_FIFOS.create)(path, mode)
+                        (TEST_PERF_FIFOS.create)(path, mode)
                     },
-                    ..NATIVE_PERF_FIFOS
+                    ..native.perf_fifos
                 },
                 ..native
             }));
@@ -5649,7 +5659,7 @@ mod tests {
                         }
                         (NATIVE_PERF_FIFOS.open)(options, path)
                     },
-                    ..NATIVE_PERF_FIFOS
+                    ..native.perf_fifos
                 },
                 ..native
             }));
