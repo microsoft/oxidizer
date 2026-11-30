@@ -565,11 +565,11 @@ anvil-external-types-validate-prereqs: anvil-toolchain-nightly-external-types-va
 
 # Install prerequisites for the `anvil-fmt` recipe.
 [private]
-anvil-fmt-setup installer="install": anvil-component-nightly-rustfmt-install
+anvil-fmt-setup installer="install": anvil-component-nightly-rustfmt-install (anvil-tool-cargo-each-install installer)
 
 # Validate prerequisites for the `anvil-fmt` recipe.
 [private]
-anvil-fmt-validate-prereqs: anvil-component-nightly-rustfmt-validate-prereqs
+anvil-fmt-validate-prereqs: anvil-component-nightly-rustfmt-validate-prereqs anvil-tool-cargo-each-validate-prereqs
 
 # Install prerequisites for the `anvil-license-headers` recipe.
 [group("anvil-setup")]
