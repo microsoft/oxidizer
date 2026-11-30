@@ -6,22 +6,9 @@
 #[fundle::bundle]
 struct EmptyBundle {}
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct Value(String);
-
-impl AsRef<Value> for AvailableDependencies {
-    fn as_ref(&self) -> &Value {
-        &self.value
-    }
-}
-
-struct AvailableDependencies {
-    value: Value,
-}
-
 #[fundle::deps]
 struct Dependencies {
-    value: Value,
+    value: String,
 }
 
 #[test]
@@ -31,9 +18,7 @@ fn an_empty_bundle_builds() {
 
 #[test]
 fn dependency_fields_are_copied_from_an_as_ref_source() {
-    let dependencies = Dependencies::from(AvailableDependencies {
-        value: Value(String::from("expected")),
-    });
+    let dependencies = Dependencies::from(Box::new(String::from("expected")));
 
-    assert_eq!(dependencies.value, Value(String::from("expected")));
+    assert_eq!(dependencies.value, "expected");
 }
