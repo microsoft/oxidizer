@@ -96,7 +96,6 @@ events_once = { workspace = true }
 foldhash = { workspace = true, features = ["std"] }
 futures = { workspace = true, features = ["executor", "async-await"] }
 
-gungraun = { workspace = true, features = ["default"] }
 many_cpus = { workspace = true, features = ["test-util"] }
 metabench = { path = "../metabench" }
 nonempty = { workspace = true }
@@ -114,6 +113,9 @@ testing_aids = { path = "../testing_aids" }
 thread_aware = { path = "../thread_aware", features = ["std", "derive", "test-utils"] }
 tick = { path = "../tick", features = ["test-util"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gungraun = { workspace = true, features = ["default"] }
 
 [[test]]
 name = "io"
