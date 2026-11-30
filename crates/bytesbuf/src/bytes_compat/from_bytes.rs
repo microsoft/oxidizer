@@ -19,7 +19,8 @@ impl From<Bytes> for BytesView {
     /// This operation is always zero-copy, though does cost a small dynamic allocation.
     fn from(value: Bytes) -> Self {
         if value.is_empty() {
-            return Self::new();
+            // Preserve the zero-span creation metric without allocating an owner for no data.
+            return Self::from_spans_reversed(SmallVec::new());
         }
 
         non_empty_bytes_to_view(
