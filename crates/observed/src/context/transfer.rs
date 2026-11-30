@@ -18,8 +18,8 @@ use crate::enrichment::{ApplyState, Enrichment, EnrichmentTransfer, Guard};
 /// for async code), or synchronously via [`Transfer::apply_current_thread`].
 ///
 /// This is the integration surface for spawners, `tower` layers and similar
-/// middleware; code that spawns through `observed_rt` or `oxidizer_rt` gets
-/// enrichment propagation without touching it.
+/// middleware. See the [cross-thread transfer guide](crate#transferring-enrichment-across-threads-and-tasks)
+/// for the available runtime integrations.
 ///
 /// An integration that wants to contribute entries of its own should add them
 /// here, with [`with_enrichment`](Self::with_enrichment) or
@@ -120,7 +120,7 @@ impl Transfer {
     }
 }
 
-/// Restores the prior enrichment when it is dropped.
+/// Dropping this guard restores the thread's previous enrichment.
 ///
 /// The guard belongs to the thread that created it. It cannot move to another
 /// thread.
@@ -131,6 +131,7 @@ pub struct TransferGuard {
 
 impl std::fmt::Debug for TransferGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Do not expose the held enrichment through debug output.
         f.debug_struct(type_name::<Self>()).finish_non_exhaustive()
     }
 }

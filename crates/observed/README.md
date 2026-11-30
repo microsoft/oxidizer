@@ -89,12 +89,13 @@ async fn fetch(request_id: RequestId, sink: &Sink) {
 Enrichment lives in a thread-local slot, so it is **not** automatically
 propagated to other threads or async tasks.
 
-**Most code should not do this by hand.** The runtime integrations
-(`observed_rt`, which layers over `anyspawn`, and `oxidizer_rt`) propagate
-enrichment to every spawned task for you: enrich at the spawn site, spawn
-through the runtime, and the context follows. The rest of this section is
-the plumbing underneath, and is aimed at people writing such an integration -
-a spawner, a `tower` layer, or similar middleware.
+**Most code does not need to do this by hand.** The runtime integrations propagate
+enrichment for you. `observed_rt` layers over `anyspawn`, and `oxidizer_rt`
+covers Oxidizer runtimes. Native Arty users can opt a sink into the
+`observed_arty` integration for async tasks. Blocking functions are outside
+that integration’s scope. Enrich at the spawn site, spawn through the
+runtime, and the context follows. The rest of this section describes the
+plumbing for integration authors, such as a spawner or a `tower` layer.
 
 Integrators transfer it explicitly:
 
@@ -156,7 +157,7 @@ collects all visible entries and passes them to processors along with the event.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbKjbIWh5Saasb3Q6nH8YFiegbx_otY0Te-H0b2d0E4ceQ9gVhZIKCbGRhdGFfcHJpdmFjeWYwLjEzLjOCaG9ic2VydmVkZjAuMzEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbh2HIN0vdgXcb-EpzKeA4oqkbv0JkfyTAZc0b4gkthb8h-IhhZIKCbGRhdGFfcHJpdmFjeWYwLjEzLjOCaG9ic2VydmVkZjAuMzEuMA
  [__link0]: `emit!`
  [__link1]: https://docs.rs/data_privacy/0.13.3/data_privacy/?search=RedactionEngine
  [__link10]: https://docs.rs/observed/0.31.0/observed/?search=context::Transfer::with_enrichment_for

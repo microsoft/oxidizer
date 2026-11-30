@@ -95,12 +95,13 @@
 //! Enrichment lives in a thread-local slot, so it is **not** automatically
 //! propagated to other threads or async tasks.
 //!
-//! **Most code should not do this by hand.** The runtime integrations
-//! (`observed_rt`, which layers over `anyspawn`, and `oxidizer_rt`) propagate
-//! enrichment to every spawned task for you: enrich at the spawn site, spawn
-//! through the runtime, and the context follows. The rest of this section is
-//! the plumbing underneath, and is aimed at people writing such an integration -
-//! a spawner, a `tower` layer, or similar middleware.
+//! **Most code does not need to do this by hand.** The runtime integrations propagate
+//! enrichment for you. `observed_rt` layers over `anyspawn`, and `oxidizer_rt`
+//! covers Oxidizer runtimes. Native Arty users can opt a sink into the
+//! `observed_arty` integration for async tasks. Blocking functions are outside
+//! that integration's scope. Enrich at the spawn site, spawn through the
+//! runtime, and the context follows. The rest of this section describes the
+//! plumbing for integration authors, such as a spawner or a `tower` layer.
 //!
 //! Integrators transfer it explicitly:
 //!

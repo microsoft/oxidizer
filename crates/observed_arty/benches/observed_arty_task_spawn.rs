@@ -3,16 +3,17 @@
 
 //! Compares Arty task spawning with Observed disabled and enabled.
 //!
-//! Runtime setup and warm-up are outside measurement. Each workload measures
-//! 4096 tasks. The local workload spawns and awaits sequential children on one
-//! worker. The remote workload submits 64 batches of 64 tasks to four workers.
-//! Use Criterion for the wall-clock comparison. Native probes include
-//! multithreaded scheduler activity, so their instruction counts are not
-//! isolated task-spawn costs.
+//! Runtime setup and warm-up are outside measurement. The workload and sampling
+//! settings follow the existing Arty spawn benchmarks. The local workload uses
+//! sequential children on one worker. The remote workload uses batches across
+//! several workers. Use Criterion for the wall-clock comparison. Native probes
+//! include multithreaded scheduler activity, so their instruction counts are
+//! not isolated task-spawn costs.
 
 use std::borrow::BorrowMut;
+use std::fmt;
 use std::hint::black_box;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use arty::runtime::Runtime;
 use arty::runtime::policy::{MonitorPolicy, WorkersPolicy};
@@ -21,6 +22,7 @@ use criterion::{BenchmarkId, Criterion, Throughput};
 use metabench::benchmark;
 use observed::Sink;
 use observed_arty::ObservedExt as _;
+use tick::SimpleClock;
 
 const BATCH_SIZE: usize = 64;
 const BATCHES: usize = 64;
@@ -48,11 +50,22 @@ impl Workload {
     }
 }
 
-#[derive(Debug)]
+/// Retains the runtime and reusable per-batch storage across samples.
 struct Case {
     runtime: Runtime,
+    /// Keeps handle-vector growth outside the timed remote workload.
     handles: Vec<JoinHandle<()>>,
     workload: Workload,
+    clock: SimpleClock,
+}
+
+impl fmt::Debug for Case {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Case")
+            .field("workload", &self.workload)
+            .field("handle_count", &self.handles.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Case {
@@ -70,6 +83,7 @@ impl Case {
             runtime,
             handles: Vec::with_capacity(BATCH_SIZE),
             workload,
+            clock: SimpleClock::new_system(),
         };
         black_box(case.run());
         case
@@ -78,8 +92,9 @@ impl Case {
     fn run(&mut self) -> Duration {
         match self.workload {
             Workload::Local => {
-                let parent = self.runtime.scheduler().spawn_anywhere((), |cx, ()| async move {
-                    let start = Instant::now();
+                let clock = self.clock.clone();
+                let parent = self.runtime.scheduler().spawn_anywhere(clock, |cx, clock| async move {
+                    let start = clock.instant();
                     for _ in 0..TASK_COUNT {
                         cx.scheduler()
                             .spawn(async |_| black_box(()))
@@ -91,7 +106,7 @@ impl Case {
                 futures::executor::block_on(parent).expect("benchmark parent succeeds")
             }
             Workload::Remote => {
-                let start = Instant::now();
+                let start = self.clock.instant();
                 for _ in 0..BATCHES {
                     self.handles.clear();
                     self.handles
