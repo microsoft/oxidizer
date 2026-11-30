@@ -105,12 +105,12 @@ required-features = ["std"]
 [[bench]]
 name = "view"
 harness = false
-required-features = ["test-util"]
+required-features = ["bytes-compat", "test-util"]
 
 [[bench]]
 name = "view_cg"
 harness = false
-required-features = ["test-util"]
+required-features = ["bytes-compat", "test-util"]
 
 [[bench]]
 name = "buf_cg"

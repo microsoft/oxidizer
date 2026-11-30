@@ -10,6 +10,7 @@ use std::num::NonZero;
 
 use alloc_tracker::{Allocator, Session};
 use benchmarking::{time_sample, time_sample_with_inputs};
+use bytes::Bytes;
 use bytesbuf::BytesView;
 use bytesbuf::mem::BlockSize;
 use bytesbuf::mem::testing::FixedBlockMemory;
@@ -92,6 +93,36 @@ fn entrypoint(c: &mut Criterion) {
         b.iter_custom(|iters| {
             let _span = allocs_op.measure_thread().iterations(iters);
             time_sample(iters, || many_as_view.extend_lifetime())
+        });
+    });
+
+    let allocs_op = allocs.operation("from_vec");
+    group.bench_function("from_vec", |b| {
+        b.iter_custom(|iters| {
+            let inputs = (0..iters).map(|_| Some(TEST_DATA.to_vec())).collect();
+            time_sample_with_inputs(
+                inputs,
+                |sample_iters| allocs_op.measure_thread().iterations(sample_iters),
+                |input| {
+                    let input = input.take().expect("the prepared input is consumed exactly once");
+                    drop(BytesView::from(black_box(input)));
+                },
+            )
+        });
+    });
+
+    let allocs_op = allocs.operation("from_bytes");
+    group.bench_function("from_bytes", |b| {
+        b.iter_custom(|iters| {
+            let inputs = (0..iters).map(|_| Some(Bytes::copy_from_slice(TEST_DATA))).collect();
+            time_sample_with_inputs(
+                inputs,
+                |sample_iters| allocs_op.measure_thread().iterations(sample_iters),
+                |input| {
+                    let input = input.take().expect("the prepared input is consumed exactly once");
+                    drop(BytesView::from(black_box(input)));
+                },
+            )
         });
     });
 
