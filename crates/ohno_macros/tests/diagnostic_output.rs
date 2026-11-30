@@ -92,7 +92,7 @@ fn assert_derive_diagnostic(input: &str, range_text: &str, occurrence: usize, me
 }
 
 #[test]
-fn display_reports_unknown_fields_at_their_source_terms() {
+fn display_reports_raw_identifier_spelling() {
     assert_attribute_diagnostic(
         r#"#[display("bad: {typ}")]
 struct RawIdentifierFieldError {
@@ -102,6 +102,10 @@ struct RawIdentifierFieldError {
         0,
         "unknown field `typ` in `#[display(...)]`, available fields: `r#type`",
     );
+}
+
+#[test]
+fn display_reports_unknown_fields_at_their_source_terms() {
     assert_attribute_diagnostic(
         r#"#[display("bad path: {pth}")]
 struct NamedPlaceholderError {
