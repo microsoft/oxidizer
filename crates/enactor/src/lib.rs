@@ -132,7 +132,8 @@
 //!
 //! [`Context::start_timer`] sends the actor a message once, after a delay.
 //! [`Context::start_interval`] sends the actor a new message every period.
-//! The clock of the Arty runtime measures the time.
+//! The clock of the Arty runtime measures the time. A delay or a period of less
+//! than 1 millisecond counts as 1 millisecond.
 //!
 //! A timer message does not use mailbox space. The actor gets it after stop
 //! and drain requests and before mailbox messages. After a stop or drain
@@ -169,6 +170,22 @@
 //! [`ActorRuntime::monitor`] sends the [`ActorExit`] of one actor to another
 //! actor as a message. A supervisor actor uses it to start a new actor after a
 //! panic.
+//!
+//! # Waits that never end
+//!
+//! An actor handles one message at a time, and it reads stop and drain requests
+//! only between two messages. A handler that waits for work that only its own
+//! actor can do therefore waits forever, and a stop does not end the wait. These
+//! handlers never finish:
+//!
+//! - A handler that asks its own actor through [`Context::actor_ref`].
+//! - A handler that tells its own actor while its own mailbox is full.
+//! - Two handlers of two actors that tell each other while both mailboxes are
+//!   full.
+//!
+//! To send to your own actor, use [`ActorRef::try_tell`], or a timer from
+//! [`Context::start_timer`], which needs no mailbox space. Between two actors
+//! that send to each other, let at least one of them use `try_tell`.
 //!
 //! # Receive loops
 //!

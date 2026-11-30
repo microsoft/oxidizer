@@ -135,7 +135,7 @@ impl<M: Message> Inbox<M> {
                     control_rx
                         .recv()
                         .await
-                        .expect("inbox retains an internal control sender so the control receiver cannot close before drop")
+                        .expect("the actor context holds a control sender while the inbox receives, so the control queue cannot close first")
                 };
                 let message_recv = async move {
                     let mailbox_recv = delivery.recv();

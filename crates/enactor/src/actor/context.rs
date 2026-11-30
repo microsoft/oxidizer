@@ -78,6 +78,10 @@ impl<M: Message> Context<M> {
     /// Clone the handle to give it to another actor or task, for example so
     /// that another actor can send messages back to this actor.
     ///
+    /// Do not ask this actor through the handle from its own handler, and do
+    /// not wait to tell it. The handler then waits for itself and never ends.
+    /// The [crate docs](crate#waits-that-never-end) explain why.
+    ///
     /// # Examples
     ///
     /// ```

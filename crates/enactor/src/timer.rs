@@ -59,7 +59,7 @@ impl<M: Message> TimerStarter<M> {
         let messages: Pin<Box<dyn Stream<Item = M> + Send>> = Box::pin(messages);
         self.started
             .unbounded_send(Abortable::new(messages, registration))
-            .expect("the inbox keeps a sender, and it lives as long as any context that can start a timer");
+            .expect("the inbox holds the receiver of started timers until the actor loop ends, and no handler runs after that");
         TimerHandle { abort }
     }
 }
