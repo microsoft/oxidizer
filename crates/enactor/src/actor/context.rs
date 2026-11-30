@@ -6,12 +6,18 @@
 use std::time::Duration;
 
 use futures::stream;
-use tick::Timer;
 
 use super::{ActorId, ActorRef};
 use crate::inbox::{Control, Signal};
 use crate::timer::{TimerHandle, TimerStarter};
 use crate::{ActorRuntime, Inbox, Message};
+
+/// The shortest delay of a timer. A shorter delay or period counts as this one.
+///
+/// It is the resolution of the timers in `tick`. A timer with this delay is
+/// never due at once. So when a handler starts the same timer again from each
+/// of its messages, the actor still reads its mailbox between two of them.
+const MIN_DELAY: Duration = Duration::from_millis(1);
 
 /// Gives a handler access to its own actor.
 ///
@@ -253,12 +259,17 @@ impl<M: Message> Context<M> {
     where
         F: FnMut() -> M + Send + 'static,
     {
-        let timer = Timer::new(self.runtime.clock(), period);
-        self.timers
-            .start(stream::unfold((timer, make_message), |(mut timer, mut make_message)| async move {
-                let _tick = timer.next().await;
-                Some((make_message(), (timer, make_message)))
-            }))
+        let clock = self.runtime.clock().clone();
+        let period = period.max(MIN_DELAY);
+        // Each period is a new delay that owns its clock. The future of one
+        // item then holds no reference into the stream state across an await.
+        self.timers.start(stream::unfold(make_message, move |mut make_message| {
+            let delay = clock.delay(period);
+            async move {
+                delay.await;
+                Some((make_message(), make_message))
+            }
+        }))
     }
 
     /// Stops this actor after the current message.
