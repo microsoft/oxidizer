@@ -127,8 +127,9 @@ anvil-llvm-cov: anvil-llvm-cov-validate-prereqs anvil-impact
     exit $code
 
 # Run affected Loom test targets with the Loom configuration.
+[env("RUSTFLAGS", trim("--cfg loom " + env("RUSTFLAGS", "")))]
 anvil-loom: anvil-loom-validate-prereqs anvil-impact
-    cargo each {{ anvil_affected_selection }} --filter feature:loom --each-target test --target-filter required-feature:loom --require-target-per-package -- cargo {{ anvil_stable_toolchain_arg }} test --config {{ quote('build.rustflags=["--cfg","loom"]') }} --package '{cargo-spec}' --release --all-features --locked --test '{target}' -- --test-threads=1
+    cargo each {{ anvil_affected_selection }} --filter feature:loom --each-target test --target-filter required-feature:loom --require-target-per-package -- cargo {{ anvil_stable_toolchain_arg }} test --package '{cargo-spec}' --release --all-features --locked --test '{target}' -- --test-threads=1
 
 # Run Miri tests for affected workspace packages.
 [arg("example", long, pattern='(?:[A-Za-z0-9_.-]+)?')]
