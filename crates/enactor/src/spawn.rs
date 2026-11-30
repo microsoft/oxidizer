@@ -5,6 +5,7 @@
 
 use std::any::Any;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,8 +19,8 @@ use crate::exit::LoopExit;
 use crate::inbox::MessageStream;
 use crate::runtime::{ActorRuntime, Dispatched};
 use crate::{
-    Actor, ActorExit, ActorId, ActorRef, AskError, CompletionTimeoutError, Context, Inbox, Message, PlacementToken, Reply, TaskMeta,
-    TellError, TryTellFailure,
+    Actor, ActorExit, ActorId, ActorRef, AskError, CompletionTimeoutError, Context, Inbox, Message, Placement, PlacementToken, Reply,
+    TellError, TryTellError,
 };
 
 /// Completion of an actor task, shared by every clone of its handle.
@@ -174,9 +175,8 @@ impl<M: Message> ActorWithPlacement<M> {
     ///
     /// # Errors
     ///
-    /// Returns the original message in [`TryTellFailure::Full`] or
-    /// [`TryTellFailure::Closed`] if the inbox cannot admit it.
-    pub fn try_tell(&self, message: M) -> Result<(), TryTellFailure<M>> {
+    /// Returns [`TryTellError::Full`] or [`TryTellError::Closed`] with the message.
+    pub fn try_tell(&self, message: M) -> Result<(), TryTellError<M>> {
         self.actor.try_tell(message)
     }
 
@@ -196,13 +196,13 @@ impl<M: Message> ActorWithPlacement<M> {
     ///
     /// # Errors
     ///
-    /// Returns [`AskError`] if admission fails or the reply is dropped.
-    pub fn ask_with<A, R>(&self, variant: fn(A, Reply<R>) -> M, arg: A) -> impl Future<Output = Result<R, AskError>>
+    /// Returns the same errors as [`ActorRef::ask`].
+    pub fn ask_with<A, R>(&self, variant: fn(A, Reply<R>) -> M, payload: A) -> impl Future<Output = Result<R, AskError>>
     where
         A: Send + 'static,
         R: Send + 'static,
     {
-        self.actor.ask_with(variant, arg)
+        self.actor.ask_with(variant, payload)
     }
 
     /// Sends a zero-payload ask and waits up to `timeout`, as with [`ActorRef::ask_timeout`].
@@ -263,8 +263,8 @@ impl<M: Message> ActorWithPlacement<M> {
 
     /// Worker-thread placement assigned to the actor.
     #[must_use]
-    pub fn placement(&self) -> PlacementToken {
-        self.placement.clone()
+    pub const fn placement(&self) -> &PlacementToken {
+        &self.placement
     }
 
     /// Waits up to `timeout` for actor task exit without requesting stop or drain.
@@ -324,20 +324,27 @@ impl<M: Message> From<ActorWithPlacement<M>> for ActorRef<M> {
     }
 }
 
+impl<M: Message> AsRef<ActorRef<M>> for ActorWithPlacement<M> {
+    fn as_ref(&self) -> &ActorRef<M> {
+        &self.actor
+    }
+}
+
 /// Builder for actor placement, inbox capacity, and an optional merged stream.
 ///
 // The `S` type parameter tracks whether a stream has been attached, so
-// [`with_stream`](Self::with_stream) is available only before one is set.
+// [`stream`](Self::stream) is available only before one is set.
 pub struct ActorSpawner<'rt, S = NoStream> {
     runtime: &'rt ActorRuntime,
-    task_meta: Option<TaskMeta>,
-    capacity: usize,
+    placement: Option<Placement>,
+    capacity: NonZeroUsize,
     stream: S,
 }
 
 impl<S> fmt::Debug for ActorSpawner<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ActorSpawner")
+            .field("placement", &self.placement)
             .field("capacity", &self.capacity)
             .finish_non_exhaustive()
     }
@@ -348,8 +355,8 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     pub(crate) const fn new(runtime: &'rt ActorRuntime) -> Self {
         Self {
             runtime,
-            task_meta: None,
-            capacity: runtime.inbox_capacity().get(),
+            placement: None,
+            capacity: runtime.inbox_capacity(),
             stream: NoStream,
         }
     }
@@ -360,14 +367,14 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     /// exactly like channel messages. Buffered channel messages are prioritized before stream
     /// items.
     #[must_use]
-    pub fn with_stream<M, St>(self, stream: St) -> ActorSpawner<'rt, WithStream<M>>
+    pub fn stream<M, St>(self, stream: St) -> ActorSpawner<'rt, WithStream<M>>
     where
         M: Message,
         St: Stream<Item = M> + Send + 'static,
     {
         ActorSpawner {
             runtime: self.runtime,
-            task_meta: self.task_meta,
+            placement: self.placement,
             capacity: self.capacity,
             stream: WithStream(Box::pin(stream)),
         }
@@ -378,7 +385,7 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     where
         A: Actor,
     {
-        ActorWithPlacement::new(self.runtime.dispatch(self.task_meta, self.capacity, actor, None))
+        ActorWithPlacement::new(self.runtime.dispatch(self.placement, self.capacity, actor, None))
     }
 
     /// Spawns an actor written as a receive loop.
@@ -409,7 +416,7 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        ActorWithPlacement::new(self.runtime.dispatch_with(self.task_meta, self.capacity, body, None))
+        ActorWithPlacement::new(self.runtime.dispatch_with(self.placement, self.capacity, body, None))
     }
 }
 
@@ -419,7 +426,7 @@ impl<M: Message> ActorSpawner<'_, WithStream<M>> {
     where
         A: Actor<Message = M>,
     {
-        ActorWithPlacement::new(self.runtime.dispatch(self.task_meta, self.capacity, actor, Some(self.stream.0)))
+        ActorWithPlacement::new(self.runtime.dispatch(self.placement, self.capacity, actor, Some(self.stream.0)))
     }
 
     /// Spawns an actor written as a receive loop.
@@ -430,22 +437,22 @@ impl<M: Message> ActorSpawner<'_, WithStream<M>> {
     where
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        ActorWithPlacement::new(self.runtime.dispatch_with(self.task_meta, self.capacity, body, Some(self.stream.0)))
+        ActorWithPlacement::new(self.runtime.dispatch_with(self.placement, self.capacity, body, Some(self.stream.0)))
     }
 }
 
 impl<S> ActorSpawner<'_, S> {
     /// Sets the inbox capacity.
     #[must_use]
-    pub const fn with_capacity(mut self, capacity: usize) -> Self {
+    pub const fn capacity(mut self, capacity: NonZeroUsize) -> Self {
         self.capacity = capacity;
         self
     }
 
     /// Attaches task metadata, such as a [`Placement`](crate::Placement), to the spawn.
     #[must_use]
-    pub fn with_meta(mut self, meta: impl Into<TaskMeta>) -> Self {
-        self.task_meta = Some(meta.into());
+    pub fn placement(mut self, placement: Placement) -> Self {
+        self.placement = Some(placement);
         self
     }
 }
@@ -462,24 +469,24 @@ mod tests {
 
     #[arty::test]
     async fn builder_uses_tuned_default_and_preserves_override(cx: TaskContext) {
-        let runtime = ActorRuntime::from_builtins(&cx);
+        let runtime = ActorRuntime::new(&cx);
 
-        assert_eq!(runtime.builder().capacity, 31);
+        assert_eq!(runtime.builder().capacity.get(), 31);
         let runtime = runtime.with_inbox_capacity(NonZeroUsize::new(63).unwrap());
-        assert_eq!(runtime.builder().capacity, 63);
-        assert_eq!(runtime.builder().with_capacity(7).capacity, 7);
+        assert_eq!(runtime.builder().capacity.get(), 63);
+        assert_eq!(runtime.builder().capacity(NonZeroUsize::new(7).unwrap()).capacity.get(), 7);
     }
 
     #[arty::test]
-    async fn with_meta_accepts_placement(cx: TaskContext) {
-        let runtime = ActorRuntime::from_builtins(&cx);
-        assert!(runtime.builder().task_meta.is_none());
+    async fn placement_sets_the_worker(cx: TaskContext) {
+        let runtime = ActorRuntime::new(&cx);
+        assert_eq!(runtime.builder().placement, None);
 
-        let anywhere = runtime.builder().with_meta(Placement::Any);
-        assert_eq!(anywhere.task_meta.unwrap().placement(), Placement::Any);
+        let anywhere = runtime.builder().placement(Placement::Any);
+        assert_eq!(anywhere.placement, Some(Placement::Any));
 
         let token = PlacementToken::from(cx.thread());
-        let same_thread = runtime.builder().with_meta(Placement::SameThreadAs(token.clone()));
-        assert_eq!(same_thread.task_meta.unwrap().placement(), Placement::SameThreadAs(token));
+        let same_thread = runtime.builder().placement(Placement::SameThreadAs(token.clone()));
+        assert_eq!(same_thread.placement, Some(Placement::SameThreadAs(token)));
     }
 }

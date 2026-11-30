@@ -6,6 +6,8 @@
 //! The wrapper lets an inbox stop accepting new messages while it still owns
 //! its receiver. Actor APIs use crate-owned result types instead of flume types.
 
+use std::error::Error;
+use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +20,7 @@ pub(crate) struct SendError<T>(pub(crate) T);
 
 /// A message not admitted by a non-waiting send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TrySendFailure<T> {
+pub(crate) enum TrySendError<T> {
     /// The bounded channel has no available capacity.
     Full(T),
     /// The channel is closed or disconnected.
@@ -29,7 +31,19 @@ pub(crate) enum TrySendFailure<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecvError;
 
-/// A non-waiting receive did not return a value.
+impl fmt::Display for RecvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the inbox is closed")
+    }
+}
+
+impl Error for RecvError {}
+
+/// A receive that does not wait returned no message.
+///
+/// Returned by [`Inbox::try_recv`](crate::Inbox::try_recv). It mirrors
+/// [`std::sync::mpsc::TryRecvError`], but uses `Closed` because a stop or a
+/// drain closes the inbox while senders still exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TryRecvError {
     /// The channel is open but currently empty.
@@ -37,6 +51,17 @@ pub enum TryRecvError {
     /// The channel is closed and contains no buffered values.
     Closed,
 }
+
+impl fmt::Display for TryRecvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "the inbox is empty",
+            Self::Closed => "the inbox is closed",
+        })
+    }
+}
+
+impl Error for TryRecvError {}
 
 #[derive(Debug)]
 struct ChannelState {
@@ -109,17 +134,17 @@ impl<T> Sender<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`TrySendFailure::Full`] if the bounded channel has no capacity,
-    /// or [`TrySendFailure::Closed`] if the channel is closed or disconnected.
-    pub(crate) fn try_send(&self, message: T) -> Result<(), TrySendFailure<T>> {
+    /// Returns [`TrySendError::Full`] if the bounded channel has no capacity,
+    /// or [`TrySendError::Closed`] if the channel is closed or disconnected.
+    pub(crate) fn try_send(&self, message: T) -> Result<(), TrySendError<T>> {
         if self.state.is_closed() {
-            return Err(TrySendFailure::Closed(message));
+            return Err(TrySendError::Closed(message));
         }
 
         match self.inner.try_send(message) {
             Ok(()) => Ok(()),
-            Err(flume::TrySendError::Full(message)) => Err(TrySendFailure::Full(message)),
-            Err(flume::TrySendError::Disconnected(message)) => Err(TrySendFailure::Closed(message)),
+            Err(flume::TrySendError::Full(message)) => Err(TrySendError::Full(message)),
+            Err(flume::TrySendError::Disconnected(message)) => Err(TrySendError::Closed(message)),
         }
     }
 

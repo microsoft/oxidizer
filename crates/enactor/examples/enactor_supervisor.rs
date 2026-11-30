@@ -70,7 +70,7 @@ impl Actor for Supervisor {
 
 #[arty::main(panic = ignore)]
 async fn main(cx: arty::task::Context) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (restarted, restart_count) = flume::unbounded();
     let worker = runtime.builder().spawn(Worker);
     let supervisor: ActorRef<SupervisorMessage> = runtime.spawn(Supervisor {

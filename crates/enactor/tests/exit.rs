@@ -47,7 +47,7 @@ fn single_worker_runtime() -> Runtime {
 
 #[arty::test]
 async fn external_stop_reports_stopped(cx: TaskContext) {
-    let spawned = ActorRuntime::from_builtins(&cx).builder().spawn(ExitActor);
+    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().stop().await.unwrap();
 
@@ -56,7 +56,7 @@ async fn external_stop_reports_stopped(cx: TaskContext) {
 
 #[arty::test]
 async fn external_drain_reports_drained(cx: TaskContext) {
-    let spawned = ActorRuntime::from_builtins(&cx).builder().spawn(ExitActor);
+    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().drain().await.unwrap();
 
@@ -65,7 +65,7 @@ async fn external_drain_reports_drained(cx: TaskContext) {
 
 #[arty::test]
 async fn context_stop_reports_stopped(cx: TaskContext) {
-    let spawned = ActorRuntime::from_builtins(&cx).builder().spawn(ExitActor);
+    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().tell(Command::Stop).await.unwrap();
 
@@ -74,7 +74,7 @@ async fn context_stop_reports_stopped(cx: TaskContext) {
 
 #[arty::test]
 async fn context_drain_reports_drained(cx: TaskContext) {
-    let spawned = ActorRuntime::from_builtins(&cx).builder().spawn(ExitActor);
+    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().tell(Command::Drain).await.unwrap();
 
@@ -83,7 +83,7 @@ async fn context_drain_reports_drained(cx: TaskContext) {
 
 #[arty::test(panic = ignore)]
 async fn handler_panic_reports_panicked(cx: TaskContext) {
-    let spawned = ActorRuntime::from_builtins(&cx).builder().spawn(ExitActor);
+    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().tell(Command::Panic).await.unwrap();
 
@@ -92,7 +92,7 @@ async fn handler_panic_reports_panicked(cx: TaskContext) {
 
 #[arty::test(panic = ignore)]
 async fn exit_leaves_the_panic_payload_for_the_first_completion_waiter(cx: TaskContext) {
-    let spawned = ActorRuntime::from_builtins(&cx).builder().spawn(ExitActor);
+    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
     spawned.actor().tell(Command::Panic).await.unwrap();
     assert_eq!(spawned.exit().await, ActorExit::Panicked);
 
@@ -106,7 +106,7 @@ async fn exit_leaves_the_panic_payload_for_the_first_completion_waiter(cx: TaskC
 
 #[arty::test(panic = ignore)]
 async fn later_completion_waiter_panics_with_a_message(cx: TaskContext) {
-    let spawned = ActorRuntime::from_builtins(&cx).builder().spawn(ExitActor);
+    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
     spawned.actor().tell(Command::Panic).await.unwrap();
     let first = spawned.clone();
     AssertUnwindSafe(first.wait_for_completion(cx.clock(), COMPLETION_TIMEOUT))
@@ -127,7 +127,7 @@ async fn later_completion_waiter_panics_with_a_message(cx: TaskContext) {
 
 #[arty::test]
 async fn clones_and_late_waiters_see_the_same_exit(cx: TaskContext) {
-    let spawned = ActorRuntime::from_builtins(&cx).builder().spawn(ExitActor);
+    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
     let clone = spawned.clone();
     let early = clone.exit();
 
@@ -150,9 +150,9 @@ fn placement_on_another_runtime_reports_aborted() {
     let exit = home
         .scheduler()
         .block_on(async move |cx| {
-            let spawned = ActorRuntime::from_builtins(&cx)
+            let spawned = ActorRuntime::new(&cx)
                 .builder()
-                .with_meta(Placement::SameThreadAs(foreign))
+                .placement(Placement::SameThreadAs(foreign))
                 .spawn(ExitActor);
             spawned.exit().await
         })
@@ -168,7 +168,7 @@ fn runtime_stop_reports_aborted() {
     let runtime = single_worker_runtime();
     let spawned = runtime
         .scheduler()
-        .block_on(async |cx| ActorRuntime::from_builtins(&cx).builder().spawn(ExitActor))
+        .block_on(async |cx| ActorRuntime::new(&cx).builder().spawn(ExitActor))
         .unwrap();
 
     runtime.stop().unwrap();

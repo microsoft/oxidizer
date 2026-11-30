@@ -19,7 +19,8 @@ use futures::pin_mut;
 use crate::Message;
 use crate::exit::LoopExit;
 
-pub(crate) use self::channel::{Channel, Receiver, RecvError, SendError, Sender, TryRecvError, TrySendFailure};
+pub(crate) use self::channel::{Channel, Receiver, SendError, Sender, TrySendError};
+pub use self::channel::{RecvError, TryRecvError};
 pub(crate) use self::control::{Control, Signal};
 pub(crate) use self::delivery::MessageStream;
 

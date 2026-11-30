@@ -57,7 +57,7 @@ impl Actor for Counter {
 
 #[arty::main]
 async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let counter: ActorRef<Message> = runtime.spawn(Counter { total: 0 });
 
     counter.tell(Message::Add(2)).await?;
@@ -126,38 +126,38 @@ The `examples` folder contains `enactor_ping_pong`, `enactor_counter`,
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbVOFA_aQ09_8by8Tzjk0FQ0obSFU74__ZCZAb1wDr6TujPdVhZIKCZGFydHllMC42LjGCZ2VuYWN0b3JlMC4xLjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbDjZzbtVuRIobhBefkBmDu6sbyb_ICccvuPwbTEPI7OkyJHphZIKCZGFydHllMC42LjGCZ2VuYWN0b3JlMC4xLjA
  [__link0]: https://crates.io/crates/arty/0.6.1
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime
- [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorRef::tell
+ [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::tell
  [__link11]: macro@tell
- [__link12]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorRef::tell_owned
- [__link13]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorRef::try_tell
- [__link14]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorRef::ask
+ [__link12]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::tell_owned
+ [__link13]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::try_tell
+ [__link14]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::ask
  [__link15]: macro@ask
- [__link16]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorRef::ask_timeout
- [__link17]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorRef::ask_with_timeout
+ [__link16]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::ask_timeout
+ [__link17]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::ask_with_timeout
  [__link18]: macro@ask_t
  [__link19]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement
- [__link2]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorRef
- [__link20]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorRef
+ [__link2]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef
+ [__link20]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef
  [__link21]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement::actor
- [__link22]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorRef
+ [__link22]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef
  [__link23]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement::exit
  [__link24]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorExit
  [__link25]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::monitor
- [__link26]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::Actor::on_shutdown
+ [__link26]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor::on_shutdown
  [__link27]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement::wait_for_completion
  [__link28]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement::exit
- [__link29]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorId
- [__link3]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::Context
- [__link30]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::ActorRef
- [__link31]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::Actor::handle
- [__link32]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::Context::runtime
+ [__link29]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorId
+ [__link3]: https://docs.rs/enactor/0.1.0/enactor/?search=Context
+ [__link30]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef
+ [__link31]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor::handle
+ [__link32]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::runtime
  [__link33]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
  [__link34]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSpawner::spawn_with
  [__link35]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::spawn_with
- [__link4]: https://docs.rs/enactor/0.1.0/enactor/?search=actor::Actor::handle
+ [__link4]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor::handle
  [__link5]: https://docs.rs/enactor/0.1.0/enactor/?search=Reply
  [__link6]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::spawn
  [__link7]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::spawn_anywhere

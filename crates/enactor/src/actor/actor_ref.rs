@@ -6,6 +6,7 @@
 //! [`ActorRef`] sends messages and lifecycle requests to an actor that has
 //! already been spawned.
 
+use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
@@ -14,23 +15,38 @@ use tick::{Clock, FutureExt};
 
 use super::ActorId;
 use crate::error::AskTimeoutError;
-use crate::inbox::{Control, Sender, TrySendFailure};
+use crate::inbox::{Control, Sender, TrySendError};
 use crate::{AskError, Message, Reply, TellError};
 
 /// A message not admitted by [`ActorRef::try_tell`].
 ///
-/// This value is result data, not an [`Error`](std::error::Error). Its public
-/// variants let callers recover a message without adding `Debug`, `Sync`, or
-/// `Clone` bounds to the message type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TryTellFailure<M> {
-    /// The bounded actor inbox has no available capacity.
+/// Like [`std::sync::mpsc::TrySendError`], it gives the message back. It
+/// implements [`Error`](std::error::Error) for any message type. `Debug`
+/// prints only the variant name, so the message type needs no `Debug` impl.
+///
+/// # Examples
+///
+/// ```
+/// use enactor::{ActorRef, TryTellError};
+///
+/// // Keep a sample only if the actor has room for it now.
+/// fn offer(actor: &ActorRef<u32>, sample: u32) -> Option<u32> {
+///     match actor.try_tell(sample) {
+///         Ok(()) => None,
+///         Err(TryTellError::Full(sample)) => Some(sample),
+///         Err(TryTellError::Closed(_)) => None,
+///     }
+/// }
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TryTellError<M> {
+    /// The mailbox has no free space.
     Full(M),
     /// The actor inbox is closed.
     Closed(M),
 }
 
-impl<M> TryTellFailure<M> {
+impl<M> TryTellError<M> {
     /// Returns the message that was not sent.
     #[must_use]
     pub fn into_message(self) -> M {
@@ -40,11 +56,31 @@ impl<M> TryTellFailure<M> {
     }
 }
 
-impl<M> From<TrySendFailure<M>> for TryTellFailure<M> {
-    fn from(error: TrySendFailure<M>) -> Self {
+impl<M> fmt::Debug for TryTellError<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Full(_) => "Full(..)",
+            Self::Closed(_) => "Closed(..)",
+        })
+    }
+}
+
+impl<M> fmt::Display for TryTellError<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Full(_) => "the actor inbox is full",
+            Self::Closed(_) => "the actor inbox is closed",
+        })
+    }
+}
+
+impl<M> std::error::Error for TryTellError<M> {}
+
+impl<M> From<TrySendError<M>> for TryTellError<M> {
+    fn from(error: TrySendError<M>) -> Self {
         match error {
-            TrySendFailure::Full(message) => Self::Full(message),
-            TrySendFailure::Closed(message) => Self::Closed(message),
+            TrySendError::Full(message) => Self::Full(message),
+            TrySendError::Closed(message) => Self::Closed(message),
         }
     }
 }
@@ -150,13 +186,25 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`TryTellFailure::Full`] if the bounded inbox has no capacity,
-    /// or [`TryTellFailure::Closed`] if the actor inbox is closed.
-    pub fn try_tell(&self, message: M) -> Result<(), TryTellFailure<M>> {
+    /// Returns [`TryTellError::Full`] if the mailbox has no free space, or
+    /// [`TryTellError::Closed`] if the mailbox is closed. Both give the message
+    /// back.
+    ///
+    /// # Examples
+    ///
+    /// See [`TryTellError`].
+    pub fn try_tell(&self, message: M) -> Result<(), TryTellError<M>> {
         self.message_tx.try_send(message).map_err(Into::into)
     }
 
     /// Sends a zero-payload ask variant and waits for the reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`AskError`] for which [`is_closed`](AskError::is_closed) is
+    /// `true` if the inbox is closed, or for which
+    /// [`is_canceled`](AskError::is_canceled) is `true` if the actor drops the
+    /// reply without sending a value.
     pub async fn ask<R>(&self, variant: fn(Reply<R>) -> M) -> Result<R, AskError>
     where
         R: Send + 'static,
@@ -166,14 +214,34 @@ where
         rx.await.map_err(Into::into)
     }
 
-    /// Sends a one-payload ask variant and waits for the reply.
-    pub async fn ask_with<A, R>(&self, variant: fn(A, Reply<R>) -> M, arg: A) -> Result<R, AskError>
+    /// Sends a request with one data field and waits for the answer.
+    ///
+    /// `variant` builds the request from `payload` and a [`Reply`]. Pass the
+    /// name of an enum variant with two fields: the data, then the `Reply`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`ask`](Self::ask).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorRef, AskError, Reply};
+    /// enum Message {
+    ///     Lookup(u64, Reply<Option<String>>),
+    /// }
+    ///
+    /// async fn name_of(users: &ActorRef<Message>, id: u64) -> Result<Option<String>, AskError> {
+    ///     users.ask_with(Message::Lookup, id).await
+    /// }
+    /// ```
+    pub async fn ask_with<A, R>(&self, variant: fn(A, Reply<R>) -> M, payload: A) -> Result<R, AskError>
     where
         A: Send + 'static,
         R: Send + 'static,
     {
         let (reply, rx) = Reply::channel();
-        self.tell(variant(arg, reply)).await?;
+        self.tell(variant(payload, reply)).await?;
         rx.await.map_err(Into::into)
     }
 
@@ -248,6 +316,11 @@ where
     ///
     /// Queued messages are discarded when the actor leaves its receive loop,
     /// even while sender handles remain alive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TellError`] if the actor's control queue is closed, because
+    /// the actor already ended.
     pub async fn stop(&self) -> Result<(), TellError> {
         self.control_tx.stop().await?;
         self.message_tx.close();
@@ -255,6 +328,11 @@ where
     }
 
     /// Closes the inbox, delivers queued messages, then stops the actor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TellError`] if the actor's control queue is closed, because
+    /// the actor already ended.
     pub async fn drain(&self) -> Result<(), TellError> {
         self.control_tx.drain().await?;
         self.message_tx.close();
@@ -270,7 +348,7 @@ mod tests {
 
     use futures::executor::block_on;
 
-    use super::{ActorId, ActorRef, TryTellFailure};
+    use super::{ActorId, ActorRef, TryTellError};
     use crate::error::CanceledError;
     use crate::inbox::{Channel, Control, Signal, TryRecvError};
     use crate::{Reply, TellError};
@@ -432,7 +510,7 @@ mod tests {
         let identity = message.identity();
         let error = actor_ref.try_tell(message).expect_err("full inbox should return the message");
 
-        let TryTellFailure::Full(returned) = error else {
+        let TryTellError::Full(returned) = error else {
             panic!("full inbox should report Full");
         };
         assert_eq!(returned.identity(), identity);
@@ -449,10 +527,22 @@ mod tests {
         let identity = message.identity();
         let error = actor_ref.try_tell(message).expect_err("closed inbox should return the message");
 
-        let TryTellFailure::Closed(returned) = error else {
+        let TryTellError::Closed(returned) = error else {
             panic!("closed inbox should report Closed");
         };
         assert_eq!(returned.identity(), identity);
+    }
+
+    #[test]
+    fn try_tell_error_formats_without_the_message() {
+        struct Opaque;
+
+        let error = TryTellError::Full(Opaque);
+
+        assert_eq!(
+            (format!("{error:?}"), error.to_string()),
+            ("Full(..)".to_owned(), "the actor inbox is full".to_owned())
+        );
     }
 
     #[test]

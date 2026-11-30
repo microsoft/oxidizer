@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use std::future::poll_fn;
+use std::num::NonZeroUsize;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -87,9 +88,9 @@ async fn receive_many(cx: &TaskContext, rx: &mpsc::Receiver<TestMessage>, count:
 async fn periodic_message_uses_the_actor_mailbox(cx: TaskContext) {
     let clock_control = ClockControl::new();
     let clock = clock_control.clone().to_clock();
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (tx, rx) = mpsc::bounded(16);
-    let actor = runtime.builder().with_capacity(16).spawn(SinkActor { tx });
+    let actor = runtime.builder().capacity(NonZeroUsize::new(16).unwrap()).spawn(SinkActor { tx });
     runtime.send_interval(&actor, &clock, Duration::from_secs(1), || TestMessage::FastTick);
     let actor: ActorRef<TestMessage> = actor.into();
     yield_runtime(&cx).await;
@@ -109,7 +110,7 @@ async fn periodic_message_uses_the_actor_mailbox(cx: TaskContext) {
 async fn missed_periodic_ticks_coalesce_without_a_catch_up_burst(cx: TaskContext) {
     let clock_control = ClockControl::new();
     let clock = clock_control.clone().to_clock();
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (tx, rx) = mpsc::bounded(4);
     let actor = runtime.builder().spawn(SinkActor { tx });
     runtime.send_interval(&actor, &clock, Duration::from_secs(1), || TestMessage::FastTick);
@@ -135,7 +136,7 @@ async fn missed_periodic_ticks_coalesce_without_a_catch_up_burst(cx: TaskContext
 async fn several_periodic_sources_can_share_one_actor(cx: TaskContext) {
     let clock_control = ClockControl::new();
     let clock = clock_control.clone().to_clock();
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (tx, rx) = mpsc::bounded(4);
     let actor = runtime.builder().spawn(SinkActor { tx });
     runtime.send_interval(&actor, &clock, Duration::from_secs(1), || TestMessage::FastTick);
@@ -160,11 +161,11 @@ async fn several_periodic_sources_can_share_one_actor(cx: TaskContext) {
 async fn periodic_source_can_share_an_actor_with_an_external_stream(cx: TaskContext) {
     let clock_control = ClockControl::new();
     let clock = clock_control.clone().to_clock();
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (tx, rx) = mpsc::bounded(4);
     let actor = runtime
         .builder()
-        .with_stream(stream::iter([TestMessage::Stream]))
+        .stream(stream::iter([TestMessage::Stream]))
         .spawn(SinkActor { tx });
     runtime.send_interval(&actor, &clock, Duration::from_secs(1), || TestMessage::FastTick);
     let actor: ActorRef<TestMessage> = actor.into();
@@ -187,7 +188,7 @@ async fn periodic_source_can_share_an_actor_with_an_external_stream(cx: TaskCont
 async fn stopping_actor_cancels_periodic_delivery(cx: TaskContext) {
     let clock_control = ClockControl::new();
     let clock = clock_control.clone().to_clock();
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (tx, rx) = mpsc::bounded(4);
     let actor = runtime.builder().spawn(SinkActor { tx });
     runtime.send_interval(&actor, &clock, Duration::from_secs(1), || TestMessage::FastTick);

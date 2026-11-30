@@ -70,7 +70,7 @@ impl Actor for ContextHandleActor {
 
 #[arty::test]
 async fn actor_context_can_stop_actor(cx: TaskContext) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
     let actor: ActorRef<ContextMessage> = rt.spawn(ContextActor);
 
     let (stop_ack_tx, stop_ack_rx) = oneshot::channel();
@@ -91,7 +91,7 @@ async fn actor_context_can_stop_actor(cx: TaskContext) {
 
 #[arty::test]
 async fn test_context_can_send_to_self(cx: TaskContext) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
     let actor: ActorRef<ContextHandleMessage> = rt.spawn(ContextHandleActor);
     let (ack_tx, ack_rx) = oneshot::channel();
 
@@ -140,9 +140,9 @@ impl Actor for ParentActor {
 #[arty::test(workers = 2)]
 async fn child_spawned_from_an_actor_runs_on_the_parent_worker(cx: TaskContext) {
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let parent = ActorRuntime::from_builtins(&cx)
+    let parent = ActorRuntime::new(&cx)
         .builder()
-        .with_meta(Placement::SameThreadAs(PlacementToken::from(&other)))
+        .placement(Placement::SameThreadAs(PlacementToken::from(&other)))
         .spawn(ParentActor);
 
     let threads = parent.actor().ask(ParentMessage::SpawnChild).await.unwrap();

@@ -11,17 +11,16 @@ use crate::inbox::SendError as ChannelSendError;
 
 /// A task did not finish within the configured completion-wait timeout.
 #[ohno::error]
-#[display("completion wait timed out after {timeout:?}")]
+#[display("completion wait timed out after {} ms", timeout.as_millis())]
 pub struct CompletionTimeoutError {
-    /// The duration allowed for this wait, not for task execution.
-    pub timeout: Duration,
+    timeout: Duration,
 }
 
 impl CompletionTimeoutError {
-    /// Creates an error for a wait that exhausted `timeout`.
+    /// Returns the duration allowed for this wait, not for task execution.
     #[must_use]
-    pub fn after(timeout: Duration) -> Self {
-        Self::new(timeout)
+    pub const fn timeout(&self) -> Duration {
+        self.timeout
     }
 }
 
@@ -48,7 +47,7 @@ pub struct CanceledError;
 
 /// The actor did not reply before the deadline of a timed ask.
 #[ohno::error]
-#[display("actor did not reply within {timeout:?}")]
+#[display("actor did not reply within {} ms", timeout.as_millis())]
 pub struct AskTimeoutError {
     timeout: Duration,
 }
@@ -65,8 +64,16 @@ pub struct AskTimeoutError {
 pub struct AskError;
 
 impl AskError {
-    /// Returns `true` if the error was caused by the actor dropping the reply
-    /// channel before sending a response.
+    /// Returns `true` if the mailbox was closed, so the actor did not get the request.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.source().and_then(|s| s.downcast_ref::<TellError>()).is_some()
+    }
+
+    /// Returns `true` if the actor dropped the [`Reply`](crate::Reply) without an answer.
+    ///
+    /// This also happens when the actor ends with the request still in its
+    /// mailbox, for example after a stop.
     #[must_use]
     pub fn is_canceled(&self) -> bool {
         self.source().and_then(|s| s.downcast_ref::<CanceledError>()).is_some()

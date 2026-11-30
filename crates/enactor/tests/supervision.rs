@@ -64,7 +64,7 @@ impl Actor for Sink {
 
 #[arty::test]
 async fn stop_sends_a_stopped_notice(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (supervisor, notices) = spawn_recorder(&runtime);
     let worker = runtime.builder().spawn(Worker);
     runtime.monitor(&worker, &supervisor, |exit| Notice { monitor: 1, exit });
@@ -82,7 +82,7 @@ async fn stop_sends_a_stopped_notice(cx: TaskContext) {
 
 #[arty::test]
 async fn drain_sends_a_drained_notice(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (supervisor, notices) = spawn_recorder(&runtime);
     let worker = runtime.builder().spawn(Worker);
     runtime.monitor(&worker, &supervisor, |exit| Notice { monitor: 1, exit });
@@ -100,7 +100,7 @@ async fn drain_sends_a_drained_notice(cx: TaskContext) {
 
 #[arty::test(panic = ignore)]
 async fn panic_sends_a_panicked_notice(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (supervisor, notices) = spawn_recorder(&runtime);
     let worker = runtime.builder().spawn(Worker);
     runtime.monitor(&worker, &supervisor, |exit| Notice { monitor: 1, exit });
@@ -118,7 +118,7 @@ async fn panic_sends_a_panicked_notice(cx: TaskContext) {
 
 #[arty::test]
 async fn monitor_after_exit_still_sends_a_notice(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (supervisor, notices) = spawn_recorder(&runtime);
     let worker = runtime.builder().spawn(Worker);
     worker.actor().stop().await.unwrap();
@@ -137,7 +137,7 @@ async fn monitor_after_exit_still_sends_a_notice(cx: TaskContext) {
 
 #[arty::test]
 async fn two_monitors_each_send_one_notice(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (supervisor, notices) = spawn_recorder(&runtime);
     let worker = runtime.builder().spawn(Worker);
     runtime.monitor(&worker, &supervisor, |exit| Notice { monitor: 1, exit });
@@ -164,7 +164,7 @@ async fn two_monitors_each_send_one_notice(cx: TaskContext) {
 
 #[arty::test]
 async fn closed_supervisor_drops_the_notice(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let supervisor = runtime.builder().spawn(Sink);
     supervisor.actor().stop().await.unwrap();
     assert_eq!(supervisor.exit().await, ActorExit::Stopped);

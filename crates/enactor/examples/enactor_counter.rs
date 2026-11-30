@@ -39,7 +39,7 @@ impl Actor for CounterActor {
 
 #[arty::main]
 async fn main(cx: arty::task::Context) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
     let counter: ActorRef<CounterMessage> = rt.spawn(CounterActor { total: 0 });
 
     counter

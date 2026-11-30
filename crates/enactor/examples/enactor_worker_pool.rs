@@ -55,7 +55,7 @@ impl Actor for RouterActor {
 
 #[arty::main]
 async fn main(cx: arty::task::Context) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
 
     let worker_a: ActorRef<WorkerMessage> = rt.spawn(WorkerActor { id: 1 });
     let worker_b: ActorRef<WorkerMessage> = rt.spawn(WorkerActor { id: 2 });

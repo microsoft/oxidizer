@@ -19,7 +19,7 @@ use tick::{Clock, Timer};
 use crate::exit::LoopExit;
 use crate::inbox::{Channel, MessageStream};
 use crate::spawn::{ActorSpawner, ActorWithPlacement};
-use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message, Placement, PlacementToken, TaskMeta};
+use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message, Placement, PlacementToken};
 
 /// Values moved into the task that runs one actor.
 ///
@@ -55,7 +55,7 @@ impl ActorRuntime {
     ///
     /// Actors spawned without a placement run on the worker of `cx`.
     #[must_use]
-    pub fn from_builtins(cx: &TaskContext) -> Self {
+    pub fn new(cx: &TaskContext) -> Self {
         Self {
             cx: cx.clone(),
             next_worker: Arc::new(AtomicUsize::new(0)),
@@ -83,7 +83,7 @@ impl ActorRuntime {
     where
         A: Actor,
     {
-        self.dispatch(None, self.inbox_capacity.get(), actor, None).0
+        self.dispatch(None, self.inbox_capacity, actor, None).0
     }
 
     /// Spawns an actor written as a receive loop on the current core.
@@ -94,7 +94,7 @@ impl ActorRuntime {
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        self.dispatch_with(None, self.inbox_capacity.get(), body, None).0
+        self.dispatch_with(None, self.inbox_capacity, body, None).0
     }
 
     /// Spawns an actor on a runtime-selected core and returns its placement token.
@@ -104,7 +104,7 @@ impl ActorRuntime {
     where
         A: Actor,
     {
-        self.builder().with_meta(Placement::Any).spawn(actor)
+        self.builder().placement(Placement::Any).spawn(actor)
     }
 
     /// Starts an [`ActorSpawner`] for non-default placement or inbox capacity.
@@ -117,22 +117,22 @@ impl ActorRuntime {
     /// optional stream merged into its inbox.
     pub(crate) fn dispatch<A>(
         &self,
-        task_meta: Option<TaskMeta>,
-        capacity: usize,
+        placement: Option<Placement>,
+        capacity: NonZeroUsize,
         actor: A,
         stream: Option<MessageStream<A::Message>>,
     ) -> Dispatched<A::Message>
     where
         A: Actor,
     {
-        self.dispatch_task(task_meta, capacity, stream, Box::new(actor), Self::run::<A>)
+        self.dispatch_task(placement, capacity, stream, Box::new(actor), Self::run::<A>)
     }
 
     /// Spawns a receive-loop body with the same options as [`dispatch`](Self::dispatch).
     pub(crate) fn dispatch_with<M, F>(
         &self,
-        task_meta: Option<TaskMeta>,
-        capacity: usize,
+        placement: Option<Placement>,
+        capacity: NonZeroUsize,
         body: F,
         stream: Option<MessageStream<M>>,
     ) -> Dispatched<M>
@@ -140,13 +140,13 @@ impl ActorRuntime {
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        self.dispatch_task(task_meta, capacity, stream, body, Self::run_with::<M, F>)
+        self.dispatch_task(placement, capacity, stream, body, Self::run_with::<M, F>)
     }
 
     fn dispatch_task<M, B, Fut>(
         &self,
-        task_meta: Option<TaskMeta>,
-        capacity: usize,
+        placement: Option<Placement>,
+        capacity: NonZeroUsize,
         stream: Option<MessageStream<M>>,
         behavior: B,
         run: fn(TaskData<M, B>) -> Fut,
@@ -156,13 +156,13 @@ impl ActorRuntime {
         B: Send + 'static,
         Fut: Future<Output = Unaware<LoopExit>> + 'static,
     {
-        let (message_tx, message_rx) = Channel::bounded(capacity);
+        let (message_tx, message_rx) = Channel::bounded(capacity.get());
         let (control_tx, control_rx) = Channel::unbounded();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         let inbox = Inbox::new(message_rx, control_rx, stream);
         let data: TaskData<M, B> = (self.clone(), unaware((inbox, behavior, actor_ref.clone())));
 
-        let (placement, completion) = self.spawn_internal_task(task_meta, data, run);
+        let (placement, completion) = self.spawn_internal_task(placement, data, run);
 
         (actor_ref, placement, completion)
     }
@@ -179,7 +179,7 @@ impl ActorRuntime {
         let data = (clock.clone(), unaware((interval, make_message, actor.actor().clone())));
         // Dropping the join handle does not cancel the timer task.
         let _ = self.spawn_internal_task(
-            Some(Placement::SameThreadAs(actor.placement()).into()),
+            Some(Placement::SameThreadAs(actor.placement().clone())),
             data,
             Self::run_interval::<M, F>,
         );
@@ -209,7 +209,7 @@ impl ActorRuntime {
     /// Spawns an internal runtime task with the same placement options as actors.
     pub(crate) fn spawn_internal_task<D, F, R>(
         &self,
-        task_meta: Option<TaskMeta>,
+        placement: Option<Placement>,
         data: D,
         run: fn(D) -> F,
     ) -> (PlacementToken, JoinHandle<R>)
@@ -218,7 +218,7 @@ impl ActorRuntime {
         F: Future<Output = R> + 'static,
         R: ThreadAware + Send + 'static,
     {
-        let thread = self.select_worker(task_meta);
+        let thread = self.select_worker(placement);
         let scheduler = self.cx.scheduler();
         let completion = if thread == *self.cx.thread() {
             scheduler.spawn(move |_| run(data))
@@ -229,8 +229,8 @@ impl ActorRuntime {
         (PlacementToken::from(thread), completion)
     }
 
-    fn select_worker(&self, task_meta: Option<TaskMeta>) -> Thread {
-        match task_meta.map(TaskMeta::into_placement) {
+    fn select_worker(&self, placement: Option<Placement>) -> Thread {
+        match placement {
             None => self.cx.thread().clone(),
             Some(Placement::SameThreadAs(token)) => token.thread().clone(),
             Some(Placement::Any) => {

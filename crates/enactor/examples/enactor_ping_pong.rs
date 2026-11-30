@@ -24,7 +24,7 @@ impl Actor for PongActor {
 
 #[arty::main]
 async fn main(cx: arty::task::Context) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
     let pong: ActorRef<Message> = rt.spawn(PongActor);
     let reply: String = enactor::ask!(pong, Message::Ping).await.expect("ask failed");
     assert_eq!(reply, "pong");

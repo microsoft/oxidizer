@@ -10,7 +10,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorRuntime, Context, TryTellFailure};
+use enactor::{Actor, ActorRef, ActorRuntime, Context, TryTellError};
 use futures::{FutureExt, poll};
 
 /// Upper bound for completion waits that are expected to succeed.
@@ -72,8 +72,8 @@ fn spawn_lifecycle_actor(rt: &ActorRuntime) -> ActorRef<LifecycleMessage> {
     rt.spawn(LifecycleActor::default())
 }
 
-fn spawn_lifecycle_actor_with_capacity(rt: &ActorRuntime, capacity: usize) -> ActorRef<LifecycleMessage> {
-    rt.builder().with_capacity(capacity).spawn(LifecycleActor::default()).into()
+fn spawn_lifecycle_actor_with_capacity(rt: &ActorRuntime, capacity: NonZeroUsize) -> ActorRef<LifecycleMessage> {
+    rt.builder().capacity(capacity).spawn(LifecycleActor::default()).into()
 }
 
 async fn block_lifecycle_actor(actor: &ActorRef<LifecycleMessage>) -> oneshot::Sender<()> {
@@ -109,7 +109,7 @@ async fn buffer_lifecycle_messages(actor: &ActorRef<LifecycleMessage>, count: us
 
 #[arty::test]
 async fn runtime_stop_skips_buffered_messages(cx: TaskContext) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
     let actor = spawn_lifecycle_actor(&rt);
 
     let (started_tx, started_rx) = oneshot::channel();
@@ -145,7 +145,7 @@ async fn runtime_stop_skips_buffered_messages(cx: TaskContext) {
 
 #[arty::test]
 async fn runtime_drain_processes_buffered_messages(cx: TaskContext) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
     let actor = spawn_lifecycle_actor(&rt);
 
     let (first_tx, first_rx) = oneshot::channel();
@@ -176,8 +176,8 @@ async fn runtime_drain_processes_buffered_messages(cx: TaskContext) {
 async fn explicit_capacity_applies_backpressure(cx: TaskContext) {
     const CAPACITY: usize = 2;
 
-    let rt = ActorRuntime::from_builtins(&cx);
-    let actor = spawn_lifecycle_actor_with_capacity(&rt, CAPACITY);
+    let rt = ActorRuntime::new(&cx);
+    let actor = spawn_lifecycle_actor_with_capacity(&rt, NonZeroUsize::new(CAPACITY).unwrap());
     let release_tx = block_lifecycle_actor(&actor).await;
     let buffered = buffer_lifecycle_messages(&actor, CAPACITY).await;
     let (backpressured_tx, backpressured_rx) = oneshot::channel();
@@ -199,7 +199,7 @@ async fn explicit_capacity_applies_backpressure(cx: TaskContext) {
 
 #[arty::test]
 async fn completion_waits_for_handler_exit_after_stop(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (dropped, mut actor_dropped) = oneshot::channel();
     let spawned = runtime.builder().spawn(LifecycleActor { dropped: Some(dropped) });
     let release = block_lifecycle_actor(spawned.actor()).await;
@@ -232,7 +232,7 @@ async fn completion_waits_for_handler_exit_after_stop(cx: TaskContext) {
 
 #[arty::test]
 async fn completion_waits_for_buffered_messages_after_drain(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let spawned = runtime.builder().spawn(LifecycleActor::default());
     let release = block_lifecycle_actor(spawned.actor()).await;
     let mut buffered = buffer_lifecycle_messages(spawned.actor(), 2).await;
@@ -250,11 +250,11 @@ async fn completion_waits_for_buffered_messages_after_drain(cx: TaskContext) {
 
 #[arty::test]
 async fn completion_observes_stream_actor_self_stop(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (dropped, mut actor_dropped) = oneshot::channel();
     let spawned = runtime
         .builder()
-        .with_stream(futures::stream::iter([LifecycleMessage::Stop]))
+        .stream(futures::stream::iter([LifecycleMessage::Stop]))
         .spawn(LifecycleActor { dropped: Some(dropped) });
 
     spawned
@@ -268,7 +268,7 @@ async fn completion_observes_stream_actor_self_stop(cx: TaskContext) {
 // Keep the runtime running after the actor panic so the waiter can observe it.
 #[arty::test(panic = ignore)]
 async fn completion_propagates_actor_panic(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let spawned = runtime.builder().spawn(LifecycleActor::default());
     spawned
         .actor()
@@ -286,7 +286,7 @@ async fn completion_propagates_actor_panic(cx: TaskContext) {
 
 #[arty::test]
 async fn completion_timeout_preserves_task_and_independent_waiter(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (dropped, mut actor_dropped) = oneshot::channel();
     let spawned = runtime.builder().spawn(LifecycleActor { dropped: Some(dropped) });
     let release = block_lifecycle_actor(spawned.actor()).await;
@@ -298,7 +298,7 @@ async fn completion_timeout_preserves_task_and_independent_waiter(cx: TaskContex
         .wait_for_completion(cx.clock(), Duration::ZERO)
         .await
         .expect_err("blocked actor must time out");
-    assert_eq!(error.timeout, Duration::ZERO);
+    assert_eq!(error.timeout(), Duration::ZERO);
     assert!(poll!(&mut actor_dropped).is_pending());
     assert!(poll!(longer_wait.as_mut()).is_pending());
 
@@ -318,7 +318,7 @@ async fn completion_timeout_preserves_task_and_independent_waiter(cx: TaskContex
 
 #[arty::test]
 async fn completion_timeout_uses_configured_duration(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let spawned = runtime.builder().spawn(LifecycleActor::default());
     let release = block_lifecycle_actor(spawned.actor()).await;
     let control = tick::ClockControl::new().auto_advance_timers(true);
@@ -330,8 +330,11 @@ async fn completion_timeout_uses_configured_duration(cx: TaskContext) {
             .wait_for_completion(&clock, timeout)
             .await
             .expect_err("blocked task must exhaust the configured timeout");
-        assert_eq!(error.timeout, timeout);
-        assert_eq!(error.to_string(), format!("completion wait timed out after {timeout:?}"));
+        assert_eq!(error.timeout(), timeout);
+        assert_eq!(
+            error.to_string(),
+            format!("completion wait timed out after {} ms", timeout.as_millis())
+        );
         assert_eq!(clock.instant().duration_since(started), timeout);
     }
 
@@ -345,7 +348,7 @@ async fn completion_timeout_uses_configured_duration(cx: TaskContext) {
 
 #[arty::test]
 async fn completion_releases_buffered_replies_while_sender_is_retained(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let actor = runtime.builder().spawn(LifecycleActor::default());
     let retained = actor.actor().clone();
     let release = block_lifecycle_actor(&retained).await;
@@ -365,15 +368,15 @@ async fn completion_releases_buffered_replies_while_sender_is_retained(cx: TaskC
 
 #[arty::test]
 async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
-    let spawned = runtime.builder().with_capacity(1).spawn(LifecycleActor::default());
+    let runtime = ActorRuntime::new(&cx);
+    let spawned = runtime.builder().capacity(NonZeroUsize::MIN).spawn(LifecycleActor::default());
     let release = block_lifecycle_actor(spawned.actor()).await;
     let (accepted, handled) = oneshot::channel();
-    assert!(spawned.try_tell(LifecycleMessage::Ack(Ack { ack: accepted })).is_ok());
+    spawned.try_tell(LifecycleMessage::Ack(Ack { ack: accepted })).unwrap();
 
     let (original, received) = oneshot::channel();
     let full = spawned.try_tell(LifecycleMessage::Ack(Ack { ack: original })).unwrap_err();
-    assert!(matches!(full, TryTellFailure::Full(_)), "a full inbox reports Full");
+    assert!(matches!(full, TryTellError::Full(_)), "a full inbox reports Full");
     let mut pending = Box::pin(spawned.tell_owned(full.into_message()));
     assert!(poll!(&mut pending).is_pending());
     let (waiting, delivered) = oneshot::channel();
@@ -391,7 +394,7 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
     let (original, received) = oneshot::channel();
     let message = spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: original })).await.unwrap_err();
     let closed = spawned.try_tell(message).unwrap_err();
-    assert!(matches!(closed, TryTellFailure::Closed(_)), "a closed inbox reports Closed");
+    assert!(matches!(closed, TryTellError::Closed(_)), "a closed inbox reports Closed");
     if let LifecycleMessage::Ack(returned) = closed.into_message() {
         returned.ack.send(()).unwrap();
     }
@@ -413,7 +416,7 @@ impl Actor for Gated {
 
 #[arty::test]
 async fn runtime_inbox_capacity_sets_the_spawn_default(cx: TaskContext) {
-    let default = ActorRuntime::from_builtins(&cx);
+    let default = ActorRuntime::new(&cx);
     let custom = default.clone().with_inbox_capacity(NonZeroUsize::new(4).unwrap());
     assert_eq!(custom.inbox_capacity().get(), 4);
 
@@ -422,7 +425,7 @@ async fn runtime_inbox_capacity_sets_the_spawn_default(cx: TaskContext) {
         let (release, gate) = oneshot::channel();
         let actor = Gated(Some((started, gate)));
         let actor: ActorRef<usize> = match override_size {
-            Some(size) => runtime.builder().with_capacity(size).spawn(actor).into(),
+            Some(size) => runtime.builder().capacity(NonZeroUsize::new(size).unwrap()).spawn(actor).into(),
             None => runtime.spawn(actor),
         };
         actor.tell(0).await.unwrap();
@@ -430,7 +433,7 @@ async fn runtime_inbox_capacity_sets_the_spawn_default(cx: TaskContext) {
         for value in 1..=expected {
             actor.try_tell(value).unwrap();
         }
-        assert!(matches!(actor.try_tell(expected + 1), Err(TryTellFailure::Full(value)) if value == expected + 1));
+        assert!(matches!(actor.try_tell(expected + 1), Err(TryTellError::Full(value)) if value == expected + 1));
         actor.stop().await.unwrap();
         release.send(()).unwrap();
     }
@@ -441,8 +444,8 @@ async fn runtime_drain_spam_preserves_buffered_messages(cx: TaskContext) {
     const BUFFERED_MESSAGES: usize = 256;
     const DRAIN_REQUESTS: usize = 512;
 
-    let rt = ActorRuntime::from_builtins(&cx);
-    let actor = spawn_lifecycle_actor_with_capacity(&rt, BUFFERED_MESSAGES + 1);
+    let rt = ActorRuntime::new(&cx);
+    let actor = spawn_lifecycle_actor_with_capacity(&rt, NonZeroUsize::new(BUFFERED_MESSAGES + 1).unwrap());
 
     let release_tx = block_lifecycle_actor(&actor).await;
     let buffered = buffer_lifecycle_messages(&actor, BUFFERED_MESSAGES).await;
@@ -469,8 +472,8 @@ async fn runtime_stop_spam_drops_buffered_messages(cx: TaskContext) {
     const BUFFERED_MESSAGES: usize = 256;
     const STOP_REQUESTS: usize = 512;
 
-    let rt = ActorRuntime::from_builtins(&cx);
-    let actor = spawn_lifecycle_actor_with_capacity(&rt, BUFFERED_MESSAGES + 1);
+    let rt = ActorRuntime::new(&cx);
+    let actor = spawn_lifecycle_actor_with_capacity(&rt, NonZeroUsize::new(BUFFERED_MESSAGES + 1).unwrap());
 
     let release_tx = block_lifecycle_actor(&actor).await;
     let buffered = buffer_lifecycle_messages(&actor, BUFFERED_MESSAGES).await;

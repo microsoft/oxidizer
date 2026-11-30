@@ -14,7 +14,7 @@ mod actor_ref;
 mod context;
 
 pub use self::actor_id::ActorId;
-pub use self::actor_ref::{ActorRef, TryTellFailure};
+pub use self::actor_ref::{ActorRef, TryTellError};
 pub use self::context::Context;
 
 /// Trait implemented by actor types.

@@ -23,12 +23,12 @@ impl Actor for SinkActor {
 }
 
 #[arty::test]
-async fn with_stream_merges_channel_and_stream(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+async fn stream_merges_channel_and_stream(cx: TaskContext) {
+    let runtime = ActorRuntime::new(&cx);
     let (tx, rx) = mpsc::bounded(8);
     let actor: ActorRef<u32> = runtime
         .builder()
-        .with_stream(stream::iter([10_u32, 20, 30]))
+        .stream(stream::iter([10_u32, 20, 30]))
         .spawn(SinkActor { tx })
         .into();
 
@@ -50,10 +50,10 @@ async fn with_stream_merges_channel_and_stream(cx: TaskContext) {
 }
 
 #[arty::test]
-async fn with_stream_delivers_all_stream_items(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+async fn stream_delivers_all_stream_items(cx: TaskContext) {
+    let runtime = ActorRuntime::new(&cx);
     let (tx, rx) = mpsc::bounded(8);
-    let actor: ActorRef<u32> = runtime.builder().with_stream(stream::iter(0_u32..5)).spawn(SinkActor { tx }).into();
+    let actor: ActorRef<u32> = runtime.builder().stream(stream::iter(0_u32..5)).spawn(SinkActor { tx }).into();
 
     // With no channel traffic, every stream item still reaches the handler.
     let mut received = Vec::new();
@@ -68,9 +68,9 @@ async fn with_stream_delivers_all_stream_items(cx: TaskContext) {
 
 #[arty::test]
 async fn empty_stream_actor(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let (tx, rx) = mpsc::bounded(8);
-    let actor: ActorRef<u32> = runtime.builder().with_stream(stream::empty::<u32>()).spawn(SinkActor { tx }).into();
+    let actor: ActorRef<u32> = runtime.builder().stream(stream::empty::<u32>()).spawn(SinkActor { tx }).into();
 
     // The stream ends immediately; the actor still serves its mailbox.
     actor.tell(7).await.expect("channel message should send");

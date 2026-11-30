@@ -4,10 +4,9 @@
 //! Basic actor runtime tests.
 
 use std::collections::HashSet;
-use std::error::Error;
 use std::time::Duration;
 
-use enactor::{Actor, ActorId, ActorRef, ActorRuntime, ActorWithPlacement, Context, Reply, TellError};
+use enactor::{Actor, ActorId, ActorRef, ActorRuntime, ActorWithPlacement, Context, Reply};
 
 struct Reset {
     ack: oneshot::Sender<()>,
@@ -47,7 +46,7 @@ impl Actor for PongActor {
 
 #[arty::test]
 async fn basic_ping_pong(cx: arty::task::Context) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
     let pong: ActorRef<Message> = rt.spawn(PongActor { count: 0 });
 
     let reply: String = pong.ask(Message::Ping).await.expect("ping failed");
@@ -67,12 +66,15 @@ async fn basic_ping_pong(cx: arty::task::Context) {
 
 #[arty::test]
 async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let pong = runtime.builder().spawn(PongActor { count: 0 });
 
     assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #1");
     assert_eq!(pong.actor().ask(Message::Ping).await.unwrap(), "pong #2");
-    assert_eq!(pong.ask_timeout(Message::Ping, cx.clock(), Duration::from_secs(5)).await.unwrap(), "pong #3");
+    assert_eq!(
+        pong.ask_timeout(Message::Ping, cx.clock(), Duration::from_secs(5)).await.unwrap(),
+        "pong #3"
+    );
 
     let (reset_tx, reset_rx) = oneshot::channel();
     pong.tell(Message::Reset(Reset { ack: reset_tx })).await.unwrap();
@@ -105,10 +107,10 @@ async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
 
     pong.tell(Message::Cancel(Reply::channel().0)).await.unwrap_err();
     let error = pong.ask(Message::Ping).await.unwrap_err();
-    assert!(error.source().is_some_and(<dyn Error>::is::<TellError>));
+    assert!(error.is_closed());
     let (ack, _received) = oneshot::channel();
     let error = pong.ask_with(Message::RoundTrip, Reset { ack }).await.err().unwrap();
-    assert!(error.source().is_some_and(<dyn Error>::is::<TellError>));
+    assert!(error.is_closed());
     pong.stop().await.unwrap_err();
     pong.drain().await.unwrap_err();
 }
@@ -160,7 +162,7 @@ fn retained_handle_futures_match_actor_ref_sizes() {
 
 #[arty::test]
 async fn retained_handle_requests_remain_lazy(cx: arty::task::Context) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let pong = runtime.builder().spawn(PongActor { count: 0 });
     let stop = pong.stop();
     let drain = pong.drain();
@@ -191,7 +193,7 @@ impl Actor for IdActor {
 
 #[arty::test]
 async fn clones_of_a_handle_are_equal(cx: arty::task::Context) {
-    let actor: ActorRef<Identify> = ActorRuntime::from_builtins(&cx).spawn(IdActor);
+    let actor: ActorRef<Identify> = ActorRuntime::new(&cx).spawn(IdActor);
 
     let clone = actor.clone();
 
@@ -200,15 +202,15 @@ async fn clones_of_a_handle_are_equal(cx: arty::task::Context) {
 
 #[arty::test]
 async fn spawns_from_different_runtimes_get_different_ids(cx: arty::task::Context) {
-    let first: ActorRef<Identify> = ActorRuntime::from_builtins(&cx).spawn(IdActor);
-    let second: ActorRef<Identify> = ActorRuntime::from_builtins(&cx).spawn(IdActor);
+    let first: ActorRef<Identify> = ActorRuntime::new(&cx).spawn(IdActor);
+    let second: ActorRef<Identify> = ActorRuntime::new(&cx).spawn(IdActor);
 
     assert_ne!(first.id(), second.id());
 }
 
 #[arty::test]
 async fn hash_set_keeps_one_handle_per_actor(cx: arty::task::Context) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let first: ActorRef<Identify> = runtime.spawn(IdActor);
     let second: ActorRef<Identify> = runtime.spawn(IdActor);
 
@@ -223,7 +225,7 @@ async fn hash_set_keeps_one_handle_per_actor(cx: arty::task::Context) {
 
 #[arty::test]
 async fn context_id_matches_the_spawned_id(cx: arty::task::Context) {
-    let spawned = ActorRuntime::from_builtins(&cx).builder().spawn(IdActor);
+    let spawned = ActorRuntime::new(&cx).builder().spawn(IdActor);
 
     let id = spawned.actor().ask(Identify::Id).await.unwrap();
 

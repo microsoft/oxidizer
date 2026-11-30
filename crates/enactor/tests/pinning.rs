@@ -40,7 +40,7 @@ fn spawn_thread_actor(rt: &ActorRuntime) -> ActorWithPlacement<ThreadMessage> {
 
 #[arty::test]
 async fn actor_is_pinned(cx: TaskContext) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
     let spawned = spawn_thread_actor(&rt);
     let actor = spawned.actor();
 
@@ -54,11 +54,11 @@ async fn actor_is_pinned(cx: TaskContext) {
 
 #[arty::test(workers = 2)]
 async fn actor_can_share_thread_with_previously_spawned_actor(cx: TaskContext) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
     let first = spawn_thread_actor(&rt);
     let second = rt
         .builder()
-        .with_meta(enactor::Placement::SameThreadAs(first.placement()))
+        .placement(enactor::Placement::SameThreadAs(first.placement().clone()))
         .spawn(ThreadActor { thread_id: None });
 
     let first_thread = first.actor().ask(ThreadMessage::Ping).await.expect("first actor call failed");
@@ -72,7 +72,7 @@ async fn actor_can_share_thread_with_previously_spawned_actor(cx: TaskContext) {
 
 #[arty::test]
 async fn spawn_return_types_are_consistent(cx: TaskContext) {
-    let rt = ActorRuntime::from_builtins(&cx);
+    let rt = ActorRuntime::new(&cx);
     let actor_ref: ActorRef<ThreadMessage> = rt.spawn(ThreadActor { thread_id: None });
     let spawned_anywhere: ActorWithPlacement<ThreadMessage> = rt.spawn_anywhere(ThreadActor { thread_id: None });
     let spawned_from_builder: ActorWithPlacement<ThreadMessage> = rt.builder().spawn(ThreadActor { thread_id: None });

@@ -21,6 +21,7 @@
 
 #![allow(clippy::unwrap_used, reason = "benchmark code")]
 
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use arty::runtime::Runtime;
@@ -30,6 +31,9 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use enactor::{Actor, ActorRef, ActorRuntime, Context, Inbox, Reply};
 
 const CAPACITY: usize = 10;
+
+/// The actor inbox capacity, equal to the plain task's channel capacity.
+const INBOX_CAPACITY: NonZeroUsize = NonZeroUsize::new(CAPACITY).expect("CAPACITY is a non-zero literal");
 
 /// A deadline far longer than any sample, so no ask times out.
 const ASK_TIMEOUT: Duration = Duration::from_mins(1);
@@ -52,11 +56,7 @@ impl Actor for EchoActor {
 fn sample_actor(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
-            let actor: ActorRef<Echo> = ActorRuntime::from_builtins(&cx)
-                .builder()
-                .with_capacity(CAPACITY)
-                .spawn(EchoActor)
-                .into();
+            let actor: ActorRef<Echo> = ActorRuntime::new(&cx).builder().capacity(INBOX_CAPACITY).spawn(EchoActor).into();
             actor.ask_with(Echo::Ask, 0).await.unwrap();
 
             let elapsed = time_sample_async(iters, |_| actor.ask_with(Echo::Ask, 0)).await;
@@ -70,11 +70,7 @@ fn sample_actor(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
 fn sample_actor_timeout(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
-            let actor: ActorRef<Echo> = ActorRuntime::from_builtins(&cx)
-                .builder()
-                .with_capacity(CAPACITY)
-                .spawn(EchoActor)
-                .into();
+            let actor: ActorRef<Echo> = ActorRuntime::new(&cx).builder().capacity(INBOX_CAPACITY).spawn(EchoActor).into();
             actor.ask_with_timeout(Echo::Ask, 0, cx.clock(), ASK_TIMEOUT).await.unwrap();
 
             let elapsed = time_sample_async(iters, |_| actor.ask_with_timeout(Echo::Ask, 0, cx.clock(), ASK_TIMEOUT)).await;
@@ -88,9 +84,9 @@ fn sample_actor_timeout(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
 fn sample_receive_loop(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
-            let actor: ActorRef<Echo> = ActorRuntime::from_builtins(&cx)
+            let actor: ActorRef<Echo> = ActorRuntime::new(&cx)
                 .builder()
-                .with_capacity(CAPACITY)
+                .capacity(INBOX_CAPACITY)
                 .spawn_with(async |inbox: &mut Inbox<Echo>, _ctx: &Context<Echo>| {
                     while let Ok(Echo::Ask(value, reply)) = inbox.recv().await {
                         let _ = reply.send(value);

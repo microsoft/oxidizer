@@ -15,7 +15,7 @@ enum Handshake {
 
 #[arty::main]
 async fn main(cx: arty::task::Context) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     let spawned = runtime
         .builder()
         .spawn_with(async |inbox: &mut Inbox<Handshake>, _ctx: &Context<Handshake>| {

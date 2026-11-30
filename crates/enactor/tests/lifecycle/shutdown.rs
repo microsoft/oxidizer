@@ -47,7 +47,7 @@ enum Shutdown {
 
 #[arty::test]
 async fn completion_waits_for_owned_shutdown_after_stop_drain_and_context_stop(cx: TaskContext) {
-    let runtime = ActorRuntime::from_builtins(&cx);
+    let runtime = ActorRuntime::new(&cx);
     for shutdown in [Shutdown::Stop, Shutdown::Drain, Shutdown::SelfStop] {
         let (entered, observed) = oneshot::channel();
         let (release, wait) = oneshot::channel();

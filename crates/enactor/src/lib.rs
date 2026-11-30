@@ -48,7 +48,7 @@
 //!
 //! #[arty::main]
 //! async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//!     let runtime = ActorRuntime::from_builtins(&cx);
+//!     let runtime = ActorRuntime::new(&cx);
 //!     let counter: ActorRef<Message> = runtime.spawn(Counter { total: 0 });
 //!
 //!     counter.tell(Message::Add(2)).await?;
@@ -113,8 +113,7 @@
 
 extern crate self as enactor;
 
-#[doc(hidden)]
-pub mod actor;
+mod actor;
 mod error;
 mod exit;
 mod inbox;
@@ -125,13 +124,13 @@ mod reply;
 mod runtime;
 mod spawn;
 
-pub use placement::{Placement, PlacementToken, TaskMeta};
+pub use placement::{Placement, PlacementToken};
 
 #[doc(inline)]
-pub use actor::{Actor, ActorId, ActorRef, Context, TryTellFailure};
+pub use actor::{Actor, ActorId, ActorRef, Context, TryTellError};
 pub use error::{AskError, CompletionTimeoutError, TellError};
 pub use exit::ActorExit;
-pub use inbox::Inbox;
+pub use inbox::{Inbox, RecvError, TryRecvError};
 pub use spawn::{ActorSpawner, ActorWithPlacement, NoStream, WithStream};
 
 #[doc(inline)]
