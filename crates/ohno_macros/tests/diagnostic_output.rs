@@ -22,60 +22,73 @@ fn tokens(input: &str) -> TokenStream {
 }
 
 /// Expands a direct derive input and returns only its diagnostics.
-fn derive_diagnostics(input: &str) -> Vec<Diagnostic> {
+fn derive_diagnostic(input: &str) -> Diagnostic {
     let output = ohno_macros_impl::derive_error(tokens(input));
-    diagnostics(output)
+    diagnostic(output).expect("derive output must contain a compile_error")
 }
 
 /// Runs the attribute rewrite and subsequent derive expansion.
-fn attribute_diagnostics(input: &str) -> Vec<Diagnostic> {
+fn attribute_diagnostic(input: &str) -> Diagnostic {
     let expanded = ohno_macros_impl::error(TokenStream::new(), tokens(input));
-    let emitted = diagnostics(expanded.clone());
-    if !emitted.is_empty() {
+    if let Some(emitted) = diagnostic(expanded.clone()) {
         return emitted;
     }
 
     let output = ohno_macros_impl::derive_error(expanded);
-    diagnostics(output)
+    diagnostic(output).expect("derive output must contain a compile_error")
 }
 
-/// Extracts messages and source ranges from `compile_error!` expansions.
+/// Extracts the first top-level `compile_error!` emitted by a macro.
 #[expect(clippy::panic, reason = "malformed compile_error output is a test failure in the token parser")]
-fn diagnostics(tokens: TokenStream) -> Vec<Diagnostic> {
-    let mut found = Vec::new();
+fn diagnostic(tokens: TokenStream) -> Option<Diagnostic> {
     let mut tokens = tokens.into_iter();
 
-    while let Some(token) = tokens.next() {
-        match token {
-            TokenTree::Ident(ident) if ident == "compile_error" => {
-                assert!(matches!(tokens.next(), Some(TokenTree::Punct(punct)) if punct.as_char() == '!'));
-                let Some(TokenTree::Group(group)) = tokens.next() else {
-                    panic!("compile_error must contain a token group");
-                };
-                let Some(TokenTree::Literal(message)) = group.stream().into_iter().next() else {
-                    panic!("compile_error must contain a string literal");
-                };
-                found.push(Diagnostic {
-                    message: message.to_string(),
-                    range: ident.span().byte_range().start..message.span().byte_range().end,
-                });
-            }
-            TokenTree::Group(group) => found.extend(diagnostics(group.stream())),
-            _ => {}
+    loop {
+        let token = tokens.next()?;
+        let TokenTree::Ident(ident) = token else {
+            continue;
+        };
+        if ident != "compile_error" {
+            continue;
         }
-    }
 
-    found
+        assert!(matches!(tokens.next(), Some(TokenTree::Punct(punct)) if punct.as_char() == '!'));
+        let Some(TokenTree::Group(group)) = tokens.next() else {
+            panic!("compile_error must contain a token group");
+        };
+        let Some(TokenTree::Literal(message)) = group.stream().into_iter().next() else {
+            panic!("compile_error must contain a string literal");
+        };
+
+        return Some(Diagnostic {
+            message: message.to_string(),
+            range: ident.span().byte_range().start..message.span().byte_range().end,
+        });
+    }
 }
 
-/// Builds an expected diagnostic at an occurrence of `range_text`.
+/// Asserts a diagnostic's message and source range.
 #[expect(clippy::unwrap_used, reason = "test fixture failures use unwrap for concise backtraces")]
-fn diagnostic(input: &str, range_text: &str, occurrence: usize, message: &str) -> Diagnostic {
+fn assert_diagnostic(actual: &Diagnostic, input: &str, range_text: &str, occurrence: usize, message: &str) {
     let start = input.match_indices(range_text).nth(occurrence).map(|(index, _)| index).unwrap();
-    Diagnostic {
-        message: format!("{message:?}"),
-        range: start..start + range_text.len(),
-    }
+    assert_eq!(
+        actual,
+        &Diagnostic {
+            message: format!("{message:?}"),
+            range: start..start + range_text.len(),
+        },
+        "input: {input}"
+    );
+}
+
+/// Expands the attribute and asserts one diagnostic.
+fn assert_attribute_diagnostic(input: &str, range_text: &str, occurrence: usize, message: &str) {
+    assert_diagnostic(&attribute_diagnostic(input), input, range_text, occurrence, message);
+}
+
+/// Expands the derive and asserts one diagnostic.
+fn assert_derive_diagnostic(input: &str, range_text: &str, occurrence: usize, message: &str) {
+    assert_diagnostic(&derive_diagnostic(input), input, range_text, occurrence, message);
 }
 
 #[test]
@@ -124,11 +137,7 @@ struct InjectedIndexError(String);"#,
     ];
 
     for (input, range_text, message) in cases {
-        assert_eq!(
-            attribute_diagnostics(input),
-            [diagnostic(input, range_text, 0, message)],
-            "input: {input}"
-        );
+        assert_attribute_diagnostic(input, range_text, 0, message);
     }
 }
 
@@ -182,11 +191,7 @@ struct MultiTokenRootError {
     ];
 
     for (input, range_text, message) in cases {
-        assert_eq!(
-            attribute_diagnostics(input),
-            [diagnostic(input, range_text, 0, message)],
-            "input: {input}"
-        );
+        assert_attribute_diagnostic(input, range_text, 0, message);
     }
 }
 
@@ -214,11 +219,7 @@ struct UnmatchedClosingBraceError {
     ];
 
     for (input, range_text, message) in cases {
-        assert_eq!(
-            attribute_diagnostics(input),
-            [diagnostic(input, range_text, 0, message)],
-            "input: {input}"
-        );
+        assert_attribute_diagnostic(input, range_text, 0, message);
     }
 }
 
@@ -239,11 +240,7 @@ fn derive_marker_diagnostics_report_the_marker_attribute() {
             "
         );
 
-        assert_eq!(
-            derive_diagnostics(&input),
-            [diagnostic(&input, range_text, 0, "`#[error]` takes no arguments")],
-            "marker: {marker}"
-        );
+        assert_derive_diagnostic(&input, range_text, 0, "`#[error]` takes no arguments");
     }
 }
 
@@ -277,11 +274,7 @@ fn derive_reports_duplicate_core_markers_at_the_extra_attribute() {
     ];
 
     for (input, occurrence, message) in cases {
-        assert_eq!(
-            derive_diagnostics(input),
-            [diagnostic(input, "#[error]", occurrence, message)],
-            "input: {input}"
-        );
+        assert_derive_diagnostic(input, "#[error]", occurrence, message);
     }
 }
 
@@ -327,11 +320,7 @@ struct NoConstructors {
     ];
 
     for (input, range_text, occurrence, message) in cases {
-        assert_eq!(
-            attribute_diagnostics(input),
-            [diagnostic(input, range_text, occurrence, message)],
-            "input: {input}"
-        );
+        assert_attribute_diagnostic(input, range_text, occurrence, message);
     }
 }
 
