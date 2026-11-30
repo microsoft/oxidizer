@@ -508,16 +508,16 @@ documented guard semantics plus the behavioral and property tests above.
 Reading the loom results as model-checking the shipped lock would be a
 mistake, which is why the target is named for sketches.
 
-**Compile-fail tests (`trybuild`).** Three of the design's guarantees are
-*negative* — they are about what deliberately does **not** compile — and a
-negative guarantee silently evaporates unless a test pins it. Each fixture locks
-in a rule argued in [Serialization](#serialization-serde-feature):
+**Type and derive contracts.** Three design guarantees constrain what callers
+can serialize. Static trait assertions pin that a bare `Sym` implements neither
+`Serialize` nor `Deserialize`. They also pin that a live `ThreadedLexicon` does
+not implement `Serialize`. These assertions force callers through the
+reader-aware `SerializeIn` path and the explicit `freeze` snapshot boundary.
 
-| Fixture | Guarantee it pins |
-|---|---|
-| `sym_is_not_serde.rs` | A bare `Sym` implements neither `Serialize` nor `Deserialize`, so a handle can never reach the wire without its interner. |
-| `serialize_in_rejects_skip_serializing_if.rs` | `SerializeIn` rejects `skip_serializing_if` through the real proc-macro entry point, on both named and tuple fields, keeping the derive's wire schema identical to the type's ordinary one. |
-| `threaded_lexicon_is_not_serialize.rs` | A live `ThreadedLexicon` is not `Serialize`, forcing callers through `freeze` and making the snapshot boundary explicit. |
+Macro-owned tests feed named and tuple fields to the public `SerializeIn`
+expansion entry point. The tests compare the emitted diagnostic for
+`skip_serializing_if` with the supported message. This keeps the ordinary Serde
+wire schema and the `SerializeIn` wire schema aligned.
 
 **Derive parity and derive regressions.** `serde_attr_parity.rs` pins the
 property that makes the derives usable at all: for each supported field-schema

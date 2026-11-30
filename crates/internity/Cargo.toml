@@ -58,8 +58,8 @@ serde = { workspace = true, features = ["alloc"] }
 serde_json = { workspace = true, features = ["std"] }
 string-interner = { workspace = true, features = ["backends", "inline-more", "std"] }
 string_cache = { workspace = true }
+static_assertions = { workspace = true }
 symbol_table = { workspace = true, features = ["global"] }
-trybuild = { workspace = true }
 ustr = { workspace = true }
 
 [target.'cfg(loom)'.dev-dependencies]
@@ -111,7 +111,7 @@ name = "derive_regressions"
 required-features = ["serde"]
 
 [[test]]
-name = "compile_fail"
+name = "type_contracts"
 required-features = ["serde"]
 
 [[test]]

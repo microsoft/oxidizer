@@ -168,6 +168,18 @@ fn gamma_survivor_required_reference_and_optional_raw_receivers() {
 }
 
 #[test]
+fn restricted_required_and_optional_fields_call_escape_on_the_inner_value() {
+    for (ty, expected) in [
+        (quote!(String), quote!(::templated_uri::Escape::escape_into(&self.a, __out))),
+        (quote!(Option<String>), quote!(::templated_uri::Escape::escape_into(__val, __out))),
+    ] {
+        let output = templated_paq_impl(&quote!(template = "/{a}", unredacted), quote!(struct Example { a: #ty })).to_string();
+
+        assert!(output.contains(&expected.to_string()), "{output}");
+    }
+}
+
+#[test]
 fn gamma_survivor_unredacted_container_applies_to_every_field() {
     for ty in [quote!(String), quote!(Option<String>)] {
         let output = templated_paq_impl(

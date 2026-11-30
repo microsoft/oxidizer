@@ -484,3 +484,22 @@ fn gamma_survivor_missing_attribute_values_return_diagnostics() {
         );
     }
 }
+
+#[test]
+fn serialize_in_reports_skip_serializing_if_on_named_and_tuple_fields() {
+    let expected = "internity::SerializeIn does not support serde `skip_serializing_if`: a runtime skip predicate would diverge from the type's ordinary Serde wire schema. Remove the attribute, or use `#[serde(skip_serializing)]` to always omit the field.";
+
+    for input in [
+        quote!(
+            struct Named {
+                #[serde(skip_serializing_if = "Option::is_none")]
+                value: Option<Sym>,
+            }
+        ),
+        quote!(
+            struct Tuple(#[serde(skip_serializing_if = "Option::is_none")] Option<Sym>);
+        ),
+    ] {
+        assert_eq!(diagnostic(input, true), expected);
+    }
+}
