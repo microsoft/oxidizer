@@ -20,6 +20,40 @@
 //! - `tcp-readiness-tokio` enables the Tokio TCP readiness server.
 //!
 //! No features are enabled by default.
+//!
+//! # Usage
+//!
+//! Create a component publisher and retain it in application state. Run the readiness server as a
+//! long-lived task.
+//!
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # #[cfg(feature = "tcp-readiness-tokio")] {
+//! use health::{Aggregator, Health};
+//! use health_probe::tcp::readiness_tokio;
+//! use observed::Sink;
+//! use tick::Clock;
+//!
+//! let aggregator = Aggregator::new(Sink::noop());
+//! let startup = aggregator.component("startup");
+//! let mut publisher = startup.publisher_with(Health::Unhealthy, [("phase", "starting")]);
+//! let monitor = aggregator.monitor();
+//!
+//! let server = tokio::spawn(readiness_tokio::serve(
+//!     monitor,
+//!     "0.0.0.0:8081".parse()?,
+//!     Clock::new_tokio(),
+//! ));
+//!
+//! // Initialization succeeded.
+//! publisher.publish(Health::Healthy, [("phase", "running")]);
+//!
+//! // Retain `publisher` and `server` for the application lifetime.
+//! # server.abort();
+//! # }
+//! # Ok(())
+//! # }
+//! ```
 
 #[cfg(any(test, feature = "http-readiness-tower"))]
 pub mod http;
