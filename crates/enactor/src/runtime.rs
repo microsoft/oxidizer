@@ -33,7 +33,7 @@ pub(crate) type TaskData<M, B> = (ActorRuntime, Unaware<(Inbox<M>, B, ActorRef<M
 /// A spawned actor: its handle, its worker, and its task.
 pub(crate) type Dispatched<M> = (ActorRef<M>, PlacementToken, JoinHandle<Unaware<LoopExit>>);
 
-/// Default capacity for actor inboxes.
+/// Default capacity of an actor mailbox.
 ///
 /// A busy mailbox keeps its storage after it empties, so a large default costs
 /// memory in every actor. 31 keeps that cost small while still letting a

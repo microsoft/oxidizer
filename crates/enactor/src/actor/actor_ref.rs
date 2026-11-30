@@ -95,8 +95,8 @@ impl<M> From<TrySendError<M>> for TryTellError<M> {
 ///
 /// Two handles are equal when they target the same actor, and they hash by
 /// the [`ActorId`] of that actor. The id never changes, so a handle is a stable
-/// set or map key. Clippy's `mutable_key_type` lint still flags `ActorRef` as a
-/// key, because its channels use atomics. To avoid that warning, key the
+/// set or map key. The Clippy lint `mutable_key_type` still flags `ActorRef` as
+/// a key, because its channels use atomics. To avoid that warning, key the
 /// collection by [`ActorRef::id`] instead.
 ///
 /// # Examples

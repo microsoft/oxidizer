@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Control-queue messages for actor inboxes.
+//! Control-queue messages for the inbox of an actor.
 //!
 //! Stop and drain requests use a dedicated queue so they can preempt ordinary
 //! message delivery.
