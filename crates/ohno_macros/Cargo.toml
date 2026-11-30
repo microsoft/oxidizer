@@ -37,6 +37,9 @@ proc-macro = true
 [dependencies]
 ohno_macros_impl = { path = "../ohno_macros_impl", default-features = false, version = "=0.5.5" }
 
+[dev-dependencies]
+proc-macro2 = { workspace = true }
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

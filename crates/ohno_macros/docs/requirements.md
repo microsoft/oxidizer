@@ -6,13 +6,13 @@ packages: `ohno_macros`, the proc-macro crate the compiler sees, and
 `ohno_macros_impl`, the ordinary library holding the logic behind it. See the
 "Two crates" section of `design.md` for why the split exists.
 
-The authority for behavior is `crates/ohno/tests/**` (integration tests) and
-`crates/ohno/tests/ui/**` (compile-fail snapshots): they are what states, and
-pins, what the macros owe. The crate's own rustdoc examples compile expansions
-too, but they illustrate the surface rather than constrain it. The expansion
-snapshots in `crates/ohno_macros_impl/tests/public_api.rs` pin the shape of the
-tokens the three public expansion functions emit, which is a regression net
-rather than a statement of what the crate owes.
+The authority for behavior is `crates/ohno/tests/**` and the direct diagnostic
+output tests in `crates/ohno_macros/tests/diagnostic_output.rs`. The crate's own
+rustdoc examples compile expansions too, but they illustrate the surface rather
+than constrain it. The expansion snapshots in
+`crates/ohno_macros_impl/tests/public_api.rs` pin the shape of the tokens the
+three public expansion functions emit, which is a regression net rather than a
+statement of what the crate owes.
 
 ## Public surface
 
@@ -129,8 +129,9 @@ Rejected, by the macro rather than by the expansion:
 - An unbalanced `{` or `}`.
 
 Diagnostics point at what the user wrote, and any diagnostic spanning more than
-one token is built with `syn::Error::new_spanned` so it renders identically on
-every toolchain. The exact messages are pinned by `crates/ohno/tests/ui/*.stderr`.
+one token is built with `syn::Error::new_spanned`. The direct output tests pin
+messages that the expansion snapshots do not already cover in
+`crates/ohno_macros/tests/diagnostic_output.rs`.
 
 Full statement, including the argument-rooting rules: `error_display.md`.
 
