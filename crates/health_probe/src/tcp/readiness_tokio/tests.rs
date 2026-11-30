@@ -49,6 +49,7 @@ enum BindStep {
     Ready,
     ReadyTracked(Arc<AtomicBool>),
     WaitReady(oneshot::Receiver<()>),
+    WaitReadyTracked(oneshot::Receiver<()>, Arc<AtomicBool>),
     Error(io::ErrorKind),
 }
 
@@ -169,6 +170,10 @@ impl TcpIo for ScriptedIo {
                 BindStep::WaitReady(release) => {
                     release.await.unwrap();
                     Ok(ScriptedListener { dropped: None })
+                }
+                BindStep::WaitReadyTracked(release, dropped) => {
+                    release.await.unwrap();
+                    Ok(ScriptedListener { dropped: Some(dropped) })
                 }
                 BindStep::Error(kind) => Err(io::Error::from(kind)),
             }
@@ -356,14 +361,24 @@ runtime_test!(health_change_after_rebind_failure_stops_rebinding, {
 
 runtime_test!(health_change_after_bind_skips_listening, {
     let (release, wait) = oneshot::channel();
-    let io = ScriptedIo::new([BindStep::WaitReady(wait), BindStep::Ready], [AcceptStep::Pending]);
+    let listener_dropped = Arc::new(AtomicBool::new(false));
+    let io = ScriptedIo::new(
+        [BindStep::WaitReadyTracked(wait, Arc::clone(&listener_dropped)), BindStep::Ready],
+        [AcceptStep::Pending],
+    );
     let (_component, mut monitor, mut publisher) = healthy_fixture().await;
     let server = spawn_server(io.clone(), monitor.clone(), Clock::new_frozen());
 
     io.wait_for_bind_calls(1).await;
     publish_and_wait(&mut publisher, &mut monitor, Health::Unhealthy).await;
     release.send(()).unwrap();
-    tokio::task::yield_now().await;
+    timeout(TEST_TIMEOUT, async {
+        while !listener_dropped.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     publish_and_wait(&mut publisher, &mut monitor, Health::Healthy).await;
     timeout(TEST_TIMEOUT, async {
         io.wait_for_bind_calls(2).await;
