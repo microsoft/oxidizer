@@ -21,13 +21,26 @@ use crate::{HttpClient, HttpClientBuilder};
 
 /// Dependencies for fake HTTP operations.
 ///
-/// Fake clients require a clock and an `observed` sink.
+/// Fake clients require a clock and an `observed` sink. `FakeDeps::default()` and
+/// `FakeDeps::from(&clock)` use [`Sink::noop()`](Sink::noop), which drops every event.
 #[derive(Debug, Clone, ThreadAware)]
 pub struct FakeDeps {
     /// Clock for testing time-based operations.
     pub clock: Clock,
     /// Sink for `observed` telemetry.
     pub sink: Sink,
+}
+
+impl Default for FakeDeps {
+    fn default() -> Self {
+        Self::new(Sink::noop())
+    }
+}
+
+impl From<&Clock> for FakeDeps {
+    fn from(clock: &Clock) -> Self {
+        Self::with_clock(clock, Sink::noop())
+    }
 }
 
 impl FakeDeps {
@@ -59,10 +72,8 @@ impl HttpClient {
     /// # use fetch::HttpClient;
     /// # use http::StatusCode;
     /// # use fetch::fake::FakeDeps;
-    /// # use observed::Sink;
     /// async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// // An application passes its own sink. `Sink::noop()` drops every event.
-    /// let client = HttpClient::builder_fake(StatusCode::NOT_FOUND, FakeDeps::new(Sink::noop()))
+    /// let client = HttpClient::builder_fake(StatusCode::NOT_FOUND, FakeDeps::default())
     ///     .connect_timeout(Duration::from_millis(100))
     ///     .insecure_allow_http()
     ///     .build();
@@ -115,7 +126,7 @@ impl HttpClient {
     ///
     /// This method requires `test-util` outside test builds.
     pub fn new_fake(handler: impl Into<FakeHandler>) -> Self {
-        Self::builder_fake(handler, FakeDeps::new(Sink::noop()))
+        Self::builder_fake(handler, FakeDeps::default())
             .insecure_allow_http()
             .minimal_pipeline()
             .build()
@@ -125,18 +136,14 @@ impl HttpClient {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
     use http::StatusCode;
     use http_extensions::FakeHandler;
-    use observed::Sink;
-    use tick::Clock;
 
     use super::FakeDeps;
     use crate::HttpClient;
     use crate::pipeline::Pipeline;
-
-    static_assertions::assert_not_impl_any!(FakeDeps: Default, From<&'static Clock>);
 
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
@@ -152,7 +159,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn test_builder_fake_with_custom_options() {
-        let client = HttpClient::builder_fake(StatusCode::IM_A_TEAPOT, FakeDeps::new(Sink::noop()))
+        let client = HttpClient::builder_fake(StatusCode::IM_A_TEAPOT, FakeDeps::default())
             .connect_timeout(Duration::from_millis(100))
             .insecure_allow_http()
             .minimal_pipeline()
@@ -165,7 +172,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn fake_builder_no_clock() {
-        let _client = HttpClient::builder_fake(FakeHandler::never_completes(), FakeDeps::new(Sink::noop()))
+        let _client = HttpClient::builder_fake(FakeHandler::never_completes(), FakeDeps::default())
             .custom_pipeline(|root, ctx| {
                 let dbg = format!("{:?}", ctx.clock());
                 assert!(dbg.contains("kind: \"controlled\""));
@@ -177,12 +184,12 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn fake_builder_custom_clock() {
-        let clock = tick::ClockControl::new().auto_advance(Duration::from_secs(2)).to_clock();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let clock = tick::ClockControl::new_at(time).to_clock();
 
-        let _client = HttpClient::builder_fake(FakeHandler::never_completes(), FakeDeps::with_clock(&clock, Sink::noop()))
-            .custom_pipeline(|root, ctx| {
-                let dbg = format!("{:?}", ctx.clock());
-                assert!(dbg.contains("kind: \"controlled\""));
+        let _client = HttpClient::builder_fake(FakeHandler::never_completes(), &clock)
+            .custom_pipeline(move |root, ctx| {
+                assert_eq!(ctx.clock().system_time(), time);
                 root
             })
             .build();

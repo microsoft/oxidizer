@@ -733,8 +733,7 @@
 //! # use fetch::fake::FakeDeps;
 //! # use fetch::options::DecompressionFormat;
 //! # use http::StatusCode;
-//! # use observed::Sink;
-//! # let builder = HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(Sink::noop()));
+//! # let builder = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default());
 //! let client = builder.decompression(&[DecompressionFormat::Gzip]).build();
 //! # }
 //! ```

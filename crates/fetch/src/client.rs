@@ -352,7 +352,6 @@ pub(super) enum HttpClientPipeline {
 mod tests {
     use http::{Request, StatusCode, Uri};
     use http_extensions::FakeHandler;
-    use observed::Sink;
     use ohno::ErrorExt;
     use seatbelt::{Recovery, RecoveryKind};
     use static_assertions::assert_impl_all;
@@ -368,9 +367,7 @@ mod tests {
             assert!(request.extensions().get::<Router>().is_none());
             HttpResponseBuilder::new_fake().status(StatusCode::OK).build()
         });
-        let client = HttpClient::builder_fake(handler, FakeDeps::new(Sink::noop()))
-            .minimal_pipeline()
-            .build();
+        let client = HttpClient::builder_fake(handler, FakeDeps::default()).minimal_pipeline().build();
         let response = futures::executor::block_on(client.get("https://example.test/").fetch()).unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }
@@ -398,7 +395,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn http_not_allowed_ensure_rejected() {
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(Sink::noop())).build();
+        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default()).build();
 
         let err = client.get("http://example.com").fetch_text().await.unwrap_err();
 
@@ -459,7 +456,7 @@ mod tests {
     async fn fetch_fails_when_router_uri_resolution_conflicts() {
         use http_extensions::routing::BaseUriConflict;
 
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(Sink::noop()))
+        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
             .router(Router::fixed(BaseUri::from_static("https://api.example.com")).conflict_policy(BaseUriConflict::Fail))
             .build();
 
@@ -490,7 +487,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn test_minimal_pipeline() {
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(Sink::noop()))
+        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
             .minimal_pipeline()
             .build();
 
@@ -502,7 +499,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn test_has_memory() {
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(Sink::noop()))
+        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
             .minimal_pipeline()
             .build();
 
@@ -514,7 +511,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn test_memory() {
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(Sink::noop()))
+        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
             .minimal_pipeline()
             .build();
 
@@ -525,7 +522,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn test_custom_pipeline() {
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(Sink::noop()))
+        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
             .custom_pipeline(|_root, _ctx| FakeHandler::from(StatusCode::IM_A_TEAPOT))
             .build();
 
@@ -569,7 +566,7 @@ mod tests {
         use crate::options::{ConnectionPoolOptions, PoolSelection};
         use crate::pipeline::Pipeline;
 
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(Sink::noop()))
+        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
             .minimal_pipeline()
             .connection_pool_options(
                 ConnectionPoolOptions::default().multiple_pools(3, PoolSelection::saturating(PoolSelection::DEFAULT_REQUESTS_PER_CLIENT)),
@@ -596,7 +593,7 @@ mod tests {
 
         let mut pools = ConnectionPoolOptions::default();
         pools.multiple_pools = Some((1, PoolSelection::saturating(PoolSelection::DEFAULT_REQUESTS_PER_CLIENT)));
-        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(Sink::noop()))
+        let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default())
             .minimal_pipeline()
             .connection_pool_options(pools)
             .build();
