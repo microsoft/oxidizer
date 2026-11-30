@@ -22,6 +22,18 @@ pub struct DeclaredCoreError {
     pub carried: OhnoCore,
 }
 
+/// A tuple error that displays only a user-declared field.
+#[ohno::error]
+#[display("bad path: {0}")]
+pub struct DeclaredIndexError(pub String);
+
+#[test]
+fn tuple_display_uses_the_declared_index() {
+    let error = DeclaredIndexError::new("expected");
+
+    assert_eq!(error.to_string(), "bad path: expected");
+}
+
 #[test]
 fn declared_core_field_is_an_ordinary_field() {
     let carried = OhnoCore::without_backtrace(std::io::Error::new(std::io::ErrorKind::NotFound, "carried.txt"));

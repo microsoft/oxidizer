@@ -338,17 +338,3 @@ struct NoConstructors {
          with `#[error]`",
     );
 }
-
-#[test]
-fn error_attribute_hides_the_injected_tuple_core_from_display() {
-    let valid = ohno_macros_impl::error(
-        TokenStream::new(),
-        tokens(
-            r#"
-            #[display("bad path: {0}")]
-            struct DeclaredIndexError(pub String);
-        "#,
-        ),
-    );
-    assert!(!ohno_macros_impl::derive_error(valid).to_string().contains("compile_error"));
-}

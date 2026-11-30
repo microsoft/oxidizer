@@ -80,6 +80,39 @@ fn diagnostics(tokens: TokenStream) -> Vec<String> {
     messages
 }
 
+/// Returns the source range of the generated `escape_into` call.
+fn escape_into_range(tokens: TokenStream) -> std::ops::Range<usize> {
+    fn find(tokens: TokenStream) -> Option<std::ops::Range<usize>> {
+        let tokens = tokens.into_iter().collect::<Vec<_>>();
+
+        if let Some(ident_index) = tokens
+            .iter()
+            .position(|token| matches!(token, TokenTree::Ident(ident) if ident == "escape_into"))
+        {
+            // `::templated_uri::Escape::escape_into` has eight tokens before the method name.
+            let start = ident_index
+                .checked_sub(8)
+                .expect("generated escape_into call must carry its qualified path");
+            let end = (ident_index..tokens.len())
+                .find(|&index| matches!(&tokens[index], TokenTree::Punct(punct) if punct.as_char() == ';'))
+                .expect("generated escape_into call must end with a semicolon");
+
+            return Some(tokens[start].span().byte_range().start..tokens[end].span().byte_range().end);
+        }
+
+        for token in tokens {
+            if let TokenTree::Group(group) = token
+                && let Some(range) = find(group.stream())
+            {
+                return Some(range);
+            }
+        }
+        None
+    }
+
+    find(tokens).expect("expansion must call escape_into")
+}
+
 #[test]
 fn gamma_survivor_generic_parameter_derives_report_exact_errors() {
     let input = quote!(
@@ -169,14 +202,15 @@ fn gamma_survivor_required_reference_and_optional_raw_receivers() {
 
 #[test]
 fn restricted_required_and_optional_fields_call_escape_on_the_inner_value() {
-    for (ty, expected) in [
-        (quote!(String), quote!(::templated_uri::Escape::escape_into(&self.a, __out))),
-        (quote!(Option<String>), quote!(::templated_uri::Escape::escape_into(__val, __out))),
-    ] {
-        let output = templated_paq_impl(&quote!(template = "/{a}", unredacted), quote!(struct Example { a: #ty })).to_string();
+    let required = r"struct Example { a: String }";
+    let required_output = templated_paq_impl(&quote!(template = "/{a}", unredacted), required.parse().unwrap());
+    let required_start = required.find("String").unwrap();
+    assert_eq!(escape_into_range(required_output), required_start..required_start + "String".len());
 
-        assert!(output.contains(&expected.to_string()), "{output}");
-    }
+    let optional = r"struct Example { a: Option<String> }";
+    let optional_output = templated_paq_impl(&quote!(template = "/{a}", unredacted), optional.parse().unwrap());
+    let optional_start = optional.find("String").unwrap();
+    assert_eq!(escape_into_range(optional_output), optional_start..optional_start + "String".len());
 }
 
 #[test]
