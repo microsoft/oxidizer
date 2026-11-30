@@ -1,7 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Uses [`fundle`] to build an HTTP client with a custom rustls certificate verifier.
+//! Uses [`fundle`] to build an HTTP client with an `observed` sink that prints each event and a custom
+//! rustls certificate verifier.
 
 use std::sync::Arc;
 
@@ -13,6 +14,9 @@ use ohno::ErrorExt;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::CryptoProvider;
 use tick::Clock;
+
+#[path = "util/utils.rs"]
+mod utils;
 
 #[fundle::bundle]
 struct App {
@@ -39,8 +43,8 @@ async fn main() -> Result<(), ohno::AppError> {
     let app = App::builder()
         .clock(|_| Clock::new_tokio())
         .memory(|_| OpaqueMemory::new(GlobalPool::new()))
-        // An application passes its own sink. `Sink::noop()` drops every event.
-        .sink(|_| Sink::noop())
+        // The sink prints the request events and the connection events.
+        .sink(|_| utils::print_sink())
         .client(|x| {
             HttpClient::builder_tokio(x)
                 .tls_options(TlsOptions::builder_rustls().server_certificate_verifier(custom_verifier).build())
