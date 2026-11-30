@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::time::Duration;
+
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorRuntime, Context};
 use flume as mpsc;
@@ -77,4 +79,34 @@ async fn empty_stream_actor(cx: TaskContext) {
     assert_eq!(rx.recv_async().await.expect("message should arrive"), 7);
 
     actor.stop().await.expect("actor should stop cleanly");
+}
+
+/// Handles every message at once, and reports when the first one arrives.
+struct BusyActor {
+    started: Option<oneshot::Sender<()>>,
+}
+
+impl Actor for BusyActor {
+    type Message = u32;
+
+    async fn handle(&mut self, _message: u32, _ctx: &mut Context<u32>) {
+        if let Some(started) = self.started.take() {
+            started.send(()).expect("the test waits for the first message");
+        }
+    }
+}
+
+#[arty::test]
+async fn always_ready_stream_lets_other_tasks_on_the_worker_run(cx: TaskContext) {
+    let (started, first_message) = oneshot::channel();
+    let actor = ActorRuntime::new(&cx)
+        .builder()
+        .stream(stream::repeat(0_u32))
+        .spawn(BusyActor { started: Some(started) });
+
+    // This task shares the worker with the actor, which always has a message
+    // ready. The task runs again only if the actor yields the worker.
+    first_message.await.unwrap();
+    actor.stop().await.unwrap();
+    actor.wait_for_completion(cx.clock(), Duration::from_secs(5)).await.unwrap();
 }

@@ -12,6 +12,8 @@ mod delivery;
 mod state;
 
 use std::cell::Cell;
+use std::future::poll_fn;
+use std::task::Poll;
 
 use futures::future::{Either, select};
 use futures::pin_mut;
@@ -27,6 +29,31 @@ pub(crate) use self::delivery::MessageStream;
 use self::delivery::Delivery;
 use self::state::State;
 
+/// Number of [`Inbox::recv`] calls between two cooperative yields.
+///
+/// Arty moves to the next task on a worker only when the current poll returns.
+/// A mailbox or stream that always has a message ready, with a handler that
+/// never waits, would keep the actor inside one poll forever. Other tasks on the
+/// worker, including a caller that wants to stop the actor, would never run.
+/// One yield per 64 messages lets them run, and costs one extra wake-up for 64
+/// handled messages.
+const MESSAGES_PER_YIELD: u8 = 64;
+
+/// Lets the other ready tasks on this worker run once before this task continues.
+async fn yield_now() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
 /// The mailbox of one actor, which a receive-loop actor reads.
 ///
 /// Messages and stop or drain requests arrive on separate queues, so a stop or
@@ -39,6 +66,8 @@ pub struct Inbox<M: Message> {
     delivery: Delivery<M>,
     control_rx: Receiver<Control>,
     state: Cell<State>,
+    /// `recv` calls left before the next cooperative yield.
+    recv_budget: u8,
 }
 
 impl<M: Message> Inbox<M> {
@@ -47,6 +76,7 @@ impl<M: Message> Inbox<M> {
             delivery: Delivery::new(message_rx, stream),
             control_rx,
             state: Cell::new(State::Running),
+            recv_budget: MESSAGES_PER_YIELD,
         }
     }
 
@@ -55,6 +85,10 @@ impl<M: Message> Inbox<M> {
     /// The inbox applies stop and drain requests before it takes a message.
     /// During a drain, it returns the messages left in the mailbox without
     /// waiting, then returns an error.
+    ///
+    /// Every 64 calls, `recv` yields once to the other tasks on the worker, even
+    /// when a message is ready. A busy actor then cannot keep its worker to
+    /// itself.
     ///
     /// # Errors
     ///
@@ -66,6 +100,12 @@ impl<M: Message> Inbox<M> {
     /// Never panics in practice. The actor context keeps a control sender alive
     /// while the inbox receives, so the control queue cannot close first.
     pub async fn recv(&mut self) -> Result<M, RecvError> {
+        if self.recv_budget == 0 {
+            self.recv_budget = MESSAGES_PER_YIELD;
+            yield_now().await;
+        }
+        self.recv_budget = self.recv_budget.saturating_sub(1);
+
         loop {
             match self.advance() {
                 State::Running => {}
