@@ -70,6 +70,18 @@ async fn actor_can_share_thread_with_previously_spawned_actor(cx: TaskContext) {
     second.actor().stop().await.expect("second actor stop failed");
 }
 
+#[arty::test(workers = 2)]
+async fn spawn_anywhere_takes_the_workers_in_turn(cx: TaskContext) {
+    let rt = ActorRuntime::new(&cx);
+    let first = spawn_thread_actor(&rt);
+    let second = spawn_thread_actor(&rt);
+
+    assert_ne!(first.placement(), second.placement());
+
+    first.actor().stop().await.unwrap();
+    second.actor().stop().await.unwrap();
+}
+
 #[arty::test]
 async fn spawn_return_types_are_consistent(cx: TaskContext) {
     let rt = ActorRuntime::new(&cx);

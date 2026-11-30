@@ -7,8 +7,6 @@
 //! loop used by Enactor.
 
 use std::num::NonZeroUsize;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use arty::core::{Thread, ThreadAware};
@@ -53,9 +51,11 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is 
 /// Create one from the [`Context`](arty::task::Context) of an Arty task. A
 /// spawn with no placement runs the actor on the worker of that task.
 ///
-/// A clone is cheap. Clones use the same Arty runtime and take turns through
-/// the same worker list for [`Placement::Any`]. Inside a handler,
-/// [`Context::runtime`] gives a runtime for the worker of the actor.
+/// A clone is cheap and uses the same Arty runtime. A spawn with
+/// [`Placement::Any`] takes the next worker in the order that
+/// [`Scheduler::spawn_anywhere`](arty::task::Scheduler::spawn_anywhere) of
+/// that runtime also uses. Inside a handler, [`Context::runtime`] gives a
+/// runtime for the worker of the actor.
 ///
 /// # Examples
 ///
@@ -85,7 +85,6 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is 
 #[derive(Debug, Clone)]
 pub struct ActorRuntime {
     cx: TaskContext,
-    next_worker: Arc<AtomicUsize>,
     inbox_capacity: NonZeroUsize,
 }
 
@@ -99,7 +98,6 @@ impl ActorRuntime {
     pub fn new(cx: &TaskContext) -> Self {
         Self {
             cx: cx.clone(),
-            next_worker: Arc::new(AtomicUsize::new(0)),
             inbox_capacity: DEFAULT_CAPACITY,
         }
     }
@@ -388,13 +386,7 @@ impl ActorRuntime {
         match placement {
             None => self.cx.thread().clone(),
             Some(Placement::SameThreadAs(token)) => token.thread().clone(),
-            Some(Placement::Any) => {
-                let mut workers = self.cx.control().workers();
-                let index = self.next_worker.fetch_add(1, Ordering::Relaxed) % workers.len();
-                workers
-                    .nth(index)
-                    .expect("the index is reduced modulo the snapshot length, and a snapshot is never empty")
-            }
+            Some(Placement::Any) => self.cx.scheduler().next_worker(),
         }
     }
 
