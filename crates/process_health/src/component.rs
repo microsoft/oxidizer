@@ -309,10 +309,12 @@ pub(crate) struct ComponentDispatch {
 /// Publishers borrow the registration only for an update, never across a notification.
 ///
 /// An empty component or a non-healthy publisher blocks readiness. Reserve at the process
-/// before the component and release in reverse order: between operations the process must not
-/// be more optimistic. The first healthy publisher releases the empty component's reservation;
-/// a departing last publisher leaves one behind. All these transitions and the worker's zero
-/// checks use the same `SeqCst` order, but the counter updates are not a single transaction.
+/// and component levels before publishing the update. Registration changes lock component state
+/// first, then process blockers, and update both counts while both locks are held. Healthy
+/// component publication holds the component lock through its snapshot and process update;
+/// healthy process publication holds the process lock through its health swap. Notifications run
+/// after both locks are released. The first healthy publisher releases the empty component's
+/// reservation, and a departing last publisher leaves one behind.
 pub(crate) struct Registration {
     id: u64,
     worker: Sender<Work>,
