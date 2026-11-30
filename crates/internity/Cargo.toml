@@ -56,9 +56,9 @@ metabench = { path = "../metabench" }
 parking_lot = { workspace = true }
 serde = { workspace = true, features = ["alloc"] }
 serde_json = { workspace = true, features = ["std"] }
+static_assertions = { workspace = true }
 string-interner = { workspace = true, features = ["backends", "inline-more", "std"] }
 string_cache = { workspace = true }
-static_assertions = { workspace = true }
 symbol_table = { workspace = true, features = ["global"] }
 ustr = { workspace = true }
 
