@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![deny(missing_docs)]
 
 //! Readiness adapters for [`health`](https://docs.rs/process_health/latest/health/).

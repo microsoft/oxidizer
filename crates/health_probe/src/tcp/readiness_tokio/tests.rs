@@ -227,10 +227,9 @@ runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
 runtime_test!(initial_bind_failure_is_returned, {
     let io = ScriptedIo::new([BindStep::Error(io::ErrorKind::PermissionDenied)], std::iter::empty::<AcceptStep>());
     let mut monitor = ScriptedMonitor::healthy();
+    let clock = ClockControl::new().auto_advance_timers(true).to_clock();
 
-    let error = serve_with(io.clone(), &mut monitor, ADDRESS, &Clock::new_frozen())
-        .await
-        .unwrap_err();
+    let error = serve_with(io.clone(), &mut monitor, ADDRESS, &clock).await.unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     assert_eq!(io.inner.bind_calls.load(Ordering::SeqCst), 1);
@@ -246,6 +245,25 @@ runtime_test!(accepted_connection_is_closed, {
     io.wait_for_accept_calls(2).await;
     assert!(dropped.load(Ordering::SeqCst));
     assert_eq!(io.inner.bind_calls.load(Ordering::SeqCst), 1);
+
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+});
+
+runtime_test!(health_change_closes_listener_and_reopens_after_recovery, {
+    let io = ScriptedIo::new([BindStep::Ready, BindStep::Ready], [AcceptStep::Pending]);
+    let (_component, mut monitor, mut publisher) = healthy_fixture().await;
+    let server = spawn_server(io.clone(), monitor.clone(), Clock::new_frozen());
+
+    io.wait_for_accept_calls(1).await;
+    publish_and_wait(&mut publisher, &mut monitor, Health::Unhealthy).await;
+    publish_and_wait(&mut publisher, &mut monitor, Health::Healthy).await;
+    timeout(TEST_TIMEOUT, async {
+        io.wait_for_bind_calls(2).await;
+        io.wait_for_accept_calls(2).await;
+    })
+    .await
+    .unwrap();
 
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());

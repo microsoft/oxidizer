@@ -57,10 +57,12 @@ impl TcpIo for TokioTcp {
     type Listener = TcpListener;
     type Stream = TcpStream;
 
+    #[cfg_attr(coverage_nightly, coverage(off))] // Native socket I/O is outside deterministic test policy.
     async fn bind(&self, address: SocketAddr) -> io::Result<Self::Listener> {
         TcpListener::bind(address).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))] // Native socket I/O is outside deterministic test policy.
     async fn accept(&self, listener: &Self::Listener) -> io::Result<Self::Stream> {
         listener.accept().await.map(|(stream, _)| stream)
     }
@@ -93,6 +95,8 @@ impl TcpIo for TokioTcp {
 /// Returns an error when the server cannot bind `address` before it has listened
 /// successfully. Later bind failures are retried while the process remains healthy.
 /// The future runs until cancellation and does not return successfully.
+#[cfg_attr(coverage_nightly, coverage(off))] // Thin native-I/O entry point delegates to covered policy logic.
+// #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "This thin Tokio socket entry point cannot be executed without prohibited host network I/O; deterministic tests cover the delegated readiness policy through scripted I/O.")]
 pub async fn serve(mut monitor: Monitor, address: SocketAddr, clock: Clock) -> io::Result<()> {
     serve_with(TokioTcp, &mut monitor, address, &clock).await
 }
