@@ -93,52 +93,51 @@ fn assert_derive_diagnostic(input: &str, range_text: &str, occurrence: usize, me
 
 #[test]
 fn display_reports_unknown_fields_at_their_source_terms() {
-    let cases = [
-        (
-            r#"#[display("bad: {typ}")]
+    assert_attribute_diagnostic(
+        r#"#[display("bad: {typ}")]
 struct RawIdentifierFieldError {
     r#type: String,
 }"#,
-            r#""bad: {typ}""#,
-            "unknown field `typ` in `#[display(...)]`, available fields: `r#type`",
-        ),
-        (
-            r#"#[display("bad path: {pth}")]
+        r#""bad: {typ}""#,
+        0,
+        "unknown field `typ` in `#[display(...)]`, available fields: `r#type`",
+    );
+    assert_attribute_diagnostic(
+        r#"#[display("bad path: {pth}")]
 struct NamedPlaceholderError {
     path: String,
     code: i32,
 }"#,
-            r#""bad path: {pth}""#,
-            "unknown field `pth` in `#[display(...)]`, available fields: `path`, `code`",
-        ),
-        (
-            r#"#[display("bad: {}", cnt * 2)]
+        r#""bad path: {pth}""#,
+        0,
+        "unknown field `pth` in `#[display(...)]`, available fields: `path`, `code`",
+    );
+    assert_attribute_diagnostic(
+        r#"#[display("bad: {}", cnt * 2)]
 struct BinaryRootError {
     count: u32,
 }"#,
-            "cnt",
-            "unknown field `cnt` in `#[display(...)]`, available fields: `count`",
-        ),
-        (
-            r#"#[display("bad path: {}", pth.display())]
+        "cnt",
+        0,
+        "unknown field `cnt` in `#[display(...)]`, available fields: `count`",
+    );
+    assert_attribute_diagnostic(
+        r#"#[display("bad path: {}", pth.display())]
 struct PositionalRootError {
     path: String,
     code: i32,
 }"#,
-            "pth",
-            "unknown field `pth` in `#[display(...)]`, available fields: `path`, `code`",
-        ),
-        (
-            r#"#[display("bad path: {1}")]
+        "pth",
+        0,
+        "unknown field `pth` in `#[display(...)]`, available fields: `path`, `code`",
+    );
+    assert_attribute_diagnostic(
+        r#"#[display("bad path: {1}")]
 struct InjectedIndexError(String);"#,
-            r#""bad path: {1}""#,
-            "unknown field `1` in `#[display(...)]`, available fields: `0`",
-        ),
-    ];
-
-    for (input, range_text, message) in cases {
-        assert_attribute_diagnostic(input, range_text, 0, message);
-    }
+        r#""bad path: {1}""#,
+        0,
+        "unknown field `1` in `#[display(...)]`, available fields: `0`",
+    );
 }
 
 #[test]
@@ -147,181 +146,180 @@ fn display_rejects_self_prefixes_and_unsupported_roots_at_the_full_term() {
          so each argument must be rooted in a field or method of `self`";
     let self_prefixed = "`#[display(...)]` positional arguments are implicitly scoped to `self`, \
          so a field is referenced by its bare name, without a `self.` prefix";
-    let cases = [
-        (
-            r#"#[display("bad path: {}", self.path.display())]
+    assert_attribute_diagnostic(
+        r#"#[display("bad path: {}", self.path.display())]
 struct PrefixedError {
     path: String,
 }"#,
-            "self",
-            self_prefixed,
-        ),
-        (
-            r#"#[display("bad path: {}", self)]
+        "self",
+        0,
+        self_prefixed,
+    );
+    assert_attribute_diagnostic(
+        r#"#[display("bad path: {}", self)]
 struct BareSelfError {
     path: String,
 }"#,
-            "self",
-            self_prefixed,
-        ),
-        (
-            r#"#[display("bad: {}", Self::LABEL.len())]
+        "self",
+        0,
+        self_prefixed,
+    );
+    assert_attribute_diagnostic(
+        r#"#[display("bad: {}", Self::LABEL.len())]
 struct QualifiedPathRootError {
     path: String,
 }"#,
-            "Self::LABEL.len()",
-            unsupported,
-        ),
-        (
-            r#"#[display("bad: {}", "prefix".len())]
+        "Self::LABEL.len()",
+        0,
+        unsupported,
+    );
+    assert_attribute_diagnostic(
+        r#"#[display("bad: {}", "prefix".len())]
 struct StringLiteralRootError {
     path: String,
 }"#,
-            r#""prefix".len()"#,
-            unsupported,
-        ),
-        (
-            r#"#[display("bad: {}", if true { "bad" } else { "worse" })]
+        r#""prefix".len()"#,
+        0,
+        unsupported,
+    );
+    assert_attribute_diagnostic(
+        r#"#[display("bad: {}", if true { "bad" } else { "worse" })]
 struct MultiTokenRootError {
     path: String,
 }"#,
-            r#"if true { "bad" } else { "worse" }"#,
-            unsupported,
-        ),
-    ];
-
-    for (input, range_text, message) in cases {
-        assert_attribute_diagnostic(input, range_text, 0, message);
-    }
+        r#"if true { "bad" } else { "worse" }"#,
+        0,
+        unsupported,
+    );
 }
 
 #[test]
 fn display_reports_unbalanced_templates_at_the_literal() {
-    let cases = [
-        (
-            r#"#[display("bad path: {path")]
+    assert_attribute_diagnostic(
+        r#"#[display("bad path: {path")]
 struct UnterminatedPlaceholderError {
     path: String,
 }"#,
-            r#""bad path: {path""#,
-            "`#[display(...)]` template has a `{` with no matching `}`. \
-             Close the placeholder, or write `{{` for a literal brace",
-        ),
-        (
-            r#"#[display("bad path: path}")]
+        r#""bad path: {path""#,
+        0,
+        "`#[display(...)]` template has a `{` with no matching `}`. \
+         Close the placeholder, or write `{{` for a literal brace",
+    );
+    assert_attribute_diagnostic(
+        r#"#[display("bad path: path}")]
 struct UnmatchedClosingBraceError {
     path: String,
 }"#,
-            r#""bad path: path}""#,
-            "`#[display(...)]` template has a `}` with no matching `{`. \
-             Open the placeholder, or write `}}` for a literal brace",
-        ),
-    ];
-
-    for (input, range_text, message) in cases {
-        assert_attribute_diagnostic(input, range_text, 0, message);
-    }
+        r#""bad path: path}""#,
+        0,
+        "`#[display(...)]` template has a `}` with no matching `{`. \
+         Open the placeholder, or write `}}` for a literal brace",
+    );
 }
 
 #[test]
 fn derive_marker_diagnostics_report_the_marker_attribute() {
-    for (marker, range_text) in [
-        ("#[error(nonsense)]", "error(nonsense)"),
-        (r#"#[error = "nonsense"]"#, r#"error = "nonsense""#),
-        ("#[error(generated)]", "error(generated)"),
-    ] {
-        let input = format!(
-            r"
-                struct MarkerError {{
-                    path: String,
-                    {marker}
-                    inner: ohno::OhnoCore,
-                }}
-            "
-        );
-
-        assert_derive_diagnostic(&input, range_text, 0, "`#[error]` takes no arguments");
-    }
+    assert_derive_diagnostic(
+        r"struct MarkerError {
+    path: String,
+    #[error(nonsense)]
+    inner: ohno::OhnoCore,
+}",
+        "error(nonsense)",
+        0,
+        "`#[error]` takes no arguments",
+    );
+    assert_derive_diagnostic(
+        r#"struct MarkerError {
+    path: String,
+    #[error = "nonsense"]
+    inner: ohno::OhnoCore,
+}"#,
+        r#"error = "nonsense""#,
+        0,
+        "`#[error]` takes no arguments",
+    );
+    assert_derive_diagnostic(
+        r"struct MarkerError {
+    path: String,
+    #[error(generated)]
+    inner: ohno::OhnoCore,
+}",
+        "error(generated)",
+        0,
+        "`#[error]` takes no arguments",
+    );
 }
 
 #[test]
 fn derive_reports_duplicate_core_markers_at_the_extra_attribute() {
-    let cases = [
-        (
-            r"struct TwoMarkedFields {
+    assert_derive_diagnostic(
+        r"struct TwoMarkedFields {
     #[error]
     first: OhnoCore,
     #[error]
     second: OhnoCore,
 }",
-            1,
-            "Multiple fields marked with `#[error]`. Mark only the field holding the OhnoCore",
-        ),
-        (
-            r"struct TwoMarkedTupleFields(#[error] OhnoCore, #[error] OhnoCore);",
-            1,
-            "Multiple fields marked with `#[error]`. Mark only the field holding the OhnoCore",
-        ),
-        (
-            r"struct DuplicateMarker {
+        "#[error]",
+        1,
+        "Multiple fields marked with `#[error]`. Mark only the field holding the OhnoCore",
+    );
+    assert_derive_diagnostic(
+        r"struct TwoMarkedTupleFields(#[error] OhnoCore, #[error] OhnoCore);",
+        "#[error]",
+        1,
+        "Multiple fields marked with `#[error]`. Mark only the field holding the OhnoCore",
+    );
+    assert_derive_diagnostic(
+        r"struct DuplicateMarker {
     #[error]
     #[error]
     inner: OhnoCore,
 }",
-            1,
-            "Duplicate `#[error]` on the same field. Mark it once",
-        ),
-    ];
-
-    for (input, occurrence, message) in cases {
-        assert_derive_diagnostic(input, "#[error]", occurrence, message);
-    }
+        "#[error]",
+        1,
+        "Duplicate `#[error]` on the same field. Mark it once",
+    );
 }
 
 #[test]
 fn error_attribute_reports_every_rewrite_incompatibility() {
-    let cases = [
-        (
-            r"struct AlreadyMarked {
+    assert_attribute_diagnostic(
+        r"struct AlreadyMarked {
     path: String,
     #[error]
     inner: ohno::OhnoCore,
 }",
-            "#[error]",
-            0,
-            "`#[ohno::error]` adds the OhnoCore field itself and generates the error representation from it, \
-             so no field may be marked with `#[error]`. Remove the marker to keep the field as data, or use \
-             `#[derive(ohno::Error)]` to place the core explicitly",
-        ),
-        (
-            r"#[no_constructors]
+        "#[error]",
+        0,
+        "`#[ohno::error]` adds the OhnoCore field itself and generates the error representation from it, \
+         so no field may be marked with `#[error]`. Remove the marker to keep the field as data, or use \
+         `#[derive(ohno::Error)]` to place the core explicitly",
+    );
+    assert_attribute_diagnostic(
+        r"#[no_constructors]
 struct NoConstructors {
     path: String,
 }",
-            "#[no_constructors]",
-            0,
-            "`#[no_constructors]` is not supported under `#[ohno::error]`. A constructor has to initialize the \
-             OhnoCore field, and the field inserted by `#[ohno::error]` is an implementation detail with no \
-             stable name or position, so it must not be referred to in code. Use `#[derive(ohno::Error)]` and \
-             declare the OhnoCore field explicitly",
-        ),
-        (
-            r"struct ReservedMarkerError {
+        "#[no_constructors]",
+        0,
+        "`#[no_constructors]` is not supported under `#[ohno::error]`. A constructor has to initialize the \
+         OhnoCore field, and the field inserted by `#[ohno::error]` is an implementation detail with no \
+         stable name or position, so it must not be referred to in code. Use `#[derive(ohno::Error)]` and \
+         declare the OhnoCore field explicitly",
+    );
+    assert_attribute_diagnostic(
+        r"struct ReservedMarkerError {
     path: String,
     /// ohno::generated-core@7f3d9c2a
     mine: ohno::OhnoCore,
 }",
-            "/// ohno::generated-core@7f3d9c2a\n    mine: ohno::OhnoCore",
-            0,
-            "This doc comment is reserved for `#[ohno::error]`, which puts it on the OhnoCore field it adds. \
-             Remove it; if this is the field holding the OhnoCore, use `#[derive(ohno::Error)]` and mark it \
-             with `#[error]`",
-        ),
-    ];
-
-    for (input, range_text, occurrence, message) in cases {
-        assert_attribute_diagnostic(input, range_text, occurrence, message);
-    }
+        "/// ohno::generated-core@7f3d9c2a\n    mine: ohno::OhnoCore",
+        0,
+        "This doc comment is reserved for `#[ohno::error]`, which puts it on the OhnoCore field it adds. \
+         Remove it; if this is the field holding the OhnoCore, use `#[derive(ohno::Error)]` and mark it \
+         with `#[error]`",
+    );
 }
 
 #[test]
