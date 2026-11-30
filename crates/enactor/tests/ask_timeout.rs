@@ -146,3 +146,13 @@ async fn ask_t_accepts_a_zero_payload_variant(cx: TaskContext) {
 
     enactor::ask_t!(actor, Request::Ping, &clock, TIMEOUT).await.unwrap();
 }
+
+#[arty::test]
+async fn ask_t_works_on_a_spawned_handle(cx: TaskContext) {
+    let actor = ActorRuntime::new(&cx).builder().spawn(Responder::default());
+    let clock = frozen_clock();
+
+    let value = enactor::ask_t!(actor, Request::Echo(5), &clock, TIMEOUT).await.unwrap();
+
+    assert_eq!(value, 5);
+}

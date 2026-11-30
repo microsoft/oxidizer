@@ -268,6 +268,20 @@ impl<M: Message> ActorWithPlacement<M> {
         self.actor.ask_with_timeout(variant, payload, clock, timeout)
     }
 
+    /// Sends `message` and waits for `rx` within one deadline.
+    ///
+    /// This method supports [`ask_t!`](macro@crate::ask_t) and is not public API.
+    #[doc(hidden)]
+    pub fn ask_message_timeout<R>(
+        &self,
+        message: M,
+        rx: oneshot::Receiver<R>,
+        clock: &Clock,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<R, AskError>> {
+        self.actor.ask_message_timeout(message, rx, clock, timeout)
+    }
+
     /// Asks the actor to stop after the current message, as [`ActorRef::stop`] does.
     ///
     /// The method does not wait for the actor to end. Use
