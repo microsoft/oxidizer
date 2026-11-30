@@ -53,6 +53,40 @@ impl HealthMonitor for Monitor {
 
 struct TokioTcp;
 
+fn is_peer_accept_error(error: &io::Error) -> bool {
+    let standard_kind = matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkDown
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::Unsupported
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        standard_kind
+            || matches!(
+                error.raw_os_error(),
+                Some(
+                    libc::ENETDOWN
+                        | libc::EPROTO
+                        | libc::ENOPROTOOPT
+                        | libc::EHOSTDOWN
+                        | libc::ENONET
+                        | libc::EHOSTUNREACH
+                        | libc::EOPNOTSUPP
+                        | libc::ENETUNREACH
+                )
+            )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    standard_kind
+}
+
 impl TcpIo for TokioTcp {
     type Listener = TcpListener;
     type Stream = TcpStream;
@@ -149,13 +183,7 @@ async fn serve_with<I: TcpIo + Send + Sync, M: HealthMonitor + Send>(
                 accepted = io.accept(&listener) => {
                     match accepted {
                         Ok(stream) => drop(stream),
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::ConnectionAborted
-                                    | io::ErrorKind::ConnectionRefused
-                                    | io::ErrorKind::ConnectionReset
-                            ) => {}
+                        Err(error) if is_peer_accept_error(&error) => {}
                         Err(_) => break true,
                     }
                 }

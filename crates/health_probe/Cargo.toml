@@ -32,7 +32,10 @@ all-features = true
 [features]
 default = []
 http-readiness-tower = ["dep:http", "dep:tower-service"]
-tcp-readiness-tokio = ["dep:tick", "dep:tokio", "tick/tokio"]
+tcp-readiness-tokio = ["dep:libc", "dep:tick", "dep:tokio", "tick/tokio"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true, optional = true }
 
 [dependencies]
 http = { workspace = true, optional = true }

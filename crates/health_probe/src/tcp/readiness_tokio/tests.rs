@@ -68,6 +68,8 @@ impl Drop for ScriptedListener {
 enum AcceptStep {
     Ready(Arc<AtomicBool>),
     Error(io::ErrorKind),
+    #[cfg(target_os = "linux")]
+    RawError(i32),
     Pending,
 }
 
@@ -188,13 +190,15 @@ impl TcpIo for ScriptedIo {
                 let mut accepts = inner.accepts.lock().unwrap();
                 match accepts.front() {
                     Some(AcceptStep::Pending) => None,
-                    Some(AcceptStep::Ready(_) | AcceptStep::Error(_)) => accepts.pop_front(),
+                    Some(_) => accepts.pop_front(),
                     None => panic!("test must script every accept outcome"),
                 }
             };
             match step {
                 Some(AcceptStep::Ready(dropped)) => Ok(ScriptedStream { dropped }),
                 Some(AcceptStep::Error(kind)) => Err(io::Error::from(kind)),
+                #[cfg(target_os = "linux")]
+                Some(AcceptStep::RawError(code)) => Err(io::Error::from_raw_os_error(code)),
                 Some(AcceptStep::Pending) => unreachable!(),
                 None => std::future::pending().await,
             }
@@ -228,15 +232,31 @@ fn spawn_server(io: ScriptedIo, monitor: Monitor, clock: Clock) -> JoinHandle<io
 }
 
 runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
+    let mut accepts = vec![
+        AcceptStep::Error(io::ErrorKind::ConnectionAborted),
+        AcceptStep::Error(io::ErrorKind::ConnectionReset),
+        AcceptStep::Error(io::ErrorKind::ConnectionRefused),
+        AcceptStep::Error(io::ErrorKind::HostUnreachable),
+        AcceptStep::Error(io::ErrorKind::NetworkDown),
+        AcceptStep::Error(io::ErrorKind::NetworkUnreachable),
+        AcceptStep::Error(io::ErrorKind::Unsupported),
+    ];
+    #[cfg(target_os = "linux")]
+    accepts.extend([
+        AcceptStep::RawError(libc::ENETDOWN),
+        AcceptStep::RawError(libc::EPROTO),
+        AcceptStep::RawError(libc::ENOPROTOOPT),
+        AcceptStep::RawError(libc::EHOSTDOWN),
+        AcceptStep::RawError(libc::ENONET),
+        AcceptStep::RawError(libc::EHOSTUNREACH),
+        AcceptStep::RawError(libc::EOPNOTSUPP),
+        AcceptStep::RawError(libc::ENETUNREACH),
+    ]);
+    accepts.extend([AcceptStep::Error(io::ErrorKind::Other), AcceptStep::Pending]);
+    let expected_accept_calls = accepts.len();
     let io = ScriptedIo::new(
         [BindStep::Ready, BindStep::Error(io::ErrorKind::AddrInUse), BindStep::Ready],
-        [
-            AcceptStep::Error(io::ErrorKind::ConnectionAborted),
-            AcceptStep::Error(io::ErrorKind::ConnectionReset),
-            AcceptStep::Error(io::ErrorKind::ConnectionRefused),
-            AcceptStep::Error(io::ErrorKind::Other),
-            AcceptStep::Pending,
-        ],
+        accepts,
     );
     let (_component, monitor, _publisher) = healthy_fixture().await;
     let clock = ClockControl::new().auto_advance_timers(true).to_clock();
@@ -244,7 +264,7 @@ runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
 
     timeout(TEST_TIMEOUT, async {
         io.wait_for_bind_calls(3).await;
-        io.wait_for_accept_calls(5).await;
+        io.wait_for_accept_calls(expected_accept_calls).await;
     })
     .await
     .unwrap();
