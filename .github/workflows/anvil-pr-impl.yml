@@ -210,13 +210,27 @@ jobs:
           free-disk-space: true
           impact_mode: consume
       - name: Upload coverage to Codecov
-        # Upload every supported native slice so Codecov can union cfg-gated
-        # coverage. Windows ARM is excluded because its LLVM profiles are
-        # unusable. Require the merged feature-configuration report.
-        if: always() && matrix.os != 'windows-arm' && hashFiles('target/coverage/lcov-merged.info') != ''
+        # Upload from every leg except windows-11-arm. OS/arch-gated
+        # code only gets exercised on its native target, so a single-
+        # leg upload would systematically under-report coverage on
+        # cfg(target_os = "windows") / cfg(target_arch = "aarch64")
+        # branches. windows-11-arm is excluded because LLVM-coverage
+        # instrumentation on that target produces "malformed
+        # instrumentation profile data: symbol name is empty" errors.
+        # Codecov coalesces multiple uploads against the same commit;
+        # the `flags:` tag distinguishes the per-leg slices in the
+        # Codecov UI without changing the union total.
+        # The released-surface-filtered lcov-*.info files are produced and
+        # gated by cargo-coverage-gate inside anvil-pr-test (one per feature
+        # config), so Codecov receives the exact reports behind the local
+        # verdict. If the affected set was empty the recipe no-ops and there
+        # are no files to upload. `always()` keeps completed reports publishable
+        # after the gate or a later recipe fails. The separate hashFiles predicates require both feature
+        # configurations; one multi-pattern call would accept a partial pair.
+        if: always() && matrix.os != 'windows-arm' && hashFiles('target/coverage/lcov-all-features.info') != '' && hashFiles('target/coverage/lcov-no-default.info') != ''
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
-          files: target/coverage/lcov-merged.info
+          files: target/coverage/lcov-all-features.info,target/coverage/lcov-no-default.info
           flags: ${{ matrix.os }}
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false

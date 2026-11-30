@@ -50,9 +50,8 @@ That compilation counts toward the execution timeout.
 Coverage collection uses `cargo coverage-gate run` on the pinned nightly toolchain.
 It runs both `--all-features` and `--no-default-features` configurations.
 The pinned cargo-coverage-gate release bounds intermediate profile storage.
-The local gate evaluates the separate filtered feature reports under
-`target/coverage`. CI uploads a merged report with union line coverage so
-Codecov applies the same coverage semantics as the gate.
+The local gate and CI uploads use the same filtered LCOV files, which contain
+line-coverage counts, under `target/coverage`.
 Ordinary inline `#[cfg(test)]` modules need no `coverage(off)` attribute.
 If macros make source ownership uncertain, the filter keeps ambiguous counters.
 Keep explicit exclusions for exceptional production paths and helpers that the

@@ -114,16 +114,10 @@ anvil-license-headers: anvil-license-headers-validate-prereqs
 # Run affected tests and enforce coverage policy in supported feature modes.
 [script("pwsh", "-NoProfile")]
 anvil-llvm-cov: anvil-llvm-cov-validate-prereqs anvil-impact
-    foreach ($path in @('target/coverage/lcov-all-features.info', 'target/coverage/lcov-no-default.info', 'target/coverage/lcov-merged.info')) { if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force } }
+    foreach ($path in @('target/coverage/lcov-all-features.info', 'target/coverage/lcov-no-default.info')) { if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force } }
     & cargo +{{ rust_nightly }} each {{ anvil_affected_selection }} --once -- {{ anvil_coverage_gate_command }} {{ anvil_explicit_package_args }} run --configuration all-features --configuration no-default-features --coverage-dir target/coverage --no-coverage-target aarch64-pc-windows-msvc
     $code = $LASTEXITCODE
     if ($code -notin @(0, 1)) { exit $code }
-    $allFeatures = Test-Path -LiteralPath 'target/coverage/lcov-all-features.info'
-    $noDefault = Test-Path -LiteralPath 'target/coverage/lcov-no-default.info'
-    if ($allFeatures -and $noDefault) {
-        & 'scripts/merge-lcov.ps1' -InputPath @('target/coverage/lcov-all-features.info', 'target/coverage/lcov-no-default.info') -OutputPath 'target/coverage/lcov-merged.info'
-        if (-not $?) { exit 1 }
-    }
     exit $code
 
 # Run affected Loom test targets with the Loom configuration.
