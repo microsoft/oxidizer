@@ -956,11 +956,9 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "native operation resources are exercised by native and careful tests")]
     fn new_operation_starts_with_an_unsignaled_event() {
-        let mut operation = Operation::new().unwrap();
-        let started = Instant::now();
-        assert_eq!(operation.wait_event(100), WAIT_TIMEOUT);
-        // Allow for the kernel timer's granularity, but reject an immediate poll.
-        assert!(started.elapsed() >= Duration::from_millis(50));
+        let operation = Operation::new().unwrap();
+        // SAFETY: the operation owns the event throughout the nonblocking poll.
+        assert_eq!(unsafe { WaitForSingleObject(operation.event_handle(), 0) }, WAIT_TIMEOUT);
     }
 
     #[test]

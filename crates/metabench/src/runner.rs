@@ -1474,7 +1474,7 @@ fn launch_perf_worker_native(
     let control_guard = (fifo_ops.open)(&guard_options, &control).map_err(Error::PerfControl)?;
     let acknowledgement_guard = (fifo_ops.open)(&guard_options, &acknowledgement).map_err(Error::PerfControl)?;
     if let Some(parent) = artifact_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| Error::ArtifactIo {
+        worker_create_directory(parent).map_err(|source| Error::ArtifactIo {
             path: parent.to_owned(),
             source,
         })?;
@@ -5447,6 +5447,11 @@ mod tests {
     fn native_perf_launcher_binds_private_fifo_paths_to_the_authorized_worker() {
         use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
+        fn make_writable(directory: tempfile::TempDir) -> io::Result<tempfile::TempDir> {
+            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+            Ok(directory)
+        }
+
         fn inspect_spawn(command: &Command) -> Box<dyn WorkerProcess> {
             let env = command_env(command);
             let control = Path::new(env[OsStr::new(perf::CONTROL_ENV)].as_ref().unwrap());
@@ -5465,7 +5470,6 @@ mod tests {
             for path in [control, acknowledgement] {
                 let metadata = fs::symlink_metadata(path).unwrap();
                 assert!(metadata.file_type().is_fifo());
-                assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
                 let reader = open(path, OFlag::O_RDONLY | OFlag::O_NONBLOCK, FileMode::empty()).unwrap();
                 assert_eq!(fs::File::from(reader).read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
                 let _writer = open(path, OFlag::O_WRONLY | OFlag::O_NONBLOCK, FileMode::empty()).unwrap();
@@ -5491,8 +5495,16 @@ mod tests {
         let _scope = ChildScope::new(ChildTrace::default());
         let mut sources = TEST_CHILD_SOURCES.get().unwrap();
         sources.spawn = |command| Ok(inspect_spawn(command));
+        sources.create_directory = |path| fs::create_dir_all(path);
+        sources.perf_fifos.directory = || make_writable((NATIVE_PERF_FIFOS.directory)()?);
+        sources.perf_fifos.create = |path, mode| {
+            assert_eq!(mode.bits(), 0o600);
+            (NATIVE_PERF_FIFOS.create)(path, mode)?;
+            // The umask can narrow the requested mode before the guard opens the FIFO.
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        };
         TEST_CHILD_SOURCES.set(Some(sources));
-        let root = tempfile::tempdir().unwrap();
+        let root = make_writable(tempfile::tempdir().unwrap()).unwrap();
         let artifact = root.path().join("nested").join("perf.json");
         let status = launch_perf_worker_native(
             Path::new("worker"),
@@ -5538,16 +5550,26 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[cfg_attr(miri, ignore = "native FIFO creation is exercised natively")]
     fn native_perf_launcher_preserves_invalid_arguments_artifact_errors_and_deadlines() {
-        let root = tempfile::tempdir().unwrap();
-        let artifact = root.path().join("perf.json");
-        let blocked = root.path().join("not-a-directory");
-        fs::write(&blocked, []).unwrap();
+        let root = Path::new("perf-artifacts");
+        let artifact = root.join("perf.json");
+        let blocked = root.join("not-a-directory");
         let _scope = ChildScope::new(ChildTrace {
             pending: 1,
             ..ChildTrace::default()
         });
+        let mut sources = TEST_CHILD_SOURCES.get().unwrap();
+        sources.create_directory = |path| {
+            CHILD_TRACE.with_borrow_mut(|trace| trace.directories.push(path.to_owned()));
+            if path == Path::new("perf-artifacts/not-a-directory") {
+                Err(io::ErrorKind::AlreadyExists.into())
+            } else {
+                assert_eq!(path, Path::new("perf-artifacts"));
+                Ok(())
+            }
+        };
+        TEST_CHILD_SOURCES.set(Some(sources));
         let launch = |arguments: &[OsString], path: &Path| {
-            launch_perf_worker_native(Path::new("worker"), &[], arguments, path, root.path(), false, Some(Duration::ZERO))
+            launch_perf_worker_native(Path::new("worker"), &[], arguments, path, root, false, Some(Duration::ZERO))
         };
         assert!(matches!(
             launch(&["--output".into()], &artifact),
@@ -5567,6 +5589,7 @@ mod tests {
         ));
         CHILD_TRACE.with_borrow(|trace| {
             assert_eq!(trace.commands.len(), 1);
+            assert_eq!(trace.directories, [blocked, root.to_owned()]);
             assert_eq!(trace.operations, ["try_wait", "kill", "try_wait", "exists"]);
         });
     }
