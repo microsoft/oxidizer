@@ -3,10 +3,21 @@
 
 //! In-process derive contract tests.
 
+use std::ops::Range;
+
 use internity_macros_impl::{derive_deserialize_in, derive_serialize_in};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse_quote;
+
+/// A macro-owned diagnostic and the source range that it marks.
+#[derive(Debug, Eq, PartialEq)]
+struct Diagnostic {
+    /// The literal text emitted by `compile_error!`.
+    message: String,
+    /// The byte range covered by the diagnostic span.
+    range: Range<usize>,
+}
 
 #[test]
 fn gamma_round2_unknown_byte_names_and_numeric_indices_are_ignored_by_default() {
@@ -39,6 +50,22 @@ fn diagnostic(input: TokenStream, serialize: bool) -> String {
     let item: syn::ItemMacro = syn::parse2(output).unwrap();
     assert_eq!(item.mac.path.segments.last().unwrap().ident, "compile_error");
     syn::parse2::<syn::LitStr>(item.mac.tokens).unwrap().value()
+}
+
+/// Expands source text and returns its message and source range.
+#[expect(clippy::unwrap_used, reason = "test fixture failures use unwrap for concise backtraces")]
+fn diagnostic_from_str(input: &str) -> Diagnostic {
+    let root = parse_quote!(::internity);
+    let tokens = input.parse().unwrap();
+    let output = derive_serialize_in(tokens, &root);
+    let item: syn::ItemMacro = syn::parse2(output).unwrap();
+    let ident = item.mac.path.segments.last().unwrap().ident.clone();
+    assert_eq!(ident, "compile_error");
+    let message: syn::LitStr = syn::parse2(item.mac.tokens).unwrap();
+    Diagnostic {
+        message: message.value(),
+        range: ident.span().byte_range().start..message.span().byte_range().end,
+    }
 }
 
 #[test]
@@ -489,17 +516,26 @@ fn gamma_survivor_missing_attribute_values_return_diagnostics() {
 fn serialize_in_reports_skip_serializing_if_on_named_and_tuple_fields() {
     let expected = "internity::SerializeIn does not support serde `skip_serializing_if`: a runtime skip predicate would diverge from the type's ordinary Serde wire schema. Remove the attribute, or use `#[serde(skip_serializing)]` to always omit the field.";
 
-    for input in [
-        quote!(
-            struct Named {
-                #[serde(skip_serializing_if = "Option::is_none")]
-                value: Option<Sym>,
-            }
+    for (input, range_text) in [
+        (
+            r#"struct Named {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<Sym>,
+}"#,
+            "value",
         ),
-        quote!(
-            struct Tuple(#[serde(skip_serializing_if = "Option::is_none")] Option<Sym>);
+        (
+            r#"struct Tuple(#[serde(skip_serializing_if = "Option::is_none")] Option<Sym>);"#,
+            "Option<Sym>",
         ),
     ] {
-        assert_eq!(diagnostic(input, true), expected);
+        let start = input.find(range_text).unwrap();
+        assert_eq!(
+            diagnostic_from_str(input),
+            Diagnostic {
+                message: expected.to_owned(),
+                range: start..start + range_text.len(),
+            }
+        );
     }
 }
