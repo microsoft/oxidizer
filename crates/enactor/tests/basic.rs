@@ -7,7 +7,10 @@ use std::collections::HashSet;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::time::Duration;
 
-use enactor::{Actor, ActorId, ActorRef, ActorRuntime, ActorWithPlacement, Context, Reply};
+use enactor::{
+    Actor, ActorExit, ActorId, ActorRef, ActorRuntime, ActorWithPlacement, AskError, CompletionTimeoutError, Context, Reply, TellError,
+    TimerHandle, TryTellError,
+};
 
 struct Reset {
     ack: oneshot::Sender<()>,
@@ -114,6 +117,45 @@ async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
     assert!(error.is_closed());
     pong.stop().await.unwrap_err();
     pong.drain().await.unwrap_err();
+}
+
+fn assert_send_sync<T: Send + Sync>() {}
+
+fn assert_send<T: Send>(_: &T) {}
+
+#[test]
+fn handles_and_errors_can_move_between_threads() {
+    assert_send_sync::<ActorRef<Message>>();
+    assert_send_sync::<ActorWithPlacement<Message>>();
+    assert_send_sync::<ActorRuntime>();
+    assert_send_sync::<TimerHandle>();
+    assert_send_sync::<ActorId>();
+    assert_send_sync::<ActorExit>();
+    assert_send_sync::<TellError>();
+    assert_send_sync::<AskError>();
+    assert_send_sync::<CompletionTimeoutError>();
+    assert_send_sync::<TryTellError<u32>>();
+    assert_send::<Reply<String>>(&Reply::channel().0);
+}
+
+#[arty::test]
+async fn handle_futures_can_move_between_threads(cx: arty::task::Context) {
+    let pong = ActorRuntime::new(&cx).builder().spawn(PongActor { count: 0 });
+    let actor = pong.actor();
+    let (ack, _acked) = oneshot::channel();
+
+    // Each future is only created, never polled, so nothing is sent.
+    assert_send(&actor.tell(Message::Cancel(Reply::channel().0)));
+    assert_send(&actor.tell_owned(Message::Cancel(Reply::channel().0)));
+    assert_send(&actor.ask(Message::Ping));
+    assert_send(&actor.ask_with(Message::RoundTrip, Reset { ack }));
+    assert_send(&actor.ask_timeout(Message::Ping, cx.clock(), Duration::from_secs(1)));
+    assert_send(&actor.stop());
+    assert_send(&actor.drain());
+    assert_send(&pong.exit());
+    assert_send(&pong.wait_for_completion(cx.clock(), Duration::from_secs(1)));
+
+    pong.stop().await.unwrap();
 }
 
 fn future_size<A: 'static, F>(_: impl FnOnce(&'static A) -> F) -> usize {
