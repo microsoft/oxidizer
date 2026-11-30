@@ -105,7 +105,7 @@ anvil-external-types: anvil-external-types-validate-prereqs anvil-impact
 [group("anvil")]
 [arg("fix", long, value="true")]
 anvil-fmt fix="false": anvil-fmt-validate-prereqs
-    cargo +{{ rust_nightly }} fmt --all {{ if fix == "true" { "" } else { "--check" } }}
+    cargo +{{ rust_nightly }} each --workspace --keep-going -- cargo +{{ rust_nightly }} fmt --manifest-path '{manifest}' {{ if fix == "true" { "" } else { "--check" } }}
 
 # Verify source files carry the required license header.
 anvil-license-headers: anvil-license-headers-validate-prereqs
