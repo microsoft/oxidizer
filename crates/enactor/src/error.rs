@@ -1,15 +1,18 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Errors returned by [`ActorRef::tell`](crate::ActorRef::tell) and
-//! [`ActorRef::ask`](crate::ActorRef::ask), and task completion waits.
+//! Errors that actor handles return.
 
 use std::error::Error;
 use std::time::Duration;
 
 use crate::inbox::SendError as ChannelSendError;
 
-/// A task did not finish within the configured completion-wait timeout.
+/// An actor did not end before the deadline of a completion wait.
+///
+/// [`ActorWithPlacement::wait_for_completion`](crate::ActorWithPlacement::wait_for_completion)
+/// returns this error. The actor can still be running. A later wait can still
+/// see the end.
 #[ohno::error]
 #[display("completion wait timed out after {} ms", timeout.as_millis())]
 pub struct CompletionTimeoutError {
@@ -17,14 +20,22 @@ pub struct CompletionTimeoutError {
 }
 
 impl CompletionTimeoutError {
-    /// Returns the duration allowed for this wait, not for task execution.
+    /// Returns the deadline of the wait that failed.
+    ///
+    /// This is the time that the caller allowed for the wait, not the time
+    /// that the actor ran.
     #[must_use]
     pub const fn timeout(&self) -> Duration {
         self.timeout
     }
 }
 
-/// Error returned when a message could not be sent to an actor.
+/// An actor mailbox did not take a message, because the mailbox is closed.
+///
+/// A mailbox closes after a stop or a drain request, and when the actor ends.
+/// [`ActorRef::tell`](crate::ActorRef::tell),
+/// [`ActorRef::stop`](crate::ActorRef::stop), and
+/// [`ActorRef::drain`](crate::ActorRef::drain) return this error.
 #[ohno::error]
 #[display("failed to send message to actor")]
 pub struct TellError;
@@ -52,11 +63,39 @@ pub struct AskTimeoutError {
     timeout: Duration,
 }
 
-/// Error returned by asks.
+/// An ask did not get an answer.
 ///
 /// [`ActorRef::ask`](crate::ActorRef::ask), [`ask!`](macro@crate::ask), and
-/// their timed forms such as [`ActorRef::ask_timeout`](crate::ActorRef::ask_timeout)
-/// and [`ask_t!`](macro@crate::ask_t) return this error.
+/// their forms with a deadline, such as
+/// [`ActorRef::ask_timeout`](crate::ActorRef::ask_timeout) and
+/// [`ask_t!`](macro@crate::ask_t), return this error. Each method below tests
+/// for one cause. Exactly one of them returns `true`.
+///
+/// # Examples
+///
+/// ```
+/// # use std::time::Duration;
+/// # use enactor::{ActorRef, Reply};
+/// # use tick::Clock;
+/// enum Message {
+///     Price(String, Reply<u64>),
+/// }
+///
+/// async fn price(quotes: &ActorRef<Message>, item: String, clock: &Clock) -> Result<u64, &'static str> {
+///     quotes
+///         .ask_with_timeout(Message::Price, item, clock, Duration::from_secs(1))
+///         .await
+///         .map_err(|error| {
+///             if error.is_timeout() {
+///                 "the quote service is busy"
+///             } else if error.is_closed() {
+///                 "the quote service stopped"
+///             } else {
+///                 "the quote service dropped the request"
+///             }
+///         })
+/// }
+/// ```
 #[ohno::error]
 #[from(TellError)]
 #[from(CanceledError)]
@@ -79,7 +118,7 @@ impl AskError {
         self.source().and_then(|s| s.downcast_ref::<CanceledError>()).is_some()
     }
 
-    /// Returns `true` if the deadline of a timed ask passed before the reply arrived.
+    /// Returns `true` if the deadline of an ask passed before the answer arrived.
     #[must_use]
     pub fn is_timeout(&self) -> bool {
         self.source().and_then(|s| s.downcast_ref::<AskTimeoutError>()).is_some()

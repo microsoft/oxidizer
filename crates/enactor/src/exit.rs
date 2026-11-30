@@ -7,16 +7,30 @@ use std::fmt;
 
 /// How an actor ended.
 ///
-/// Get it from [`ActorWithPlacement::exit`](crate::ActorWithPlacement::exit).
+/// Get it from [`ActorWithPlacement::exit`](crate::ActorWithPlacement::exit),
+/// or receive it in a supervisor through
+/// [`ActorRuntime::monitor`](crate::ActorRuntime::monitor). New variants can
+/// be added later, so a `match` needs a wildcard arm.
+///
+/// # Examples
+///
+/// ```
+/// use enactor::ActorExit;
+///
+/// // Restart only actors that failed.
+/// fn should_restart(exit: ActorExit) -> bool {
+///     matches!(exit, ActorExit::Panicked | ActorExit::Aborted)
+/// }
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActorExit {
-    /// A stop was requested with [`ActorRef::stop`](crate::ActorRef::stop) or
-    /// [`Context::stop`](crate::Context::stop), or the actor loop ended on its own.
-    /// A receive-loop body that returns while no drain is in progress also ends
-    /// with this exit.
+    /// The actor stopped after [`ActorRef::stop`](crate::ActorRef::stop) or
+    /// [`Context::stop`](crate::Context::stop). A receive-loop body that
+    /// returns while no drain is in progress also ends with this exit.
     Stopped,
-    /// A drain finished. The actor handled every buffered message, then stopped.
+    /// A drain finished. The actor handled every message in its mailbox, then
+    /// stopped.
     Drained,
     /// A message handler or a receive-loop body panicked.
     ///

@@ -2,10 +2,6 @@
 // Licensed under the MIT License.
 
 //! Context passed to [`Actor::handle`](crate::Actor::handle).
-//!
-//! Every running actor receives a [`Context`] while handling each message. Use
-//! it to get this actor's [`ActorRef`], spawn child actors on this actor's
-//! worker, or request stop or drain after the current message.
 
 use super::{ActorId, ActorRef};
 use crate::inbox::{Control, Signal};
@@ -63,37 +59,100 @@ impl<M: Message> Context<M> {
         }
     }
 
-    /// Borrows this actor's [`ActorRef`].
+    /// Returns a handle to this actor.
     ///
-    /// The returned handle targets this actor. Clone it when a task needs an
-    /// owned handle that can outlive the current `handle` call.
+    /// Clone the handle to give it to another actor or task, for example so
+    /// that a timer task can send a message back to this actor later.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{Actor, ActorRef, Context};
+    /// enum Message {
+    ///     Join(ActorRef<Message>),
+    ///     Welcome(ActorRef<Message>),
+    /// }
+    ///
+    /// struct Peer {
+    ///     peers: Vec<ActorRef<Message>>,
+    /// }
+    ///
+    /// impl Actor for Peer {
+    ///     type Message = Message;
+    ///
+    ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
+    ///         match message {
+    ///             // Send a handle to this actor back to the new peer.
+    ///             Message::Join(peer) => {
+    ///                 let _ = peer.tell(Message::Welcome(ctx.actor_ref().clone())).await;
+    ///                 self.peers.push(peer);
+    ///             }
+    ///             Message::Welcome(peer) => self.peers.push(peer),
+    ///         }
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub const fn actor_ref(&self) -> &ActorRef<M> {
         &self.actor_ref
     }
 
     /// Returns the id of this actor.
+    ///
+    /// The id is the same as [`ActorRef::id`] for every handle to this actor.
     #[must_use]
     pub const fn id(&self) -> ActorId {
         self.actor_ref.id()
     }
 
-    /// Borrows a runtime that spawns onto this actor's worker.
+    /// Returns a runtime that spawns onto the worker of this actor.
     ///
     /// A spawn with no placement, such as [`ActorRuntime::spawn`], runs the new
     /// actor on the same worker as this actor. Other placements work as they do
     /// on any [`ActorRuntime`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{Actor, ActorRef, Context};
+    /// # struct Child;
+    /// # impl Actor for Child {
+    /// #     type Message = u32;
+    /// #     async fn handle(&mut self, _value: u32, _ctx: &mut Context<u32>) {}
+    /// # }
+    /// struct Parent {
+    ///     child: Option<ActorRef<u32>>,
+    /// }
+    ///
+    /// impl Actor for Parent {
+    ///     type Message = u32;
+    ///
+    ///     async fn handle(&mut self, value: u32, ctx: &mut Context<u32>) {
+    ///         // Start the child on first use, on the worker of the parent.
+    ///         let child = self.child.get_or_insert_with(|| ctx.runtime().spawn(Child));
+    ///         let _ = child.tell(value).await;
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub const fn runtime(&self) -> &ActorRuntime {
         &self.runtime
     }
 
-    /// Stops the actor after the current message finishes.
+    /// Stops this actor after the current message.
+    ///
+    /// This works like [`ActorRef::stop`]. Messages that are still in the
+    /// mailbox are dropped. A stop wins over an earlier [`drain`](Self::drain)
+    /// in the same handler call.
     pub const fn stop(&mut self) {
         self.control = Some(Control::Signal(Signal::Stop));
     }
 
-    /// Delivers queued messages after the current one, then stops the actor.
+    /// Handles every message already in the mailbox, then stops this actor.
+    ///
+    /// This works like [`ActorRef::drain`]. The mailbox closes after the
+    /// current message, so new sends fail. A drain does not replace a
+    /// [`stop`](Self::stop) that the handler already requested.
     pub fn drain(&mut self) {
         if self.control != Some(Control::Signal(Signal::Stop)) {
             self.control = Some(Control::Signal(Signal::Drain));

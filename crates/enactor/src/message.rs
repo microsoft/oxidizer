@@ -2,14 +2,12 @@
 // Licensed under the MIT License.
 
 //! Actor message marker trait.
-//!
-//! `Message` marks values that can be delivered to an actor inbox. Most actors
-//! use one enum to describe the messages they accept.
 
-/// Marker trait for values that can be delivered to an actor inbox.
+/// Marks a value that an actor mailbox can carry.
 ///
-/// Enactor implements `Message` for every `Send + 'static` type, though most
-/// actors use one enum to describe the messages they accept.
+/// Every `Send + 'static` type implements `Message`, so you never implement it
+/// yourself. The bound exists because the mailbox can move a message to the
+/// worker thread of the actor.
 pub trait Message: Send + 'static {}
 
 impl<T: Send + 'static> Message for T {}

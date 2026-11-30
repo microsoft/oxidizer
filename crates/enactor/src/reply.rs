@@ -2,32 +2,74 @@
 // Licensed under the MIT License.
 
 //! Reply handles for ask responses.
-//!
-//! Ask variants carry a [`Reply<T>`] as their final field, and the actor uses
-//! it to send one value back to the waiting caller.
 
-/// Reply handle for one ask response.
+/// Sends one answer back to the caller of an ask.
 ///
-/// Actors receive a `Reply<T>` and use it to send a value back to callers
-/// waiting on [`ActorRef::ask`](crate::ActorRef::ask) or
-/// [`ask!`](macro@crate::ask).
+/// An ask variant of a message enum ends with a `Reply<T>` field. The caller
+/// of [`ActorRef::ask`](crate::ActorRef::ask) creates it, and the handler
+/// answers through it. If the handler drops the `Reply` without an answer, the
+/// ask fails with [`AskError::is_canceled`](crate::AskError::is_canceled).
+///
+/// # Examples
+///
+/// ```
+/// use enactor::{Actor, Context, Reply};
+///
+/// enum Message {
+///     Divide(u32, u32, Reply<Option<u32>>),
+/// }
+///
+/// struct Calculator;
+///
+/// impl Actor for Calculator {
+///     type Message = Message;
+///
+///     async fn handle(&mut self, message: Message, _ctx: &mut Context<Message>) {
+///         let Message::Divide(left, right, reply) = message;
+///         // The caller can stop waiting, so a failed reply is not an error.
+///         let _ = reply.send(left.checked_div(right));
+///     }
+/// }
+/// ```
 #[derive(Debug)]
 pub struct Reply<T>(oneshot::Sender<T>);
 
 impl<T> Reply<T> {
-    /// Builds the handle and receiver pair used by the caller.
+    /// Creates a `Reply` and the receiver that gets its answer.
+    ///
+    /// [`ActorRef::ask`](crate::ActorRef::ask) and the [`ask!`](macro@crate::ask)
+    /// macro call this for you. Call it yourself only to send a request with
+    /// [`ActorRef::tell`](crate::ActorRef::tell) and await the answer later.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorRef, AskError, Reply};
+    /// enum Message {
+    ///     Snapshot(Reply<Vec<u8>>),
+    /// }
+    ///
+    /// // Send the request now, and read the answer after other work.
+    /// async fn snapshot(store: &ActorRef<Message>) -> Result<Vec<u8>, AskError> {
+    ///     let (reply, answer) = Reply::channel();
+    ///     store.tell(Message::Snapshot(reply)).await?;
+    ///     // ... other work ...
+    ///     Ok(answer.await?)
+    /// }
+    /// ```
     #[must_use]
     pub fn channel() -> (Self, oneshot::Receiver<T>) {
         let (tx, rx) = oneshot::channel();
         (Self(tx), rx)
     }
 
-    /// Sends the reply value.
+    /// Sends the answer to the caller.
     ///
     /// # Errors
     ///
     /// Returns the value inside [`oneshot::SendError`] if the caller no longer
-    /// waits for the reply.
+    /// waits, for example because its ask timed out. Most handlers ignore this
+    /// error.
     pub fn send(self, value: T) -> Result<(), oneshot::SendError<T>> {
         self.0.send(value)
     }

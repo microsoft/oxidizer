@@ -14,12 +14,26 @@ static NEXT_ACTOR_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Identifies one spawned actor.
 ///
-/// Each spawn gets an id that no other actor in the process has. Clones of an
-/// [`ActorRef`](crate::ActorRef) share the id of their actor.
+/// Each spawn gets an id that no other actor in the process has. Every clone
+/// of an [`ActorRef`](crate::ActorRef) has the id of its actor. Use the id as
+/// a map key or in logs.
 ///
 /// You can compare, hash, sort, and print an id, but you cannot create one.
 /// The sort order has no meaning beyond a stable order. [`Display`](fmt::Display)
 /// prints an id as `actor-<n>`.
+///
+/// # Examples
+///
+/// ```
+/// use std::collections::HashMap;
+///
+/// use enactor::{ActorId, ActorRef};
+///
+/// // Track the load of each worker by its id.
+/// fn record(load: &mut HashMap<ActorId, u32>, worker: &ActorRef<String>) {
+///     *load.entry(worker.id()).or_default() += 1;
+/// }
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct ActorId(NonZeroU64);
 

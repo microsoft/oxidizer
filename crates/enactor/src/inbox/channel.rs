@@ -27,7 +27,10 @@ pub(crate) enum TrySendError<T> {
     Closed(T),
 }
 
-/// The channel closed before another value could be received.
+/// The inbox is closed, and no message is left to receive.
+///
+/// Returned by [`Inbox::recv`](crate::Inbox::recv). Like
+/// [`std::sync::mpsc::RecvError`], it carries no data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecvError;
 
@@ -46,9 +49,9 @@ impl Error for RecvError {}
 /// drain closes the inbox while senders still exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TryRecvError {
-    /// The channel is open but currently empty.
+    /// The inbox is open, but no message is ready.
     Empty,
-    /// The channel is closed and contains no buffered values.
+    /// The inbox is closed, and no message is left to receive.
     Closed,
 }
 

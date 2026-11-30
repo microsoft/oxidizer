@@ -10,6 +10,8 @@ use arty::core::Thread;
 /// Get a token from [`ActorWithPlacement::placement`](crate::ActorWithPlacement::placement),
 /// or convert an Arty [`Thread`] with `From`. Pass it to
 /// [`Placement::SameThreadAs`] to put related actors on the same worker.
+/// [`ActorRuntime::spawn_anywhere`](crate::ActorRuntime::spawn_anywhere) has
+/// an example.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacementToken(Thread);
 
@@ -34,6 +36,21 @@ impl From<&Thread> for PlacementToken {
 }
 
 /// Selects the worker thread for a spawned actor.
+///
+/// Pass it to [`ActorSpawner::placement`](crate::ActorSpawner::placement).
+/// Actors on the same worker trade messages without a cross-thread wake-up.
+/// Actors on different workers run at the same time.
+///
+/// # Examples
+///
+/// ```
+/// use enactor::{ActorWithPlacement, Placement};
+///
+/// // Put a cache next to the actor that reads it most.
+/// fn next_to(reader: &ActorWithPlacement<String>) -> Placement {
+///     Placement::SameThreadAs(reader.placement().clone())
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
     /// A worker selected by the actor runtime. Successive spawns rotate through

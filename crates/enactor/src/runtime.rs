@@ -37,12 +37,46 @@ pub(crate) type TaskData<M, B> = (ActorRuntime, Unaware<(Inbox<M>, B, ActorRef<M
 pub(crate) type Dispatched<M> = (ActorRef<M>, PlacementToken, JoinHandle<Unaware<LoopExit>>);
 
 /// Default capacity for actor inboxes.
+///
+/// A busy mailbox keeps its storage after it empties, so a large default costs
+/// memory in every actor. 31 keeps that cost small while still letting a
+/// sender run ahead of the actor by a few messages.
 const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is non-zero");
 
-/// Runtime used to spawn actors onto the Arty scheduler.
+/// Spawns actors onto the workers of an Arty runtime.
 ///
-/// Clones share the same Arty runtime and the same worker rotation for
-/// [`Placement::Any`].
+/// Create one from the [`Context`](arty::task::Context) of an Arty task. A
+/// spawn with no placement runs the actor on the worker of that task.
+///
+/// A clone is cheap. Clones use the same Arty runtime and take turns through
+/// the same worker list for [`Placement::Any`]. Inside a handler,
+/// [`Context::runtime`] gives a runtime for the worker of the actor.
+///
+/// # Examples
+///
+/// ```
+/// use enactor::{Actor, ActorRef, ActorRuntime, Context};
+///
+/// struct Printer;
+///
+/// impl Actor for Printer {
+///     type Message = String;
+///
+///     async fn handle(&mut self, line: String, _ctx: &mut Context<String>) {
+///         println!("{line}");
+///     }
+/// }
+///
+/// #[arty::main]
+/// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+///     let runtime = ActorRuntime::new(&cx);
+///     let printer: ActorRef<String> = runtime.spawn(Printer);
+///
+///     printer.tell("hello".to_owned()).await?;
+///     printer.drain().await?;
+///     Ok(())
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct ActorRuntime {
     cx: TaskContext,
@@ -51,9 +85,11 @@ pub struct ActorRuntime {
 }
 
 impl ActorRuntime {
-    /// Builds an [`ActorRuntime`] from the context of the current Arty task.
+    /// Creates a runtime from the context of the current Arty task.
     ///
-    /// Actors spawned without a placement run on the worker of `cx`.
+    /// Actors that you spawn with no placement run on the worker of `cx`.
+    /// Mailboxes hold 31 messages until you call
+    /// [`with_inbox_capacity`](Self::with_inbox_capacity).
     #[must_use]
     pub fn new(cx: &TaskContext) -> Self {
         Self {
@@ -63,22 +99,42 @@ impl ActorRuntime {
         }
     }
 
-    /// Sets the default data inbox limit for actors subsequently spawned by this runtime.
+    /// Sets the mailbox capacity for every later spawn from this runtime.
     ///
-    /// Child actors that spawn through [`Context::runtime`] use the same limit.
+    /// Child actors that spawn through [`Context::runtime`] use the same
+    /// capacity. [`ActorSpawner::capacity`] changes it for one spawn.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::num::NonZeroUsize;
+    /// # use enactor::ActorRuntime;
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) {
+    /// let capacity = NonZeroUsize::new(128).expect("128 is not zero");
+    /// let runtime = ActorRuntime::new(&cx).with_inbox_capacity(capacity);
+    ///
+    /// assert_eq!(runtime.inbox_capacity(), capacity);
+    /// # }
+    /// ```
     #[must_use]
     pub const fn with_inbox_capacity(mut self, capacity: NonZeroUsize) -> Self {
         self.inbox_capacity = capacity;
         self
     }
 
-    /// Returns the data inbox limit used unless a spawn explicitly overrides it.
+    /// Returns the mailbox capacity that spawns from this runtime use.
     #[must_use]
     pub const fn inbox_capacity(&self) -> NonZeroUsize {
         self.inbox_capacity
     }
 
-    /// Spawns an actor on the current core.
+    /// Spawns an actor on the worker of this runtime.
+    ///
+    /// The returned handle cannot wait for the actor to end. To wait, spawn
+    /// with [`builder`](Self::builder), which returns an [`ActorWithPlacement`].
+    ///
+    /// See the [`ActorRuntime`] example.
     pub fn spawn<A>(&self, actor: A) -> ActorRef<A::Message>
     where
         A: Actor,
@@ -86,9 +142,10 @@ impl ActorRuntime {
         self.dispatch(None, self.inbox_capacity, actor, None).0
     }
 
-    /// Spawns an actor written as a receive loop on the current core.
+    /// Spawns an actor written as a receive loop on the worker of this runtime.
     ///
-    /// [`ActorSpawner::spawn_with`] describes how the body runs and how it ends.
+    /// [`ActorSpawner::spawn_with`] describes how the body runs and how it
+    /// ends. The [crate docs](crate#receive-loops) have an example.
     pub fn spawn_with<M, F>(&self, body: F) -> ActorRef<M>
     where
         M: Message,
@@ -97,9 +154,34 @@ impl ActorRuntime {
         self.dispatch_with(None, self.inbox_capacity, body, None).0
     }
 
-    /// Spawns an actor on a runtime-selected core and returns its placement token.
+    /// Spawns an actor on a worker that the runtime picks.
     ///
-    /// Use the token to co-locate related actors or Arty tasks on the same worker thread.
+    /// Each such spawn takes the next worker in turn. Use
+    /// [`ActorWithPlacement::placement`] of the result to put related actors
+    /// on the same worker.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{Actor, ActorRuntime, Context, Placement};
+    /// # struct Shard;
+    /// # impl Actor for Shard {
+    /// #     type Message = u64;
+    /// #     async fn handle(&mut self, _key: u64, _ctx: &mut Context<u64>) {}
+    /// # }
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) {
+    /// let runtime = ActorRuntime::new(&cx);
+    /// let shard = runtime.spawn_anywhere(Shard);
+    ///
+    /// // Put a second actor next to the first one.
+    /// let replica = runtime
+    ///     .builder()
+    ///     .placement(Placement::SameThreadAs(shard.placement().clone()))
+    ///     .spawn(Shard);
+    /// assert_eq!(replica.placement(), shard.placement());
+    /// # }
+    /// ```
     pub fn spawn_anywhere<A>(&self, actor: A) -> ActorWithPlacement<A::Message>
     where
         A: Actor,
@@ -107,7 +189,11 @@ impl ActorRuntime {
         self.builder().placement(Placement::Any).spawn(actor)
     }
 
-    /// Starts an [`ActorSpawner`] for non-default placement or inbox capacity.
+    /// Starts an [`ActorSpawner`] to set spawn options.
+    ///
+    /// Use it for a placement, a mailbox capacity, or a message stream. A
+    /// builder spawn returns an [`ActorWithPlacement`], which can also wait for
+    /// the actor to end.
     #[must_use]
     pub const fn builder(&self) -> ActorSpawner<'_> {
         ActorSpawner::new(self)
@@ -167,10 +253,42 @@ impl ActorRuntime {
         (actor_ref, placement, completion)
     }
 
-    /// Sends a message to an actor after every interval.
+    /// Sends a new message to an actor at a fixed interval.
     ///
-    /// The timer runs on the actor's worker thread. Each tick waits for mailbox
-    /// capacity before the timer starts its next interval.
+    /// `make_message` builds each message. A timer task on the worker of the
+    /// actor sends it every `interval`, measured by `clock`. Each send waits
+    /// for mailbox space before the next interval starts, so a slow actor
+    /// slows the timer and the messages do not pile up. The timer ends at the
+    /// first tick after the mailbox of the actor closes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use enactor::{Actor, ActorRuntime, Context};
+    /// enum Message {
+    ///     Flush,
+    /// }
+    ///
+    /// struct Buffer;
+    ///
+    /// impl Actor for Buffer {
+    ///     type Message = Message;
+    ///
+    ///     async fn handle(&mut self, _message: Message, _ctx: &mut Context<Message>) {}
+    /// }
+    ///
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    /// let runtime = ActorRuntime::new(&cx);
+    /// let buffer = runtime.builder().spawn(Buffer);
+    ///
+    /// // Flush the buffer every second until it stops.
+    /// runtime.send_interval(&buffer, cx.clock(), Duration::from_secs(1), || Message::Flush);
+    /// buffer.stop().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn send_interval<M, F>(&self, actor: &ActorWithPlacement<M>, clock: &Clock, interval: Duration, make_message: F)
     where
         M: crate::Message,
@@ -185,16 +303,49 @@ impl ActorRuntime {
         );
     }
 
-    /// Tells `supervisor` how `actor` ended, once it ends.
+    /// Sends `supervisor` a message when `actor` ends.
     ///
-    /// `notify` turns the [`ActorExit`] into a supervisor message. The notice
-    /// waits for mailbox capacity, so a full supervisor mailbox delays it but
-    /// does not drop it. If the supervisor mailbox is closed, the notice is
-    /// dropped, because no actor is left to receive it.
+    /// `notify` turns the [`ActorExit`] of `actor` into a message for the
+    /// supervisor. The notice waits for mailbox space, so a full supervisor
+    /// mailbox delays it but does not lose it. If the supervisor mailbox is
+    /// closed, the notice is dropped, because no actor is left to read it.
     ///
-    /// Each call sends exactly one notice, even when `actor` has already ended.
+    /// Each call sends exactly one notice, even when `actor` already ended.
     /// Two calls on the same actor send two notices. The monitor is a task on
     /// the worker of this runtime, and it ends after it sends its notice.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{Actor, ActorExit, ActorRef, ActorRuntime, Context};
+    /// # struct Worker;
+    /// # impl Actor for Worker {
+    /// #     type Message = u32;
+    /// #     async fn handle(&mut self, _job: u32, _ctx: &mut Context<u32>) {}
+    /// # }
+    /// enum Notice {
+    ///     WorkerEnded(ActorExit),
+    /// }
+    ///
+    /// struct Supervisor {
+    ///     worker: ActorRef<u32>,
+    /// }
+    ///
+    /// impl Actor for Supervisor {
+    ///     type Message = Notice;
+    ///
+    ///     async fn handle(&mut self, notice: Notice, ctx: &mut Context<Notice>) {
+    ///         let Notice::WorkerEnded(exit) = notice;
+    ///         if exit == ActorExit::Panicked {
+    ///             // Start a new worker and watch it too.
+    ///             let runtime = ctx.runtime();
+    ///             let worker = runtime.builder().spawn(Worker);
+    ///             runtime.monitor(&worker, ctx.actor_ref(), Notice::WorkerEnded);
+    ///             self.worker = worker.into();
+    ///         }
+    ///     }
+    /// }
+    /// ```
     pub fn monitor<M, S, F>(&self, actor: &ActorWithPlacement<M>, supervisor: &ActorRef<S>, notify: F)
     where
         M: crate::Message,

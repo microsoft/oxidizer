@@ -6,20 +6,9 @@
 
 //! Typed actors for the [Arty](arty) thread-per-core runtime.
 //!
-//! An actor keeps its own state and handles one message at a time. Each actor
-//! runs as one Arty task, so it stays on one worker thread for its whole life.
-//! Use [`ActorRuntime`] to spawn an actor, [`ActorRef`] to send it work, and
-//! [`Context`] inside [`Actor::handle`] for self-sends and lifecycle requests.
+//! # Quick start
 //!
-//! Each actor has two queues. Messages use a bounded mailbox. Stop and drain
-//! requests use a separate control queue. The actor reads the control queue
-//! before the next message, so a full mailbox does not delay a stop.
-//!
-//! Message types are usually enums. Tell-style variants carry only their
-//! payload. Ask-style variants end with [`Reply<T>`](Reply), so the actor can
-//! send one value back to the caller.
-//!
-//! # Getting started
+//! Define a message enum and an actor, spawn the actor, then send it work.
 //!
 //! ```
 //! use enactor::{Actor, ActorRef, ActorRuntime, Context, Reply};
@@ -39,6 +28,7 @@
 //!     async fn handle(&mut self, message: Message, _ctx: &mut Context<Message>) {
 //!         match message {
 //!             Message::Add(value) => self.total += value,
+//!             // The caller can stop waiting, so a failed reply is not an error.
 //!             Message::Total(reply) => {
 //!                 let _ = reply.send(self.total);
 //!             }
@@ -52,7 +42,7 @@
 //!     let counter: ActorRef<Message> = runtime.spawn(Counter { total: 0 });
 //!
 //!     counter.tell(Message::Add(2)).await?;
-//!     enactor::tell!(counter, Message::Add(3)).await?;
+//!     counter.tell(Message::Add(3)).await?;
 //!     assert_eq!(counter.ask(Message::Total).await?, 5);
 //!
 //!     counter.stop().await?;
@@ -60,56 +50,165 @@
 //! }
 //! ```
 //!
-//! Use [`ActorRuntime::spawn`] for current-thread placement,
-//! [`ActorRuntime::spawn_anywhere`] for runtime-selected placement, or
-//! [`ActorRuntime::builder`] for explicit placement, inbox capacity, or a
-//! stream-backed actor. [`ActorRuntime::with_inbox_capacity`] sets the inbox
-//! capacity for every later spawn from that runtime.
+//! # Purpose
 //!
-//! Send fire-and-forget work with [`ActorRef::tell`] or [`tell!`](macro@tell).
-//! Use [`ActorRef::tell_owned`] or [`ActorRef::try_tell`] when a rejected
-//! message must be returned to the caller.
-//! Request a value back with [`ActorRef::ask`] for zero-payload ask variants.
-//! [`ask!`](macro@ask) provides constructor-call syntax when the ask variant
-//! also carries caller-provided payload.
+//! An actor is a task that owns its state and handles one message at a time.
+//! Other code changes that state only by sending the actor a message, so the
+//! state needs no lock.
 //!
-//! To limit how long an ask waits, use [`ActorRef::ask_timeout`],
-//! [`ActorRef::ask_with_timeout`], or [`ask_t!`](macro@ask_t). One deadline
-//! covers the wait for mailbox capacity and the wait for the reply. A request
-//! that timed out can still be handled, because the mailbox may already own it.
+//! Arty runs each task on one worker thread for the whole life of the task.
+//! Enactor runs each actor as one Arty task. This crate adds the parts that a
+//! plain task and a channel do not give you:
 //!
-//! [`ActorWithPlacement`] has the same messaging methods as [`ActorRef`], and
-//! it can also wait for the actor to end. Its [`actor`](ActorWithPlacement::actor)
-//! accessor returns the [`ActorRef`] when you need one.
+//! - A typed mailbox with a fixed capacity, so a slow actor slows its senders.
+//! - Request and reply ("ask") without a hand-made reply channel.
+//! - Stop and drain requests that do not wait behind a full mailbox.
+//! - A report of how each actor ended, which a supervisor actor can receive.
+//!
+//! # Overview
+//!
+//! ## Core types
+//!
+//! - [`Actor`] defines the message type and the handler of an actor.
+//! - [`ActorRuntime`] spawns actors onto Arty workers.
+//! - [`ActorRef`] sends messages and stop or drain requests to one actor.
+//!   Clones of a handle share the same mailbox.
+//! - [`ActorWithPlacement`] is the handle that a builder spawn returns. It also
+//!   knows the worker of the actor and can wait for the actor to end.
+//! - [`ActorSpawner`] sets the placement, the mailbox capacity, or an extra
+//!   message stream before a spawn.
+//! - [`Context`] gives a handler its own handle, its [`ActorId`], a runtime for
+//!   child actors, and stop and drain requests.
+//! - [`Reply`] sends one answer back to an ask.
+//! - [`Inbox`] is the mailbox that a receive-loop actor reads.
+//! - [`ActorExit`] tells how an actor ended.
+//!
+//! ## Errors
+//!
+//! - [`TellError`]: the mailbox is closed, so the actor did not get the message.
+//! - [`TryTellError`]: a send that does not wait found the mailbox full or
+//!   closed. It gives the message back.
+//! - [`AskError`]: an ask failed. Its methods tell you why.
+//! - [`CompletionTimeoutError`]: the actor did not end before a deadline.
+//! - [`RecvError`] and [`TryRecvError`]: an [`Inbox`] has no message to give.
+//!
+//! # Messages
+//!
+//! One enum usually holds every message that an actor accepts. A variant that
+//! needs no answer carries only its data. A variant that needs an answer ends
+//! with a [`Reply<T>`](Reply) field, and the handler sends the answer through it.
+//!
+//! | To do this | Use |
+//! | --- | --- |
+//! | Send and wait for mailbox space | [`ActorRef::tell`] or [`tell!`](macro@tell) |
+//! | Send and get the message back if the mailbox is closed | [`ActorRef::tell_owned`] |
+//! | Send only if the mailbox has space now | [`ActorRef::try_tell`] |
+//! | Ask with a variant that has only a `Reply` | [`ActorRef::ask`] |
+//! | Ask with a variant that has one more field | [`ActorRef::ask_with`] |
+//! | Ask with a variant that has more fields | [`ask!`](macro@ask) |
+//! | Ask with a deadline | [`ActorRef::ask_timeout`], [`ActorRef::ask_with_timeout`], or [`ask_t!`](macro@ask_t) |
+//!
+//! One deadline covers the wait for mailbox space and the wait for the answer.
+//! If the deadline passes after the mailbox took the request, the actor still
+//! handles it and the answer is dropped.
+//!
+//! # Mailbox and control queue
+//!
+//! Each actor has two queues. Messages go into a mailbox with a fixed capacity.
+//! When the mailbox is full, [`ActorRef::tell`] waits for space. Stop and drain
+//! requests go into a separate control queue with no limit. The actor reads the
+//! control queue before it takes the next message, so a full mailbox does not
+//! delay a stop.
+//!
+//! A mailbox holds 31 messages unless you change it.
+//! [`ActorRuntime::with_inbox_capacity`] sets the capacity for every later spawn
+//! from that runtime. [`ActorSpawner::capacity`] sets it for one spawn.
+//!
+//! # Placement
+//!
+//! [`ActorRuntime::spawn`] runs the actor on the worker of the runtime.
+//! [`ActorRuntime::spawn_anywhere`] lets the runtime pick a worker, and each
+//! such spawn takes the next worker in turn. [`ActorSpawner::placement`] with
+//! [`Placement::SameThreadAs`] puts an actor on the worker of another actor,
+//! so the two can trade messages without a cross-thread wake-up.
+//!
+//! Inside a handler, [`Context::runtime`] spawns child actors. A child that is
+//! spawned with no placement runs on the worker of its parent.
 //!
 //! # Lifecycle and supervision
 //!
-//! [`ActorWithPlacement::exit`] reports how an actor ended as an
-//! [`ActorExit`]: it stopped, it drained, it panicked, or the runtime aborted
-//! it. [`ActorRuntime::monitor`] sends that exit to a supervisor actor as a
-//! message, so the supervisor can start a new actor after a panic.
+//! An actor ends in one of these ways:
 //!
-//! [`Actor::on_shutdown`] runs after the inbox closes and before the actor
-//! ends. Use it to finish work that the actor owns. A stop or drain request
-//! does not wait for the actor to end, so wait with
-//! [`ActorWithPlacement::wait_for_completion`] or [`ActorWithPlacement::exit`].
+//! - [`ActorRef::stop`] or [`Context::stop`] ends it after the current
+//!   message. Messages still in the mailbox are dropped.
+//! - [`ActorRef::drain`] or [`Context::drain`] closes the mailbox, lets the
+//!   actor handle every message already in it, then ends it.
+//! - A handler panics.
+//! - The Arty runtime shuts down.
 //!
-//! Each actor has an [`ActorId`] that no other actor in the process has.
-//! [`ActorRef`] handles compare and hash by that id.
+//! After a stop or a drain, the actor runs [`Actor::on_shutdown`] to finish
+//! work that it owns. A stop or drain request returns before the actor ends.
+//! To wait for the end, use [`ActorWithPlacement::wait_for_completion`] or
+//! [`ActorWithPlacement::exit`].
 //!
-//! Inside [`Actor::handle`], [`Context::runtime`] spawns child actors. A child
-//! spawned with no placement runs on the same worker as its parent.
+//! [`ActorRuntime::monitor`] sends the [`ActorExit`] of one actor to another
+//! actor as a message. A supervisor actor uses it to start a new actor after a
+//! panic.
 //!
 //! # Receive loops
 //!
 //! An actor can also be an async closure that reads its own [`Inbox`]. Spawn
-//! it with [`ActorSpawner::spawn_with`] or [`ActorRuntime::spawn_with`]. A
-//! protocol with several steps then reads as straight-line code, and the
-//! closure can keep worker-local state, such as an `Rc`, across an `.await`.
-//! The actor ends when the closure returns.
+//! it with [`ActorRuntime::spawn_with`] or [`ActorSpawner::spawn_with`]. A
+//! protocol with several steps then reads as straight-line code. The closure
+//! can keep worker-local state, such as an `Rc`, across an `.await`. The actor
+//! ends when the closure returns.
 //!
-//! The `examples` folder contains `enactor_ping_pong`, `enactor_counter`,
-//! `enactor_worker_pool`, `enactor_supervisor`, and `enactor_handshake`.
+//! ```
+//! use enactor::{ActorRef, ActorRuntime, Context, Inbox};
+//!
+//! # #[arty::main]
+//! # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+//! let runtime = ActorRuntime::new(&cx);
+//! let (sum_tx, sum_rx) = oneshot::channel();
+//!
+//! // This actor adds the first three numbers it gets, then ends.
+//! let adder: ActorRef<u32> = runtime.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
+//!     let mut sum = 0;
+//!     for _ in 0..3 {
+//!         let Ok(value) = inbox.recv().await else { return };
+//!         sum += value;
+//!     }
+//!     let _ = sum_tx.send(sum);
+//! });
+//!
+//! for value in [1, 2, 3] {
+//!     adder.tell(value).await?;
+//! }
+//! assert_eq!(sum_rx.await?, 6);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Testing
+//!
+//! Run actor tests with `#[arty::test]`, which gives the test an Arty task
+//! context for [`ActorRuntime::new`]. Methods that take a deadline also take a
+//! [`Clock`](tick::Clock). In tests, pass a clock from the
+//! [`ClockControl`](https://docs.rs/tick/latest/tick/struct.ClockControl.html)
+//! type of `tick` (feature `test-util`) to move time forward without a real wait.
+//!
+//! # Examples
+//!
+//! - [`enactor_ping_pong`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_ping_pong.rs)
+//!   asks one actor for an answer, then drains it.
+//! - [`enactor_counter`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_counter.rs)
+//!   changes actor state with tells, then reads the state back.
+//! - [`enactor_worker_pool`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_worker_pool.rs)
+//!   uses a router actor that sends each request to the next of two worker actors.
+//! - [`enactor_supervisor`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs)
+//!   starts a new worker actor after the old one panics.
+//! - [`enactor_handshake`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_handshake.rs)
+//!   runs a protocol with two steps as a receive loop.
 
 extern crate self as enactor;
 

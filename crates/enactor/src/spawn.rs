@@ -90,11 +90,11 @@ impl PanicPayload {
     }
 }
 
-/// Spawner state: no stream is attached.
+/// Builder state: no message stream is set.
 #[derive(Debug)]
 pub struct NoStream;
 
-/// Spawner state: a stream is attached and will be merged into the inbox.
+/// Builder state: a message stream is set. See [`ActorSpawner::stream`].
 pub struct WithStream<M: Message>(MessageStream<M>);
 
 impl<M: Message> fmt::Debug for WithStream<M> {
@@ -103,10 +103,44 @@ impl<M: Message> fmt::Debug for WithStream<M> {
     }
 }
 
-/// An actor reference with its worker-thread placement and completion observation.
+/// An actor handle that also knows the worker and can wait for the end.
 ///
-/// Messaging methods delegate to [`ActorRef`] while retaining completion observation.
-/// Future-returning delegates add no async state machine around the underlying future.
+/// Every spawn from [`ActorSpawner`] returns this handle. It has the same
+/// messaging methods as [`ActorRef`], and each returns the same future as the
+/// [`ActorRef`] method, with no extra wrapper. It adds three things:
+///
+/// - [`placement`](Self::placement) returns the worker of the actor.
+/// - [`exit`](Self::exit) waits for the actor to end and tells how it ended.
+/// - [`wait_for_completion`](Self::wait_for_completion) waits with a deadline.
+///
+/// Convert it into an [`ActorRef`] with `From` when you no longer need these.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use enactor::{Actor, ActorExit, ActorRuntime, Context};
+///
+/// struct Job;
+///
+/// impl Actor for Job {
+///     type Message = u32;
+///
+///     async fn handle(&mut self, _step: u32, _ctx: &mut Context<u32>) {}
+/// }
+///
+/// # #[arty::main]
+/// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+/// let job = ActorRuntime::new(&cx).builder().spawn(Job);
+///
+/// job.tell(1).await?;
+/// job.drain().await?;
+/// job.wait_for_completion(cx.clock(), Duration::from_secs(5)).await?;
+/// assert_eq!(job.exit().await, ActorExit::Drained);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug)]
 pub struct ActorWithPlacement<M: Message> {
     actor: ActorRef<M>,
@@ -133,45 +167,43 @@ impl<M: Message> ActorWithPlacement<M> {
         }
     }
 
-    /// Reference to the spawned actor.
+    /// Returns the [`ActorRef`] inside this handle.
     #[must_use]
     pub const fn actor(&self) -> &ActorRef<M> {
         &self.actor
     }
 
-    /// Returns the id of the spawned actor.
+    /// Returns the id of the actor, as [`ActorRef::id`] does.
     #[must_use]
     pub const fn id(&self) -> ActorId {
         self.actor.id()
     }
 
-    /// Returns whether the actor no longer accepts messages, as with [`ActorRef::is_closed`].
+    /// Returns `true` if the mailbox no longer accepts messages, as [`ActorRef::is_closed`] does.
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.actor.is_closed()
     }
 
-    /// Sends a fire-and-forget message, as with [`ActorRef::tell`].
+    /// Sends a message and waits for mailbox space, as [`ActorRef::tell`] does.
     ///
     /// # Errors
     ///
-    /// Returns [`TellError`] if the actor's inbox is closed.
+    /// Returns [`TellError`] if the mailbox is closed.
     pub fn tell(&self, message: M) -> impl Future<Output = Result<(), TellError>> {
         self.actor.tell(message)
     }
 
-    /// Waits for inbox capacity and returns the message if admission fails.
-    ///
-    /// See [`ActorRef::tell_owned`] for admission and shutdown race semantics.
+    /// Sends a message and gives it back if the mailbox is closed, as [`ActorRef::tell_owned`] does.
     ///
     /// # Errors
     ///
-    /// Returns the original message if the inbox rejects the send.
+    /// Returns the message if the mailbox is closed.
     pub fn tell_owned(&self, message: M) -> impl Future<Output = Result<(), M>> {
         self.actor.tell_owned(message)
     }
 
-    /// Tries to send without waiting for inbox capacity, as with [`ActorRef::try_tell`].
+    /// Sends a message only if the mailbox has space now, as [`ActorRef::try_tell`] does.
     ///
     /// # Errors
     ///
@@ -180,11 +212,11 @@ impl<M: Message> ActorWithPlacement<M> {
         self.actor.try_tell(message)
     }
 
-    /// Sends a zero-payload ask and waits for its reply, as with [`ActorRef::ask`].
+    /// Sends a request and waits for the answer, as [`ActorRef::ask`] does.
     ///
     /// # Errors
     ///
-    /// Returns [`AskError`] if admission fails or the reply is dropped.
+    /// Returns the same errors as [`ActorRef::ask`].
     pub fn ask<R>(&self, variant: fn(Reply<R>) -> M) -> impl Future<Output = Result<R, AskError>>
     where
         R: Send + 'static,
@@ -192,7 +224,7 @@ impl<M: Message> ActorWithPlacement<M> {
         self.actor.ask(variant)
     }
 
-    /// Sends a one-payload ask and waits for its reply, as with [`ActorRef::ask_with`].
+    /// Sends a request with one data field and waits for the answer, as [`ActorRef::ask_with`] does.
     ///
     /// # Errors
     ///
@@ -205,7 +237,7 @@ impl<M: Message> ActorWithPlacement<M> {
         self.actor.ask_with(variant, payload)
     }
 
-    /// Sends a zero-payload ask and waits up to `timeout`, as with [`ActorRef::ask_timeout`].
+    /// Sends a request and waits at most `timeout`, as [`ActorRef::ask_timeout`] does.
     ///
     /// # Errors
     ///
@@ -217,7 +249,7 @@ impl<M: Message> ActorWithPlacement<M> {
         self.actor.ask_timeout(variant, clock, timeout)
     }
 
-    /// Sends a one-payload ask and waits up to `timeout`, as with [`ActorRef::ask_with_timeout`].
+    /// Sends a request with one data field and waits at most `timeout`, as [`ActorRef::ask_with_timeout`] does.
     ///
     /// # Errors
     ///
@@ -236,62 +268,81 @@ impl<M: Message> ActorWithPlacement<M> {
         self.actor.ask_with_timeout(variant, payload, clock, timeout)
     }
 
-    /// Requests stop after the current message, as with [`ActorRef::stop`].
+    /// Asks the actor to stop after the current message, as [`ActorRef::stop`] does.
     ///
-    /// This does not wait for actor exit. Use [`wait_for_completion`](Self::wait_for_completion)
-    /// or [`exit`](Self::exit) separately.
+    /// The method does not wait for the actor to end. Use
+    /// [`wait_for_completion`](Self::wait_for_completion) or [`exit`](Self::exit) for that.
     ///
     /// # Errors
     ///
-    /// Returns [`TellError`] if the actor's control lane is closed.
+    /// Returns [`TellError`] if the actor already left its message loop.
     pub fn stop(&self) -> impl Future<Output = Result<(), TellError>> {
         self.actor.stop()
     }
 
-    /// Closes the inbox and requests processing of queued messages before exit.
+    /// Asks the actor to handle every message in its mailbox, then stop, as [`ActorRef::drain`] does.
     ///
-    /// Delegates to [`ActorRef::drain`]. This does not wait for actor exit.
-    /// Use [`wait_for_completion`](Self::wait_for_completion) or
-    /// [`exit`](Self::exit) separately.
+    /// The method does not wait for the actor to end. Use
+    /// [`wait_for_completion`](Self::wait_for_completion) or [`exit`](Self::exit) for that.
     ///
     /// # Errors
     ///
-    /// Returns [`TellError`] if the actor's control lane is closed.
+    /// Returns [`TellError`] if the actor already left its message loop.
     pub fn drain(&self) -> impl Future<Output = Result<(), TellError>> {
         self.actor.drain()
     }
 
-    /// Worker-thread placement assigned to the actor.
+    /// Returns the worker thread that runs the actor.
+    ///
+    /// Pass a clone to [`Placement::SameThreadAs`] to put another actor on the
+    /// same worker. [`ActorRuntime::spawn_anywhere`] has an example.
     #[must_use]
     pub const fn placement(&self) -> &PlacementToken {
         &self.placement
     }
 
-    /// Waits up to `timeout` for actor task exit without requesting stop or drain.
+    /// Waits at most `timeout` for the actor to end.
     ///
-    /// Any exit other than a panic returns `Ok(())`, including an abort by the
-    /// runtime. Use [`exit`](Self::exit) to learn how the actor ended.
+    /// This method does not ask the actor to stop. Call [`stop`](Self::stop)
+    /// or [`drain`](Self::drain) first. The actor has ended when its task
+    /// returned and its state was dropped. Tasks that the actor started on its
+    /// own can still run.
     ///
-    /// Completion includes dropping actor state, but does not prove that
-    /// external effects or detached child tasks have settled. Sender handles
-    /// can retain buffered messages after a stop.
-    /// Clones can wait independently with different timeouts. Canceling or timing
-    /// out a wait does not stop the actor or discard its completion handle.
-    /// The timeout starts when this future is polled. A completed task wins over
-    /// an expired timeout, including a zero timeout. The executor and clock must
-    /// remain active for the timeout to fire.
+    /// `clock` measures the deadline, which starts at the first poll. If the
+    /// actor already ended, the method returns `Ok(())` even with a zero
+    /// timeout. Clones can wait at the same time with different deadlines. A
+    /// wait that times out or that you drop does not affect the actor, and a
+    /// later wait can still see the end.
+    ///
+    /// The method returns `Ok(())` for every end except a panic, including an
+    /// abort by the runtime. Use [`exit`](Self::exit) to learn how the actor
+    /// ended.
     ///
     /// # Errors
     ///
-    /// Returns [`CompletionTimeoutError`] when the task has not exited within
-    /// `timeout`. Keep the owner alive and treat shutdown as incomplete; a later
-    /// call can still observe completion.
+    /// Returns [`CompletionTimeoutError`] if the actor did not end within
+    /// `timeout`. Treat the shutdown as incomplete. A later call can still
+    /// see the end.
     ///
     /// # Panics
     ///
-    /// Resumes an actor task panic in the first waiter, with the original panic
-    /// payload. Later waiters panic with a message that says another waiter
-    /// received the payload. [`exit`](Self::exit) never panics.
+    /// If a handler panicked, the first waiter panics again with the original
+    /// panic payload. Later waiters panic with a message that says another
+    /// waiter received the payload. [`exit`](Self::exit) never panics.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use enactor::{ActorWithPlacement, CompletionTimeoutError};
+    /// # use tick::Clock;
+    /// // Give the writer 10 seconds to save its queue.
+    /// async fn shut_down(writer: &ActorWithPlacement<Vec<u8>>, clock: &Clock) -> Result<(), CompletionTimeoutError> {
+    ///     // An error means that the writer already left its message loop.
+    ///     let _ = writer.drain().await;
+    ///     writer.wait_for_completion(clock, Duration::from_secs(10)).await
+    /// }
+    /// ```
     pub async fn wait_for_completion(&self, clock: &Clock, timeout: Duration) -> Result<(), CompletionTimeoutError> {
         let completion = self.completion.clone();
         let deadline = clock.delay(timeout);
@@ -305,13 +356,28 @@ impl<M: Message> ActorWithPlacement<M> {
         }
     }
 
-    /// Waits for the actor task to end and reports how it ended.
+    /// Waits for the actor to end, and tells how it ended.
     ///
-    /// This future never panics, not even after an actor panic, and it has no
-    /// timeout. It reports a panic as [`ActorExit::Panicked`] and leaves the
-    /// panic payload for [`wait_for_completion`](Self::wait_for_completion).
-    /// Every clone and every later call reports the same value. Waiting does not
-    /// stop the actor.
+    /// The future has no deadline. It never panics, even after a handler
+    /// panic, which it reports as [`ActorExit::Panicked`]. The panic payload
+    /// stays for [`wait_for_completion`](Self::wait_for_completion). Every
+    /// clone and every later call returns the same value. Waiting does not stop
+    /// the actor.
+    ///
+    /// The future does not borrow the handle, so you can move it into another
+    /// task.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorExit, ActorWithPlacement};
+    /// async fn report(worker: &ActorWithPlacement<u32>) {
+    ///     match worker.exit().await {
+    ///         ActorExit::Panicked => eprintln!("worker {} panicked", worker.id()),
+    ///         exit => println!("worker {}: {exit}", worker.id()),
+    ///     }
+    /// }
+    /// ```
     pub fn exit(&self) -> impl Future<Output = ActorExit> + Send + 'static {
         self.completion.clone().map(|outcome| outcome.exit())
     }
@@ -330,8 +396,43 @@ impl<M: Message> AsRef<ActorRef<M>> for ActorWithPlacement<M> {
     }
 }
 
-/// Builder for actor placement, inbox capacity, and an optional merged stream.
+/// Sets spawn options for one actor.
 ///
+/// Get a builder from [`ActorRuntime::builder`]. Set the options you need,
+/// then call `spawn` for an [`Actor`] or `spawn_with` for a receive loop.
+/// Each spawn returns an [`ActorWithPlacement`].
+///
+/// | Option | Default |
+/// | --- | --- |
+/// | [`placement`](Self::placement) | The worker of the runtime |
+/// | [`capacity`](Self::capacity) | [`ActorRuntime::inbox_capacity`] |
+/// | [`stream`](Self::stream) | No stream |
+///
+/// # Examples
+///
+/// ```
+/// use std::num::NonZeroUsize;
+///
+/// use enactor::{Actor, ActorRuntime, Context, Placement};
+///
+/// struct Indexer;
+///
+/// impl Actor for Indexer {
+///     type Message = String;
+///
+///     async fn handle(&mut self, _document: String, _ctx: &mut Context<String>) {}
+/// }
+///
+/// # #[arty::main]
+/// # async fn main(cx: arty::task::Context) {
+/// let indexer = ActorRuntime::new(&cx)
+///     .builder()
+///     .placement(Placement::Any)
+///     .capacity(NonZeroUsize::new(1024).expect("1024 is not zero"))
+///     .spawn(Indexer);
+/// # let _ = indexer;
+/// # }
+/// ```
 // The `S` type parameter tracks whether a stream has been attached, so
 // [`stream`](Self::stream) is available only before one is set.
 pub struct ActorSpawner<'rt, S = NoStream> {
@@ -361,11 +462,36 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
         }
     }
 
-    /// Configures `stream` as an additional source of messages.
+    /// Adds `stream` as a second source of messages.
     ///
-    /// Stream items are delivered to [`Actor::handle`](crate::Actor::handle)
-    /// exactly like channel messages. Buffered channel messages are prioritized before stream
-    /// items.
+    /// The actor handles each stream item like a message from the mailbox.
+    /// When both have a message ready, the mailbox goes first, so a busy
+    /// stream cannot starve messages that senders addressed to the actor.
+    /// When the stream ends, the actor keeps reading its mailbox. A stop or a
+    /// drain ends delivery from the stream, and a drain handles only the
+    /// messages that are already in the mailbox.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{Actor, ActorRuntime, Context};
+    /// # struct Summer(u32);
+    /// # impl Actor for Summer {
+    /// #     type Message = u32;
+    /// #     async fn handle(&mut self, value: u32, _ctx: &mut Context<u32>) { self.0 += value; }
+    /// # }
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    /// let summer = ActorRuntime::new(&cx)
+    ///     .builder()
+    ///     .stream(futures::stream::iter([1_u32, 2, 3]))
+    ///     .spawn(Summer(0));
+    ///
+    /// // Senders can still use the mailbox.
+    /// summer.tell(10).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub fn stream<M, St>(self, stream: St) -> ActorSpawner<'rt, WithStream<M>>
     where
@@ -380,7 +506,9 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
         }
     }
 
-    /// Spawns the actor.
+    /// Spawns `actor` with the options of this builder.
+    ///
+    /// See the [`ActorSpawner`] example.
     pub fn spawn<A>(self, actor: A) -> ActorWithPlacement<A::Message>
     where
         A: Actor,
@@ -390,11 +518,11 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
 
     /// Spawns an actor written as a receive loop.
     ///
-    /// The actor runs `body` once. The body gets the actor's [`Inbox`] and
-    /// [`Context`], calls [`Inbox::recv`] for each message, and ends the actor
-    /// when it returns. A stop or drain from an [`ActorRef`] still works,
-    /// because `recv` returns an error after a stop, and after a drain delivers
-    /// the last buffered message.
+    /// The actor runs `body` once. The body gets the [`Inbox`] and the
+    /// [`Context`] of the actor, calls [`Inbox::recv`] for each message, and
+    /// ends the actor when it returns. A stop or a drain from an [`ActorRef`]
+    /// still works: `recv` returns an error after a stop, and after a drain
+    /// delivers the last message in the mailbox.
     ///
     /// The body gets `&Context`, not `&mut Context`. [`Context::stop`] and
     /// [`Context::drain`] take effect only between two calls of
@@ -402,15 +530,52 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     /// point, so the body cannot call them. To end the actor, return from the
     /// body.
     ///
-    /// Arty creates the body's future on the actor's worker, so the future need
-    /// not be [`Send`]. It can keep an `Rc` or a `RefCell` across an `.await`.
-    /// The body itself, with everything it captures, must be `Send`.
+    /// Arty creates the future of the body on the worker of the actor, so the
+    /// future need not be [`Send`]. It can keep an `Rc` or a `RefCell` across an
+    /// `.await`. The body itself, with everything it captures, must be `Send`.
     ///
-    /// When the body returns, the inbox drops its buffered messages, so their
-    /// asks fail with [`AskError::is_canceled`](crate::AskError::is_canceled).
-    /// The exit is [`ActorExit::Drained`] if a drain was in progress and the
-    /// body read every buffered message. Otherwise the exit is
-    /// [`ActorExit::Stopped`].
+    /// When the body returns, the inbox drops the messages that it still holds,
+    /// so their asks fail with
+    /// [`AskError::is_canceled`](crate::AskError::is_canceled). The exit is
+    /// [`ActorExit::Drained`] if a drain was in progress and the body read
+    /// every message. Otherwise the exit is [`ActorExit::Stopped`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    ///
+    /// use enactor::{ActorRuntime, Context, Inbox};
+    ///
+    /// enum Step {
+    ///     Open(String),
+    ///     Write(Vec<u8>),
+    ///     Close,
+    /// }
+    ///
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    /// let session = ActorRuntime::new(&cx).builder().spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
+    ///     // The first message must open the session.
+    ///     let Ok(Step::Open(name)) = inbox.recv().await else { return };
+    ///     // An `Rc` can live across `.await` in a receive loop.
+    ///     let name = Rc::new(name);
+    ///     let mut written = 0;
+    ///     while let Ok(step) = inbox.recv().await {
+    ///         match step {
+    ///             Step::Write(bytes) => written += bytes.len(),
+    ///             Step::Close | Step::Open(_) => break,
+    ///         }
+    ///     }
+    ///     println!("{name}: {written} bytes");
+    /// });
+    ///
+    /// session.tell(Step::Open("log".to_owned())).await?;
+    /// session.tell(Step::Write(vec![1, 2, 3])).await?;
+    /// session.tell(Step::Close).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn spawn_with<M, F>(self, body: F) -> ActorWithPlacement<M>
     where
         M: Message,
@@ -421,7 +586,9 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
 }
 
 impl<M: Message> ActorSpawner<'_, WithStream<M>> {
-    /// Spawns the actor.
+    /// Spawns `actor` with the options of this builder, including the stream.
+    ///
+    /// See [`stream`](ActorSpawner::stream) for how stream items arrive.
     pub fn spawn<A>(self, actor: A) -> ActorWithPlacement<M>
     where
         A: Actor<Message = M>,
@@ -429,9 +596,9 @@ impl<M: Message> ActorSpawner<'_, WithStream<M>> {
         ActorWithPlacement::new(self.runtime.dispatch(self.placement, self.capacity, actor, Some(self.stream.0)))
     }
 
-    /// Spawns an actor written as a receive loop.
+    /// Spawns a receive loop with the options of this builder, including the stream.
     ///
-    /// [`Inbox::recv`] returns stream items like channel messages. The body
+    /// [`Inbox::recv`] returns stream items like mailbox messages. The body
     /// runs as described in [`ActorSpawner::spawn_with`].
     pub fn spawn_with<F>(self, body: F) -> ActorWithPlacement<M>
     where
@@ -442,14 +609,21 @@ impl<M: Message> ActorSpawner<'_, WithStream<M>> {
 }
 
 impl<S> ActorSpawner<'_, S> {
-    /// Sets the inbox capacity.
+    /// Sets the mailbox capacity for this spawn.
+    ///
+    /// The value replaces [`ActorRuntime::inbox_capacity`] for this actor only.
+    /// A larger mailbox lets senders run further ahead of the actor. A smaller
+    /// one makes [`ActorRef::tell`] wait sooner.
     #[must_use]
     pub const fn capacity(mut self, capacity: NonZeroUsize) -> Self {
         self.capacity = capacity;
         self
     }
 
-    /// Attaches task metadata, such as a [`Placement`](crate::Placement), to the spawn.
+    /// Sets the worker thread for this spawn.
+    ///
+    /// Without a placement, the actor runs on the worker of the runtime. See
+    /// [`Placement`] for the choices.
     #[must_use]
     pub fn placement(mut self, placement: Placement) -> Self {
         self.placement = Some(placement);

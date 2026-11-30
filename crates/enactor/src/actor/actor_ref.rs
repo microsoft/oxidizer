@@ -18,7 +18,7 @@ use crate::error::AskTimeoutError;
 use crate::inbox::{Control, Sender, TrySendError};
 use crate::{AskError, Message, Reply, TellError};
 
-/// A message not admitted by [`ActorRef::try_tell`].
+/// A message that [`ActorRef::try_tell`] did not put in the mailbox.
 ///
 /// Like [`std::sync::mpsc::TrySendError`], it gives the message back. It
 /// implements [`Error`](std::error::Error) for any message type. `Debug`
@@ -42,7 +42,7 @@ use crate::{AskError, Message, Reply, TellError};
 pub enum TryTellError<M> {
     /// The mailbox has no free space.
     Full(M),
-    /// The actor inbox is closed.
+    /// The mailbox is closed, because the actor stopped, drained, or ended.
     Closed(M),
 }
 
@@ -85,16 +85,55 @@ impl<M> From<TrySendError<M>> for TryTellError<M> {
     }
 }
 
-/// Handle for sending messages to a running actor.
+/// A handle that sends messages and stop or drain requests to one actor.
 ///
-/// Cloning an [`ActorRef`] is cheap: clones share the same mailbox and control
-/// channels, and do not clone or duplicate the actor itself.
+/// Get a handle from a spawn method of [`ActorRuntime`](crate::ActorRuntime),
+/// or from [`Context::actor_ref`](crate::Context::actor_ref) inside a handler.
+/// A clone is cheap. Every clone sends to the same mailbox, and the actor
+/// itself is not copied. Dropping every handle does not stop the actor. It runs
+/// until a stop, a drain, a panic, or the end of the Arty runtime.
 ///
 /// Two handles are equal when they target the same actor, and they hash by
 /// the [`ActorId`] of that actor. The id never changes, so a handle is a stable
 /// set or map key. Clippy's `mutable_key_type` lint still flags `ActorRef` as a
 /// key, because its channels use atomics. To avoid that warning, key the
 /// collection by [`ActorRef::id`] instead.
+///
+/// # Examples
+///
+/// ```
+/// use enactor::{Actor, ActorRef, ActorRuntime, Context, Reply};
+///
+/// enum Message {
+///     Set(String),
+///     Get(Reply<String>),
+/// }
+///
+/// struct Store(String);
+///
+/// impl Actor for Store {
+///     type Message = Message;
+///
+///     async fn handle(&mut self, message: Message, _ctx: &mut Context<Message>) {
+///         match message {
+///             Message::Set(value) => self.0 = value,
+///             Message::Get(reply) => {
+///                 let _ = reply.send(self.0.clone());
+///             }
+///         }
+///     }
+/// }
+///
+/// # #[arty::main]
+/// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+/// let store: ActorRef<Message> = ActorRuntime::new(&cx).spawn(Store(String::new()));
+/// let writer = store.clone();
+///
+/// writer.tell(Message::Set("ready".to_owned())).await?;
+/// assert_eq!(store.ask(Message::Get).await?, "ready");
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug)]
 pub struct ActorRef<M: Message> {
     id: ActorId,
@@ -135,7 +174,9 @@ impl<M: Message> ActorRef<M> {
         }
     }
 
-    /// Returns the id of the actor that this handle targets.
+    /// Returns the id of the actor that this handle sends to.
+    ///
+    /// Every clone of a handle returns the same id.
     #[must_use]
     pub const fn id(&self) -> ActorId {
         self.id
@@ -146,43 +187,92 @@ impl<M> ActorRef<M>
 where
     M: Message,
 {
-    /// Returns whether the actor no longer accepts messages.
+    /// Returns `true` if the mailbox no longer accepts messages.
     ///
-    /// Closure does not establish actor completion. A draining or stopped actor
-    /// can still own an active handler or queued messages.
+    /// The mailbox closes when a stop or a drain is requested, and when the
+    /// actor ends. A closed mailbox does not mean that the actor ended: a
+    /// handler or [`Actor::on_shutdown`](crate::Actor::on_shutdown) can still
+    /// run. To wait for the end, use
+    /// [`ActorWithPlacement::exit`](crate::ActorWithPlacement::exit).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorRef, TellError};
+    /// async fn retire(worker: &ActorRef<u32>) -> Result<(), TellError> {
+    ///     worker.drain().await?;
+    ///     assert!(worker.is_closed());
+    ///     Ok(())
+    /// }
+    /// ```
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.message_tx.is_closed()
     }
 
-    /// Sends a fire-and-forget message to the actor.
+    /// Sends a message, and waits for mailbox space if the mailbox is full.
+    ///
+    /// The future does nothing until you poll it. When it returns `Ok`, the
+    /// message is in the mailbox. The actor handles it later, in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TellError`] if the mailbox is closed. The message is dropped.
+    /// Use [`tell_owned`](Self::tell_owned) to get it back.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorRef, TellError};
+    /// enum Message {
+    ///     Record(u64),
+    /// }
+    ///
+    /// async fn record(metrics: &ActorRef<Message>, latency_ms: u64) -> Result<(), TellError> {
+    ///     metrics.tell(Message::Record(latency_ms)).await
+    /// }
+    /// ```
     pub fn tell(&self, message: M) -> impl Future<Output = Result<(), TellError>> {
         // Forward the inbox send future instead of awaiting it in an `async fn`,
         // which would keep another copy of the message in its own state.
         self.message_tx.send(message).map_err(TellError::from)
     }
 
-    /// Sends a message and returns it if the actor inbox rejects it.
+    /// Sends a message, and gives it back if the mailbox is closed.
     ///
-    /// This method waits for capacity in a full bounded inbox. On success, the
-    /// actor inbox owns the message.
-    ///
-    /// A send that is already waiting for capacity races with [`stop`](Self::stop)
-    /// and [`drain`](Self::drain). If admission wins, this method returns `Ok(())`
-    /// and the inbox owns the message. If closing wins, it returns the message.
+    /// This method waits for mailbox space like [`tell`](Self::tell). A send
+    /// that waits for space can race with [`stop`](Self::stop) or
+    /// [`drain`](Self::drain). If the send wins, the method returns `Ok(())` and
+    /// the mailbox owns the message. If the close wins, the method returns the
+    /// message.
     ///
     /// # Errors
     ///
-    /// Returns the original message if the actor inbox rejects the send.
+    /// Returns the message if the mailbox is closed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::ActorRef;
+    /// // Send a job to the first worker that still accepts work.
+    /// async fn submit(workers: &[ActorRef<String>], mut job: String) -> Option<String> {
+    ///     for worker in workers {
+    ///         match worker.tell_owned(job).await {
+    ///             Ok(()) => return None,
+    ///             Err(returned) => job = returned,
+    ///         }
+    ///     }
+    ///     Some(job)
+    /// }
+    /// ```
     pub fn tell_owned(&self, message: M) -> impl Future<Output = Result<(), M>> {
         self.message_tx.send(message).map_err(|error| error.0)
     }
 
-    /// Tries to send a message without waiting for inbox capacity.
+    /// Sends a message only if the mailbox has space now.
     ///
-    /// On success, the actor inbox owns the message. On failure, the returned
-    /// value distinguishes a full inbox from a closed inbox and retains the
-    /// original message.
+    /// This method does not wait. Use it where a wait can block the caller,
+    /// for example inside a handler that sends to an actor that also sends back.
     ///
     /// # Errors
     ///
@@ -197,14 +287,31 @@ where
         self.message_tx.try_send(message).map_err(Into::into)
     }
 
-    /// Sends a zero-payload ask variant and waits for the reply.
+    /// Sends a request and waits for the answer.
+    ///
+    /// `variant` builds the request from a [`Reply`]. Pass the name of an enum
+    /// variant that has only a `Reply` field. For a variant with one more field,
+    /// use [`ask_with`](Self::ask_with). For more fields, use
+    /// [`ask!`](macro@crate::ask).
     ///
     /// # Errors
     ///
-    /// Returns an [`AskError`] for which [`is_closed`](AskError::is_closed) is
-    /// `true` if the inbox is closed, or for which
-    /// [`is_canceled`](AskError::is_canceled) is `true` if the actor drops the
-    /// reply without sending a value.
+    /// Returns an [`AskError`]. [`is_closed`](AskError::is_closed) is `true` if
+    /// the mailbox is closed. [`is_canceled`](AskError::is_canceled) is `true`
+    /// if the actor drops the `Reply` without an answer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorRef, AskError, Reply};
+    /// enum Message {
+    ///     Count(Reply<usize>),
+    /// }
+    ///
+    /// async fn count(queue: &ActorRef<Message>) -> Result<usize, AskError> {
+    ///     queue.ask(Message::Count).await
+    /// }
+    /// ```
     pub async fn ask<R>(&self, variant: fn(Reply<R>) -> M) -> Result<R, AskError>
     where
         R: Send + 'static,
@@ -245,20 +352,39 @@ where
         rx.await.map_err(Into::into)
     }
 
-    /// Sends a zero-payload ask variant and waits up to `timeout` for the reply.
+    /// Sends a request like [`ask`](Self::ask), and waits at most `timeout`.
     ///
-    /// One deadline covers the wait for mailbox capacity and the wait for the
-    /// reply. A reply that is ready at the deadline wins.
+    /// One deadline covers the wait for mailbox space and the wait for the
+    /// answer. `clock` measures the deadline. If the answer is ready when the
+    /// deadline passes, you get the answer.
     ///
-    /// A request that timed out can still be handled. If the mailbox accepted
-    /// the request before the deadline, the actor still handles it and its
-    /// reply is dropped.
+    /// A request can time out after the mailbox took it. The actor then still
+    /// handles the request, and the answer is dropped.
     ///
     /// # Errors
     ///
     /// Returns an [`AskError`] for which [`is_timeout`](AskError::is_timeout)
     /// is `true` if the deadline passes first. Otherwise returns the same
     /// errors as [`ask`](Self::ask).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use enactor::{ActorRef, AskError, Reply};
+    /// # use tick::Clock;
+    /// enum Message {
+    ///     Health(Reply<bool>),
+    /// }
+    ///
+    /// // An actor that does not answer within 100 ms counts as unhealthy.
+    /// async fn is_healthy(service: &ActorRef<Message>, clock: &Clock) -> Result<bool, AskError> {
+    ///     match service.ask_timeout(Message::Health, clock, Duration::from_millis(100)).await {
+    ///         Err(error) if error.is_timeout() => Ok(false),
+    ///         other => other,
+    ///     }
+    /// }
+    /// ```
     pub async fn ask_timeout<R>(&self, variant: fn(Reply<R>) -> M, clock: &Clock, timeout: Duration) -> Result<R, AskError>
     where
         R: Send + 'static,
@@ -267,16 +393,30 @@ where
         self.ask_message_timeout(variant(reply), rx, clock, timeout).await
     }
 
-    /// Sends a one-payload ask variant and waits up to `timeout` for the reply.
+    /// Sends a request like [`ask_with`](Self::ask_with), and waits at most `timeout`.
     ///
-    /// The deadline works as in [`ask_timeout`](Self::ask_timeout). A request
-    /// that timed out can still be handled.
+    /// The deadline works as in [`ask_timeout`](Self::ask_timeout).
     ///
     /// # Errors
     ///
     /// Returns an [`AskError`] for which [`is_timeout`](AskError::is_timeout)
     /// is `true` if the deadline passes first. Otherwise returns the same
-    /// errors as [`ask_with`](Self::ask_with).
+    /// errors as [`ask`](Self::ask).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use enactor::{ActorRef, AskError, Reply};
+    /// # use tick::Clock;
+    /// enum Message {
+    ///     Lookup(u64, Reply<Option<String>>),
+    /// }
+    ///
+    /// async fn name_of(users: &ActorRef<Message>, id: u64, clock: &Clock) -> Result<Option<String>, AskError> {
+    ///     users.ask_with_timeout(Message::Lookup, id, clock, Duration::from_secs(1)).await
+    /// }
+    /// ```
     pub async fn ask_with_timeout<A, R>(
         &self,
         variant: fn(A, Reply<R>) -> M,
@@ -312,27 +452,59 @@ where
         .map_err(|_elapsed| AskTimeoutError::new(timeout))?
     }
 
-    /// Stops the actor after the current message finishes.
+    /// Asks the actor to stop after the message that it handles now.
     ///
-    /// Queued messages are discarded when the actor leaves its receive loop,
-    /// even while sender handles remain alive.
+    /// The request skips the mailbox, so it takes effect even when the mailbox
+    /// is full. The mailbox closes at once, and new sends fail. Messages that
+    /// are still in the mailbox are dropped, and their asks fail. Then the
+    /// actor runs [`Actor::on_shutdown`](crate::Actor::on_shutdown) and ends
+    /// with [`ActorExit::Stopped`](crate::ActorExit::Stopped).
+    ///
+    /// The method returns when the request is queued, not when the actor ends.
+    /// To wait for the end, use
+    /// [`ActorWithPlacement::exit`](crate::ActorWithPlacement::exit).
     ///
     /// # Errors
     ///
-    /// Returns [`TellError`] if the actor's control queue is closed, because
-    /// the actor already ended.
+    /// Returns [`TellError`] if the actor already left its message loop.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorRef, TellError};
+    /// async fn cancel(job: &ActorRef<String>) -> Result<(), TellError> {
+    ///     job.stop().await
+    /// }
+    /// ```
     pub async fn stop(&self) -> Result<(), TellError> {
         self.control_tx.stop().await?;
         self.message_tx.close();
         Ok(())
     }
 
-    /// Closes the inbox, delivers queued messages, then stops the actor.
+    /// Asks the actor to handle every message in its mailbox, then stop.
+    ///
+    /// The mailbox closes at once, and new sends fail. The actor handles each
+    /// message that the mailbox already holds, runs
+    /// [`Actor::on_shutdown`](crate::Actor::on_shutdown), and ends with
+    /// [`ActorExit::Drained`](crate::ActorExit::Drained). A later
+    /// [`stop`](Self::stop) cuts the drain short.
+    ///
+    /// The method returns when the request is queued, not when the actor ends.
     ///
     /// # Errors
     ///
-    /// Returns [`TellError`] if the actor's control queue is closed, because
-    /// the actor already ended.
+    /// Returns [`TellError`] if the actor already left its message loop.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{ActorRef, TellError};
+    /// // Let the writer save what it already has, then shut it down.
+    /// async fn close(writer: &ActorRef<Vec<u8>>) -> Result<(), TellError> {
+    ///     writer.drain().await
+    /// }
+    /// ```
     pub async fn drain(&self) -> Result<(), TellError> {
         self.control_tx.drain().await?;
         self.message_tx.close();

@@ -27,11 +27,13 @@ pub(crate) use self::delivery::MessageStream;
 use self::delivery::Delivery;
 use self::state::State;
 
-/// Mailbox for one actor.
+/// The mailbox of one actor, which a receive-loop actor reads.
 ///
-/// Actor messages and lifecycle requests arrive on separate queues so stop and
-/// drain can preempt delivery. An actor written as a receive loop reads its
-/// inbox directly. See [`ActorSpawner::spawn_with`](crate::ActorSpawner::spawn_with).
+/// Messages and stop or drain requests arrive on separate queues, so a stop or
+/// a drain takes effect before the next message. An actor that implements
+/// [`Actor`](crate::Actor) never sees its inbox. A receive-loop actor gets
+/// `&mut Inbox` and calls [`recv`](Self::recv) itself. See
+/// [`ActorSpawner::spawn_with`](crate::ActorSpawner::spawn_with) for an example.
 #[derive(Debug)]
 pub struct Inbox<M: Message> {
     delivery: Delivery<M>,
@@ -48,12 +50,16 @@ impl<M: Message> Inbox<M> {
         }
     }
 
-    /// Receives the next actor message after applying queued control requests.
+    /// Waits for the next message.
+    ///
+    /// The inbox applies stop and drain requests before it takes a message.
+    /// During a drain, it returns the messages left in the mailbox without
+    /// waiting, then returns an error.
     ///
     /// # Errors
     ///
-    /// Returns `RecvError` after a stop, after a drain delivers the last
-    /// buffered message, or after the message channel closes and is empty.
+    /// Returns [`RecvError`] after a stop, or after a drain delivers the last
+    /// message in the mailbox.
     ///
     /// # Panics
     ///
@@ -92,12 +98,31 @@ impl<M: Message> Inbox<M> {
         }
     }
 
-    /// Tries to receive the next actor message without waiting.
+    /// Returns the next message if one is ready, without waiting.
+    ///
+    /// Use it to handle a batch of waiting messages after one
+    /// [`recv`](Self::recv).
     ///
     /// # Errors
     ///
-    /// Returns `TryRecvError::Empty` if no message is ready, or
-    /// `TryRecvError::Closed` if the inbox stopped or finished draining.
+    /// Returns [`TryRecvError::Empty`] if no message is ready, or
+    /// [`TryRecvError::Closed`] after a stop, or after a drain delivers the last
+    /// message in the mailbox.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{Inbox, TryRecvError};
+    /// // Wait for one message, then take every other message that is ready.
+    /// async fn next_batch(inbox: &mut Inbox<u32>) -> Vec<u32> {
+    ///     let Ok(first) = inbox.recv().await else { return Vec::new() };
+    ///     let mut batch = vec![first];
+    ///     while let Ok(value) = inbox.try_recv() {
+    ///         batch.push(value);
+    ///     }
+    ///     batch
+    /// }
+    /// ```
     pub fn try_recv(&self) -> Result<M, TryRecvError> {
         match self.advance() {
             State::Running => self.delivery.try_recv(),
