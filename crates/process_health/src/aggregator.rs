@@ -397,6 +397,26 @@ mod tests {
     }
 
     #[test]
+    fn report_only_refresh_notifies_process_observers() {
+        let root = Aggregator::new(Sink::noop());
+        let mut monitor = root.monitor();
+        let mut model = ProcessAggregate::new(Arc::downgrade(&root.shared));
+        model.set(1, Health::Healthy);
+        assert_eq!(monitor.changed().now_or_never(), Some(()));
+
+        model.refresh(true);
+
+        assert_eq!(monitor.changed().now_or_never(), Some(()));
+    }
+
+    #[test]
+    fn refresh_without_a_process_root_reports_no_change() {
+        let model = ProcessAggregate::new(Weak::new());
+
+        assert!(!model.refresh_deferred(false));
+    }
+
+    #[test]
     fn a_degraded_component_cannot_replace_another_components_empty_registration() {
         execute_or_terminate_process(|| {
             let root = Aggregator::new(Sink::noop());
