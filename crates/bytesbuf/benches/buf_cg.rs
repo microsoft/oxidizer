@@ -34,16 +34,25 @@ fn main() {
 mod linux {
     use std::hint::black_box;
 
-    use bytesbuf::BytesBuf;
-    use bytesbuf::mem::testing::TransparentMemory;
+    use bytesbuf::mem::testing::{FixedBlockMemory, TransparentMemory};
+    use bytesbuf::{BytesBuf, BytesView};
     use gungraun::{library_benchmark, library_benchmark_group};
 
     // A single block large enough that small writes always fit in the first unfilled slice.
     const RESERVE_BYTES: usize = 4096;
     const WRITE: &[u8] = &[0xAB; 16];
 
+    // Match the Criterion cycle size: a short copy with enough branch and reference-count work to measure.
+    const FREEZE_BLOCK_SIZE: u32 = 64;
+    const FREEZE_FULL_DATA: &[u8] = &[0xAB; FREEZE_BLOCK_SIZE as usize];
+    const FREEZE_PARTIAL_DATA: &[u8] = &[0xAB; FREEZE_BLOCK_SIZE as usize - 1];
+
     fn reserved() -> BytesBuf {
         TransparentMemory::new().reserve(RESERVE_BYTES)
+    }
+
+    fn freeze_reserved() -> BytesBuf {
+        FixedBlockMemory::new(FREEZE_BLOCK_SIZE.try_into().unwrap()).reserve(FREEZE_BLOCK_SIZE as usize)
     }
 
     // Fused single-slice write of a small slice.
@@ -62,9 +71,27 @@ mod linux {
         buf
     }
 
+    // Complete fill-freeze-consume cycle that exhausts one builder.
+    #[library_benchmark]
+    #[bench::single_span(freeze_reserved())]
+    fn bytes_buf_freeze_full_cycle(mut buf: BytesBuf) -> (BytesBuf, BytesView) {
+        buf.put_slice(black_box(FREEZE_FULL_DATA));
+        let view = buf.consume_all();
+        (buf, view)
+    }
+
+    // Complete fill-freeze-consume cycle that leaves spare capacity in one builder.
+    #[library_benchmark]
+    #[bench::single_span(freeze_reserved())]
+    fn bytes_buf_freeze_partial_cycle(mut buf: BytesBuf) -> (BytesBuf, BytesView) {
+        buf.put_slice(black_box(FREEZE_PARTIAL_DATA));
+        let view = buf.consume_all();
+        (buf, view)
+    }
+
     library_benchmark_group!(
         name = bytes_buf;
-        benchmarks = bytes_buf_put_slice, bytes_buf_put_u32_le
+        benchmarks = bytes_buf_put_slice, bytes_buf_put_u32_le, bytes_buf_freeze_full_cycle, bytes_buf_freeze_partial_cycle
     );
 }
 

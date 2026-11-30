@@ -26,6 +26,9 @@ pub(crate) struct TestMemoryBlock {
     meta: Option<Box<dyn BlockMeta>>,
 
     ref_count: AtomicUsize,
+
+    // Counts BlockRef clone callbacks so tests can detect ownership transfer optimizations.
+    clone_count: AtomicUsize,
 }
 
 impl TestMemoryBlock {
@@ -44,6 +47,7 @@ impl TestMemoryBlock {
             len,
             meta,
             ref_count: AtomicUsize::new(0),
+            clone_count: AtomicUsize::new(0),
         }
     }
 
@@ -78,6 +82,11 @@ impl TestMemoryBlock {
     pub(crate) fn ref_count(&self) -> usize {
         self.ref_count.load(atomic::Ordering::Relaxed)
     }
+
+    /// Returns how many `BlockRef` clone callbacks have occurred.
+    pub(crate) fn clone_count(&self) -> usize {
+        self.clone_count.load(atomic::Ordering::Relaxed)
+    }
 }
 
 impl Drop for TestMemoryBlock {
@@ -99,6 +108,8 @@ unsafe impl BlockRefDynamic for TestMemoryBlock {
         // ever created. In theory, the owner could create one but Miri would yell at them.
         let state = unsafe { state_ptr.as_ref() };
 
+        // Relaxed because the diagnostic clone count is independent of all other state.
+        state.clone_count.fetch_add(1, atomic::Ordering::Relaxed);
         state.ref_count.fetch_add(1, atomic::Ordering::Relaxed);
 
         // Reuse the state for all clones.
