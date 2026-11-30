@@ -235,29 +235,17 @@ fn invalid_media_type_returns_error() {
 fn in_memory_body_stays_in_memory() {
     let kept = Arc::default();
     let (_body, capture) = respond(
-        logging(&["text/plain"]),
+        |layer| logging(&["text/plain"])(layer).body_size_limit(5),
         keeping(&kept),
-        request("text/plain", HttpBodyBuilder::new_fake().text("chunk")),
+        request("text/plain", HttpBodyBuilder::new_fake().text("hello world")),
     );
 
     let body = kept.lock().unwrap().take().unwrap();
 
     assert_eq!(
         (BytesView::try_from(body).unwrap().to_vec(), capture.single().log(BODY).cloned()),
-        (b"chunk".to_vec(), Some(Value::from("chunk")))
+        (b"hello world".to_vec(), Some(Value::from("hello")))
     );
-}
-
-#[test]
-fn in_memory_body_is_cut_at_limit() {
-    let kept = Arc::default();
-    let (_body, capture) = respond(
-        |layer| logging(&["text/plain"])(layer).body_size_limit(5),
-        keeping(&kept),
-        request("text/plain", HttpBodyBuilder::new_fake().text("hello world")),
-    );
-
-    assert_eq!(capture.single().log(BODY).cloned(), Some(Value::from("hello")));
 }
 
 #[test]

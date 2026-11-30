@@ -156,8 +156,16 @@ fn request_or_response_headers_alone_are_logged() {
         client(sink.clone())
             .request_header_data_classes([(REQUEST_ID, PUBLIC)])
             .layer(Echoing(StatusCode::OK)),
-        client(sink)
+        client(sink.clone())
             .response_header_data_classes([(RETRY_AFTER, PUBLIC)])
+            .layer(Echoing(StatusCode::OK)),
+        server(sink.clone())
+            .request_header_data_classes(Vec::<(HeaderName, DataClass)>::new())
+            .response_header_data_classes(Vec::<(HeaderName, DataClass)>::new())
+            .layer(Echoing(StatusCode::OK)),
+        client(sink)
+            .request_header_data_classes(Vec::<(HeaderName, DataClass)>::new())
+            .response_header_data_classes(Vec::<(HeaderName, DataClass)>::new())
             .layer(Echoing(StatusCode::OK)),
     ];
 
@@ -177,33 +185,10 @@ fn request_or_response_headers_alone_are_logged() {
             (COMPLETE, [None, response.clone()]),
             (CLIENT_COMPLETE, [request, None]),
             (CLIENT_COMPLETE, [None, response]),
+            (COMPLETE, [None, None]),
+            (CLIENT_COMPLETE, [None, None]),
         ]
     );
-}
-
-#[test]
-fn empty_header_lists_log_no_header() {
-    let (sink, capture) = common::capture_sink();
-    let services = [
-        server(sink.clone())
-            .request_header_data_classes(Vec::<(HeaderName, DataClass)>::new())
-            .response_header_data_classes(Vec::<(HeaderName, DataClass)>::new())
-            .layer(Echoing(StatusCode::OK)),
-        client(sink)
-            .request_header_data_classes(Vec::<(HeaderName, DataClass)>::new())
-            .response_header_data_classes(Vec::<(HeaderName, DataClass)>::new())
-            .layer(Echoing(StatusCode::OK)),
-    ];
-
-    for service in services {
-        service
-            .execute(get(&[(REQUEST_ID, b"7"), (RETRY_AFTER, b"120")]))
-            .unwrap_ready()
-            .unwrap();
-    }
-
-    let events: Vec<_> = capture.events().iter().map(|event| (event.name, header_logs(event))).collect();
-    assert_eq!(events, [(COMPLETE, [None, None]), (CLIENT_COMPLETE, [None, None])]);
 }
 
 #[test]

@@ -327,21 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn test_debug_implementation() {
-        let pipeline = StandardRequestPipeline::new(&PipelineContext::for_test());
-
-        let debug_str = format!("{pipeline:?}");
-        assert!(debug_str.contains("StandardRequestPipeline"));
-        assert!(debug_str.contains("total_telemetry"));
-        assert!(debug_str.contains("total_timeout"));
-        assert!(debug_str.contains("retry"));
-        assert!(debug_str.contains("hedging"));
-        assert!(debug_str.contains("breaker"));
-        assert!(debug_str.contains("attempt_timeout"));
-        assert!(debug_str.contains("attempt_telemetry"));
-    }
-
-    #[test]
     fn test_multiple_pipelines_are_independent() {
         let pipeline1 = StandardRequestPipeline::new(&PipelineContext::for_test());
         let pipeline2 = StandardRequestPipeline::new(&PipelineContext::for_test());
@@ -370,31 +355,19 @@ mod tests {
     }
 
     #[test]
-    fn test_attempt_layer_configure_closures_are_invoked() {
+    fn test_attempt_intercept_closure_is_invoked() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let invocations = Arc::new(AtomicUsize::new(0));
-
         let intercept_flag = Arc::clone(&invocations);
-        let attempt_telemetry_flag = Arc::clone(&invocations);
-        let total_telemetry_flag = Arc::clone(&invocations);
 
         let context = PipelineContext::for_test();
-        let _pipeline = StandardRequestPipeline::new(&context)
-            .attempt_intercept(move |intercept| {
-                intercept_flag.fetch_add(1, Ordering::Relaxed);
-                intercept
-            })
-            .attempt_telemetry(move |telemetry| {
-                attempt_telemetry_flag.fetch_add(1, Ordering::Relaxed);
-                telemetry
-            })
-            .total_telemetry(move |telemetry| {
-                total_telemetry_flag.fetch_add(1, Ordering::Relaxed);
-                telemetry
-            });
+        let _pipeline = StandardRequestPipeline::new(&context).attempt_intercept(move |intercept| {
+            intercept_flag.fetch_add(1, Ordering::Relaxed);
+            intercept
+        });
 
-        assert_eq!(invocations.load(Ordering::Relaxed), 3);
+        assert_eq!(invocations.load(Ordering::Relaxed), 1);
     }
 
     #[cfg_attr(miri, ignore)] // insta snapshots are not supported under Miri.

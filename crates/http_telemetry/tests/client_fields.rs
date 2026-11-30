@@ -51,34 +51,25 @@ fn with_label(mut request: HttpRequest, label: UriTemplateLabel) -> HttpRequest 
 }
 
 #[test]
-fn server_address_and_port_come_from_uri_authority() {
+fn server_address_port_and_scheme_come_from_uri() {
     let rows = [
-        ("https://example.com/books/1", Some("example.com"), Some(443)),
-        ("http://example.com/books/1", Some("example.com"), Some(80)),
-        ("https://example.com:8443/books/1", Some("example.com"), Some(8443)),
-        ("ftp://example.com/books/1", Some("example.com"), None),
-        ("http://[2001:db8::1]:8080/books/1", Some("[2001:db8::1]"), Some(8080)),
-        ("/books/1", None, None),
+        ("https://example.com/books/1", Some("example.com"), Some(443), "https"),
+        ("http://example.com/books/1", Some("example.com"), Some(80), "http"),
+        ("https://example.com:8443/books/1", Some("example.com"), Some(8443), "https"),
+        ("ftp://example.com/books/1", Some("example.com"), None, "ftp"),
+        ("http://[2001:db8::1]:8080/books/1", Some("[2001:db8::1]"), Some(8080), "http"),
+        ("/books/1", None, None, "_OTHER"),
     ];
 
     assert_eq!(
-        rows.map(|(uri, ..)| fields(common::get_to(uri), ["server.address", "server.port"])),
-        rows.map(|(_, address, port)| [log_and_metric(address.map(Value::from)), log_and_metric(port.map(Value::I64))])
-    );
-}
-
-#[test]
-fn url_scheme_is_http_https_other_scheme_text_or_other() {
-    let rows = [
-        ("https://example.com/books/1", "https"),
-        ("http://example.com/books/1", "http"),
-        ("ftp://example.com/books/1", "ftp"),
-        ("/books/1", "_OTHER"),
-    ];
-
-    assert_eq!(
-        rows.map(|(uri, _)| fields(common::get_to(uri), ["url.scheme"])),
-        rows.map(|(_, scheme)| [log_and_metric(Some(Value::from(scheme)))])
+        rows.map(|(uri, ..)| fields(common::get_to(uri), ["server.address", "server.port", "url.scheme"])),
+        rows.map(|(_, address, port, scheme)| {
+            [
+                log_and_metric(address.map(Value::from)),
+                log_and_metric(port.map(Value::I64)),
+                log_and_metric(Some(Value::from(scheme))),
+            ]
+        })
     );
 }
 

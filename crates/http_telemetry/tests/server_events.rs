@@ -19,7 +19,8 @@ use common::{
 };
 use future_assert::{FutureTestExt, poll_once};
 use http::{Method, StatusCode, Version};
-use layered::{Layer, Service};
+use http_extensions::{HttpError, HttpRequest, HttpResponse};
+use layered::{Execute, Layer, Service};
 use observed::enrichment::EnrichFnExt;
 use observed::{Severity, Value};
 use tick::ClockControl;
@@ -226,17 +227,24 @@ fn protocol_version_uses_open_telemetry_values() {
         Version::HTTP_2,
         Version::HTTP_3,
     ];
-    // The server records the version of the request, and the client the version of the response.
-    // `Echoing` responds with the version of the request.
-    let services = [
-        server(sink.clone()).layer(Echoing(StatusCode::OK)),
-        client(sink).layer(Echoing(StatusCode::OK)),
-    ];
-
-    for service in &services {
-        for version in versions {
-            service.execute(common::request(Method::GET, version)).unwrap_ready().unwrap();
-        }
+    // The server records the version of the request, and the client the version of the response. So
+    // the server gets each version and responds with HTTP/1.1, and the client sends HTTP/1.1 and gets
+    // a response with each version.
+    let service = server(sink.clone()).layer(common::responding(StatusCode::OK));
+    for version in versions {
+        service.execute(common::request(Method::GET, version)).unwrap_ready().unwrap();
+    }
+    for version in versions {
+        let handler = Execute::new(move |request: HttpRequest| {
+            let mut response = HttpResponse::new(request.into_body());
+            *response.version_mut() = version;
+            async move { Ok::<_, HttpError>(response) }
+        });
+        client(sink.clone())
+            .layer(handler)
+            .execute(common::request(Method::GET, Version::HTTP_11))
+            .unwrap_ready()
+            .unwrap();
     }
 
     let versions: Vec<_> = capture

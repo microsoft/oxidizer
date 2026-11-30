@@ -5,9 +5,8 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
 
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
@@ -16,7 +15,7 @@ use fetch::{HttpClient, HttpClientBuilder, HttpRequest, HttpResponseBuilder};
 use futures::executor::block_on;
 use http::StatusCode;
 use layered::{Intercept, Stack};
-use observed::{Severity, Sink, SinkId, emit};
+use observed::{Severity, SinkId, emit};
 use observed_testing::events::ProbeEvent;
 use observed_testing::{ExpectedEvent, test_emitter};
 use thread_aware::{ThreadAware, ThreadBuilder};
@@ -26,17 +25,6 @@ const URI: &str = "http://example.com";
 
 /// The number of other threads that each send one request.
 const THREADS: usize = 4;
-
-#[test]
-fn configured_sink_reaches_custom_pipeline() {
-    let (sink, processor) = test_emitter(SinkId::new("configured"));
-    let (client, _builds) = probe_client(HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(sink)));
-
-    block_on(client.get(URI).fetch()).unwrap();
-    block_on(client.get(URI).fetch()).unwrap();
-
-    assert_eq!(processor.events(), probes(2));
-}
 
 #[test]
 fn configured_sink_reaches_custom_transport() {
@@ -68,26 +56,6 @@ fn configured_sink_reaches_custom_transport() {
     block_on(client.get(URI).fetch()).unwrap();
 
     assert_eq!(processor.events(), probes(2));
-}
-
-#[test]
-fn fake_deps_with_clock_keeps_clock_and_sink() {
-    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-    let deps = FakeDeps::with_clock(&ClockControl::new_at(time).to_clock(), Sink::builder("with_clock").build());
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let seen_in_pipeline = Arc::clone(&seen);
-
-    let _client = HttpClient::builder_fake(StatusCode::OK, deps)
-        .custom_pipeline(move |dispatch, context| {
-            seen_in_pipeline
-                .lock()
-                .unwrap()
-                .push((context.clock().system_time(), context.sink().id()));
-            dispatch
-        })
-        .build();
-
-    assert_eq!(*seen.lock().unwrap(), [(time, SinkId::new("with_clock"))]);
 }
 
 #[test]

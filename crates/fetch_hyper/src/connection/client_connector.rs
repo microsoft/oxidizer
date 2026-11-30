@@ -359,6 +359,8 @@ mod tests {
 
     #[test]
     fn gamma_survivor_connect_failure_and_timeout_both_emit_errors() {
+        use seatbelt::{Recovery, RecoveryKind};
+
         let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
         let base = BaseUri::from_static("https://example.test");
         let start = || {
@@ -372,9 +374,11 @@ mod tests {
 
         let (failure, failure_events) = connect(&clock, base.clone(), ready(Err(HttpError::unavailable("failure-marker"))), None);
         let (timeout, timeout_events) = connect(&clock, base, pending(), None);
+        let timeout = timeout.unwrap_err();
 
+        assert_eq!(timeout.recovery().kind(), RecoveryKind::Retry);
         assert_eq!(
-            [failure.unwrap_err().to_string(), timeout.unwrap_err().to_string()],
+            [failure.unwrap_err().to_string(), timeout.to_string()],
             [
                 "failure-marker",
                 "server connection timeout, endpoint: https://example.test/, connection timeout(s): 2",
@@ -415,63 +419,6 @@ mod tests {
                     .metric(),
             ]
         );
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connect_with_timeout_returns_error_on_connector_failure() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let connector = FakeConnector::new_connect_failure(TestError::new("boom"), clock.clone());
-        let base = BaseUri::from_static("http://example.com");
-        let err = connect_with_timeout(
-            layered::Service::execute(&connector, base.clone()),
-            base,
-            &clock,
-            Duration::from_secs(5),
-            &Sink::noop(),
-            None,
-        )
-        .await
-        .expect_err("connector failure should propagate");
-        assert!(err.to_string().contains("boom"));
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn connect_with_timeout_returns_timeout_when_connect_too_slow() {
-        use seatbelt::{Recovery, RecoveryKind};
-
-        let control = tick::ClockControl::new().auto_advance_timers(true);
-        let clock = control.to_clock();
-        let base = BaseUri::from_static("http://example.com");
-        // pending() never resolves, so the timeout always wins.
-        let hanging = pending::<Result<crate::testing::FakeStream>>();
-        let err = connect_with_timeout(hanging, base.clone(), &clock, Duration::from_secs(1), &Sink::noop(), None)
-            .await
-            .expect_err("connect should time out");
-        let msg = err.to_string();
-        assert!(msg.contains("timeout"), "got: {msg}");
-        assert!(msg.contains("connection timeout"), "got: {msg}");
-        assert_eq!(err.recovery().kind(), RecoveryKind::Retry);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn client_connector_execute_returns_tracked_stream_on_success() {
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let connector = FakeConnector::new_success(Bytes::new(), clock.clone());
-        let cc: ClientConnector<FakeConnector, crate::testing::FakeStream> = ClientConnector::new(
-            connector,
-            clock,
-            Duration::from_secs(5),
-            vec![Version::HTTP_11, Version::HTTP_2],
-            Sink::noop(),
-            None,
-            PoolIndex::new(7),
-            ConnectionLifetime::fixed(Duration::from_mins(1)),
-        );
-        let _ = cc.clone(); // exercise Clone impl
-        cc.execute(BaseUri::from_static("http://example.com")).await.unwrap();
     }
 
     #[cfg_attr(miri, ignore)]

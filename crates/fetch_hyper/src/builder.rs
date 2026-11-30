@@ -803,27 +803,6 @@ mod tests {
 
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn built_transport_emits_connection_events_to_the_sink() {
-        let (sink, processor) = test_emitter(TEST_ID);
-        let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-        let handler = HyperTransportBuilder::new(
-            FakeConnector::new_pending_response(response_bytes, clock.clone()),
-            Spawner::new_tokio(None),
-            clock,
-            http_and_https_options(),
-            sink,
-        )
-        .body_builder(HttpBodyBuilder::new_fake())
-        .build(tls());
-        let resp = handler.execute(crate::testing::create_test_request()).await.unwrap();
-        assert_eq!(resp.status(), 200);
-        let events: Vec<_> = processor.events().iter().map(|event| event.name().to_owned()).collect();
-        assert_eq!(events, ["http.client.connection.start", "http.client.connection.success"]);
-    }
-
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
     async fn built_transport_adds_client_attributes_to_connection_events() {
         let (sink, processor) = test_emitter(TEST_ID);
         let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");

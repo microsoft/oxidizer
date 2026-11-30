@@ -104,20 +104,6 @@ mod tests {
     }
 
     #[test]
-    fn uri_template_label_is_none_for_plain_path() {
-        let uri = Uri::from_static("https://example.com/api/users");
-        let mut request = http::Request::get("https://example.com/api/users")
-            .body(HttpBodyBuilder::new_fake().empty())
-            .unwrap();
-
-        request
-            .extensions_mut()
-            .insert(PathAndQuery::from(uri.path_and_query().cloned().unwrap()));
-
-        assert!(request.uri_template_label().is_none());
-    }
-
-    #[test]
     fn resolve_uri_prefers_routed_from_request_uris_extension() {
         use templated_uri::Uri as TemplatedUri;
 

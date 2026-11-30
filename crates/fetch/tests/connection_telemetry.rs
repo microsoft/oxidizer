@@ -22,6 +22,7 @@ async fn tokio_transport_emits_connection_events() {
     let (sink, processor) = test_emitter(TEST_ID);
     // The frozen clock makes the setup duration 0.
     let client = HttpClient::builder_tokio(TokioDeps::with_clock(&Clock::new_frozen(), sink))
+        .name("books_client")
         .insecure_allow_http()
         .build();
 
@@ -40,7 +41,7 @@ async fn tokio_transport_emits_connection_events() {
                 .body("connecting to a remote endpoint")
                 .dimension("fetch.runtime", "tokio")
                 .dimension("fetch.transport", "hyper")
-                .dimension("http.client.name", "http_client")
+                .dimension("http.client.name", "books_client")
                 .dimension("server.address", address.ip().to_string())
                 .dimension("server.port", address.port())
                 .dimension("url.full", format!("{}/", server.uri()))
@@ -50,7 +51,7 @@ async fn tokio_transport_emits_connection_events() {
                 .dimension("fetch.runtime", "tokio")
                 .dimension("fetch.transport", "hyper")
                 .dimension("http.client.connection.setup.duration", 0.0)
-                .dimension("http.client.name", "http_client")
+                .dimension("http.client.name", "books_client")
                 .dimension("network.protocol.version", "1")
                 .dimension("server.address", address.ip().to_string())
                 .dimension("server.port", address.port())

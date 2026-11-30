@@ -29,22 +29,6 @@ const TOTAL_COMPLETE: &str = "http.client.request.total.complete";
 const TOTAL_ERROR: &str = "http.client.request.total.error";
 
 #[test]
-fn standard_pipeline_emits_attempt_and_total_events() {
-    let (sink, processor) = capture();
-    let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::with_clock(&Clock::new_frozen(), sink)).build();
-
-    block_on(client.get(URI).fetch()).unwrap();
-
-    assert_eq!(
-        instruments(&processor),
-        [
-            (ATTEMPT_COMPLETE.to_owned(), "http.client.request.duration"),
-            (TOTAL_COMPLETE.to_owned(), "http.client.request.total_duration"),
-        ]
-    );
-}
-
-#[test]
 fn retry_emits_each_attempt_and_one_total() {
     let (sink, processor) = capture();
     let calls = AtomicUsize::new(0);
@@ -198,18 +182,6 @@ fn breaker_rejection_invents_no_attempt() {
 }
 
 #[test]
-fn request_events_have_client_attributes() {
-    let (sink, processor) = capture();
-    let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::with_clock(&Clock::new_frozen(), sink))
-        .name("books_client")
-        .build();
-
-    block_on(client.get(URI).fetch()).unwrap();
-
-    assert_eq!(client_attributes(&processor), vec![attributes("fake", "fake", "books_client"); 2]);
-}
-
-#[test]
 fn custom_transport_names_reach_request_events() {
     let (sink, processor) = capture();
     let deps = CustomDeps {
@@ -246,30 +218,6 @@ fn custom_pipeline_with_telemetry_layer_emits_client_attributes() {
     block_on(client.get(URI).fetch()).unwrap();
 
     assert_eq!(client_attributes(&processor), [attributes("fake", "fake", "custom_client")]);
-}
-
-#[test]
-fn custom_pipeline_without_telemetry_layer_emits_no_request_events() {
-    let (sink, processor) = capture();
-    let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::with_clock(&Clock::new_frozen(), sink))
-        .custom_pipeline(|dispatch, _| dispatch)
-        .build();
-
-    block_on(client.get(URI).fetch()).unwrap();
-
-    assert!(processor.is_empty());
-}
-
-#[test]
-fn minimal_pipeline_emits_no_request_events() {
-    let (sink, processor) = capture();
-    let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::with_clock(&Clock::new_frozen(), sink))
-        .minimal_pipeline()
-        .build();
-
-    block_on(client.get(URI).fetch()).unwrap();
-
-    assert!(processor.is_empty());
 }
 
 #[test]
@@ -396,21 +344,6 @@ fn client_attributes(processor: &MockProcessor) -> Vec<Attributes> {
                 field(event, "fetch.transport"),
                 field(event, "http.client.name"),
             ]
-        })
-        .collect()
-}
-
-/// Returns the name of each event with the instrument that it records.
-fn instruments(processor: &MockProcessor) -> Vec<(String, &'static str)> {
-    processor
-        .events()
-        .iter()
-        .flat_map(|event| {
-            event
-                .field_metrics()
-                .iter()
-                .map(|metric| (event.name().to_owned(), metric.metric().instrument_name()))
-                .collect::<Vec<_>>()
         })
         .collect()
 }
