@@ -7,7 +7,7 @@
 //! deps. [`Telemetry`][crate::telemetry::Telemetry], [`TelemetryLayer`][crate::telemetry::TelemetryLayer]
 //! and [`Client`][crate::telemetry::Client] build the layer of those events. A custom
 //! pipeline gets the layer of its client from
-//! [`PipelineContext::client_telemetry`](crate::pipeline::PipelineContext::client_telemetry).
+//! [`PipelineContext::telemetry_layer`](crate::pipeline::PipelineContext::telemetry_layer).
 //! [`ConnectionInfo`][crate::telemetry::ConnectionInfo] describes the connection that served a
 //! response.
 //!

@@ -217,7 +217,7 @@
 //! drops the body. See [Bodies](#bodies).
 //!
 //! In [`fetch`](https://docs.rs/fetch), a custom pipeline emits request events only if it stacks the layer of
-//! `PipelineContext::client_telemetry()`.
+//! `PipelineContext::telemetry_layer()`.
 //!
 //! ## Client events
 //!

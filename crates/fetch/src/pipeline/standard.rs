@@ -91,7 +91,7 @@ impl StandardRequestPipeline {
         let router = context.router();
 
         Self {
-            total_telemetry: context.client_telemetry().report_total_duration(true),
+            total_telemetry: context.telemetry_layer().report_total_duration(true),
             total_timeout: HttpTimeout::layer(TOTAL_TIMEOUT_NAME, options)
                 .http_timeout_error()
                 .timeout(TOTAL_TIMEOUT_DURATION),
@@ -106,7 +106,7 @@ impl StandardRequestPipeline {
                 .http_timeout_error()
                 .timeout(ATTEMPT_TIMEOUT_DURATION),
             attempt_intercept: Intercept::layer(),
-            attempt_telemetry: context.client_telemetry(),
+            attempt_telemetry: context.telemetry_layer(),
             recovery_mode: RecoveryMode::default(),
         }
     }
@@ -218,7 +218,7 @@ impl StandardRequestPipeline {
     ///
     /// # Defaults
     ///
-    /// The layer of [`PipelineContext::client_telemetry`].
+    /// The layer of [`PipelineContext::telemetry_layer`].
     #[must_use]
     pub fn attempt_telemetry(mut self, configure: impl FnOnce(TelemetryLayer<Client>) -> TelemetryLayer<Client>) -> Self {
         self.attempt_telemetry = configure(self.attempt_telemetry);
@@ -233,7 +233,7 @@ impl StandardRequestPipeline {
     ///
     /// # Defaults
     ///
-    /// The layer of [`PipelineContext::client_telemetry`] with
+    /// The layer of [`PipelineContext::telemetry_layer`] with
     /// [`report_total_duration(true)`](TelemetryLayer::report_total_duration).
     #[must_use]
     pub fn total_telemetry(mut self, configure: impl FnOnce(TelemetryLayer<Client>) -> TelemetryLayer<Client>) -> Self {

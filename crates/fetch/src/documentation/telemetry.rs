@@ -36,7 +36,7 @@
 //! `http_telemetry` list the attributes and the bucket boundaries of both histograms.
 //!
 //! A custom pipeline emits request events only if it stacks the layer of
-//! [`PipelineContext::client_telemetry`](crate::pipeline::PipelineContext::client_telemetry). A
+//! [`PipelineContext::telemetry_layer`](crate::pipeline::PipelineContext::telemetry_layer). A
 //! minimal pipeline emits no request events.
 //!
 //! # Connection telemetry

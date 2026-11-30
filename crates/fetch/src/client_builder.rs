@@ -225,8 +225,7 @@ impl HttpClientBuilder {
     ///             HttpRetry::layer("my_retry", ctx.resilience_context())
     ///                 .http_configure_defaults()
     ///                 .max_retry_attempts(1),
-    ///             // Below the retry, the layer emits one event for each attempt.
-    ///             ctx.client_telemetry(),
+    ///             ctx.telemetry_layer(),
     ///             dispatch,
     ///         );
     ///         stack.into_service()

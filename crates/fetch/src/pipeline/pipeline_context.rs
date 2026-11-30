@@ -80,11 +80,11 @@ impl PipelineContext {
     /// # use fetch::HttpClientBuilder;
     /// # use layered::Stack;
     /// # fn configure(builder: HttpClientBuilder) -> HttpClientBuilder {
-    /// builder.custom_pipeline(|dispatch, ctx| (ctx.client_telemetry(), dispatch).into_service())
+    /// builder.custom_pipeline(|dispatch, ctx| (ctx.telemetry_layer(), dispatch).into_service())
     /// # }
     /// ```
     #[must_use]
-    pub fn client_telemetry(&self) -> TelemetryLayer<Client> {
+    pub fn telemetry_layer(&self) -> TelemetryLayer<Client> {
         Telemetry::client(self.sink.clone())
             .clock(&self.clock)
             .error_labels_with(collect_error_labels)
@@ -145,7 +145,7 @@ mod tests {
         let _ = context.clock();
         let _ = context.sink();
         let _ = context.resilience_context();
-        let _ = context.client_telemetry();
+        let _ = context.telemetry_layer();
         let _ = context.router();
     }
 }

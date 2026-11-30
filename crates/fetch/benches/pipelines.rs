@@ -107,7 +107,7 @@ fn entry(c: &mut Criterion) {
                 Timeout::layer("attempt_timeout", context.resilience_context())
                     .timeout(Duration::from_secs(10))
                     .http_timeout_error(),
-                context.client_telemetry(),
+                context.telemetry_layer(),
                 dispatch,
             );
 

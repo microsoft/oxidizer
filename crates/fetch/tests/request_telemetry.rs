@@ -236,11 +236,11 @@ fn custom_transport_names_reach_request_events() {
 }
 
 #[test]
-fn custom_pipeline_with_client_telemetry_emits_client_attributes() {
+fn custom_pipeline_with_telemetry_layer_emits_client_attributes() {
     let (sink, processor) = capture();
     let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::with_clock(&Clock::new_frozen(), sink))
         .name("custom_client")
-        .custom_pipeline(|dispatch, ctx| (ctx.client_telemetry(), dispatch).into_service())
+        .custom_pipeline(|dispatch, ctx| (ctx.telemetry_layer(), dispatch).into_service())
         .build();
 
     block_on(client.get(URI).fetch()).unwrap();
@@ -249,7 +249,7 @@ fn custom_pipeline_with_client_telemetry_emits_client_attributes() {
 }
 
 #[test]
-fn custom_pipeline_without_client_telemetry_emits_no_request_events() {
+fn custom_pipeline_without_telemetry_layer_emits_no_request_events() {
     let (sink, processor) = capture();
     let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::with_clock(&Clock::new_frozen(), sink))
         .custom_pipeline(|dispatch, _| dispatch)
