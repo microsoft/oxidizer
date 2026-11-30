@@ -9,6 +9,8 @@ use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRef, ActorRuntime, Context, Inbox, Reply, TimerHandle};
 use tick::ClockControl;
 
+use crate::support::within_turns;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Event {
     Fired,
@@ -21,7 +23,8 @@ enum Message {
     StartInterval(Duration),
     StartAndCancel,
     Cancel,
-    DrainAfterTimer,
+    /// Records `Fired`, then starts a zero-delay timer that sends this message again.
+    Again,
     Record(Event),
     Sync(Reply<()>),
 }
@@ -50,9 +53,11 @@ impl Actor for TimerActor {
                     timer.cancel();
                 }
             }
-            Message::DrainAfterTimer => {
-                ctx.start_timer(Duration::ZERO, Message::Record(Event::Fired));
-                ctx.drain();
+            Message::Again => {
+                self.events
+                    .send(Event::Fired)
+                    .expect("each test keeps the event receiver until the actor ends");
+                ctx.start_timer(Duration::ZERO, Message::Again);
             }
             Message::Record(event) => self
                 .events
@@ -151,34 +156,72 @@ async fn cancelled_timer_sends_nothing(cx: TaskContext, control: ClockControl) {
 }
 
 #[arty::test]
-async fn drain_ends_the_timers(cx: TaskContext) {
+async fn zero_delay_counts_as_one_millisecond(cx: TaskContext, control: ClockControl) {
+    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+
+    // The timer of `Again` is not due at once, so the mailbox message gets through.
+    actor.tell(Message::Again).await.unwrap();
+    actor.tell(Message::Record(Event::Mailbox(1))).await.unwrap();
+    within_turns(sync(&actor)).await;
+    assert_eq!(received(&events), [Event::Fired, Event::Mailbox(1)]);
+
+    control.advance(Duration::from_millis(1));
+    within_turns(sync(&actor)).await;
+    assert_eq!(received(&events), [Event::Fired]);
+}
+
+#[arty::test]
+async fn zero_period_counts_as_one_millisecond(cx: TaskContext, control: ClockControl) {
+    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+
+    actor.tell(Message::StartInterval(Duration::ZERO)).await.unwrap();
+    actor.tell(Message::Record(Event::Mailbox(1))).await.unwrap();
+    within_turns(sync(&actor)).await;
+    assert_eq!(received(&events), [Event::Mailbox(1)]);
+
+    control.advance(Duration::from_millis(1));
+    within_turns(sync(&actor)).await;
+    assert_eq!(received(&events), [Event::Tick(1)]);
+}
+
+#[arty::test]
+async fn drain_ends_the_timers(cx: TaskContext, control: ClockControl) {
     let runtime = ActorRuntime::new(&cx);
     let (events_tx, events) = flume::unbounded();
     let actor = runtime.builder().spawn(TimerActor {
         events: events_tx,
         timer: None,
     });
-
-    actor.tell(Message::DrainAfterTimer).await.unwrap();
+    actor.tell(Message::StartTimer(Duration::from_secs(1))).await.unwrap();
+    sync(actor.actor()).await;
     actor.tell(Message::Record(Event::Mailbox(1))).await.unwrap();
+
+    // The timer is due, but the actor reads the drain request first.
+    control.advance(Duration::from_secs(1));
+    actor.drain().await.unwrap();
 
     assert_eq!(actor.exit().await, ActorExit::Drained);
     assert_eq!(received(&events), [Event::Mailbox(1)]);
 }
 
 #[arty::test]
-async fn receive_loop_gets_timer_messages_first(cx: TaskContext) {
+async fn receive_loop_gets_timer_messages_first(cx: TaskContext, control: ClockControl) {
     let runtime = ActorRuntime::new(&cx);
+    let (waiting_tx, waiting) = oneshot::channel();
     let (first_two_tx, first_two) = oneshot::channel();
     let actor = runtime.spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
         // The timer continues after its handle is dropped.
-        ctx.start_timer(Duration::ZERO, 7);
+        ctx.start_timer(Duration::from_secs(1), 7);
+        let _ = waiting_tx.send(());
         let first = inbox.recv().await;
         let second = inbox.recv().await;
         let _ = first_two_tx.send((first, second));
     });
+    // The body waits in `recv`, so the delay of its timer has started.
+    waiting.await.unwrap();
 
     actor.tell(1).await.unwrap();
+    control.advance(Duration::from_secs(1));
 
     assert_eq!(first_two.await.unwrap(), (Ok(7), Ok(1)));
 }

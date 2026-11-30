@@ -157,7 +157,8 @@ impl<M: Message> Context<M> {
     ///
     /// The delay starts when the actor next waits for a message. For an
     /// [`Actor`](crate::Actor), that is when the current handler returns. The
-    /// clock of the Arty runtime measures the delay.
+    /// clock of the Arty runtime measures the delay. A delay of less than 1
+    /// millisecond counts as 1 millisecond.
     ///
     /// A timer message does not use mailbox space. The actor gets it before
     /// any message in the mailbox, but after a stop or drain request. After a
@@ -202,7 +203,7 @@ impl<M: Message> Context<M> {
     /// }
     /// ```
     pub fn start_timer(&self, delay: Duration, message: M) -> TimerHandle {
-        let delay = self.runtime.clock().delay(delay);
+        let delay = self.runtime.clock().delay(delay.max(MIN_DELAY));
         self.timers.start(stream::once(async move {
             delay.await;
             message
