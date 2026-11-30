@@ -15,11 +15,17 @@
 
 Integrates an Observed sink with the Arty runtime.
 
-Call [`ObservedExt::enable_observed`][__link0] with an [`observed::Sink`][__link1] before you
-submit a task. The first integration feature transfers enrichment into Arty
-async tasks. It captures the enrichment at submission time, restores it for
-each task poll, and removes it after the poll. Blocking functions submitted
-through `spawn_blocking` are not covered.
+Enrichment is context that a sink attaches to events. For example, a
+request ID can follow an event from its submission thread to another
+worker. The runnable
+[`observed_arty_basic`][__link0]
+example shows this behavior.
+
+Call [`ObservedExt::enable_observed`][__link1] with an [`observed::Sink`][__link2] before you
+submit a task. The integration transfers enrichment into Arty async tasks.
+It captures the enrichment at submission time, restores it for each task
+poll, and removes it after the poll. Blocking functions submitted through
+`spawn_blocking` are not covered.
 
 Enable the integration on a runtime builder:
 
@@ -48,17 +54,15 @@ runtime
 runtime.stop()?;
 ```
 
-Live registration runs immediately on the calling worker and is queued on
-other workers. An async task submitted on another worker before it processes
-that queue is not covered. Configure the runtime builder when every async
-task must receive the integration.
+Arty enables the integration on the calling worker immediately. Each other
+worker enables it when that worker processes the queued registration. Until
+then, tasks that worker submits do not inherit enrichment. Configure the
+runtime builder when every async task must receive the integration.
 
-Arty runs the task-spawn callback on the submitting worker when one exists.
-Submissions from outside the runtime use Arty’s worker-neutral callback.
-Arty moves the captured transfer to the target worker, creates the poll
-observer there, and keeps that observer on the target worker.
+The integration captures enrichment from the thread that submits an async
+task, even if that thread is not an Arty worker.
 
-Enrichment added inside the task stays above the transferred enrichment.
+Captured enrichment appears before enrichment added inside the task.
 The integration restores the previous worker enrichment after every poll.
 
 
@@ -67,6 +71,7 @@ The integration restores the previous worker enrichment after every poll.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_arty">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbYHtCfW0WwjsbM5SzdSb3T3AbAZDJNbA5sSgbwJ1wfKM0eL5hZIKCaG9ic2VydmVkZjAuMzEuMIJtb2JzZXJ2ZWRfYXJ0eWUwLjEuMA
- [__link0]: https://docs.rs/observed_arty/0.1.0/observed_arty/?search=ObservedExt::enable_observed
- [__link1]: https://docs.rs/observed/0.31.0/observed/?search=Sink
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbq1YcjQCuZ6cbPfomlgcPAYYbKh2NVIb9JT0bBEI0dO58r3lhZIKCaG9ic2VydmVkZjAuMzEuMIJtb2JzZXJ2ZWRfYXJ0eWUwLjEuMA
+ [__link0]: https://github.com/microsoft/oxidizer/tree/main/crates/observed_arty/examples/observed_arty_basic.rs
+ [__link1]: https://docs.rs/observed_arty/0.1.0/observed_arty/?search=ObservedExt::enable_observed
+ [__link2]: https://docs.rs/observed/0.31.0/observed/?search=Sink

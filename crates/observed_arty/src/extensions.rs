@@ -7,23 +7,21 @@ use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn};
 use arty::runtime::{RuntimeBuilder, RuntimeControl};
 use observed::Sink;
 use observed::context::{Transfer, TransferGuard};
-use thread_aware::ThreadAware;
 
 /// Configures Observed sink integration for an Arty runtime.
 ///
 /// Its private fields let later releases add configuration without changing
 /// [`ObservedExt::enable_observed`].
 ///
-/// Clone this value when another owner needs it. It intentionally does not
-/// implement `Copy`, so later configuration fields do not inherit implicit
-/// copying without an explicit API decision.
-#[derive(Clone, Debug, ThreadAware)]
+/// Pass `ObservedOptions`, [`Sink`], or `&Sink` to
+/// [`ObservedExt::enable_observed`]. The borrowed form clones the sink handle.
+#[derive(Clone, Debug)]
 pub struct ObservedOptions {
     sink: Sink,
 }
 
 impl ObservedOptions {
-    /// Creates configuration for `sink`.
+    /// Selects the sink that supplies enrichment for covered async tasks.
     #[must_use]
     pub const fn new(sink: Sink) -> Self {
         Self { sink }
@@ -89,16 +87,21 @@ impl ObservedExt for &RuntimeControl {
     }
 }
 
-fn task_spawn(options: ObservedOptions) -> HookFn<TaskSpawn, ObservedOptions> {
-    HookFn::new(options, capture_enrichment)
+fn task_spawn(options: ObservedOptions) -> HookFn<TaskSpawn, Sink> {
+    HookFn::new(options.sink, capture_enrichment)
 }
 
-fn capture_enrichment(event: &mut TaskSpawn, options: &ObservedOptions) {
-    event.observe_with(options.sink.transfer_context(), ObservedTask::new);
+fn capture_enrichment(event: &mut TaskSpawn, sink: &Sink) {
+    // Arty moves the transfer with the task. The target worker then constructs
+    // and retains the observer, so its guard can remain thread-bound.
+    event.observe_with(sink.transfer_context(), ObservedTask::new);
 }
 
+/// Keeps the task snapshot and the thread-bound state for one active poll.
 struct ObservedTask {
+    /// The submitting thread's captured enrichment, retained across polls.
     transfer: Transfer,
+    /// The destination worker's prior context, installed only during a poll.
     guard: Option<TransferGuard>,
 }
 
@@ -110,10 +113,12 @@ impl ObservedTask {
 
 impl TaskObserver for ObservedTask {
     fn poll_start(&mut self) {
+        // The guard is created on the worker because restoration is thread-affine.
         self.guard = Some(self.transfer.apply_current_thread());
     }
 
     fn poll_end(&mut self, _outcome: Poll<()>) {
+        // Drop the guard before another task can poll on this worker.
         self.guard = None;
     }
 }
@@ -139,6 +144,7 @@ mod tests {
     #[global_allocator]
     static ALLOCATOR: Allocator<System> = Allocator::system();
 
+    // An inexpensive repeated workload makes per-poll allocations easier to detect.
     const MEASURED_POLLS: usize = 1_000;
 
     #[test]
