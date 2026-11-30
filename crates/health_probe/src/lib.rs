@@ -23,12 +23,13 @@
 //!
 //! # Usage
 //!
-//! Create a component publisher and retain it in application state. Run the readiness server as a
-//! long-lived task.
+//! Create a component publisher and retain it in application state. Poll the readiness server
+//! beside the application future so an initial bind error stops the process.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! # #[cfg(feature = "tcp-readiness-tokio")] {
+//! # tokio::runtime::Runtime::new()?.block_on(async {
 //! use health::{Aggregator, Health};
 //! use health_probe::tcp::readiness_tokio;
 //! use observed::Sink;
@@ -39,17 +40,26 @@
 //! let mut publisher = startup.publisher_with(Health::Unhealthy, [("phase", "starting")]);
 //! let monitor = aggregator.monitor();
 //!
-//! let server = tokio::spawn(readiness_tokio::serve(
+//! let readiness = readiness_tokio::serve(
 //!     monitor,
 //!     "0.0.0.0:8081".parse()?,
 //!     Clock::new_tokio(),
-//! ));
+//! );
 //!
 //! // Initialization succeeded.
 //! publisher.publish(Health::Healthy, [("phase", "running")]);
 //!
-//! // Retain `publisher` and `server` for the application lifetime.
-//! # server.abort();
+//! let application = async {
+//!     // Run the application until shutdown.
+//!     std::future::pending::<()>().await;
+//! };
+//!
+//! tokio::select! {
+//!     result = readiness => result?,
+//!     () = application => {}
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! # })?;
 //! # }
 //! # Ok(())
 //! # }

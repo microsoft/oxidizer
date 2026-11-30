@@ -91,6 +91,7 @@ impl TcpIo for TokioTcp {
 ///
 /// Returns an error when the server cannot bind `address` before it has listened
 /// successfully. Later bind failures are retried while the process remains healthy.
+/// The future runs until cancellation and does not return successfully.
 pub async fn serve(mut monitor: Monitor, address: SocketAddr, clock: Clock) -> io::Result<()> {
     serve_with(TokioTcp, &mut monitor, address, &clock).await
 }
