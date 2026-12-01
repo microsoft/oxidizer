@@ -129,6 +129,11 @@
 //! [`ActorRuntime::with_capacity`] sets the capacity for every later spawn
 //! from that runtime. [`ActorSpawner::capacity`] sets it for one spawn.
 //!
+//! The mailbox and the control queue are channels from `performables`. To
+//! record their activity as Seismograph telemetry, turn on the `seismograph`
+//! feature of `performables` in your own `Cargo.toml`. Enactor has no feature
+//! of its own for this.
+//!
 //! # Timers
 //!
 //! [`Context::start_timer`] sends the actor a message once, after a delay.
