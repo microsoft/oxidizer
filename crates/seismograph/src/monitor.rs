@@ -1191,7 +1191,7 @@ mod tests {
     #[test]
     fn stopped_runtime_recording_retains_session_policies_and_events() {
         use crate::recorder::event::{BacktraceCapture, EventClass, EventKind, EventTimestamp, Record};
-        use crate::recorder::runtime::{RuntimeEvent, RuntimeId};
+        use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
 
         let _test = crate::recorder::TEST_LOCK.lock().unwrap();
         let configuration = RecordingConfiguration {
@@ -1209,6 +1209,7 @@ mod tests {
                 RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
                     worker_id: None,
+                    type_id: TypeDescriptorId::from_raw(1),
                     subject_id: 1,
                     related_id: 0,
                     value_0: 0,

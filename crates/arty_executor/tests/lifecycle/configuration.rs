@@ -7,14 +7,12 @@ use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
 use std::panic::{RefUnwindSafe, UnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::{Context, Poll, Waker};
-use std::thread;
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
-use arty_executor::{
-    ExecutorBuilder, PanicPolicy, ShutdownCause, TaskBuilder, TaskCompletion, TaskInstrumentation, TaskSet, discard_task_panic_payload,
-};
+use arty_executor::{ExecutorBuilder, PanicPolicy, ShutdownCause, TaskBuilder, TaskObserver, TaskSet, discard_task_panic_payload};
+use seismograph::recorder::event::{BacktraceCapture, EventKind};
 use seismograph_runtime::TaskIdentity;
 use static_assertions::assert_not_impl_any;
 
@@ -23,6 +21,8 @@ use super::support::{DiscardCompletion, TaskBuilderExt as _};
 assert_not_impl_any!(TaskSet: Send, Sync);
 // Captured enrichment can contain user-defined interior state.
 assert_not_impl_any!(TaskBuilder<'static, std::future::Ready<()>>: UnwindSafe, RefUnwindSafe);
+
+static RECORDING: Mutex<()> = Mutex::new(());
 
 #[test]
 fn default_builder() {
@@ -72,8 +72,7 @@ fn current_identity_follows_each_poll_and_child_submission_without_monitoring() 
                 }
             }),
         )
-        .instrument(())
-        .inspect(Some)
+        .observe(())
         .register(DiscardCompletion);
     executor
         .tasks()
@@ -93,6 +92,226 @@ fn current_identity_follows_each_poll_and_child_submission_without_monitoring() 
     assert!(child_polled.get());
     assert!(sibling_polled.get());
     assert!(!executor.has_tasks());
+}
+
+#[test]
+fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    let runtime = seismograph_runtime::Runtime::builder("late-recording").build();
+    let worker = runtime.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+    let identity = TaskIdentity::from_location(std::panic::Location::caller());
+    let mut executor = ExecutorBuilder::new().monitoring(worker).build();
+    executor.tasks().task(identity, std::future::ready(())).register(DiscardCompletion);
+    seismograph::recorder(seismograph::recorder::Configuration {
+        runtime_tasks: seismograph::recorder::Policy::all(false),
+        ..seismograph::recorder::Configuration::default()
+    });
+
+    let _ = executor.execute_cycle();
+
+    let kinds = seismograph::recorder::current_thread_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+        .map(|event| event.kind)
+        .collect::<Vec<_>>();
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    assert_eq!(
+        kinds,
+        [
+            seismograph::recorder::event::EventKind::TaskPollStarted,
+            seismograph::recorder::event::EventKind::TaskPollFinished,
+            seismograph::recorder::event::EventKind::TaskCompleted,
+        ]
+    );
+}
+
+#[test]
+fn task_created_without_monitoring_emits_cancellation_after_a_recorded_pending_poll() {
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    let runtime = seismograph_runtime::Runtime::builder("late-recorded-cancellation").build();
+    let worker = runtime.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+    let identity = TaskIdentity::from_location(std::panic::Location::caller());
+    let mut executor = ExecutorBuilder::new().monitoring(worker).build();
+    executor
+        .tasks()
+        .task(identity, std::future::pending::<()>())
+        .register(DiscardCompletion);
+    seismograph::recorder(seismograph::recorder::Configuration {
+        runtime_tasks: seismograph::recorder::Policy::all(false),
+        ..seismograph::recorder::Configuration::default()
+    });
+
+    let _ = executor.execute_cycle();
+    executor.shutdown().trigger(ShutdownCause::default());
+    let _ = executor.execute_cycle();
+
+    let kinds = seismograph::recorder::current_thread_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+        .map(|event| event.kind)
+        .collect::<Vec<_>>();
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    assert_eq!(
+        kinds,
+        [
+            seismograph::recorder::event::EventKind::TaskPollStarted,
+            seismograph::recorder::event::EventKind::TaskPollFinished,
+            seismograph::recorder::event::EventKind::TaskCanceled,
+        ]
+    );
+}
+
+#[test]
+fn silent_poll_discards_ready_timestamp_before_recording_resumes() {
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder(seismograph::recorder::Configuration {
+        runtime_tasks: seismograph::recorder::Policy::all(false),
+        ..seismograph::recorder::Configuration::default()
+    });
+    let runtime = seismograph_runtime::Runtime::builder("silent-ready-discard").build();
+    let worker = runtime.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+    let identity = TaskIdentity::from_location(std::panic::Location::caller());
+    let mut executor = ExecutorBuilder::new().monitoring(worker).build();
+    let polls = Rc::new(Cell::new(0));
+    let observed_polls = Rc::clone(&polls);
+    let captured = Rc::new(RefCell::new(None));
+    let saved = Rc::clone(&captured);
+    executor
+        .tasks()
+        .task(
+            identity,
+            poll_fn(move |cx| {
+                let poll = observed_polls.get() + 1;
+                observed_polls.set(poll);
+                match poll {
+                    1 => {
+                        saved.borrow_mut().replace(cx.waker().clone());
+                        Poll::Pending
+                    }
+                    2 => {
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    }
+                    _ => Poll::Ready(()),
+                }
+            }),
+        )
+        .register(DiscardCompletion);
+
+    let _ = executor.execute_cycle();
+    captured.borrow().as_ref().unwrap().wake_by_ref();
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    let _ = executor.execute_cycle();
+    seismograph::recorder(seismograph::recorder::Configuration {
+        runtime_tasks: seismograph::recorder::Policy::all(false),
+        ..seismograph::recorder::Configuration::default()
+    });
+    let _ = executor.execute_cycle();
+
+    let ready_events = seismograph::recorder::current_thread_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| {
+            event.kind == EventKind::TaskReady && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get())
+        })
+        .count();
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    assert_eq!(polls.get(), 3);
+    assert_eq!(ready_events, 0);
+}
+
+#[test]
+fn monitored_task_emits_cancellation_after_recording_stops_and_resumes() {
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder(seismograph::recorder::Configuration {
+        runtime_tasks: seismograph::recorder::Policy::all(false),
+        ..seismograph::recorder::Configuration::default()
+    });
+    let runtime = seismograph_runtime::Runtime::builder("recording-toggle-cancellation").build();
+    let worker = runtime.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+    let identity = TaskIdentity::from_location(std::panic::Location::caller());
+    let queued = runtime
+        .async_task(identity, seismograph_runtime::TaskProperties::default)
+        .unwrap()
+        .enqueued(0);
+    let mut executor = ExecutorBuilder::new().monitoring(worker).build();
+    executor
+        .tasks()
+        .task(
+            identity,
+            poll_fn(|cx| {
+                cx.waker().wake_by_ref();
+                Poll::<()>::Pending
+            }),
+        )
+        .monitor(queued)
+        .register(DiscardCompletion);
+    assert_eq!(executor.tasks().len(), 1);
+    assert_eq!(executor.tasks().queue_len(), 1);
+    assert!(
+        !seismograph::recorder::current_thread_events()
+            .unwrap()
+            .into_iter()
+            .any(|event| event.kind == EventKind::TaskCanceled
+                && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+    );
+
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    let _ = executor.execute_cycle();
+    seismograph::recorder(seismograph::recorder::Configuration {
+        runtime_tasks: seismograph::recorder::Policy::all(false),
+        ..seismograph::recorder::Configuration::default()
+    });
+    let _ = executor.execute_cycle();
+    executor.shutdown().trigger(ShutdownCause::default());
+    let _ = executor.execute_cycle();
+
+    let canceled = seismograph::recorder::current_thread_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+        .any(|event| event.kind == EventKind::TaskCanceled);
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    assert!(canceled);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native tests cover backtrace capture, which Miri does not provide")]
+fn late_recorded_task_panics_use_the_runtime_backtrace_policy() {
+    let _recording = RECORDING.lock().unwrap();
+    for (backtrace, expected_stack) in [(BacktraceCapture::Always, true), (BacktraceCapture::Never, false)] {
+        seismograph::recorder(seismograph::recorder::Configuration::default());
+        let runtime = seismograph_runtime::Runtime::builder("late-recorded-panic")
+            .lifecycle_backtraces(backtrace)
+            .build();
+        let worker = runtime.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+        let identity = TaskIdentity::from_location(std::panic::Location::caller());
+        let mut executor = ExecutorBuilder::new().monitoring(worker).panic_policy(PanicPolicy::IGNORE).build();
+        executor
+            .tasks()
+            .task(identity, async { panic!("late recorded panic") })
+            .register(DiscardCompletion);
+        seismograph::recorder(seismograph::recorder::Configuration {
+            runtime_tasks: seismograph::recorder::Policy::all(false),
+            ..seismograph::recorder::Configuration::default()
+        });
+
+        let _ = executor.execute_cycle();
+
+        let event = seismograph::recorder::current_thread_events()
+            .unwrap()
+            .into_iter()
+            .find(|event| {
+                event.kind == EventKind::TaskPanicked && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get())
+            })
+            .unwrap();
+        assert_eq!(!event.call_stack.is_empty(), expected_stack);
+    }
+    seismograph::recorder(seismograph::recorder::Configuration::default());
 }
 
 #[test]
@@ -136,7 +355,7 @@ fn current_identity_clears_after_task_panic_and_cancellation() {
 fn current_identity_clears_when_poll_instrumentation_unwinds() {
     struct PanickingInstrumentation(TaskIdentity, TaskSet);
 
-    impl TaskInstrumentation for PanickingInstrumentation {
+    impl TaskObserver for PanickingInstrumentation {
         fn poll_start(&mut self) {
             assert_eq!(self.1.current(), Some(self.0));
             panic!("poll instrumentation unwinds");
@@ -148,71 +367,13 @@ fn current_identity_clears_when_poll_instrumentation_unwinds() {
     executor
         .tasks()
         .task(identity, std::future::pending::<()>())
-        .instrument(PanickingInstrumentation(identity, executor.tasks()))
+        .observe(PanickingInstrumentation(identity, executor.tasks()))
         .register(DiscardCompletion);
 
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| executor.execute_cycle()));
 
     assert_eq!(*result.unwrap_err().downcast::<&str>().unwrap(), "poll instrumentation unwinds");
     assert_eq!(executor.tasks().current(), None);
-}
-
-#[test]
-fn instrumentation_receives_native_identity_for_inspection_and_all_outcomes() {
-    struct IdentityCallbacks(Rc<RefCell<Vec<(&'static str, TaskIdentity)>>>);
-
-    impl TaskInstrumentation for IdentityCallbacks {
-        fn inspect(&self, identity: &TaskIdentity, _state: arty_executor::TaskState, visitor: &mut dyn FnMut(&dyn std::any::Any)) {
-            visitor(identity);
-        }
-
-        fn completed(&mut self, identity: &TaskIdentity) {
-            self.0.borrow_mut().push(("completed", *identity));
-        }
-
-        fn panicked(&mut self, identity: &TaskIdentity) {
-            self.0.borrow_mut().push(("panicked", *identity));
-        }
-
-        fn cancelled(&mut self, identity: &TaskIdentity) {
-            self.0.borrow_mut().push(("cancelled", *identity));
-        }
-    }
-
-    for (outcome, expected) in [(0, "completed"), (1, "panicked"), (2, "cancelled"), (3, "cancelled")] {
-        let mut executor = ExecutorBuilder::new().panic_policy(PanicPolicy::IGNORE).build();
-        let identity = TaskIdentity::from_location(std::panic::Location::caller());
-        let callbacks = Rc::new(RefCell::new(Vec::new()));
-        if outcome == 3 {
-            executor.shutdown().trigger(ShutdownCause::default());
-        }
-        executor
-            .tasks()
-            .task(
-                identity,
-                poll_fn(move |_| match outcome {
-                    0 => Poll::Ready(()),
-                    1 => panic!("task panic retains its identity"),
-                    _ => Poll::Pending,
-                }),
-            )
-            .instrument(IdentityCallbacks(Rc::clone(&callbacks)))
-            .inspect(Some)
-            .register(DiscardCompletion);
-        let mut inspected = Vec::new();
-        executor.inspect(1, |identity: &TaskIdentity| inspected.push(*identity)).unwrap();
-        assert_eq!(inspected, if outcome == 3 { vec![] } else { vec![identity] });
-        assert_eq!(executor.tasks().current(), None);
-
-        let _ = executor.execute_cycle();
-        if outcome == 2 {
-            executor.shutdown().trigger(ShutdownCause::default());
-            let _ = executor.execute_cycle();
-        }
-
-        assert_eq!(*callbacks.borrow(), [(expected, identity)]);
-        assert_eq!(executor.tasks().current(), None);
-    }
 }
 
 #[test]
@@ -266,7 +427,7 @@ struct PollOutcomes {
     outcomes: Rc<RefCell<Vec<Poll<()>>>>,
 }
 
-impl TaskInstrumentation for PollOutcomes {
+impl TaskObserver for PollOutcomes {
     fn poll_start(&mut self) {
         self.starts.set(self.starts.get() + 1);
     }
@@ -296,7 +457,7 @@ fn task_observer_receives_each_poll_outcome() {
                 }
             }),
         )
-        .instrument(PollOutcomes {
+        .observe(PollOutcomes {
             starts: Rc::clone(&starts),
             outcomes: Rc::clone(&outcomes),
         })
@@ -307,127 +468,6 @@ fn task_observer_receives_each_poll_outcome() {
 
     assert_eq!(starts.get(), 2);
     assert_eq!(*outcomes.borrow(), [Poll::Pending, Poll::Ready(())]);
-}
-
-struct PanickingCancellation;
-
-impl TaskInstrumentation for PanickingCancellation {
-    fn cancelled(&mut self, _identity: &TaskIdentity) {
-        panic!("instrumentation cancellation");
-    }
-}
-
-enum TerminalPanic {
-    Completed,
-    Panicked,
-}
-
-impl TaskInstrumentation for TerminalPanic {
-    fn completed(&mut self, _identity: &TaskIdentity) {
-        if matches!(self, Self::Completed) {
-            panic!("instrumentation completion");
-        }
-    }
-
-    fn panicked(&mut self, _identity: &TaskIdentity) {
-        if matches!(self, Self::Panicked) {
-            panic!("instrumentation panic");
-        }
-    }
-}
-
-#[derive(Debug)]
-struct RecordCompletion(Rc<Cell<Option<&'static str>>>);
-
-impl TaskCompletion<()> for RecordCompletion {
-    fn completed(self, (): ()) {
-        self.0.set(Some("completed"));
-    }
-
-    fn panicked(self, panic: arty_executor::TaskPanicPayload, _cause: Option<arty_executor::ShutdownCause>) {
-        discard_task_panic_payload(panic);
-        self.0.set(Some("panicked"));
-    }
-
-    fn cancelled(self, _cause: arty_executor::ShutdownCause) {
-        self.0.set(Some("cancelled"));
-    }
-}
-
-#[test]
-fn terminal_instrumentation_panics_after_completion_delivery() {
-    for (future_panics, instrumentation, message, outcome) in [
-        (false, TerminalPanic::Completed, "instrumentation completion", "completed"),
-        (true, TerminalPanic::Panicked, "instrumentation panic", "panicked"),
-    ] {
-        let mut executor = ExecutorBuilder::new().panic_policy(PanicPolicy::IGNORE).build();
-        let delivered = Rc::new(Cell::new(None));
-        executor
-            .tasks()
-            .task(
-                TaskIdentity::from_location(std::panic::Location::caller()),
-                poll_fn(move |_| {
-                    assert!(!future_panics, "task panic");
-                    Poll::Ready(())
-                }),
-            )
-            .instrument(instrumentation)
-            .register(RecordCompletion(Rc::clone(&delivered)));
-
-        let panic = catch_unwind(std::panic::AssertUnwindSafe(|| executor.execute_cycle())).unwrap_err();
-
-        assert_eq!(*panic.downcast::<&str>().unwrap(), message);
-        assert_eq!(delivered.get(), Some(outcome));
-    }
-}
-
-struct CaptureWaker {
-    waker: std::sync::mpsc::Sender<Waker>,
-    dropped: std::sync::mpsc::Sender<thread::ThreadId>,
-}
-
-impl Future for CaptureWaker {
-    type Output = ();
-
-    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        self.waker.send(cx.waker().clone()).unwrap();
-        Poll::Pending
-    }
-}
-
-impl Drop for CaptureWaker {
-    fn drop(&mut self) {
-        self.dropped.send(thread::current().id()).unwrap();
-    }
-}
-
-#[test]
-fn panicking_cancellation_retires_payload_before_remote_waker_release() {
-    let owner = thread::current().id();
-    let (waker_tx, waker_rx) = std::sync::mpsc::channel();
-    let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
-    let mut executor = ExecutorBuilder::new().build();
-    executor
-        .tasks()
-        .task(
-            TaskIdentity::from_location(std::panic::Location::caller()),
-            CaptureWaker {
-                waker: waker_tx,
-                dropped: dropped_tx,
-            },
-        )
-        .instrument(PanickingCancellation)
-        .register(DiscardCompletion);
-    _ = executor.execute_cycle();
-    let waker = waker_rx.recv().unwrap();
-    executor.shutdown().trigger(arty_executor::ShutdownCause::default());
-
-    let panic = catch_unwind(std::panic::AssertUnwindSafe(|| executor.execute_cycle())).unwrap_err();
-    assert_eq!(*panic.downcast::<&str>().unwrap(), "instrumentation cancellation");
-    assert_eq!(dropped_rx.recv().unwrap(), owner);
-    drop(executor);
-
-    thread::spawn(move || drop(waker)).join().unwrap();
 }
 
 #[test]
