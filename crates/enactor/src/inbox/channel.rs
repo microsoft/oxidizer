@@ -8,6 +8,9 @@
 //! message back, and a send that you drop leaves the queue of waiting sends.
 //! The channels also record Seismograph telemetry when the `seismograph`
 //! feature of `performables` is on.
+//!
+//! A bounded channel allocates room for messages only as they queue up. An
+//! actor that gets few messages then keeps a small mailbox.
 
 use std::error::Error;
 use std::fmt;
@@ -163,9 +166,9 @@ impl<T> Receiver<T> {
 }
 
 impl<T> Channel<T> {
-    /// Creates a bounded channel.
+    /// Creates a bounded channel that allocates room for messages as they queue up.
     pub(crate) fn bounded(capacity: usize) -> (Sender<T>, Receiver<T>) {
-        let (tx, rx) = channel::bounded(capacity);
+        let (tx, rx) = channel::bounded_lazy(capacity);
         (Sender(tx), Receiver(rx))
     }
 
