@@ -387,13 +387,13 @@ fn gamma_survivor_layer_uses_injected_resource_memory() {
             }));
         let response = handler.execute(request(Method::GET, Some("gzip"))).await.unwrap();
         let compressed = response.into_body().into_bytes().await.unwrap();
+        assert!(RESERVATIONS.load(Ordering::Relaxed) > before);
         assert_eq!(
             compressors::format::decompress(Format::Gzip, compressed, &resources)
                 .unwrap()
                 .to_vec(),
             b"payload"
         );
-        assert!(RESERVATIONS.load(Ordering::Relaxed) > before);
     });
 }
 
