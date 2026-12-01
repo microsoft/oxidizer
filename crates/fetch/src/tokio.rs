@@ -325,7 +325,7 @@ fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend 
     }
 
     #[cfg(any(feature = "rustls", test))]
-    {
+    let builder = {
         // rustls uses aws-lc-rs by default.
         let provider = std::sync::Arc::new(::rustls::crypto::aws_lc_rs::default_provider());
         let verifier = std::sync::Arc::new(
@@ -333,19 +333,22 @@ fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend 
                 .expect("the platform certificate verifier must initialize with the aws-lc-rs crypto provider"),
         );
         // configure_rustls makes rustls the default backend.
-        builder = builder.configure_rustls(provider, verifier);
-    }
+        builder.configure_rustls(provider, verifier)
+    };
 
-    #[cfg(all(not(test), feature = "native-tls", not(feature = "rustls")))]
-    {
-        builder = builder.defaults_to_native_tls();
-    }
+    #[cfg(all(feature = "native-tls", not(any(feature = "rustls", test))))]
+    let builder = with_native_tls_default(builder);
 
     // Transport build is infallible, so invalid TlsOptions are a programming error reported
     // during client construction.
     builder
         .build_backend(tls)
         .expect("TLS backend construction must succeed for the configured TlsOptions")
+}
+
+#[cfg(any(test, all(feature = "native-tls", not(feature = "rustls"))))]
+fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
+    builder.defaults_to_native_tls()
 }
 
 #[cfg(test)]
@@ -360,6 +363,15 @@ mod tests {
     use tick::Clock;
 
     use super::{HttpConnector, SocketOptions, TokioConnector, widen_socket_buffer_size};
+
+    #[test]
+    #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and default backend selection")]
+    fn native_tls_default_is_used_when_no_backend_is_explicit() {
+        let builder = super::with_native_tls_default(super::TlsBackendBuilder::new());
+        let backend = builder.build_backend(super::TlsOptions::default()).unwrap();
+
+        assert!(matches!(backend, super::TlsBackend::NativeTls(_)));
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and socket option forwarding")]

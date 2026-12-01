@@ -879,6 +879,42 @@ fn queued_remote_children_retain_their_recorded_parent() {
 }
 
 #[test]
+fn async_parents_are_reported_for_blocking_children() {
+    let _recording = RecorderGuard::new();
+    let runtime = runtime("async-parent-of-blocking-task");
+    let (started, ready) = mpsc::channel();
+    let (spawned, child_handle) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let parent = runtime.scheduler().spawn_anywhere(
+        Unaware((started, spawned, released)),
+        |cx, Unaware((started, spawned, released))| async move {
+            let child = cx.scheduler().spawn_blocking(move || {
+                started.send(()).unwrap();
+                receive(&released);
+            });
+            spawned.send(child).unwrap();
+            pending::<()>().await;
+        },
+    );
+    let child = receive(&child_handle);
+    receive(&ready);
+    let snapshot = capture(&runtime);
+    release.send(()).unwrap();
+    child.join().unwrap();
+    runtime.stop().unwrap();
+    assert!(parent.join().unwrap_err().is_shutdown());
+
+    assert_eq!(snapshot.tasks.len(), 2);
+    let child = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.activity.unwrap().state == TaskActivityState::Running)
+        .unwrap();
+    let parent = snapshot.tasks.iter().find(|task| task.id != child.id).unwrap();
+    assert_eq!(child.parent, Some(parent.id));
+}
+
+#[test]
 fn blocking_callbacks_do_not_establish_an_async_parent() {
     let _recording = RecorderGuard::new();
     seismograph::recorder(Configuration {

@@ -145,7 +145,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     ///
     /// Caller must have observed a successful `try_alloc*` /
     /// `try_reserve_*` on this mutator immediately prior (without
-    /// intervening `CurrentChunk::replace` / `drop_replace`).
+    /// intervening `CurrentChunk::replace`).
     #[inline]
     pub(crate) unsafe fn chunk_ptr_unchecked(&self) -> NonNull<Chunk<A>> {
         // SAFETY: the caller guarantees (via this fn's `# Safety` contract) that
