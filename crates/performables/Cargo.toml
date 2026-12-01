@@ -50,9 +50,6 @@ libc = { workspace = true }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 
-[target.'cfg(loom)'.dev-dependencies]
-loom = { workspace = true }
-
 [dev-dependencies]
 alloc_tracker = { workspace = true }
 criterion = { workspace = true }
@@ -65,6 +62,9 @@ static_assertions = { workspace = true }
 testing_aids = { path = "../testing_aids" }
 thread_aware = { path = "../thread_aware", default-features = false, features = ["test-utils"] }
 tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
 
 [[bench]]
 name = "performables_uncontended"
