@@ -108,7 +108,7 @@ pub struct Record {
     operation: Operation,
     recorder_thread_id: ThreadId,
     actor_thread_id: ThreadId,
-    actor_name: Option<String>,
+    actor_name: Option<Arc<str>>,
     sequence: EventSequence,
     address: Address,
     previous_address: Option<Address>,
@@ -157,6 +157,7 @@ pub(crate) struct Builder {
 }
 
 struct LifetimeBuilder {
+    id: u64,
     origin_index: usize,
     origin_thread_id: ThreadId,
     allocation_recorded: bool,
@@ -164,12 +165,12 @@ struct LifetimeBuilder {
     resized_size: Option<u64>,
     origin_size: u64,
     deallocated: bool,
-    record_indices: Vec<usize>,
+    record_count: usize,
 }
 
 struct ProjectedRecord {
     index: usize,
-    lifetime_id: u64,
+    lifetime_index: usize,
     operation: Operation,
     recorder_thread_id: ThreadId,
     actor_thread_id: ThreadId,
@@ -191,22 +192,23 @@ impl Builder {
     }
 
     pub(crate) fn finish(self, storage: &Arc<Storage>) -> Model {
-        let mut chronological = self.event_indices.clone();
+        let mut chronological = self.event_indices;
         chronological.sort_by_key(|&index| {
             let event = &storage.events[index];
             (event.timestamp.ticks(), event.thread_id.get(), event.sequence.get(), index)
         });
 
-        let mut pending = HashMap::<CorrelationKey, u64>::new();
-        let mut lifetime_builders = BTreeMap::<u64, LifetimeBuilder>::new();
-        let mut projected = Vec::with_capacity(self.event_indices.len());
+        let mut pending = HashMap::<CorrelationKey, usize>::with_capacity(chronological.len() / 2);
+        let mut lifetime_by_id = HashMap::<u64, usize>::with_capacity(chronological.len() / 2);
+        let mut lifetime_builders = Vec::<LifetimeBuilder>::with_capacity(chronological.len() / 2);
+        let mut projected = Vec::with_capacity(chronological.len());
         let recorder_names = storage
             .thread_logs
             .iter()
             .filter(|thread| !thread.name.is_empty())
             .map(|thread| (thread.thread_id, thread.name.as_str()))
             .collect::<HashMap<_, _>>();
-        let mut actor_names = HashMap::<ThreadId, String>::new();
+        let mut actor_names = HashMap::<ThreadId, Arc<str>>::with_capacity(storage.thread_logs.len());
 
         for index in chronological {
             let event = &storage.events[index];
@@ -214,22 +216,47 @@ impl Builder {
                 continue;
             };
             let old_key = (input.allocation.allocation_id, input.old_address);
-            let lifetime_id = if event.kind == EventKind::Allocation {
-                source_lifetime_id(index)
+            let lifetime_index = if event.kind == EventKind::Allocation {
+                let id = source_lifetime_id(index);
+                let lifetime_index = lifetime_builders.len();
+                lifetime_builders.push(LifetimeBuilder {
+                    id,
+                    origin_index: index,
+                    origin_thread_id: event.thread_id,
+                    allocation_recorded: true,
+                    keys: [old_key; 2],
+                    resized_size: None,
+                    origin_size: input.allocation.size,
+                    deallocated: false,
+                    record_count: 0,
+                });
+                lifetime_by_id.insert(id, lifetime_index);
+                lifetime_index
+            } else if let Some(&lifetime_index) = pending.get(&old_key) {
+                lifetime_index
             } else {
-                pending.get(&old_key).copied().unwrap_or_else(|| source_lifetime_id(index))
+                let id = source_lifetime_id(index);
+                if let Some(&lifetime_index) = lifetime_by_id.get(&id) {
+                    lifetime_index
+                } else {
+                    let lifetime_index = lifetime_builders.len();
+                    lifetime_builders.push(LifetimeBuilder {
+                        id,
+                        origin_index: index,
+                        origin_thread_id: event.thread_id,
+                        allocation_recorded: false,
+                        keys: [old_key; 2],
+                        resized_size: None,
+                        origin_size: input.allocation.size,
+                        deallocated: false,
+                        record_count: 0,
+                    });
+                    lifetime_by_id.insert(id, lifetime_index);
+                    lifetime_index
+                }
             };
-            let lifetime = lifetime_builders.entry(lifetime_id).or_insert_with(|| LifetimeBuilder {
-                origin_index: index,
-                origin_thread_id: event.thread_id,
-                allocation_recorded: event.kind == EventKind::Allocation,
-                keys: [old_key; 2],
-                resized_size: None,
-                origin_size: input.allocation.size,
-                deallocated: false,
-                record_indices: Vec::new(),
-            });
-            remove_keys(&mut pending, lifetime, lifetime_id);
+            let lifetime = &mut lifetime_builders[lifetime_index];
+            remove_keys(&mut pending, lifetime, lifetime_index);
             if event.kind == EventKind::Deallocation {
                 lifetime.deallocated = true;
             } else if input.resize.is_some() {
@@ -239,12 +266,12 @@ impl Builder {
                 ];
                 lifetime.resized_size = Some(input.allocation.size);
                 for key in lifetime.keys {
-                    pending.insert(key, lifetime_id);
+                    pending.insert(key, lifetime_index);
                 }
             } else {
-                pending.insert(old_key, lifetime_id);
+                pending.insert(old_key, lifetime_index);
             }
-            lifetime.record_indices.push(index);
+            lifetime.record_count += 1;
 
             let actor_thread_id = if input.allocation.event_thread_id.get() == 0 {
                 event.thread_id
@@ -252,11 +279,13 @@ impl Builder {
                 ThreadId::new(input.allocation.event_thread_id.get())
             };
             if let Some(name) = recorder_names.get(&event.thread_id) {
-                actor_names.insert(actor_thread_id, (*name).to_owned());
+                if actor_names.get(&actor_thread_id).is_none_or(|current| current.as_ref() != *name) {
+                    actor_names.insert(actor_thread_id, Arc::<str>::from(*name));
+                }
             }
             projected.push(ProjectedRecord {
                 index,
-                lifetime_id,
+                lifetime_index,
                 operation: Operation::from_event_kind(event.kind)
                     .expect("allocation input is selected only for supported allocation operations"),
                 recorder_thread_id: event.thread_id,
@@ -274,81 +303,56 @@ impl Builder {
             });
         }
 
-        let lifetime_facts = lifetime_builders
-            .iter()
-            .map(|(&id, lifetime)| {
-                (
-                    id,
-                    (
-                        lifetime.allocation_recorded,
-                        lifetime.deallocated,
-                        lifetime.resized_size.unwrap_or(lifetime.origin_size),
-                    ),
-                )
-            })
-            .collect::<HashMap<_, _>>();
         projected.sort_unstable_by_key(|record| record.index);
-        let records = projected
-            .into_iter()
-            .map(|record| {
-                let (allocation_recorded, deallocated, final_size) = lifetime_facts[&record.lifetime_id];
-                Arc::new(Record {
-                    event_id: EventId::from_index(record.index)
-                        .expect("allocation source positions were validated while capture storage was built"),
-                    lifetime_id: LifetimeId(record.lifetime_id),
-                    operation: record.operation,
-                    recorder_thread_id: record.recorder_thread_id,
-                    actor_thread_id: record.actor_thread_id,
-                    actor_name: actor_names.get(&record.actor_thread_id).cloned(),
-                    sequence: record.sequence,
-                    address: record.address,
-                    previous_address: record.previous_address,
-                    size: record.size,
-                    alignment: record.alignment,
-                    previous_size: record.previous_size,
-                    final_size,
-                    allocation_recorded,
-                    deallocated,
-                    stack_id: record.stack_id,
-                    heap_id: record.heap_id,
-                    heap_kind: record.heap_kind,
-                    freed_after_heap_release: record.freed_after_heap_release,
-                })
-            })
-            .collect::<Vec<_>>();
-        let by_event = records
+        let mut lifetime_records = lifetime_builders
             .iter()
-            .map(|record| {
-                (
-                    usize::try_from(record.event_id.get()).expect("source positions fit usize"),
-                    Arc::clone(record),
-                )
-            })
-            .collect::<HashMap<_, _>>();
+            .map(|lifetime| Vec::with_capacity(lifetime.record_count))
+            .collect::<Vec<_>>();
+        let mut records = Vec::with_capacity(projected.len());
+        for projected in projected {
+            let lifetime = &lifetime_builders[projected.lifetime_index];
+            let record = Arc::new(Record {
+                event_id: EventId::from_index(projected.index)
+                    .expect("allocation source positions were validated while capture storage was built"),
+                lifetime_id: LifetimeId(lifetime.id),
+                operation: projected.operation,
+                recorder_thread_id: projected.recorder_thread_id,
+                actor_thread_id: projected.actor_thread_id,
+                actor_name: actor_names.get(&projected.actor_thread_id).cloned(),
+                sequence: projected.sequence,
+                address: projected.address,
+                previous_address: projected.previous_address,
+                size: projected.size,
+                alignment: projected.alignment,
+                previous_size: projected.previous_size,
+                final_size: lifetime.resized_size.unwrap_or(lifetime.origin_size),
+                allocation_recorded: lifetime.allocation_recorded,
+                deallocated: lifetime.deallocated,
+                stack_id: projected.stack_id,
+                heap_id: projected.heap_id,
+                heap_kind: projected.heap_kind,
+                freed_after_heap_release: projected.freed_after_heap_release,
+            });
+            lifetime_records[projected.lifetime_index].push(Arc::clone(&record));
+            records.push(record);
+        }
+        let mut lifetime_builders = lifetime_builders.into_iter().zip(lifetime_records).collect::<Vec<_>>();
+        lifetime_builders.sort_unstable_by_key(|(lifetime, _)| lifetime.id);
         let lifetimes = lifetime_builders
             .into_iter()
-            .map(|(id, mut lifetime)| {
-                lifetime.record_indices.sort_unstable();
-                let records = lifetime
-                    .record_indices
-                    .into_iter()
-                    .filter_map(|index| by_event.get(&index).cloned())
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
-                Lifetime {
-                    id: LifetimeId(id),
-                    origin_event_id: EventId::from_index(lifetime.origin_index)
-                        .expect("allocation source positions were validated while capture storage was built"),
-                    origin_thread_id: lifetime.origin_thread_id,
-                    allocation_recorded: lifetime.allocation_recorded,
-                    deallocated: lifetime.deallocated,
-                    final_size: lifetime.resized_size.unwrap_or(lifetime.origin_size),
-                    records,
-                }
+            .map(|(lifetime, records)| Lifetime {
+                id: LifetimeId(lifetime.id),
+                origin_event_id: EventId::from_index(lifetime.origin_index)
+                    .expect("allocation source positions were validated while capture storage was built"),
+                origin_thread_id: lifetime.origin_thread_id,
+                allocation_recorded: lifetime.allocation_recorded,
+                deallocated: lifetime.deallocated,
+                final_size: lifetime.resized_size.unwrap_or(lifetime.origin_size),
+                records: records.into_boxed_slice(),
             })
             .collect::<Vec<_>>()
             .into_boxed_slice();
-        let hotspots = hotspots(&records, &lifetimes);
+        let hotspots = hotspots(&records);
         let owners = owners(&storage.thread_logs, &lifetimes);
         let summary = summary(&records, &lifetimes);
         Model {
@@ -361,35 +365,32 @@ impl Builder {
     }
 
     pub(crate) fn finish_selected(self, storage: &Arc<Storage>, full: &Model) -> Model {
-        let mut records = self
-            .event_indices
-            .into_iter()
-            .filter_map(|index| {
-                full.records
-                    .binary_search_by_key(&u64::try_from(index).unwrap_or(u64::MAX), |record| record.event_id.get())
-                    .ok()
-                    .map(|position| Arc::clone(&full.records[position]))
-            })
-            .collect::<Vec<_>>();
-        records.sort_unstable_by_key(|record| record.event_id.get());
+        let mut records = Vec::with_capacity(self.event_indices.len());
+        let mut position = 0;
+        for index in self.event_indices {
+            let event_id = u64::try_from(index).unwrap_or(u64::MAX);
+            while position < full.records.len() && full.records[position].event_id.get() < event_id {
+                position += 1;
+            }
+            if full.records.get(position).is_some_and(|record| record.event_id.get() == event_id) {
+                records.push(Arc::clone(&full.records[position]));
+            }
+        }
 
-        let mut selected_by_lifetime = BTreeMap::<LifetimeId, Vec<Arc<Record>>>::new();
+        let mut selected_by_lifetime = HashMap::<u64, Vec<Arc<Record>>>::with_capacity(records.len() / 2);
         for record in &records {
             selected_by_lifetime
-                .entry(record.lifetime_id.clone())
+                .entry(record.lifetime_id.get())
                 .or_default()
                 .push(Arc::clone(record));
         }
-        let lifetimes = selected_by_lifetime
-            .into_iter()
-            .filter_map(|(id, records)| {
-                let full_lifetime = full
-                    .lifetimes
-                    .binary_search_by_key(&id.get(), |lifetime| lifetime.id.get())
-                    .ok()
-                    .map(|position| &full.lifetimes[position])?;
+        let lifetimes = full
+            .lifetimes
+            .iter()
+            .filter_map(|full_lifetime| {
+                let records = selected_by_lifetime.remove(&full_lifetime.id.get())?;
                 Some(Lifetime {
-                    id,
+                    id: full_lifetime.id.clone(),
                     origin_event_id: full_lifetime.origin_event_id.clone(),
                     origin_thread_id: full_lifetime.origin_thread_id,
                     allocation_recorded: full_lifetime.allocation_recorded,
@@ -400,7 +401,7 @@ impl Builder {
             })
             .collect::<Vec<_>>()
             .into_boxed_slice();
-        let hotspots = hotspots(&records, &lifetimes);
+        let hotspots = hotspots(&records);
         let owners = owners(&storage.thread_logs, &lifetimes);
         let summary = summary(&records, &lifetimes);
         Model {
@@ -472,7 +473,7 @@ fn source_lifetime_id(index: usize) -> u64 {
     u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1)
 }
 
-fn remove_keys(pending: &mut HashMap<CorrelationKey, u64>, lifetime: &LifetimeBuilder, identity: u64) {
+fn remove_keys(pending: &mut HashMap<CorrelationKey, usize>, lifetime: &LifetimeBuilder, identity: usize) {
     for key in lifetime.keys {
         if pending.get(&key) == Some(&identity) {
             pending.remove(&key);
@@ -504,11 +505,7 @@ fn summary(records: &[Arc<Record>], lifetimes: &[Lifetime]) -> Summary {
     summary
 }
 
-fn hotspots(records: &[Arc<Record>], lifetimes: &[Lifetime]) -> Box<[Hotspot]> {
-    let lifetime_by_id = lifetimes
-        .iter()
-        .map(|lifetime| (lifetime.id.get(), lifetime))
-        .collect::<HashMap<_, _>>();
+fn hotspots(records: &[Arc<Record>]) -> Box<[Hotspot]> {
     let mut groups = BTreeMap::<Option<StackId>, Hotspot>::new();
     for record in records.iter().filter(|record| record.operation == Operation::Allocation) {
         let group = groups.entry(record.stack_id.clone()).or_insert_with(|| Hotspot {
@@ -522,12 +519,9 @@ fn hotspots(records: &[Arc<Record>], lifetimes: &[Lifetime]) -> Box<[Hotspot]> {
         group.allocations = group.allocations.saturating_add(1);
         group.allocated_bytes = group.allocated_bytes.saturating_add(record.size);
         group.maximum_bytes = group.maximum_bytes.max(record.size);
-        if let Some(lifetime) = lifetime_by_id
-            .get(&record.lifetime_id.get())
-            .filter(|lifetime| !lifetime.deallocated)
-        {
+        if !record.deallocated {
             group.live_allocations = group.live_allocations.saturating_add(1);
-            group.live_bytes = group.live_bytes.saturating_add(lifetime.final_size);
+            group.live_bytes = group.live_bytes.saturating_add(record.final_size);
         }
     }
     groups.into_values().collect::<Vec<_>>().into_boxed_slice()

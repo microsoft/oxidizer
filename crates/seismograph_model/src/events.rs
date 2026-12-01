@@ -3,8 +3,8 @@
 
 //! Retained events, shared stacks, and indexed interval lookup.
 
-use std::collections::BTreeMap;
 use std::ops::Range;
+use std::slice;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -66,8 +66,8 @@ pub struct EventSummary {
 /// An immutable event collection with source-order and chronological indexes.
 pub struct EventCollection {
     pub(crate) storage: Arc<Storage>,
-    source_order: Box<[usize]>,
-    chronological: BTreeMap<ChronologicalKey, usize>,
+    source_order: SourceOrder,
+    chronological: Box<[(ChronologicalKey, usize)]>,
     summary: EventSummary,
 }
 
@@ -92,6 +92,41 @@ struct ChronologicalKey {
     index: usize,
 }
 
+enum SourceOrder {
+    All(usize),
+    Selected(Box<[usize]>),
+}
+
+enum SourceIndices<'a> {
+    All(Range<usize>),
+    Selected(slice::Iter<'a, usize>),
+}
+
+impl Iterator for SourceIndices<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::All(indices) => indices.next(),
+            Self::Selected(indices) => indices.next().copied(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len();
+        (len, Some(len))
+    }
+}
+
+impl ExactSizeIterator for SourceIndices<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::All(indices) => indices.len(),
+            Self::Selected(indices) => indices.len(),
+        }
+    }
+}
+
 impl ChronologicalKey {
     fn for_event(index: usize, event: &CompactEvent) -> Option<Self> {
         event.instant.map(|instant| Self {
@@ -113,15 +148,27 @@ impl ChronologicalKey {
 }
 
 impl EventCollection {
+    pub(crate) fn all(storage: Arc<Storage>, summary: EventSummary) -> Self {
+        let len = storage.events.len();
+        Self::from_order(storage, SourceOrder::All(len), summary)
+    }
+
     pub(crate) fn new(storage: Arc<Storage>, source_order: Vec<usize>, summary: EventSummary) -> Self {
-        let chronological = source_order
-            .iter()
-            .filter_map(|&index| ChronologicalKey::for_event(index, &storage.events[index]).map(|key| (key, index)))
-            .collect();
+        Self::from_order(storage, SourceOrder::Selected(source_order.into_boxed_slice()), summary)
+    }
+
+    fn from_order(storage: Arc<Storage>, source_order: SourceOrder, summary: EventSummary) -> Self {
+        let mut chronological = Vec::with_capacity(source_order.len());
+        for index in source_order.indices() {
+            if let Some(key) = ChronologicalKey::for_event(index, &storage.events[index]) {
+                chronological.push((key, index));
+            }
+        }
+        chronological.sort_unstable_by_key(|&(key, _)| key);
         Self {
             storage,
-            source_order: source_order.into_boxed_slice(),
-            chronological,
+            source_order,
+            chronological: chronological.into_boxed_slice(),
             summary,
         }
     }
@@ -141,13 +188,13 @@ impl EventCollection {
     /// Returns true when the collection contains no event occurrences.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.source_order.is_empty()
+        self.source_order.len() == 0
     }
 
     /// Iterates event occurrences in original source order.
     #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = EventRef<'_>> {
-        self.source_order.iter().map(|&index| EventRef::new(index, &self.storage))
+        self.source_order.indices().map(|index| EventRef::new(index, &self.storage))
     }
 
     /// Selects events in one half-open timestamp interval.
@@ -221,10 +268,27 @@ impl EventCollection {
     }
 
     fn interval(&self, start: Instant, end: Instant) -> Vec<usize> {
-        self.chronological
-            .range(ChronologicalKey::lower_bound(start)..ChronologicalKey::lower_bound(end))
-            .map(|(_, &index)| index)
-            .collect()
+        let start = ChronologicalKey::lower_bound(start);
+        let end = ChronologicalKey::lower_bound(end);
+        let first = self.chronological.partition_point(|&(key, _)| key < start);
+        let last = self.chronological.partition_point(|&(key, _)| key < end);
+        self.chronological[first..last].iter().map(|&(_, index)| index).collect()
+    }
+}
+
+impl SourceOrder {
+    fn len(&self) -> usize {
+        match self {
+            Self::All(len) => *len,
+            Self::Selected(indices) => indices.len(),
+        }
+    }
+
+    fn indices(&self) -> SourceIndices<'_> {
+        match self {
+            Self::All(len) => SourceIndices::All(0..*len),
+            Self::Selected(indices) => SourceIndices::Selected(indices.iter()),
+        }
     }
 }
 

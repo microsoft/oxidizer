@@ -108,8 +108,7 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
         selected: retained,
     };
     let storage = Arc::new(context.finish()?);
-    let event_indices = (0..storage.events.len()).collect::<Vec<_>>();
-    let capture_events = EventCollection::new(Arc::clone(&storage), event_indices, events_summary.clone());
+    let capture_events = EventCollection::all(Arc::clone(&storage), events_summary.clone());
     let capture = Capture::new(Arc::clone(&storage), capture_events);
     let allocations = builders.allocations.finish(&storage);
     let cache = builders.cache.finish(&storage)?;
@@ -173,16 +172,16 @@ pub(crate) fn view(full: &ModelData, requested: &Filter) -> Result<ModelData, Er
         lost: Some(storage.lost_events),
         selected: selected_count,
     };
-    let capture = Capture::new(
-        Arc::clone(storage),
-        EventCollection::new(Arc::clone(storage), selected.events.clone(), event_summary.clone()),
-    );
     let allocations = builders.allocations.finish_selected(storage, &full.allocations);
     let cache = builders.cache.finish(storage)?;
     let io = builders.io.finish(storage)?;
     let primitives = builders.primitives.finish(storage);
-    let threads = builders.threads.finish(storage, event_summary, &allocations, &primitives);
+    let threads = builders.threads.finish(storage, event_summary.clone(), &allocations, &primitives);
     let runtime = builders.runtime.finish(storage, selected.events.len());
+    let capture = Capture::new(
+        Arc::clone(storage),
+        EventCollection::new(Arc::clone(storage), selected.events, event_summary),
+    );
     let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
     let diagnostics = Diagnostics::new(runtime.diagnostics().clone());
     let summary = CaptureSummary {
