@@ -20,10 +20,7 @@
 //! # }
 //! ```
 
-#[cfg(all(
-    any(test, feature = "std"),
-    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 use std::arch;
 
 use crate::{EmptyMembers, TokenListScan, base64, list, range, scalar, uri};
@@ -168,7 +165,7 @@ pub fn scan_token_list_scalar(bytes: &[u8], empty: EmptyMembers) -> TokenListSca
 /// ```
 #[must_use]
 pub fn is_simple_uri_path_sse2(bytes: &[u8]) -> Option<bool> {
-    #[cfg(all(any(test, feature = "std"), any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64")))]
     if uri_backend_eligible(bytes, || arch::is_x86_feature_detected!("sse2")) {
         // SAFETY: runtime detection establishes SSE2 and the length check
         // satisfies the scanner's trailing-block precondition.
@@ -191,7 +188,7 @@ pub fn is_simple_uri_path_sse2(bytes: &[u8]) -> Option<bool> {
 /// ```
 #[must_use]
 pub fn is_simple_uri_path_ssse3(bytes: &[u8]) -> Option<bool> {
-    #[cfg(all(any(test, feature = "std"), any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64")))]
     if uri_backend_eligible(bytes, || arch::is_x86_feature_detected!("ssse3")) {
         // SAFETY: runtime detection establishes SSSE3 and the length check
         // satisfies the scanner's trailing-block precondition.
@@ -214,7 +211,7 @@ pub fn is_simple_uri_path_ssse3(bytes: &[u8]) -> Option<bool> {
 /// ```
 #[must_use]
 pub fn is_simple_uri_path_sse42(bytes: &[u8]) -> Option<bool> {
-    #[cfg(all(any(test, feature = "std"), any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64")))]
     if uri_backend_eligible(bytes, || arch::is_x86_feature_detected!("sse4.2")) {
         // SAFETY: runtime detection establishes SSE4.2 and the length
         // check satisfies the scanner's trailing-block precondition.
@@ -249,22 +246,22 @@ type UriScanner = unsafe fn(&[u8]) -> bool;
 
 #[inline]
 fn neon_uri_scanner() -> Option<UriScanner> {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     if let Some((available, scan)) = tests::NEON_URI_OVERRIDE.get() {
         return available.then_some(scan as UriScanner);
     }
-    #[cfg(all(any(test, feature = "std"), target_arch = "aarch64"))]
+    #[cfg(all(feature = "std", target_arch = "aarch64"))]
     {
         arch::is_aarch64_feature_detected!("neon").then_some(crate::arm::is_simple_uri_tail as UriScanner)
     }
-    #[cfg(not(all(any(test, feature = "std"), target_arch = "aarch64")))]
+    #[cfg(not(all(feature = "std", target_arch = "aarch64")))]
     {
         None
     }
 }
 
 #[cfg(all(
-    any(test, feature = "std"),
+    feature = "std",
     any(target_arch = "x86", target_arch = "x86_64", all(test, target_arch = "aarch64"))
 ))]
 #[inline]
@@ -275,15 +272,15 @@ fn uri_backend_eligible(bytes: &[u8], available: impl FnOnce() -> bool) -> bool 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    #[cfg(any(test, feature = "std"))]
+    #[cfg(feature = "std")]
     type NeonUriHook = (bool, fn(&[u8]) -> bool);
 
-    #[cfg(any(test, feature = "std"))]
+    #[cfg(feature = "std")]
     std::thread_local! {
         pub(super) static NEON_URI_OVERRIDE: core::cell::Cell<Option<NeonUriHook>> = const { core::cell::Cell::new(None) };
     }
 
-    #[cfg(any(test, feature = "std"))]
+    #[cfg(feature = "std")]
     #[test]
     fn gamma_nov6_neon_wrapper_forwards_the_exact_eligible_scanner_answer() {
         struct Reset;
@@ -321,10 +318,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        any(test, feature = "std"),
-        any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     #[test]
     fn gamma_afternoon_uri_backend_policy_requires_an_available_isa_and_preserves_lazy_detection() {
         for bytes in [
@@ -348,17 +342,12 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        not(any(test, feature = "std")),
-        any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    use std::arch;
-    #[cfg(not(any(test, feature = "std")))]
+    #[cfg(not(feature = "std"))]
     use std::vec;
 
     use super::*;
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64")))]
     fn assert_direct_uri_backends(path: &[u8], expected: bool) {
         assert_eq!(is_simple_uri_path_sse2(path), Some(expected));
         assert_eq!(
@@ -372,7 +361,7 @@ mod tests {
         assert_eq!(is_simple_uri_path_neon(path), None);
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(feature = "std", target_arch = "aarch64"))]
     fn assert_direct_uri_backends(path: &[u8], expected: bool) {
         assert_eq!(is_simple_uri_path_sse2(path), None);
         assert_eq!(is_simple_uri_path_ssse3(path), None);
@@ -381,6 +370,14 @@ mod tests {
             is_simple_uri_path_neon(path),
             arch::is_aarch64_feature_detected!("neon").then_some(expected)
         );
+    }
+
+    #[cfg(not(feature = "std"))]
+    fn assert_direct_uri_backends(path: &[u8], _expected: bool) {
+        assert_eq!(is_simple_uri_path_sse2(path), None);
+        assert_eq!(is_simple_uri_path_ssse3(path), None);
+        assert_eq!(is_simple_uri_path_sse42(path), None);
+        assert_eq!(is_simple_uri_path_neon(path), None);
     }
 
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]

@@ -332,7 +332,7 @@ mod tests {
     }
 
     use std::ops::RangeInclusive;
-    #[cfg(not(any(test, feature = "std")))]
+    #[cfg(not(feature = "std"))]
     use std::{vec, vec::Vec};
 
     use super::*;

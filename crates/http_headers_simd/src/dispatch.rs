@@ -789,13 +789,13 @@ const fn sse2_available() -> bool {
 
 #[cfg(target_arch = "x86")]
 fn sse2_available() -> bool {
-    #[cfg(any(test, feature = "std"))]
+    #[cfg(feature = "std")]
     {
         use std::arch;
 
         arch::is_x86_feature_detected!("sse2")
     }
-    #[cfg(not(any(test, feature = "std")))]
+    #[cfg(not(feature = "std"))]
     {
         cfg!(target_feature = "sse2")
     }
@@ -811,13 +811,13 @@ fn ssse3_available() -> bool {
     {
         true
     }
-    #[cfg(all(not(target_feature = "ssse3"), any(test, feature = "std")))]
+    #[cfg(all(not(target_feature = "ssse3"), feature = "std"))]
     {
         use std::arch;
 
         arch::is_x86_feature_detected!("ssse3")
     }
-    #[cfg(all(not(target_feature = "ssse3"), not(any(test, feature = "std"))))]
+    #[cfg(all(not(target_feature = "ssse3"), not(feature = "std")))]
     {
         cached_ssse3_available()
     }
@@ -826,7 +826,7 @@ fn ssse3_available() -> bool {
 /// Caches SSSE3 detection where `std` feature detection is unavailable.
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    not(any(test, feature = "std")),
+    not(feature = "std"),
     not(target_feature = "ssse3")
 ))]
 fn cached_ssse3_available() -> bool {
@@ -857,13 +857,13 @@ fn sse42_available() -> bool {
     {
         true
     }
-    #[cfg(all(not(target_feature = "sse4.2"), any(test, feature = "std")))]
+    #[cfg(all(not(target_feature = "sse4.2"), feature = "std"))]
     {
         use std::arch;
 
         arch::is_x86_feature_detected!("sse4.2")
     }
-    #[cfg(all(not(target_feature = "sse4.2"), not(any(test, feature = "std"))))]
+    #[cfg(all(not(target_feature = "sse4.2"), not(feature = "std")))]
     {
         cached_sse42_available()
     }
@@ -871,7 +871,7 @@ fn sse42_available() -> bool {
 
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    not(any(test, feature = "std")),
+    not(feature = "std"),
     not(target_feature = "sse4.2")
 ))]
 fn cached_sse42_available() -> bool {
@@ -894,13 +894,13 @@ fn cached_sse42_available() -> bool {
 
 #[cfg(target_arch = "aarch64")]
 fn neon_available() -> bool {
-    #[cfg(any(test, feature = "std"))]
+    #[cfg(feature = "std")]
     {
         use std::arch;
 
         arch::is_aarch64_feature_detected!("neon")
     }
-    #[cfg(not(any(test, feature = "std")))]
+    #[cfg(not(feature = "std"))]
     {
         cfg!(target_feature = "neon")
     }
@@ -1311,7 +1311,7 @@ mod tests {
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     use std::arch;
-    #[cfg(not(any(test, feature = "std")))]
+    #[cfg(not(feature = "std"))]
     use std::vec;
 
     use crate::list::{EmptyMembers, TokenListScan};
@@ -1549,7 +1549,7 @@ mod tests {
     }
 
     #[cfg(all(
-        not(any(test, feature = "std")),
+        not(feature = "std"),
         any(target_arch = "x86", target_arch = "x86_64"),
         not(target_feature = "ssse3")
     ))]
@@ -1563,7 +1563,7 @@ mod tests {
     }
 
     #[cfg(all(
-        not(any(test, feature = "std")),
+        not(feature = "std"),
         any(target_arch = "x86", target_arch = "x86_64"),
         not(target_feature = "sse4.2")
     ))]
@@ -1576,13 +1576,13 @@ mod tests {
         }
     }
 
-    #[cfg(all(not(any(test, feature = "std")), target_arch = "x86"))]
+    #[cfg(all(not(feature = "std"), target_arch = "x86"))]
     #[test]
     fn no_std_sse2_detection_matches_target_features() {
         assert_eq!(super::sse2_available(), cfg!(target_feature = "sse2"));
     }
 
-    #[cfg(all(not(any(test, feature = "std")), target_arch = "aarch64"))]
+    #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
     #[test]
     fn no_std_neon_detection_matches_target_features() {
         assert_eq!(super::neon_available(), cfg!(target_feature = "neon"));
