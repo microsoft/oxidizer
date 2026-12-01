@@ -7,29 +7,30 @@ use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn};
 use arty::runtime::{RuntimeBuilder, RuntimeControl};
 use observed::Sink;
 use observed::context::{Transfer, TransferGuard};
-use thread_aware::ThreadAware;
 
 /// Configures Observed sink integration for an Arty runtime.
 ///
 /// Its private fields let later releases add configuration without changing
 /// [`ObservedExt::enable_observed`].
 ///
-/// Clone this value when another owner needs it. It intentionally does not
-/// implement `Copy`, so later configuration fields do not inherit implicit
-/// copying without an explicit API decision.
-#[derive(Clone, Debug, ThreadAware)]
+/// Pass an [`ObservedOptions`], [`Sink`], or `&Sink` to
+/// [`ObservedExt::enable_observed`]. The borrowed form clones the sink handle
+/// internally.
+#[derive(Clone, Debug)]
 pub struct ObservedOptions {
     sink: Sink,
 }
 
 impl ObservedOptions {
-    /// Creates configuration for `sink`.
+    /// Selects the sink that supplies enrichment for covered async tasks.
+    #[inline]
     #[must_use]
     pub const fn new(sink: Sink) -> Self {
         Self { sink }
     }
 
     /// Returns the sink that supplies the enrichment context.
+    #[inline]
     #[must_use]
     pub const fn sink(&self) -> &Sink {
         &self.sink
@@ -37,6 +38,7 @@ impl ObservedOptions {
 }
 
 impl From<Sink> for ObservedOptions {
+    #[inline]
     fn from(sink: Sink) -> Self {
         Self::new(sink)
     }
@@ -89,16 +91,23 @@ impl ObservedExt for &RuntimeControl {
     }
 }
 
-fn task_spawn(options: ObservedOptions) -> HookFn<TaskSpawn, ObservedOptions> {
-    HookFn::new(options, capture_enrichment)
+fn task_spawn(options: ObservedOptions) -> HookFn<TaskSpawn, Sink> {
+    // Arty constructs and retains the resulting observer on the target worker.
+    // Only the captured transfer moves from the submitting thread.
+    HookFn::new(options.sink, capture_enrichment)
 }
 
-fn capture_enrichment(event: &mut TaskSpawn, options: &ObservedOptions) {
-    event.observe_with(options.sink.transfer_context(), ObservedTask::new);
+fn capture_enrichment(event: &mut TaskSpawn, sink: &Sink) {
+    event.observe_with(sink.transfer_context(), ObservedTask::new);
 }
 
+/// Holds task and poll state with different lifetimes.
 struct ObservedTask {
+    /// Captured enrichment for this task. It remains across pending polls.
     transfer: Transfer,
+    /// Protects the destination worker's prior context during one active poll.
+    ///
+    /// The guard is created on that worker because restoration is thread-affine.
     guard: Option<TransferGuard>,
 }
 
@@ -139,6 +148,7 @@ mod tests {
     #[global_allocator]
     static ALLOCATOR: Allocator<System> = Allocator::system();
 
+    // This arbitrary count provides an inexpensive repeated workload.
     const MEASURED_POLLS: usize = 1_000;
 
     #[test]

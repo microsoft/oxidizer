@@ -2,16 +2,22 @@
 // Licensed under the MIT License.
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 //! Integrates an Observed sink with the Arty runtime.
 //!
+//! Enrichment is the context fields attached to events. For example, a request
+//! ID can follow a child task to another worker. See the
+//! [basic example](https://github.com/microsoft/oxidizer/blob/main/crates/observed_arty/examples/observed_arty_basic.rs)
+//! for a complete use case.
+//!
 //! Call [`ObservedExt::enable_observed`] with an [`observed::Sink`] before you
-//! submit a task. The first integration feature transfers enrichment into Arty
-//! async tasks. It captures the enrichment at submission time, restores it for
-//! each task poll, and removes it after the poll. Blocking functions submitted
-//! through `spawn_blocking` are not covered.
+//! submit a task. The integration transfers enrichment into Arty async tasks.
+//! It captures the enrichment at submission time, restores it for each task
+//! poll, and removes it after the poll. Blocking functions submitted through
+//! `spawn_blocking` are not covered.
 //!
 //! Enable the integration on a runtime builder:
 //!
@@ -42,18 +48,18 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! Live registration runs immediately on the calling worker and is queued on
-//! other workers. An async task submitted on another worker before it processes
-//! that queue is not covered. Configure the runtime builder when every async
-//! task must receive the integration.
+//! Arty enables the integration on the calling worker immediately. Each other
+//! worker enables it when it processes the queued registration. Until then,
+//! tasks that worker submits do not inherit enrichment through this
+//! integration. Configure the runtime builder when every async task must
+//! receive the integration.
 //!
-//! Arty runs the task-spawn callback on the submitting worker when one exists.
-//! Submissions from outside the runtime use Arty's worker-neutral callback.
-//! Arty moves the captured transfer to the target worker, creates the poll
-//! observer there, and keeps that observer on the target worker.
+//! The integration captures enrichment from the thread that submits the async
+//! task, even if that thread is not an Arty worker. Arty then moves the
+//! captured transfer to the target worker.
 //!
-//! Enrichment added inside the task stays above the transferred enrichment.
-//! The integration restores the previous worker enrichment after every poll.
+//! Captured enrichment comes before enrichment added inside the task. The
+//! integration restores the previous worker enrichment after every poll.
 
 mod extensions;
 

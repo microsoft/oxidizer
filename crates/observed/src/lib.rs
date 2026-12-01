@@ -97,10 +97,13 @@
 //!
 //! **Most code should not do this by hand.** The runtime integrations
 //! (`observed_rt`, which layers over `anyspawn`, and `oxidizer_rt`) propagate
-//! enrichment to every spawned task for you: enrich at the spawn site, spawn
-//! through the runtime, and the context follows. The rest of this section is
-//! the plumbing underneath, and is aimed at people writing such an integration -
-//! a spawner, a `tower` layer, or similar middleware.
+//! enrichment to every spawned task. The
+//! [`observed_arty`](https://docs.rs/observed_arty) integration does the same
+//! for Arty async tasks. Enable it on the runtime before task submission.
+//! Blocking functions submitted through `spawn_blocking` are not covered.
+//! The rest of this section is the plumbing underneath. It is for people who
+//! write integrations such as a spawner, a `tower` layer, or similar
+//! middleware.
 //!
 //! Integrators transfer it explicitly:
 //!
