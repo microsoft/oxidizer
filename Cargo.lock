@@ -4133,6 +4133,7 @@ dependencies = [
  "alloc_tracker",
  "criterion",
  "libc",
+ "loom",
  "many_cpus",
  "metabench",
  "seismograph",

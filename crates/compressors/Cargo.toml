@@ -110,7 +110,6 @@ required-features = ["gzip"]
 
 [[test]]
 name = "public_api"
-required-features = ["brotli", "deflate", "gzip", "zlib", "zstd"]
 
 # >>> anvil-managed: anvil-lints
 [lints]
