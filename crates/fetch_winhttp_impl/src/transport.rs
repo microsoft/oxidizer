@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use bytesbuf::mem::OpaqueMemory;
@@ -35,7 +36,7 @@ pub(crate) struct WinHttpTransport {
 
 impl WinHttpTransport {
     pub(crate) fn new(inputs: TransportInputs, bindings: BindingsFacade) -> Self {
-        let telemetry = Telemetry::new(inputs.sink);
+        let telemetry = Telemetry::new(inputs.sink, inputs.runtime, inputs.transport, inputs.client_name);
         let state = match WinHttpSession::new(bindings, &inputs.options) {
             Ok(session) => TransportState::Ready(Box::new(ReadyTransport {
                 session: Arc::new(session),
@@ -155,6 +156,9 @@ pub(crate) struct TransportInputs {
     pub(crate) clock: Clock,
     pub(crate) memory: OpaqueMemory,
     pub(crate) sink: Sink,
+    pub(crate) runtime: Cow<'static, str>,
+    pub(crate) transport: Cow<'static, str>,
+    pub(crate) client_name: Cow<'static, str>,
     pub(crate) options: TransportOptions,
     pub(crate) tls: WinHttpTlsConfig,
 }
@@ -472,11 +476,18 @@ mod tests {
         assert_eq!(
             processor.events(),
             [
-                ExpectedEvent::without_severity("fetch.winhttp.request.accepted").metric(),
+                ExpectedEvent::without_severity("fetch.winhttp.request.accepted")
+                    .dimension("fetch.runtime", "my-runtime")
+                    .dimension("fetch.transport", "my-transport")
+                    .dimension("http.client.name", "books")
+                    .metric(),
                 ExpectedEvent::new("fetch.winhttp.request.error", Severity::Error)
                     .body("WinHTTP transport request failed")
                     .dimension("winhttp.connect.duration", 0.25_f64)
                     .dimension("winhttp.connection.fresh", true)
+                    .dimension("fetch.runtime", "my-runtime")
+                    .dimension("fetch.transport", "my-transport")
+                    .dimension("http.client.name", "books")
                     .metric(),
             ]
         );
@@ -573,6 +584,9 @@ mod tests {
             clock,
             memory,
             sink,
+            runtime: "my-runtime".into(),
+            transport: "my-transport".into(),
+            client_name: "books".into(),
             options: TransportOptions::default(),
             tls: WinHttpTlsConfig::default(),
         }

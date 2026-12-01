@@ -7,6 +7,7 @@
 
 use std::future::pending;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
@@ -205,6 +206,37 @@ fn custom_transport_names_reach_request_events() {
         client_attributes(&processor),
         vec![attributes("my-runtime", "my-custom", "http_client"); 2]
     );
+}
+
+#[test]
+fn custom_transport_gets_client_attributes() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&seen);
+    let deps = CustomDeps {
+        clock: Clock::new_frozen(),
+        memory: OpaqueMemory::new(GlobalPool::new()),
+        sink: Sink::noop(),
+        extras: (),
+    };
+    let client = create_builder(
+        "my-runtime",
+        "my-custom",
+        move |context: CustomContext| {
+            recorded
+                .lock()
+                .unwrap()
+                .push(attributes(&context.runtime, &context.transport, &context.client_name));
+            FakeHandler::from(StatusCode::OK)
+        },
+        Isolation::Shared,
+        deps,
+    )
+    .name("books")
+    .build();
+
+    block_on(client.get(URI).fetch()).unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), [attributes("my-runtime", "my-custom", "books")]);
 }
 
 #[test]

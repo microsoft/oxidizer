@@ -77,6 +77,12 @@ pub struct CustomContext<Extras = ()> {
     pub clock: Clock,
     /// Sink for `observed` telemetry, cloned from [`CustomDeps::sink`].
     pub sink: Sink,
+    /// Runtime name of the client: the `fetch.runtime` field of its events.
+    pub runtime: Cow<'static, str>,
+    /// Transport name of the client: the `fetch.transport` field of its events.
+    pub transport: Cow<'static, str>,
+    /// Name of the client: the `http.client.name` field of its events.
+    pub client_name: Cow<'static, str>,
     /// Index of the connection-pool slot that this handler serves.
     pub pool_index: PoolIndex,
     /// Caller-supplied extras, cloned from [`CustomDeps::extras`].
@@ -174,7 +180,7 @@ where
     HttpClient::builder_custom_internal(
         runtime,
         transport,
-        move |cx, _client_name| TransportHandler::new(factory(cx)),
+        move |cx| TransportHandler::new(factory(cx)),
         isolation,
         deps.into(),
     )
@@ -185,7 +191,7 @@ impl HttpClient {
     ///
     /// The factory returns an erased [`TransportHandler`]. This avoids another boxing step when a
     /// transport can return several handler types. [`CustomContext`] always contains `tls`. A
-    /// factory can use or ignore it. The factory also gets the client name.
+    /// factory can use or ignore it.
     pub(crate) fn builder_custom_internal<F, Extras>(
         runtime: impl Into<Cow<'static, str>>,
         transport: impl Into<Cow<'static, str>>,
@@ -194,32 +200,40 @@ impl HttpClient {
         deps: CustomDeps<Extras>,
     ) -> HttpClientBuilder
     where
-        F: Fn(CustomContext<Extras>, Cow<'static, str>) -> TransportHandler + Send + Sync + 'static,
+        F: Fn(CustomContext<Extras>) -> TransportHandler + Send + Sync + 'static,
         Extras: ThreadAware + Send + Sync + Clone + 'static,
     {
         // Share the factory across threads. Copy `extras` into each new `CustomContext`.
         let factory = unaware(Arc::new(factory));
+        let runtime_name = runtime.into();
+        let transport_name = transport.into();
+        // `new_with_data` takes a function pointer, which cannot capture the names, so they go in its data.
+        let names = unaware((runtime_name.clone(), transport_name.clone()));
 
         let transport = Transport {
-            runtime_name: runtime.into(),
-            name: transport.into(),
+            runtime_name,
+            name: transport_name,
             clock: deps.clock.clone(),
             memory: deps.memory.clone(),
             sink: deps.sink.clone(),
             isolation,
-            inner: Arc::new_with_data((deps, factory), |(deps, factory)| {
+            inner: Arc::new_with_data((deps, factory, names), |(deps, factory, names)| {
                 let transport: Box<dyn Fn(ClientOptions, PoolIndex) -> TransportHandler + Send + Sync> =
                     Box::new(move |options, pool_index| {
+                        let (runtime_name, transport_name) = &*names;
                         let context = CustomContext {
                             body_builder: create_body_builder(&deps.memory, &deps.clock, &options),
                             clock: deps.clock.clone(),
                             sink: deps.sink.clone(),
+                            runtime: runtime_name.clone(),
+                            transport: transport_name.clone(),
+                            client_name: options.client_name,
                             pool_index,
                             extras: deps.extras.clone(),
                             options: options.transport.clone(),
                             tls: options.tls.clone(),
                         };
-                        factory(context, options.client_name)
+                        factory(context)
                     });
                 TransportFn::from(transport)
             }),

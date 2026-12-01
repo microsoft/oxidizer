@@ -22,7 +22,8 @@
 //!
 //! The default Tokio and hyper transport reports `"tokio"` and `"hyper"`. A fake client reports
 //! `"fake"` for both values. A custom transport reports the names passed to
-//! [`custom::create_builder`](crate::custom::create_builder).
+//! [`custom::create_builder`](crate::custom::create_builder). A transport gets the three values in
+//! [`CustomContext`](crate::custom::CustomContext), for its own events.
 //!
 //! # Request telemetry
 //!

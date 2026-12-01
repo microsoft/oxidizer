@@ -9,8 +9,6 @@
 //!
 //! These APIs require the `tokio` feature and at least one TLS backend: `rustls` or `native-tls`.
 
-use std::borrow::Cow;
-
 use anyspawn::Spawner;
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch_hyper::HyperTransportBuilder;
@@ -162,8 +160,8 @@ impl HttpClient {
     /// # }
     /// ```
     pub fn builder_tokio_with_options(deps: impl Into<TokioDeps>, options: TokioTransportOptions) -> HttpClientBuilder {
-        create_tokio_builder_with_options(deps.into(), options, |cx, client_name, options| {
-            TransportHandler(build_tokio_handler(cx, client_name, options).into())
+        create_tokio_builder_with_options(deps.into(), options, |cx, options| {
+            TransportHandler(build_tokio_handler(cx, options).into())
         })
     }
 
@@ -187,15 +185,15 @@ impl HttpClient {
 fn create_tokio_builder_with_options(
     deps: TokioDeps,
     options: TokioTransportOptions,
-    factory: impl Fn(CustomContext<TokioDeps>, Cow<'static, str>, &TokioTransportOptions) -> TransportHandler + Send + Sync + 'static,
+    factory: impl Fn(CustomContext<TokioDeps>, &TokioTransportOptions) -> TransportHandler + Send + Sync + 'static,
 ) -> HttpClientBuilder {
-    create_tokio_builder(deps, move |cx, client_name| factory(cx, client_name, &options))
+    create_tokio_builder(deps, move |cx| factory(cx, &options))
 }
 
 /// Shares Tokio dependency forwarding with tests that supply a controlled transport.
 fn create_tokio_builder(
     deps: TokioDeps,
-    factory: impl Fn(CustomContext<TokioDeps>, Cow<'static, str>) -> TransportHandler + Send + Sync + 'static,
+    factory: impl Fn(CustomContext<TokioDeps>) -> TransportHandler + Send + Sync + 'static,
 ) -> HttpClientBuilder {
     let clock = deps.clock.clone();
     let memory = deps.memory.clone();
@@ -321,22 +319,14 @@ fn io_error_kind(mut error: &(dyn std::error::Error + 'static)) -> std::io::Erro
     }
 }
 
-fn build_tokio_handler(
-    cx: CustomContext<TokioDeps>,
-    client_name: Cow<'static, str>,
-    options: &TokioTransportOptions,
-) -> fetch_hyper::HyperTransport {
+fn build_tokio_handler(cx: CustomContext<TokioDeps>, options: &TokioTransportOptions) -> fetch_hyper::HyperTransport {
     let tls_backend = build_tls_backend(&cx.options, cx.tls);
     let connector = TokioConnector::new(options.socket);
 
     HyperTransportBuilder::new(connector, Spawner::new_tokio(None), cx.clock, cx.options, cx.sink)
         .body_builder(cx.body_builder)
         .pool_index(cx.pool_index)
-        .client_attributes(
-            crate::constants::TOKIO_RUNTIME_NAME,
-            crate::constants::HYPER_TRANSPORT_NAME,
-            client_name,
-        )
+        .client_attributes(cx.runtime, cx.transport, cx.client_name)
         .build(tls_backend)
 }
 
@@ -462,7 +452,7 @@ mod tests {
         let _client = super::create_tokio_builder_with_options(
             TokioDeps::with_clock(&Clock::new_frozen(), Sink::noop()),
             options,
-            move |_, _, actual| {
+            move |_, actual| {
                 observed
                     .lock()
                     .unwrap()
@@ -489,7 +479,7 @@ mod tests {
                 memory: OpaqueMemory::new(memory),
                 sink: Sink::noop(),
             },
-            |cx, _client_name| {
+            |cx| {
                 // Exercise both factory inputs without initializing TLS or opening sockets.
                 assert!(cx.body_builder.reserve(17).capacity() >= 17);
                 assert!(cx.extras.memory.reserve(19).capacity() >= 19);
