@@ -40,7 +40,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           . ./scripts/lib/repository-checks.ps1
-          $changedPaths = @(git diff --name-only $env:BASE_REF HEAD --)
+          $changedPaths = @(git diff --name-only --no-renames $env:BASE_REF HEAD --)
           $selection = Get-RepositoryCheckSelection `
               -OsFamily linux `
               -AffectedSelection (Get-Content -LiteralPath target/anvil/impact/include_affected.txt -Raw) `
@@ -66,7 +66,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           . ./scripts/lib/repository-checks.ps1
-          $changedPaths = @(git diff --name-only $env:BASE_REF HEAD --)
+          $changedPaths = @(git diff --name-only --no-renames $env:BASE_REF HEAD --)
           $selection = Get-RepositoryCheckSelection `
               -OsFamily windows `
               -AffectedSelection (Get-Content -LiteralPath target/anvil/impact/include_affected.txt -Raw) `
@@ -92,7 +92,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           . ./scripts/lib/repository-checks.ps1
-          $changedPaths = @(git diff --name-only $env:BASE_REF HEAD --)
+          $changedPaths = @(git diff --name-only --no-renames $env:BASE_REF HEAD --)
           $selection = Get-RepositoryCheckSelection `
               -OsFamily macos `
               -AffectedSelection (Get-Content -LiteralPath target/anvil/impact/include_affected.txt -Raw) `

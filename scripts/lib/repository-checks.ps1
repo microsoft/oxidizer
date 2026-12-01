@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-#Requires -Version 7.6
+#Requires -Version 7.0
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -110,6 +110,7 @@ function Get-RepositoryCheckSelection {
             $_ -eq '.github/workflows/repository-checks.yml' -or
             $_ -eq 'Cargo.toml' -or
             $_ -eq 'Cargo.lock' -or
+            $_ -eq 'rust-toolchain.toml' -or
             $_ -like 'crates/*/Cargo.toml' -or
             $_ -like 'scripts/*'
         }

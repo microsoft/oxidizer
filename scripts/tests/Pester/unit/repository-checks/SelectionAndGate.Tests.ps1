@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-#Requires -Version 7.6
+#Requires -Version 7.0
 
 BeforeAll {
     . (Join-Path $PSScriptRoot '..\..\_common\TestHelpers.ps1')
@@ -39,11 +39,16 @@ Describe 'Get-RepositoryCheckSelection' {
             -OsFamily linux `
             -AffectedSelection '--skip' `
             -ChangedPath @('crates/internity/Cargo.toml')
+        $toolchainSelection = Get-RepositoryCheckSelection `
+            -OsFamily linux `
+            -AffectedSelection '--skip' `
+            -ChangedPath @('rust-toolchain.toml')
 
         $scriptSelection.ReleaseScripts | Should -BeTrue
         $workflowSelection.ReleaseScripts | Should -BeTrue
         $docsSelection.ReleaseScripts | Should -BeFalse
         $manifestSelection.ReleaseScripts | Should -BeTrue
+        $toolchainSelection.ReleaseScripts | Should -BeTrue
     }
 
     It 'selects feature regression entries as individual affected packages' {
