@@ -97,7 +97,7 @@ fn queue<T>(capacity: Option<usize>, values: VecDeque<T>) -> (Sender<T>, Receive
         Sender {
             shared: Arc::clone(&shared),
         },
-        Receiver { shared },
+        Receiver { shared, waiter: None },
     )
 }
 
@@ -200,6 +200,14 @@ impl<T> QueueShared<T> {
     fn receive_wait_complete(&self) -> bool {
         let state = self.state();
         !state.values.is_empty() || state.receive_is_closed()
+    }
+
+    /// Takes `waiter` out of the receive queue. If a send already woke it,
+    /// and values remain, the wake-up passes to the next waiting receiver.
+    fn cancel_receive_wait(&self, waiter: &Arc<Waiter>) {
+        if !self.receive_waiters.cancel(waiter) && self.receive_wait_complete() {
+            self.receive_waiters.wake_one();
+        }
     }
 
     fn close(&self) -> bool {
@@ -383,6 +391,9 @@ impl<T> fmt::Debug for Sender<T> {
 /// Receiving endpoint of a queue channel.
 pub struct Receiver<T> {
     shared: Arc<QueueShared<T>>,
+    /// The registration of [`Self::poll_recv`]. It stays between calls, so
+    /// that a receiver that waits again does not allocate.
+    waiter: Option<Arc<Waiter>>,
 }
 
 impl<T> Receiver<T> {
@@ -419,6 +430,86 @@ impl<T> Receiver<T> {
                     QueueWait::receive(&self.shared).await;
                 }
             }
+        }
+    }
+
+    /// Polls for the next value. While the channel is empty, the task of `cx`
+    /// gets a wake-up when a value arrives or the channel closes.
+    ///
+    /// Use it in your own `poll` function, for example to check this channel
+    /// and other sources in a fixed order. The receiver keeps its registration
+    /// between calls, so a poll of an empty channel does not allocate after
+    /// the first one. Only the waker from the most recent call gets the
+    /// wake-up.
+    ///
+    /// With more than one receiver, a receiver that returned
+    /// [`Poll::Pending`] can take the wake-up for the next value. Poll it
+    /// again or drop it, so that the value can reach another receiver.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] after the channel closes and all buffered values
+    /// have been received.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::task::{Context, Poll, Waker};
+    ///
+    /// use performables::sync::channel;
+    ///
+    /// let (sender, mut receiver) = channel::bounded::<u32>(4);
+    /// let mut cx = Context::from_waker(Waker::noop());
+    ///
+    /// assert!(receiver.poll_recv(&mut cx).is_pending());
+    /// sender.try_send(7).unwrap();
+    /// assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Ok(7)));
+    /// ```
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "poll functions take `&mut Context` like `Future::poll`, so a caller passes on the context it got"
+    )]
+    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, Error>> {
+        loop {
+            match self.shared.try_receive() {
+                Ok(value) => {
+                    self.cancel_wait();
+                    return Poll::Ready(Ok(value));
+                }
+                // A close wakes every queued receiver, so no registration is
+                // left to take back.
+                // #[gamma::skip(match_guard.always_false, tag = "timeout", reason = "A closed channel then looks empty. Its registration is retired at once, so poll_recv retries forever.")]
+                Err(error) if error.is_closed() => return Poll::Ready(Err(error)),
+                Err(_empty) => {}
+            }
+            let waiter = self.waiter.get_or_insert_with(|| Arc::new(Waiter::new()));
+            waiter.register(cx.waker());
+            // A queued waiter still gets the next wake-up, now with the new waker.
+            if waiter.is_queued() {
+                return Poll::Pending;
+            }
+            self.shared.record(EventKind::ChannelReceiveContention);
+            // #[gamma::skip(cond.always_false, tag = "timeout", reason = "A queued waiter then never returns Pending. poll_recv drops it and queues a new one on every turn of the loop, without end.")]
+            // #[gamma::skip(cond.negate, unary.remove_not, tag = "outofmem", reason = "A queued waiter then never returns Pending. poll_recv drops it and queues a new one on every turn of the loop, without end.")]
+            if !self
+                .shared
+                .receive_waiters
+                .enqueue_if_needed(waiter, || self.shared.receive_wait_complete())
+            {
+                return Poll::Pending;
+            }
+            // A value or a close arrived during the registration, so the queue
+            // retired the waiter. Read the channel again, and use a new waiter
+            // for the next wait.
+            self.waiter = None;
+        }
+    }
+
+    /// Takes back a registration that a value made unneeded, so that it cannot
+    /// take the wake-up for a value that another receiver waits for.
+    fn cancel_wait(&mut self) {
+        if let Some(waiter) = self.waiter.take_if(|waiter| waiter.is_queued()) {
+            self.shared.cancel_receive_wait(&waiter);
         }
     }
 
@@ -510,12 +601,16 @@ impl<T> Clone for Receiver<T> {
         self.shared.state().receivers += 1;
         Self {
             shared: Arc::clone(&self.shared),
+            waiter: None,
         }
     }
 }
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
+        if let Some(waiter) = self.waiter.take() {
+            self.shared.cancel_receive_wait(&waiter);
+        }
         let (final_receiver, buffered) = {
             let mut state = self.shared.state();
             state.receivers -= 1;

@@ -67,6 +67,24 @@ fn lazy_bounded_queue_allocates_its_buffer_on_the_first_send() {
 }
 
 #[test]
+fn polling_a_queue_again_reuses_its_registration() {
+    let (sender, mut receiver) = bounded::<u64>(1);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    // The first wait allocates the registration of the receiver.
+    assert!(receiver.poll_recv(&mut cx).is_pending());
+    sender.try_send(7).unwrap();
+
+    let measured = measure_allocations(|| {
+        let ready = receiver.poll_recv(&mut cx);
+        let waiting = receiver.poll_recv(&mut cx).is_pending();
+        let still_waiting = receiver.poll_recv(&mut cx).is_pending();
+        (ready, waiting, still_waiting)
+    });
+
+    assert_eq!(measured, ((std::task::Poll::Ready(Ok(7)), true, true), 0));
+}
+
+#[test]
 fn ready_queue_timeout_does_not_allocate_with_zero_or_overflowing_deadline() {
     let (sender, receiver) = bounded(1);
     sender.try_send(7).unwrap();
