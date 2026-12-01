@@ -49,19 +49,12 @@ That compilation counts toward the execution timeout.
 
 Coverage collection uses `cargo coverage-gate run` on the pinned nightly toolchain.
 It runs both `--all-features` and `--no-default-features` configurations.
-The pinned cargo-coverage-gate release bounds intermediate profile storage.
 The local gate and CI uploads use the same filtered LCOV files, which contain
 line-coverage counts, under `target/coverage`.
 Ordinary inline `#[cfg(test)]` modules need no `coverage(off)` attribute.
 If macros make source ownership uncertain, the filter keeps ambiguous counters.
 Keep explicit exclusions for exceptional production paths and helpers that the
 filter cannot classify.
-
-PR runtime analysis runs Careful and Loom as separate jobs for each
-operating-system target. Miri also runs in two deterministic package shards
-per target. Scheduled Miri profiles use the same two-shard partition. This
-keeps the full-workspace Miri workload below the six-hour GitHub-hosted job
-limit without removing any runtime check.
 
 Package-isolated all-target checks run in scheduled validation, not in the
 generated PR tiers. This division follows the standard Anvil catalog.

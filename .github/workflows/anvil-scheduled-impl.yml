@@ -115,13 +115,12 @@ jobs:
         run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
 
   scheduled-runtime-analysis:
-    # Run every Miri profile in two deterministic package shards per OS.
+    # Each OS leg runs all Miri profiles sequentially so they share setup and
+    # artifacts; OS legs run in parallel.
     strategy:
       fail-fast: false
       matrix:
         os: [linux, windows, linux-arm, windows-arm]
-        check: [miri, miri-tree-borrows, miri-strict-provenance, miri-race-coverage]
-        shard: [0, 1]
     runs-on: ${{ matrix.os == 'linux' && inputs.linux_runner
       || matrix.os == 'windows' && inputs.windows_runner
       || matrix.os == 'linux-arm' && inputs.linux_arm_runner
@@ -130,45 +129,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
-      - name: Select Miri package shard
-        shell: pwsh -NoProfile -Command ". '{0}'"
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $metadataText = & cargo metadata --locked --no-deps --format-version 1
-          if ($LASTEXITCODE -ne 0) {
-              exit $LASTEXITCODE
-          }
-          $metadata = $metadataText | ConvertFrom-Json
-          $memberIds = [System.Collections.Generic.HashSet[string]]::new(
-              [System.StringComparer]::Ordinal
-          )
-          foreach ($id in $metadata.workspace_members) {
-              [void]$memberIds.Add([string]$id)
-          }
-          $specs = @($metadata.packages |
-              Where-Object { $memberIds.Contains([string]$_.id) } |
-              ForEach-Object { [string]$_.name } |
-              Sort-Object -CaseSensitive -Unique)
-          $shard = [int]'${{ matrix.shard }}'
-          $selected = @(
-              for ($index = 0; $index -lt $specs.Count; $index++) {
-                  if ($index % 2 -eq $shard) {
-                      $specs[$index]
-                  }
-              }
-          )
-          $path = "target/anvil/impact/scheduled-miri-${{ matrix.check }}-$shard.packages"
-          [System.IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
-          [System.IO.File]::WriteAllLines(
-              $path,
-              $selected,
-              [System.Text.UTF8Encoding]::new($false)
-          )
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "ANVIL_MIRI_PACKAGE_FILE=$path"
       - uses: ./.anvil/github/actions/run-group
         with:
-          group: ${{ matrix.check }}
-          status_group: ${{ matrix.check }}-${{ matrix.shard }}
+          group: scheduled-runtime-analysis
 
       - name: Report disk usage
         if: always()
