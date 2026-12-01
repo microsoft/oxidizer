@@ -151,10 +151,12 @@ To end a timer earlier, call [`TimerHandle::cancel`][__link35].
 ## Placement
 
 [`ActorRuntime::spawn`][__link36] runs the actor on the worker of the runtime.
-[`ActorRuntime::spawn_anywhere`][__link37] lets the runtime pick a worker, and each
-such spawn takes the next worker in turn. [`ActorSpawner::placement`][__link38] with
-[`Placement::SameThreadAs`][__link39] puts an actor on the worker of another actor,
-so the two can trade messages without a cross-thread wake-up.
+[`ActorSpawner::placement`][__link37] puts an actor on another worker of the same
+Arty runtime. Pass it the [`ActorWithPlacement::placement`][__link38] of another
+actor, so the two can trade messages without a cross-thread wake-up, or a
+worker from Arty’s
+[`RuntimeControl::workers`][__link39] to
+spread actors over the workers.
 
 Inside a handler, [`Context::runtime`][__link40] spawns child actors. A child that is
 spawned with no placement runs on the worker of its parent.
@@ -256,7 +258,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbRKrQ_6SDC3EbM7uAzimK6NIbjD06ZnGLYkUbphPbTxX7j7xhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbQplmWueBIx0bbGE8aeyrmYgbZOeLtFFsC3EbLXY3h1mdPH1hZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
  [__link0]: https://crates.io/crates/arty/0.7.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
@@ -288,9 +290,9 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link34]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::start_interval
  [__link35]: https://docs.rs/enactor/0.1.0/enactor/?search=TimerHandle::cancel
  [__link36]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::spawn
- [__link37]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::spawn_anywhere
- [__link38]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSpawner::placement
- [__link39]: https://docs.rs/enactor/0.1.0/enactor/?search=Placement::SameThreadAs
+ [__link37]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSpawner::placement
+ [__link38]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement::placement
+ [__link39]: https://docs.rs/arty/0.7.0/arty/?search=runtime::RuntimeControl::workers
  [__link4]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement
  [__link40]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::runtime
  [__link41]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::stop

@@ -144,10 +144,12 @@
 //! # Placement
 //!
 //! [`ActorRuntime::spawn`] runs the actor on the worker of the runtime.
-//! [`ActorRuntime::spawn_anywhere`] lets the runtime pick a worker, and each
-//! such spawn takes the next worker in turn. [`ActorSpawner::placement`] with
-//! [`Placement::SameThreadAs`] puts an actor on the worker of another actor,
-//! so the two can trade messages without a cross-thread wake-up.
+//! [`ActorSpawner::placement`] puts an actor on another worker of the same
+//! Arty runtime. Pass it the [`ActorWithPlacement::placement`] of another
+//! actor, so the two can trade messages without a cross-thread wake-up, or a
+//! worker from Arty's
+//! [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers) to
+//! spread actors over the workers.
 //!
 //! Inside a handler, [`Context::runtime`] spawns child actors. A child that is
 //! spawned with no placement runs on the worker of its parent.
@@ -255,7 +257,6 @@ mod exit;
 mod inbox;
 mod macros;
 mod message;
-mod placement;
 mod reply;
 mod runtime;
 mod spawn;
@@ -268,7 +269,6 @@ pub use exit::ActorExit;
 pub use inbox::{Inbox, RecvError, TryRecvError};
 #[doc(inline)]
 pub use message::Message;
-pub use placement::{Placement, PlacementToken};
 #[doc(inline)]
 pub use reply::Reply;
 pub use runtime::ActorRuntime;

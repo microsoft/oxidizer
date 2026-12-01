@@ -3,8 +3,8 @@
 
 //! Actor spawning and execution on Arty.
 //!
-//! [`ActorRuntime`] owns the default spawn path, placement selection, and actor
-//! loop used by Enactor.
+//! [`ActorRuntime`] owns the default spawn path, the worker choice, and the
+//! actor loop used by Enactor.
 
 use std::num::NonZeroUsize;
 
@@ -16,7 +16,7 @@ use tick::Clock;
 use crate::exit::LoopExit;
 use crate::inbox::{Channel, MessageStream};
 use crate::spawn::{ActorSpawner, ActorWithPlacement};
-use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message, Placement, PlacementToken};
+use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message};
 
 /// Values moved into the task that runs one actor.
 ///
@@ -31,7 +31,7 @@ use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message, Placem
 pub(crate) type TaskData<M, B> = (ActorRuntime, Unaware<(Inbox<M>, B, ActorRef<M>)>);
 
 /// A spawned actor: its handle, its worker, and its task.
-pub(crate) type Dispatched<M> = (ActorRef<M>, PlacementToken, JoinHandle<Unaware<LoopExit>>);
+pub(crate) type Dispatched<M> = (ActorRef<M>, Thread, JoinHandle<Unaware<LoopExit>>);
 
 /// Default capacity of an actor mailbox.
 ///
@@ -46,11 +46,8 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is 
 /// [`new`](Self::new) or with `From`. A spawn with no placement runs the actor
 /// on the worker of that task.
 ///
-/// A clone is cheap and uses the same Arty runtime. A spawn with
-/// [`Placement::Any`] takes the next worker in the order that
-/// [`Scheduler::spawn_anywhere`](arty::task::Scheduler::spawn_anywhere) of
-/// that runtime also uses. Inside a handler, [`Context::runtime`] gives a
-/// runtime for the worker of the actor.
+/// A clone is cheap and uses the same Arty runtime. Inside a handler,
+/// [`Context::runtime`] gives a runtime for the worker of the actor.
 ///
 /// # Examples
 ///
@@ -159,41 +156,6 @@ impl ActorRuntime {
         self.dispatch_with(None, self.capacity, body, None).0
     }
 
-    /// Spawns an actor on a worker that the runtime picks.
-    ///
-    /// Each such spawn takes the next worker in turn. Use
-    /// [`ActorWithPlacement::placement`] of the result to put related actors
-    /// on the same worker.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use enactor::{Actor, ActorRuntime, Context, Placement};
-    /// # struct Shard;
-    /// # impl Actor for Shard {
-    /// #     type Message = u64;
-    /// #     async fn handle(&mut self, _key: u64, _ctx: &mut Context<u64>) {}
-    /// # }
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) {
-    /// let runtime = ActorRuntime::new(&cx);
-    /// let shard = runtime.spawn_anywhere(Shard);
-    ///
-    /// // Put a second actor next to the first one.
-    /// let replica = runtime
-    ///     .builder()
-    ///     .placement(Placement::SameThreadAs(shard.placement().clone()))
-    ///     .spawn(Shard);
-    /// assert_eq!(replica.placement(), shard.placement());
-    /// # }
-    /// ```
-    pub fn spawn_anywhere<A>(&self, actor: A) -> ActorWithPlacement<A::Message>
-    where
-        A: Actor,
-    {
-        self.builder().placement(Placement::Any).spawn(actor)
-    }
-
     /// Starts an [`ActorSpawner`] to set spawn options.
     ///
     /// Use it for a placement, a mailbox capacity, or a message stream. A
@@ -208,7 +170,7 @@ impl ActorRuntime {
     /// optional stream merged into its inbox.
     pub(crate) fn dispatch<A>(
         &self,
-        placement: Option<Placement>,
+        placement: Option<Thread>,
         capacity: NonZeroUsize,
         actor: A,
         stream: Option<MessageStream<A::Message>>,
@@ -222,7 +184,7 @@ impl ActorRuntime {
     /// Spawns a receive-loop body with the same options as [`dispatch`](Self::dispatch).
     pub(crate) fn dispatch_with<M, F>(
         &self,
-        placement: Option<Placement>,
+        placement: Option<Thread>,
         capacity: NonZeroUsize,
         body: F,
         stream: Option<MessageStream<M>>,
@@ -236,7 +198,7 @@ impl ActorRuntime {
 
     fn dispatch_task<M, B, Fut>(
         &self,
-        placement: Option<Placement>,
+        placement: Option<Thread>,
         capacity: NonZeroUsize,
         stream: Option<MessageStream<M>>,
         behavior: B,
@@ -312,19 +274,14 @@ impl ActorRuntime {
         let _ = self.spawn_internal_task(None, data, Self::run_monitor);
     }
 
-    /// Spawns an internal runtime task with the same placement options as actors.
-    pub(crate) fn spawn_internal_task<D, F, R>(
-        &self,
-        placement: Option<Placement>,
-        data: D,
-        run: fn(D) -> F,
-    ) -> (PlacementToken, JoinHandle<R>)
+    /// Spawns an internal runtime task on `placement`, or on the worker of this runtime.
+    pub(crate) fn spawn_internal_task<D, F, R>(&self, placement: Option<Thread>, data: D, run: fn(D) -> F) -> (Thread, JoinHandle<R>)
     where
         D: ThreadAware + Send + 'static,
         F: Future<Output = R> + 'static,
         R: ThreadAware + Send + 'static,
     {
-        let thread = self.select_worker(placement);
+        let thread = placement.unwrap_or_else(|| self.cx.thread().clone());
         let scheduler = self.cx.scheduler();
         // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "spawn_at to the current worker runs the task on the same worker. spawn only skips the dispatcher queue.")]
         let completion = if thread == *self.cx.thread() {
@@ -333,15 +290,7 @@ impl ActorRuntime {
             scheduler.spawn_at(&thread, data, run)
         };
 
-        (PlacementToken::from(thread), completion)
-    }
-
-    fn select_worker(&self, placement: Option<Placement>) -> Thread {
-        match placement {
-            None => self.cx.thread().clone(),
-            Some(Placement::SameThreadAs(token)) => token.thread().clone(),
-            Some(Placement::Any) => self.cx.scheduler().next_worker(),
-        }
+        (thread, completion)
     }
 
     async fn run_monitor<E, S, F>(data: Unaware<(E, ActorRef<S>, F)>)

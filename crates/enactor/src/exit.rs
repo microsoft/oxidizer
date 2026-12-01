@@ -38,8 +38,8 @@ pub enum ActorExit {
     Panicked,
     /// The runtime canceled the actor task at shutdown, or rejected the task.
     ///
-    /// For example, Arty rejects a task that is placed with a
-    /// [`PlacementToken`](crate::PlacementToken) from another runtime.
+    /// For example, Arty rejects a task that is placed on a worker of another
+    /// runtime.
     Aborted,
 }
 

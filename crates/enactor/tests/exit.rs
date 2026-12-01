@@ -14,7 +14,7 @@ use std::time::Duration;
 use arty::runtime::Runtime;
 use arty::runtime::policy::WorkersPolicy;
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorExit, ActorRuntime, Context, Placement, PlacementToken};
+use enactor::{Actor, ActorExit, ActorRuntime, Context};
 use futures::FutureExt;
 use thread_aware::unaware;
 
@@ -264,15 +264,12 @@ async fn clones_and_late_waiters_see_the_same_exit(cx: TaskContext) {
 fn placement_on_another_runtime_reports_aborted() {
     let home = single_worker_runtime();
     let other = single_worker_runtime();
-    let foreign = other.scheduler().block_on(async |cx| PlacementToken::from(cx.thread())).unwrap();
+    let foreign = other.scheduler().block_on(async |cx| cx.thread().clone()).unwrap();
 
     let exit = home
         .scheduler()
         .block_on(async move |cx| {
-            let spawned = ActorRuntime::new(&cx)
-                .builder()
-                .placement(Placement::SameThreadAs(foreign))
-                .spawn(ExitActor);
+            let spawned = ActorRuntime::new(&cx).builder().placement(foreign).spawn(ExitActor);
             spawned.exit().await
         })
         .unwrap();

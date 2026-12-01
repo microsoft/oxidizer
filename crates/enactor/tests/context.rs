@@ -6,7 +6,7 @@
 use std::thread::{self, ThreadId};
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorRuntime, Context, Placement, PlacementToken, Reply};
+use enactor::{Actor, ActorRef, ActorRuntime, Context, Reply};
 
 struct Ack {
     ack: oneshot::Sender<()>,
@@ -140,10 +140,7 @@ impl Actor for ParentActor {
 #[arty::test(workers = 2)]
 async fn child_spawned_from_an_actor_runs_on_the_parent_worker(cx: TaskContext) {
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let parent = ActorRuntime::new(&cx)
-        .builder()
-        .placement(Placement::SameThreadAs(PlacementToken::from(&other)))
-        .spawn(ParentActor);
+    let parent = ActorRuntime::new(&cx).builder().placement(other.clone()).spawn(ParentActor);
 
     let threads = parent.actor().ask(ParentMessage::SpawnChild).await.unwrap();
 

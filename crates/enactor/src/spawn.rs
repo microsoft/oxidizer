@@ -9,6 +9,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arty::core::Thread;
 use arty::task::{JoinError, JoinHandle};
 use futures::future::{BoxFuture, Either, Shared, select};
 use futures::{FutureExt, Stream};
@@ -19,8 +20,7 @@ use crate::exit::LoopExit;
 use crate::inbox::MessageStream;
 use crate::runtime::{ActorRuntime, Dispatched};
 use crate::{
-    Actor, ActorExit, ActorId, ActorRef, AskError, CompletionTimeoutError, Context, Inbox, Message, Placement, PlacementToken, Reply,
-    TellError, TryTellError,
+    Actor, ActorExit, ActorId, ActorRef, AskError, CompletionTimeoutError, Context, Inbox, Message, Reply, TellError, TryTellError,
 };
 
 /// Completion of an actor task, shared by every clone of its handle.
@@ -144,7 +144,7 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 #[derive(Debug)]
 pub struct ActorWithPlacement<M: Message> {
     actor: ActorRef<M>,
-    placement: PlacementToken,
+    placement: Thread,
     completion: Completion,
 }
 
@@ -308,10 +308,10 @@ impl<M: Message> ActorWithPlacement<M> {
 
     /// Returns the worker thread that runs the actor.
     ///
-    /// Pass a clone to [`Placement::SameThreadAs`] to put another actor on the
-    /// same worker. [`ActorRuntime::spawn_anywhere`] has an example.
+    /// Pass a clone to [`ActorSpawner::placement`] to put another actor on the
+    /// same worker.
     #[must_use]
-    pub const fn placement(&self) -> &PlacementToken {
+    pub const fn placement(&self) -> &Thread {
         &self.placement
     }
 
@@ -432,7 +432,7 @@ impl<M: Message> AsRef<ActorRef<M>> for ActorWithPlacement<M> {
 /// ```
 /// use std::num::NonZeroUsize;
 ///
-/// use enactor::{Actor, ActorRuntime, Context, Placement};
+/// use enactor::{Actor, ActorRuntime, Context};
 ///
 /// struct Indexer;
 ///
@@ -444,9 +444,15 @@ impl<M: Message> AsRef<ActorRef<M>> for ActorWithPlacement<M> {
 ///
 /// # #[arty::main]
 /// # async fn main(cx: arty::task::Context) {
+/// // Run the indexer on the last worker of the Arty runtime.
+/// let worker = cx
+///     .control()
+///     .workers()
+///     .last()
+///     .expect("a runtime has at least one worker");
 /// let indexer = ActorRuntime::new(&cx)
 ///     .builder()
-///     .placement(Placement::Any)
+///     .placement(worker)
 ///     .capacity(NonZeroUsize::new(1024).expect("1024 is not zero"))
 ///     .spawn(Indexer);
 /// # let _ = indexer;
@@ -456,7 +462,7 @@ impl<M: Message> AsRef<ActorRef<M>> for ActorWithPlacement<M> {
 // [`stream`](Self::stream) is available only before one is set.
 pub struct ActorSpawner<'rt, S = NoStream> {
     runtime: &'rt ActorRuntime,
-    placement: Option<Placement>,
+    placement: Option<Thread>,
     capacity: NonZeroUsize,
     stream: S,
 }
@@ -642,11 +648,14 @@ impl<S> ActorSpawner<'_, S> {
 
     /// Sets the worker thread for this spawn.
     ///
-    /// Without a placement, the actor runs on the worker of the runtime. See
-    /// [`Placement`] for the choices.
+    /// Without a placement, the actor runs on the worker of the runtime. The
+    /// thread must be a worker of the same Arty runtime, for example from
+    /// [`ActorWithPlacement::placement`] of another actor, or from
+    /// [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers).
+    /// Otherwise Arty rejects the task, and messages to the actor fail.
     #[must_use]
-    pub fn placement(mut self, placement: Placement) -> Self {
-        self.placement = Some(placement);
+    pub fn placement(mut self, thread: Thread) -> Self {
+        self.placement = Some(thread);
         self
     }
 }
@@ -659,7 +668,6 @@ mod tests {
     use arty::task::Context as TaskContext;
 
     use super::ActorRuntime;
-    use crate::{Placement, PlacementToken};
 
     #[arty::test]
     async fn builder_uses_tuned_default_and_preserves_override(cx: TaskContext) {
@@ -676,11 +684,7 @@ mod tests {
         let runtime = ActorRuntime::new(&cx);
         assert_eq!(runtime.builder().placement, None);
 
-        let anywhere = runtime.builder().placement(Placement::Any);
-        assert_eq!(anywhere.placement, Some(Placement::Any));
-
-        let token = PlacementToken::from(cx.thread());
-        let same_thread = runtime.builder().placement(Placement::SameThreadAs(token.clone()));
-        assert_eq!(same_thread.placement, Some(Placement::SameThreadAs(token)));
+        let same_thread = runtime.builder().placement(cx.thread().clone());
+        assert_eq!(same_thread.placement.as_ref(), Some(cx.thread()));
     }
 }
