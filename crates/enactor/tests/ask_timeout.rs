@@ -130,7 +130,7 @@ async fn stopped_actor_is_not_a_timeout(cx: TaskContext) {
 }
 
 #[arty::test]
-async fn ask_t_appends_the_reply_to_a_payload_variant(cx: TaskContext) {
+async fn ask_timeout_macro_appends_the_reply_to_a_payload_variant(cx: TaskContext) {
     let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
     let clock = frozen_clock();
 
@@ -140,7 +140,7 @@ async fn ask_t_appends_the_reply_to_a_payload_variant(cx: TaskContext) {
 }
 
 #[arty::test]
-async fn ask_t_accepts_a_zero_payload_variant(cx: TaskContext) {
+async fn ask_timeout_macro_accepts_a_zero_payload_variant(cx: TaskContext) {
     let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
     let clock = frozen_clock();
 
@@ -148,7 +148,19 @@ async fn ask_t_accepts_a_zero_payload_variant(cx: TaskContext) {
 }
 
 #[arty::test]
-async fn ask_t_works_on_a_spawned_handle(cx: TaskContext) {
+async fn ask_timeout_macro_futures_borrow_neither_the_handle_nor_the_clock(cx: TaskContext) {
+    let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
+    let clock = frozen_clock();
+
+    let ping = enactor::ask_timeout!(actor, Request::Ping, &clock, TIMEOUT);
+    let echo = enactor::ask_timeout!(actor, Request::Echo(5), &clock, TIMEOUT);
+    drop((actor, clock));
+
+    assert_eq!((ping.await.unwrap(), echo.await.unwrap()), ((), 5));
+}
+
+#[arty::test]
+async fn ask_timeout_macro_works_on_a_spawned_handle(cx: TaskContext) {
     let actor = ActorRuntime::new(&cx).builder().spawn(Responder::default());
     let clock = frozen_clock();
 

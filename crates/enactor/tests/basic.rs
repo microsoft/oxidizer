@@ -315,6 +315,17 @@ async fn hash_set_keeps_one_handle_per_actor(cx: arty::task::Context) {
 }
 
 #[arty::test]
+async fn ask_macro_future_with_a_variant_path_does_not_borrow_the_handle(cx: arty::task::Context) {
+    let actor: ActorRef<Identify> = ActorRuntime::new(&cx).spawn(IdActor);
+    let expected = actor.id();
+
+    let id = enactor::ask!(actor, Identify::Id);
+    drop(actor);
+
+    assert_eq!(id.await.unwrap(), expected);
+}
+
+#[arty::test]
 async fn context_id_matches_the_spawned_id(cx: arty::task::Context) {
     let spawned = ActorRuntime::new(&cx).builder().spawn(IdActor);
 

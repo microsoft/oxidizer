@@ -26,16 +26,19 @@ macro_rules! ask {
         let actor = ::core::clone::Clone::clone(&$actor);
         async move { actor.ask(move |reply| $($variant)::+($($args,)* reply)).await }
     }};
-    ($actor:expr, $variant:path $(,)?) => {
-        ($actor).ask($variant)
-    };
+    ($actor:expr, $variant:path $(,)?) => {{
+        let actor = ::core::clone::Clone::clone(&$actor);
+        async move { actor.ask($variant).await }
+    }};
 }
 
 /// Sends an ask message and waits up to a timeout for the reply.
 ///
 /// `ask_timeout!` takes the same message forms as [`ask!`](macro@crate::ask), then a
-/// [`&Clock`](tick::Clock) and a [`Duration`](std::time::Duration). One
-/// deadline covers the wait for mailbox capacity and the wait for the reply.
+/// [`&Clock`](tick::Clock) and a [`Duration`](std::time::Duration). The
+/// future owns clones of the handle and the clock, so it borrows neither.
+/// One deadline covers the wait for mailbox capacity and the wait for the
+/// reply.
 /// [`AskError::is_timeout`](crate::AskError::is_timeout) reports a missed
 /// deadline.
 ///
@@ -69,9 +72,12 @@ macro_rules! ask_timeout {
                 .await
         }
     }};
-    ($actor:expr, $variant:path, $clock:expr, $timeout:expr $(,)?) => {
-        ($actor).ask_timeout($variant, $clock, $timeout)
-    };
+    ($actor:expr, $variant:path, $clock:expr, $timeout:expr $(,)?) => {{
+        let actor = ::core::clone::Clone::clone(&$actor);
+        let clock = ::core::clone::Clone::clone($clock);
+        let timeout = $timeout;
+        async move { actor.ask_timeout($variant, &clock, timeout).await }
+    }};
 }
 
 /// Sends a message expression with [`ActorRef::tell`](crate::ActorRef::tell).
