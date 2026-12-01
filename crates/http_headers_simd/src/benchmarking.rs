@@ -372,7 +372,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "std"))]
+    #[cfg(all(not(feature = "std"), any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     fn assert_direct_uri_backends(path: &[u8], _expected: bool) {
         assert_eq!(is_simple_uri_path_sse2(path), None);
         assert_eq!(is_simple_uri_path_ssse3(path), None);
