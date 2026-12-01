@@ -28,9 +28,10 @@ const ERROR_TIMEOUT: ErrorKind = ErrorKind::Timeout;
 
 /// Creates a bounded multi-producer, multi-consumer queue channel.
 ///
-/// The channel allocates room for `capacity` values when you create it, so a
-/// send never allocates. To allocate room only as values queue up, use
-/// [`bounded_lazy`].
+/// The channel allocates room for `capacity` values when you create it, so
+/// putting a value in the buffer never allocates. A send that has to wait for
+/// room still allocates the record of its wait. To allocate room only as
+/// values queue up, use [`bounded_lazy`].
 ///
 /// # Panics
 ///
@@ -47,7 +48,7 @@ pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
 /// The channel starts with no buffer. When a send finds the buffer full, the
 /// buffer doubles in size, but it never grows past `capacity`. The buffer does
 /// not shrink. So after the channel has held as many values as it ever will,
-/// a send does not allocate, as with [`bounded`].
+/// putting a value in the buffer does not allocate, as with [`bounded`].
 ///
 /// Use it when you create many channels that usually hold few values, for
 /// example the mailboxes of many actors. In every other way it works like
@@ -444,7 +445,10 @@ impl<T> Receiver<T> {
     ///
     /// With more than one receiver, a receiver that returned
     /// [`Poll::Pending`] can take the wake-up for the next value. Poll it
-    /// again or drop it, so that the value can reach another receiver.
+    /// again or drop it, so that the value can reach another receiver. Until
+    /// then, do not let another task wait on this receiver with
+    /// [`recv_async`](Self::recv_async) or [`recv`](Self::recv): the next
+    /// wake-up goes to the waker of the last `poll_recv` call.
     ///
     /// # Errors
     ///
