@@ -1439,20 +1439,15 @@ mod tests {
         crate::recorder::configure(previous);
         seismograph_protocol::write_request(stream, 2, &Request::SetCacheRecording(policy)).unwrap();
         assert_eq!(seismograph_protocol::read_response(stream).unwrap(), (2, Response::Acknowledged));
-        (
-            crate::recorder::configuration(),
-            crate::recorder::Configuration {
-                cache: recorder_policy(policy),
-                ..previous
-            },
-        )
+        (crate::recorder::configuration(), previous)
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "uses native monitor IPC; recorder unit tests cover configuration under Miri")]
     #[expect(
+        clippy::too_many_lines,
         clippy::useless_let_if_seq,
-        reason = "The end-to-end monitor scenario stays together; default initialization keeps impossible response-shape branches out of line coverage"
+        reason = "The end-to-end monitor scenario keeps its independent policy oracle together; default initialization keeps impossible response-shape branches out of line coverage"
     )]
     fn monitor_configures_recording_and_returns_snapshot() {
         let test_lock = crate::recorder::TEST_LOCK.lock().unwrap();
@@ -1478,7 +1473,15 @@ mod tests {
             sampling_one_in: 4,
             ..Default::default()
         };
-        let (actual_cache_configuration, expected_cache_configuration) = cache_recording_configuration(&mut stream, cache_policy);
+        let (actual_cache_configuration, previous_configuration) = cache_recording_configuration(&mut stream, cache_policy);
+        let expected_cache_configuration = crate::recorder::Configuration {
+            cache: crate::recorder::Policy {
+                enabled: true,
+                capture_backtraces: false,
+                event_sampling: crate::recorder::EventSampling::one_in(4).unwrap(),
+            },
+            ..previous_configuration
+        };
 
         seismograph_protocol::write_request(
             &mut stream,
