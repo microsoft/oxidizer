@@ -43,7 +43,7 @@ pub struct TellError;
 impl<T> From<ChannelSendError<T>> for TellError {
     #[track_caller]
     fn from(_: ChannelSendError<T>) -> Self {
-        // `ChannelSendError` cannot not be captured because T is not guaranteed to be Sync
+        // `ChannelSendError` cannot be captured because T is not guaranteed to be Sync
         // There is not much value in capturing it anyway, since it only indicates that the channel
         // is closed.
         Self::new()
