@@ -1042,7 +1042,12 @@ mod gamma_survivor_tests {
         let second = arena.try_alloc_box(()).unwrap();
         assert_eq!(second.as_ptr().addr(), first.as_ptr().addr() + 1);
         let word = mem::size_of::<usize>();
-        let header = 5 * word + if cfg!(feature = "stats") { mem::size_of::<u32>() } else { 0 };
+        let header = 5 * word
+            + if cfg!(any(test, feature = "stats")) {
+                mem::size_of::<u32>()
+            } else {
+                0
+            };
         assert_eq!(first.as_ptr().addr() % word, (header + 1) % word);
         assert_eq!(arena.local_shared_count.get(), 2);
     }

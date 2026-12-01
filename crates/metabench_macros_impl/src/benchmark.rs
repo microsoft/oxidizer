@@ -880,8 +880,8 @@ mod tests {
     #[test]
     fn conditional_cases_are_forwarded_only_to_the_adapter() {
         let mut function: ItemFn = syn::parse_quote! {
-            #[cfg(any(test, feature = "enabled"))]
-            #[cfg_attr(any(test, feature = "enabled"), cold, bench::one(1), cfg_attr(unix, benches::many(iter = 1..=2)))]
+            #[cfg(feature = "enabled")]
+            #[cfg_attr(feature = "enabled", cold, bench::one(1), cfg_attr(unix, benches::many(iter = 1..=2)))]
             #[inline(always)]
             fn workload(value: u64) -> u64 { value }
         };

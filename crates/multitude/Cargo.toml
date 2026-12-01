@@ -236,7 +236,7 @@ required-features = ["serde_json"]
 
 [[test]]
 name = "serialization"
-required-features = ["serde_json", "std"]
+required-features = ["serde_json"]
 
 [[test]]
 name = "std_alignment"
