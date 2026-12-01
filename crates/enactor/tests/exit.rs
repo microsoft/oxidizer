@@ -16,6 +16,7 @@ use arty::runtime::policy::WorkersPolicy;
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRuntime, Context, Placement, PlacementToken};
 use futures::FutureExt;
+use thread_aware::unaware;
 
 use crate::support::within_turns;
 
@@ -292,4 +293,47 @@ fn runtime_stop_reports_aborted() {
     runtime.stop().unwrap();
 
     assert_eq!(futures::executor::block_on(spawned.exit()), ActorExit::Aborted);
+}
+
+/// Records each number that it handles.
+struct Recorder {
+    handled: flume::Sender<u32>,
+}
+
+impl Actor for Recorder {
+    type Message = u32;
+
+    async fn handle(&mut self, id: u32, _ctx: &mut Context<u32>) {
+        self.handled.send(id).expect("the test keeps the receiver until the actor ends");
+    }
+}
+
+#[arty::test(workers = 2)]
+async fn drain_handles_every_message_that_a_send_on_another_worker_admitted(cx: TaskContext) {
+    let (handled_tx, handled) = flume::unbounded();
+    let recorder = ActorRuntime::new(&cx).builder().spawn(Recorder { handled: handled_tx });
+    let other_worker = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
+    let producer = cx
+        .scheduler()
+        .spawn_at(&other_worker, unaware(recorder.actor().clone()), |actor| async move {
+            let actor = actor.into_inner();
+            let mut admitted = Vec::new();
+            // The drain closes the mailbox long before this bound.
+            for id in 0..100_000 {
+                if actor.tell(id).await.is_err() {
+                    break;
+                }
+                admitted.push(id);
+            }
+            unaware(admitted)
+        });
+
+    // Drain while the producer on the other worker still sends.
+    let first = handled.recv_async().await.unwrap();
+    recorder.drain().await.unwrap();
+    let admitted = producer.await.unwrap().into_inner();
+
+    assert_eq!(recorder.exit().await, ActorExit::Drained);
+    let all_handled: Vec<u32> = std::iter::once(first).chain(handled.try_iter()).collect();
+    assert_eq!(all_handled, admitted);
 }
