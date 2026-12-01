@@ -18,7 +18,8 @@
 //!
 //! The executor runs on one thread. Run one executor on each thread that needs to execute
 //! tasks. Only one executor can be alive on a thread. You can create a replacement after
-//! you drop the previous executor. A runtime integration supplies a [`TaskCompletion`]
+//! you drop the previous executor. Use the same [`ExecutorContext`] for each replacement.
+//! A runtime integration supplies a [`TaskCompletion`]
 //! target when it registers a task.
 //! Each registration also requires a [`TaskIdentity`]. During each poll,
 //! [`TaskSet::current`] returns that identity through a handle to the executor.
@@ -43,6 +44,7 @@ mod cycle_outcome;
 mod executor;
 mod executor_context;
 mod executor_shared;
+mod metrics;
 mod monitoring;
 mod observer;
 mod panic;
@@ -58,6 +60,9 @@ mod wake;
 pub use builder::*;
 pub use cycle_outcome::*;
 pub use executor::*;
+#[cfg(test)]
+use executor_context::TestContext;
+pub use executor_context::{ExecutorContext, ExecutorSlot};
 pub(crate) use executor_shared::*;
 pub use observer::TaskObserver;
 pub use panic::*;

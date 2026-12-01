@@ -139,11 +139,11 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
 
-    use arty_executor::Executor;
     use thread_aware::ThreadBuilder;
 
     use super::*;
     use crate::runtime::dispatch::DispatcherClient;
+    use crate::runtime::worker::WorkerExecutor;
 
     fn spawn_options(future_size: usize) -> crate::task::preparation::SpawnOptions {
         let thread = ThreadBuilder::default().build(std::thread::current().id());
@@ -215,7 +215,7 @@ mod tests {
             .build()
             .unwrap();
         let context = runtime.scheduler().block_on(async |context| context).unwrap();
-        let executor = Executor::builder().build();
+        let executor = WorkerExecutor::builder().build();
         let invoked = Arc::new(AtomicBool::new(false));
         let factory_invoked = Arc::clone(&invoked);
         let factory = RemoteFutureFactory::new(move |_, _| {

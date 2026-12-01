@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context as PollContext, Poll, Wake, Waker};
 
-use arty_executor::{CycleOutcome, Executor};
+use arty_executor::CycleOutcome;
 use futures::executor::block_on;
 
 use super::*;
+use crate::runtime::worker::WorkerExecutor;
 use crate::runtime::{Runtime, Shutdown, ThreadPool};
 use crate::task::handle::JoinHandlePool;
 use crate::task::{Context, JoinHandle};
@@ -63,7 +64,7 @@ fn remote_factory_defers_future_creation_until_polling() {
         options,
     );
 
-    let mut executor = Executor::builder().owner_waker(Waker::noop().clone()).build();
+    let mut executor = WorkerExecutor::builder().owner_waker(Waker::noop().clone()).build();
     let (_runtime, cx) = test_context();
     factory.register(cx, &executor.tasks());
     let before_poll = invoked.load(Ordering::Relaxed);
@@ -74,7 +75,7 @@ fn remote_factory_defers_future_creation_until_polling() {
 }
 
 /// Drives the executor until it reports that no further progress can be made.
-fn run_to_completion(executor: &mut Executor) {
+fn run_to_completion(executor: &mut WorkerExecutor) {
     while matches!(executor.execute_cycle(), CycleOutcome::Continue) {}
 }
 
@@ -113,7 +114,7 @@ fn remote_factory_panic_is_delivered_to_joiner() {
 
     let result_pool = JoinHandlePool::new(Shutdown::default());
     let (factory, handle) = prepare_remote_for_test(&result_pool, |_| -> std::future::Ready<()> { panic_any(Payload(42)) });
-    let mut executor = Executor::builder().owner_waker(Waker::noop().clone()).build();
+    let mut executor = WorkerExecutor::builder().owner_waker(Waker::noop().clone()).build();
     let (_runtime, cx) = test_context();
     factory.register(cx, &executor.tasks());
     run_to_completion(&mut executor);

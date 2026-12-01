@@ -6,14 +6,16 @@ use std::collections::VecDeque;
 use std::mem;
 use std::rc::Rc;
 use std::task::Waker;
-use std::thread::ThreadId;
 
 use performables::sync::channel;
 use plurality::MultiPool;
 
 use crate::monitoring::{Monitored, Unmonitored};
 use crate::wake::RemoteWake;
-use crate::{PanicPolicy, Shutdown, TaskCompletion, TaskHandle, TaskIdentity, TaskObserver, WakeShared, WakeSignal, allocate_task};
+use crate::{
+    ExecutorContext, PanicPolicy, Shutdown, TaskCompletion, TaskHandle, TaskIdentity, TaskObserver, TaskPtr, WakeShared, WakeSignal,
+    allocate_task,
+};
 
 /// Cloneable handle to state used by reentrant task submissions.
 #[derive(Clone, Debug)]
@@ -24,6 +26,8 @@ pub(crate) struct ExecutorShared {
 #[derive(Debug)]
 struct ExecutorSharedInner {
     new_tasks: RefCell<VecDeque<TaskHandle>>,
+    awakened: RefCell<VecDeque<TaskHandle>>,
+    executing: Cell<bool>,
     task_storage: MultiPool,
     task_count: Cell<usize>,
     current: Cell<Option<TaskIdentity>>,
@@ -36,17 +40,18 @@ struct ExecutorSharedInner {
 }
 
 impl ExecutorShared {
-    pub(crate) fn new_with_monitoring(
+    pub(crate) fn new<C: ExecutorContext>(
         owner_waker: Waker,
-        thread_id: ThreadId,
         panic_policy: PanicPolicy,
         monitoring: Option<seismograph_runtime::Runtime>,
     ) -> Self {
         let shutdown = Shutdown::new(owner_waker.clone());
-        let (wake, remote_wakes) = WakeShared::new(owner_waker, thread_id);
+        let (wake, remote_wakes) = WakeShared::new::<C>(owner_waker);
         Self {
             inner: Rc::new(ExecutorSharedInner {
                 new_tasks: RefCell::new(VecDeque::new()),
+                awakened: RefCell::new(VecDeque::with_capacity(AWAKENED_CAPACITY)),
+                executing: Cell::new(false),
                 task_storage: MultiPool::new(),
                 task_count: Cell::new(0),
                 current: Cell::new(None),
@@ -76,7 +81,41 @@ impl ExecutorShared {
     }
 
     pub(crate) fn drain_remote_wakes(&self) {
-        self.inner.wake.drain_remote_wakes(&self.inner.remote_wakes);
+        self.inner.wake.drain_remote_wakes(&self.inner.remote_wakes, self);
+    }
+
+    pub(crate) fn enter_execution(&self) -> ExecutionGuard {
+        assert!(
+            !self.inner.executing.replace(true),
+            "Executor::execute_cycle cannot be called reentrantly"
+        );
+        ExecutionGuard(self.clone())
+    }
+
+    pub(crate) fn is_executing(&self) -> bool {
+        self.inner.executing.get()
+    }
+
+    pub(crate) fn enqueue(&self, task: TaskHandle) {
+        self.inner.awakened.borrow_mut().push_back(task);
+    }
+
+    pub(crate) fn append_wakes(&self, target: &mut VecDeque<TaskHandle>) {
+        target.append(&mut self.inner.awakened.borrow_mut());
+    }
+
+    pub(crate) fn has_wakes(&self) -> bool {
+        !self.inner.awakened.borrow().is_empty()
+    }
+
+    pub(crate) fn remove_wake(&self, task: TaskPtr) -> Option<TaskHandle> {
+        let mut queue = self.inner.awakened.borrow_mut();
+        let index = queue.iter().position(|queued| queued.as_ptr() == task)?;
+        queue.remove(index)
+    }
+
+    pub(crate) fn clear_wakes(&self) {
+        drop(self.inner.awakened.take());
     }
 
     pub(crate) fn close_remote_wakes(&self) {
@@ -215,6 +254,21 @@ impl ExecutorShared {
     }
 }
 
+// Initial capacity for the synchronization-free owner-thread wake queue.
+#[cfg(not(miri))]
+const AWAKENED_CAPACITY: usize = 1024;
+// Miri performance scales with memory access count.
+#[cfg(miri)]
+const AWAKENED_CAPACITY: usize = 4;
+
+pub(crate) struct ExecutionGuard(ExecutorShared);
+
+impl Drop for ExecutionGuard {
+    fn drop(&mut self) {
+        self.0.inner.executing.set(false);
+    }
+}
+
 struct CurrentTask<'a> {
     slot: &'a Cell<Option<TaskIdentity>>,
     previous: Option<TaskIdentity>,
@@ -234,7 +288,15 @@ mod tests {
 
     #[test]
     fn decrement_rejects_more_completions_than_live_tasks() {
-        let shared = ExecutorShared::new_with_monitoring(Waker::noop().clone(), std::thread::current().id(), PanicPolicy::IGNORE, None);
+        let shared = ExecutorShared::new::<crate::TestContext>(Waker::noop().clone(), PanicPolicy::IGNORE, None);
         assert!(catch_unwind(AssertUnwindSafe(|| shared.decrement_task_count(1))).is_err());
+    }
+
+    #[test]
+    fn new_executor_preallocates_an_empty_wake_queue() {
+        let shared = ExecutorShared::new::<crate::TestContext>(Waker::noop().clone(), PanicPolicy::default(), None);
+        assert_eq!(shared.inner.awakened.borrow().capacity(), AWAKENED_CAPACITY);
+        assert!(!shared.has_wakes());
+        assert!(!shared.is_executing());
     }
 }

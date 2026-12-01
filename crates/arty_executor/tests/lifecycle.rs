@@ -3,6 +3,8 @@
 
 //! Public task-completion, executor-lifecycle, and retained-waker contracts.
 
+mod host;
+
 mod lifecycle {
     mod completion_lifecycle;
     mod configuration;

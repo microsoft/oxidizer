@@ -41,7 +41,7 @@ mod worker_run;
 pub use error::Error;
 pub(crate) use hook_fn::ErasedHookFn;
 pub use hook_fn::HookFn;
-pub(crate) use local_hook::{LocalHook, LocalHookGuard, LocalHookStorage};
+pub(crate) use local_hook::LocalHooks;
 pub(crate) use registry::{HookRegistration, RegisterHook, registration};
 pub(crate) use retained_hooks::RetainedHooks;
 pub use task_panic::TaskPanic;

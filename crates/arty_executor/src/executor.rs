@@ -4,14 +4,13 @@
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::task;
-use std::thread::ThreadId;
 
-use nm::{Event, Magnitude, MetricsPusher, Push};
 use tick::{SimpleClock, Stopwatch};
 
 #[cfg(test)]
 use crate::TaskIdentity;
-use crate::{CycleOutcome, ExecutorBuilder, ExecutorShared, Shutdown, ShutdownCause, TaskHandle, TaskList, TaskSet, executor_context};
+use crate::executor_context::ThreadRegistration;
+use crate::{CycleOutcome, ExecutorBuilder, ExecutorContext, ExecutorShared, Shutdown, ShutdownCause, TaskHandle, TaskList, TaskSet};
 
 /// An async task executor that runs on one thread.
 ///
@@ -23,7 +22,7 @@ use crate::{CycleOutcome, ExecutorBuilder, ExecutorShared, Shutdown, ShutdownCau
 /// this executor with I/O and other per-thread services.
 ///
 /// Only one executor can be alive on a thread. Dropping it releases the thread
-/// registration, so the caller can create a replacement.
+/// registration. The caller can create a replacement with the same [`ExecutorContext`].
 ///
 /// # Reentrancy and mutability
 ///
@@ -63,12 +62,13 @@ use crate::{CycleOutcome, ExecutorBuilder, ExecutorShared, Shutdown, ShutdownCau
 ///
 /// The executor contains task panics. [`ExecutorBuilder::panic_policy`] selects
 /// whether a task panic starts shutdown.
-#[derive(Debug)]
-pub struct Executor {
+#[derive(derive_more::Debug)]
+pub struct Executor<C: ExecutorContext> {
     shared: ExecutorShared,
     active: VecDeque<TaskHandle>,
     pending: TaskList,
     stopwatch: Stopwatch,
+    registration: ThreadRegistration<C>,
 }
 
 trait PollMode: Copy {
@@ -93,29 +93,27 @@ impl PollMode for RecordedPoll {
     }
 }
 
-impl Executor {
+impl<C: ExecutorContext> Executor<C> {
     /// Starts building a new instance of [`Executor`].
     // #[gamma::skip(fn_value.default, reason = "ExecutorBuilder::default calls ExecutorBuilder::new")]
-    pub fn builder() -> ExecutorBuilder {
+    pub fn builder() -> ExecutorBuilder<C> {
         ExecutorBuilder::new()
     }
 
     #[must_use]
     pub(crate) fn new(
         owner_waker: task::Waker,
-        thread_id: ThreadId,
         panic_policy: crate::PanicPolicy,
         monitoring: Option<seismograph_runtime::Runtime>,
     ) -> Self {
-        let shared = ExecutorShared::new_with_monitoring(owner_waker, thread_id, panic_policy, monitoring);
+        let (registration, shared) = ThreadRegistration::new(owner_waker, panic_policy, monitoring);
         let stopwatch = Stopwatch::new_coarse(SimpleClock::new_system());
-        // Register before creating an executor because its Drop unregisters this thread.
-        executor_context::register(thread_id);
         Self {
             shared,
             active: VecDeque::new(),
             pending: TaskList::default(),
             stopwatch,
+            registration,
         }
     }
 
@@ -165,7 +163,7 @@ impl Executor {
     }
 
     fn execute_cycle_with(&mut self, mode: impl PollMode) -> CycleOutcome {
-        let _cycle = executor_context::enter_cycle(self.shared.wake().thread_id());
+        let _execution = self.shared.enter_execution();
         self.start_cycle();
         self.accept_new_tasks();
         self.activate_awakened_tasks();
@@ -178,25 +176,27 @@ impl Executor {
 
     fn start_cycle(&mut self) {
         if self.stopwatch.is_running() {
-            CYCLE_GAP_MILLIS.with(|event| {
-                event.observe_millis(self.stopwatch.elapsed());
-            });
+            self.registration
+                .metrics()
+                .cycle_gap_millis()
+                .observe_millis(self.stopwatch.elapsed());
         }
         self.stopwatch.restart();
     }
 
     fn finish_cycle(&mut self) {
-        CYCLE_DURATION_MILLIS.with(|event| {
-            event.observe_millis(self.stopwatch.elapsed());
-        });
+        self.registration
+            .metrics()
+            .cycle_duration_millis()
+            .observe_millis(self.stopwatch.elapsed());
         self.stopwatch.restart();
-        EXECUTOR_PUSHER.with(MetricsPusher::push);
+        self.registration.metrics().push();
     }
 
     fn accept_new_tasks(&mut self) {
         let accepted = self.shared.accept_new_tasks(&mut self.active);
         if let Some(accepted) = NonZeroUsize::new(accepted) {
-            TASKS_ACCEPTED.with(|event| event.observe(accepted.get()));
+            self.registration.metrics().tasks_accepted().observe(accepted.get());
         }
     }
 
@@ -212,10 +212,10 @@ impl Executor {
         if self.evaluate_shutdown_completion() {
             CycleOutcome::Shutdown(self.shared.shutdown().cause())
         } else if self.has_work_to_do() {
-            CYCLE_OUTCOME_CONTINUE.with(Event::observe_once);
+            self.registration.metrics().cycle_outcome_continue().observe_once();
             CycleOutcome::Continue
         } else {
-            CYCLE_OUTCOME_SUSPEND.with(Event::observe_once);
+            self.registration.metrics().cycle_outcome_suspend().observe_once();
             CycleOutcome::Suspend
         }
     }
@@ -224,12 +224,20 @@ impl Executor {
         self.shared.drain_remote_wakes();
 
         let first_awakened = self.active.len();
-        executor_context::append_wakes(self.shared.wake().thread_id(), &mut self.active);
+        self.shared.append_wakes(&mut self.active);
+        if self.active.len() == first_awakened {
+            return;
+        }
+        let activated_count = self.active.len() - first_awakened;
         for task_handle in self.active.range(first_awakened..) {
             // SAFETY: Retirement removes queued notifications before releasing their live tasks.
             unsafe { task_handle.as_task() }.clear_queued_notification();
-            TASKS_ACTIVATED_VIA_AWAKENED_SET.with(Event::observe_once);
         }
+        self.registration
+            .metrics()
+            .tasks_activated_from_wakes()
+            .batch(activated_count)
+            .observe_once();
     }
 
     fn poll_active_tasks(&mut self, mode: impl PollMode) {
@@ -281,19 +289,19 @@ impl Executor {
         }
 
         // #[gamma::skip(call_result.default, reason = "The metrics function returns unit and default_after still executes it.")]
-        record_poll_metrics(pending_count, completed_count);
+        self.registration.metrics().record_poll_counts(pending_count, completed_count);
     }
 
     /// Returns whether an immediate cycle can do useful work.
     #[must_use]
     fn has_work_to_do(&self) -> bool {
         debug_assert!(self.active.is_empty(), "active tasks are drained before deciding the next cycle");
-        self.shared.has_new_tasks() || executor_context::has_wakes(self.shared.wake().thread_id()) || self.shared.wake().has_remote_wakes()
+        self.shared.has_new_tasks() || self.shared.has_wakes() || self.shared.wake().has_remote_wakes()
     }
 
     fn prepare_task_abort(&mut self) -> usize {
         self.shared.close_remote_wakes();
-        executor_context::clear_wakes(self.shared.wake().thread_id());
+        self.shared.clear_wakes();
         for task_handle in &self.active {
             // SAFETY: Each active owner keeps its task live. Any linked task belongs to this
             // executor's pending list, and shutdown preparation runs on the owner thread.
@@ -303,25 +311,23 @@ impl Executor {
         while let Some(task_handle) = self.pending.pop_front() {
             self.active.push_back(task_handle);
         }
-        let aborted_count = self.active.len();
-        self.shared.decrement_task_count(aborted_count);
-        match EXECUTOR_PUSHER.try_with(|_pusher| TASKS_ABORTED_ON_SHUTDOWN.try_with(|event| event.batch(aborted_count).observe_once())) {
-            Ok(Ok(())) => {}
-            Ok(Err(_access_error)) | Err(_access_error) => {
-                // Metrics TLS can already be destroyed when an executor itself lives in TLS.
-            }
-        }
-
-        aborted_count
+        self.active.len()
     }
 
     fn abort_prepared_tasks(&mut self, aborted_count: usize, record_drop_metric: bool, cause: &ShutdownCause) {
+        let metrics = self.registration.metrics();
         while let Some(task_handle) = self.active.pop_front() {
+            // A cancellation callback can unwind. Leave the remaining batch counted
+            // so that destructor cleanup can resume at the next task.
+            self.shared.decrement_task_count(1);
+            // Record before user cancellation code can unwind. A retry starts at
+            // the next task, so each task contributes exactly once.
+            metrics.tasks_aborted_on_shutdown().observe_once();
             // SAFETY: The cancellation batch owns each pinned task on its owner thread.
             unsafe { task_handle.as_task() }.abort(cause.clone(), &self.shared);
         }
         if record_drop_metric && let Some(aborted_count) = NonZeroUsize::new(aborted_count) {
-            TASKS_DROPPED.with(|event| event.observe(aborted_count.get()));
+            metrics.tasks_dropped().observe(aborted_count.get());
         }
     }
 
@@ -338,15 +344,14 @@ impl Executor {
             let aborted_count = self.prepare_task_abort();
             self.abort_prepared_tasks(aborted_count, false, &cause);
         }
-        executor_context::unregister(self.shared.wake().thread_id());
     }
 }
 
-impl Drop for Executor {
+impl<C: ExecutorContext> Drop for Executor<C> {
     fn drop(&mut self) {
-        struct FinishDrop<'a>(&'a mut Executor);
+        struct FinishDrop<'a, C: ExecutorContext>(&'a mut Executor<C>);
 
-        impl Drop for FinishDrop<'_> {
+        impl<C: ExecutorContext> Drop for FinishDrop<'_, C> {
             #[cfg_attr(coverage_nightly, coverage(off))] // A second panic during unwinding aborts before a test can observe this safety fallback.
             fn drop(&mut self) {
                 self.0.finish_drop(std::thread::panicking());
@@ -358,40 +363,28 @@ impl Drop for Executor {
         let guard = FinishDrop(self);
         let aborted_count = guard.0.prepare_task_abort();
         guard.0.abort_prepared_tasks(aborted_count, false, &cause);
-        // #[gamma::skip(cond.negate, result.is_err_to_is_ok, reason = "The branch body is empty; either predicate still executes the same try_with call.")]
-        if EXECUTOR_PUSHER.try_with(MetricsPusher::push).is_err() {
-            // Executor cleanup must remain safe after destruction of metrics TLS.
-        }
+        guard.0.registration.metrics().push();
         debug_assert!(guard.0.shared.shutdown_complete());
     }
 }
 
-fn record_poll_metrics(pending_count: usize, completed_count: usize) {
-    if pending_count != 0 {
-        TASKS_INACTIVATED.with(|event| event.observe(pending_count));
-    }
-    if completed_count != 0 {
-        TASKS_COMPLETED.with(|event| event.observe(completed_count));
-        TASKS_DROPPED.with(|event| event.observe(completed_count));
-    }
-}
-
-const MILLIS_BUCKETS: &[Magnitude] = &[0, 1, 20, 50, 100, 1_000, 10_000];
-const TASKS_TOUCHED_PER_CYCLE_BUCKETS: &[Magnitude] = &[0, 1, 10, 100, 1_000];
-const TASKS_MANAGED_PER_CYCLE_BUCKETS: &[Magnitude] = &[0, 1, 10, 100, 1_000];
-
 #[cfg(test)]
 mod shutdown_tests {
     use std::cell::RefCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
     use std::task::Poll;
     use std::time::{Duration, SystemTime};
 
+    use nm::{Event, MetricsPusher, Push};
+
     use super::*;
+
+    type TestExecutor = Executor<crate::TestContext>;
 
     #[test]
     fn shutdown_is_incomplete_until_waiting_tasks_are_cancelled() {
-        let mut executor = Executor::builder().build();
+        let mut executor = TestExecutor::builder().build();
         executor
             .tasks()
             .task(
@@ -426,16 +419,15 @@ mod shutdown_tests {
 
         for panicking in [false, true] {
             let cancelled = Rc::new(std::cell::Cell::new(0));
-            let mut executor = Executor::builder().build();
+            let mut executor = TestExecutor::builder().build();
             executor
                 .tasks()
                 .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
                 .register(CountCancellation(Rc::clone(&cancelled)));
-            let dropped_before = metric(&TASKS_DROPPED);
+            let dropped_before = metric(executor.registration.metrics().tasks_dropped());
             executor.finish_drop(panicking);
-            executor_context::register(executor.shared.wake().thread_id());
             let observed_cancellations = cancelled.get();
-            let observed_drop_metric = metric(&TASKS_DROPPED);
+            let observed_drop_metric = metric(executor.registration.metrics().tasks_dropped());
             if !executor.active.is_empty() {
                 let cause = executor.shared.shutdown().cause();
                 executor.abort_prepared_tasks(0, false, &cause);
@@ -449,23 +441,53 @@ mod shutdown_tests {
 
     #[test]
     fn new_executor_uses_a_coarse_stopwatch() {
-        let executor = Executor::builder().build();
+        let executor = TestExecutor::builder().build();
         assert!(format!("{:?}", executor.stopwatch).contains("Coarse"));
     }
 
     #[test]
     fn empty_accept_preserves_the_active_queue_allocation() {
-        let executor = Executor::builder().build();
+        let executor = TestExecutor::builder().build();
         let mut active = VecDeque::with_capacity(23);
         assert_eq!(executor.shared.accept_new_tasks(&mut active), 0);
         assert_eq!(active.capacity(), 23);
     }
 
     // Inspect owner-thread observations, not process-wide reports that parallel tests also update.
-    fn metric(event: &'static std::thread::LocalKey<Event<Push>>) -> (u64, i64) {
-        event.with(|event| {
-            let debug = format!("{event:?}");
-            let count = debug
+    fn metric(event: &Event<Push>) -> (u64, i64) {
+        let debug = format!("{event:?}");
+        let count = debug
+            .split_once("count: Cell { value: ")
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0
+            .trim()
+            .parse()
+            .unwrap();
+        let sum = debug
+            .split_once("sum: Cell { value: ")
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0
+            .trim()
+            .parse()
+            .unwrap();
+        (count, sum)
+    }
+
+    fn assert_delta(event: &Event<Push>, before: (u64, i64), count: u64, sum: i64) {
+        assert_eq!(metric(event), (before.0 + count, before.1 + sum));
+    }
+
+    fn assert_all_observations_pushed(pusher: &MetricsPusher) {
+        let debug = format!("{pusher:?}");
+        let mut pairs = 0;
+        for pair in debug.split("LocalGlobalPair {").skip(1) {
+            let count = pair
                 .split_once("count: Cell { value: ")
                 .unwrap()
                 .1
@@ -473,56 +495,22 @@ mod shutdown_tests {
                 .unwrap()
                 .0
                 .trim()
-                .parse()
+                .parse::<u64>()
                 .unwrap();
-            let sum = debug
-                .split_once("sum: Cell { value: ")
+            let last_pushed_count = pair
+                .split_once("last_pushed_count: Cell { value: ")
                 .unwrap()
                 .1
                 .split_once('}')
                 .unwrap()
                 .0
                 .trim()
-                .parse()
+                .parse::<u64>()
                 .unwrap();
-            (count, sum)
-        })
-    }
-
-    fn assert_delta(event: &'static std::thread::LocalKey<Event<Push>>, before: (u64, i64), count: u64, sum: i64) {
-        assert_eq!(metric(event), (before.0 + count, before.1 + sum));
-    }
-
-    fn assert_all_observations_pushed() {
-        EXECUTOR_PUSHER.with(|pusher| {
-            let debug = format!("{pusher:?}");
-            let mut pairs = 0;
-            for pair in debug.split("LocalGlobalPair {").skip(1) {
-                let count = pair
-                    .split_once("count: Cell { value: ")
-                    .unwrap()
-                    .1
-                    .split_once('}')
-                    .unwrap()
-                    .0
-                    .trim()
-                    .parse::<u64>()
-                    .unwrap();
-                let pushed = pair
-                    .split_once("last_pushed_count: Cell { value: ")
-                    .unwrap()
-                    .1
-                    .split_once('}')
-                    .unwrap()
-                    .0
-                    .trim()
-                    .parse::<u64>()
-                    .unwrap();
-                assert_eq!(pushed, count, "{pair}");
-                pairs += 1;
-            }
-            assert!(pairs > 0);
-        });
+            assert_eq!(last_pushed_count, count, "{pair}");
+            pairs += 1;
+        }
+        assert!(pairs > 0);
     }
 
     #[derive(Debug)]
@@ -539,26 +527,116 @@ mod shutdown_tests {
     }
 
     #[test]
+    fn a_local_wake_reads_the_context_once_and_retirement_uses_the_known_owner() {
+        use std::cell::Cell;
+        use std::thread::LocalKey;
+
+        use crate::ExecutorSlot;
+
+        #[derive(Default)]
+        struct SwitchingContext {
+            primary: ExecutorSlot,
+            alternate: ExecutorSlot,
+            switched: Cell<bool>,
+            accesses: Cell<usize>,
+        }
+
+        impl ExecutorContext for SwitchingContext {
+            fn key() -> &'static LocalKey<Self> {
+                thread_local! {
+                    static CONTEXT: SwitchingContext = SwitchingContext::default();
+                }
+                &CONTEXT
+            }
+
+            fn executor_slot(&self) -> &ExecutorSlot {
+                self.accesses.set(self.accesses.get() + 1);
+                if self.switched.get() { &self.alternate } else { &self.primary }
+            }
+        }
+
+        std::thread::spawn(|| {
+            let mut executor = Executor::<SwitchingContext>::builder().build();
+            SwitchingContext::key().with(|context| context.accesses.set(0));
+            executor
+                .tasks()
+                .task(
+                    TaskIdentity::from_location(std::panic::Location::caller()),
+                    std::future::poll_fn(|cx| {
+                        cx.waker().wake_by_ref();
+                        // Even a host that violates the projection contract cannot leave a
+                        // retired task in the owner's queue for another poll.
+                        SwitchingContext::key().with(|context| context.switched.set(true));
+                        Poll::Ready(())
+                    }),
+                )
+                .register(Completion);
+            assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+            assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+            assert_eq!(SwitchingContext::key().with(|context| context.accesses.get()), 1);
+            drop(executor);
+            catch_unwind(|| Executor::<SwitchingContext>::builder().build()).unwrap_err();
+            SwitchingContext::key().with(|context| context.switched.set(false));
+            drop(Executor::<SwitchingContext>::builder().build());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn unwinding_cancellation_drains_the_remaining_batch_and_releases_the_claim() {
+        #[derive(Debug)]
+        struct PanicOnCancel;
+
+        impl crate::TaskCompletion<()> for PanicOnCancel {
+            fn completed(self, (): ()) {}
+
+            fn panicked(self, _: crate::TaskPanicPayload, _: Option<ShutdownCause>) {}
+
+            fn cancelled(self, _: ShutdownCause) {
+                panic!("cancel hook panicked");
+            }
+        }
+
+        let executor = TestExecutor::builder().build();
+        let surviving_tasks = executor.tasks();
+        surviving_tasks
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
+            .register(PanicOnCancel);
+        surviving_tasks
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
+            .register(Completion);
+        let aborted = metric(executor.registration.metrics().tasks_aborted_on_shutdown());
+        assert!(catch_unwind(AssertUnwindSafe(|| drop(executor))).is_err());
+        let replacement = TestExecutor::builder().build();
+        assert_delta(replacement.registration.metrics().tasks_aborted_on_shutdown(), aborted, 2, 2);
+        assert!(!surviving_tasks.is_executing());
+        assert!(!replacement.has_tasks());
+    }
+
+    #[test]
     fn poll_metric_counts_and_magnitudes_are_exact_including_zero() {
+        let executor = TestExecutor::builder().build();
+        let metrics = executor.registration.metrics();
         for (pending, completed) in [(0, 0), (1, 0), (0, 1), (3, 2)] {
-            let inactive_before = metric(&TASKS_INACTIVATED);
-            let completed_before = metric(&TASKS_COMPLETED);
-            let dropped_before = metric(&TASKS_DROPPED);
-            record_poll_metrics(pending, completed);
+            let inactive_before = metric(metrics.tasks_inactivated());
+            let completed_before = metric(metrics.tasks_completed());
+            let dropped_before = metric(metrics.tasks_dropped());
+            metrics.record_poll_counts(pending, completed);
             assert_delta(
-                &TASKS_INACTIVATED,
+                metrics.tasks_inactivated(),
                 inactive_before,
                 u64::from(pending != 0),
                 i64::try_from(pending).unwrap(),
             );
             assert_delta(
-                &TASKS_COMPLETED,
+                metrics.tasks_completed(),
                 completed_before,
                 u64::from(completed != 0),
                 i64::try_from(completed).unwrap(),
             );
             assert_delta(
-                &TASKS_DROPPED,
+                metrics.tasks_dropped(),
                 dropped_before,
                 u64::from(completed != 0),
                 i64::try_from(completed).unwrap(),
@@ -568,7 +646,7 @@ mod shutdown_tests {
 
     #[test]
     fn accept_poll_reactivate_and_abort_each_report_exact_task_totals() {
-        let mut executor = Executor::builder().build();
+        let mut executor = TestExecutor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));
         let observed = Rc::clone(&captured);
@@ -590,42 +668,46 @@ mod shutdown_tests {
             .tasks()
             .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::ready(()))
             .register(Completion);
-        let accepted = metric(&TASKS_ACCEPTED);
-        let inactive = metric(&TASKS_INACTIVATED);
-        let completed = metric(&TASKS_COMPLETED);
-        let dropped = metric(&TASKS_DROPPED);
-        let suspended = metric(&CYCLE_OUTCOME_SUSPEND);
+        let metrics = executor.registration.metrics();
+        let accepted = metric(metrics.tasks_accepted());
+        let inactive = metric(metrics.tasks_inactivated());
+        let completed = metric(metrics.tasks_completed());
+        let dropped = metric(metrics.tasks_dropped());
+        let suspended = metric(metrics.cycle_outcome_suspend());
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
-        assert_delta(&TASKS_ACCEPTED, accepted, 1, 3);
-        assert_delta(&TASKS_INACTIVATED, inactive, 1, 2);
-        assert_delta(&TASKS_COMPLETED, completed, 1, 1);
-        assert_delta(&TASKS_DROPPED, dropped, 1, 1);
-        assert_delta(&CYCLE_OUTCOME_SUSPEND, suspended, 1, 1);
-        let activated = metric(&TASKS_ACTIVATED_VIA_AWAKENED_SET);
+        let metrics = executor.registration.metrics();
+        assert_delta(metrics.tasks_accepted(), accepted, 1, 3);
+        assert_delta(metrics.tasks_inactivated(), inactive, 1, 2);
+        assert_delta(metrics.tasks_completed(), completed, 1, 1);
+        assert_delta(metrics.tasks_dropped(), dropped, 1, 1);
+        assert_delta(metrics.cycle_outcome_suspend(), suspended, 1, 1);
+        let activated = metric(metrics.tasks_activated_from_wakes());
         captured.borrow().as_ref().unwrap().wake_by_ref();
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
-        assert_delta(&TASKS_ACTIVATED_VIA_AWAKENED_SET, activated, 1, 1);
-        let continued = metric(&CYCLE_OUTCOME_CONTINUE);
+        let metrics = executor.registration.metrics();
+        assert_delta(metrics.tasks_activated_from_wakes(), activated, 1, 1);
+        let continued = metric(metrics.cycle_outcome_continue());
         executor
             .tasks()
             .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
             .register(Completion);
         assert!(matches!(executor.cycle_outcome(), CycleOutcome::Continue));
-        assert_delta(&CYCLE_OUTCOME_CONTINUE, continued, 1, 1);
-        let aborted = metric(&TASKS_ABORTED_ON_SHUTDOWN);
+        assert_delta(metrics.cycle_outcome_continue(), continued, 1, 1);
+        let aborted = metric(metrics.tasks_aborted_on_shutdown());
+        let dropped = metric(metrics.tasks_dropped());
         let prepared = executor.prepare_task_abort();
-        let dropped = metric(&TASKS_DROPPED);
         executor.abort_prepared_tasks(prepared, true, &ShutdownCause::default());
+        let metrics = executor.registration.metrics();
         assert_eq!(prepared, 3);
-        assert_delta(&TASKS_ABORTED_ON_SHUTDOWN, aborted, 3, 3);
-        assert_delta(&TASKS_DROPPED, dropped, 1, 3);
+        assert_delta(metrics.tasks_aborted_on_shutdown(), aborted, 3, 3);
+        assert_delta(metrics.tasks_dropped(), dropped, 1, 3);
         assert!(executor.active.is_empty());
         assert!(executor.pending.is_empty());
     }
 
     #[test]
     fn shutdown_during_poll_counts_and_cancels_every_remaining_task() {
-        let mut executor = Executor::builder().build();
+        let mut executor = TestExecutor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let shutdown = executor.shutdown();
         executor
@@ -645,19 +727,19 @@ mod shutdown_tests {
                 .register(Completion);
         }
         executor.accept_new_tasks();
-        let completed = metric(&TASKS_COMPLETED);
-        let dropped = metric(&TASKS_DROPPED);
+        let completed = metric(executor.registration.metrics().tasks_completed());
+        let dropped = metric(executor.registration.metrics().tasks_dropped());
         executor.poll_active_tasks(SilentPoll);
         assert_eq!(polled.get(), 0);
         assert!(executor.active.is_empty());
         assert!(executor.pending.is_empty());
-        assert_delta(&TASKS_COMPLETED, completed, 1, 3);
-        assert_delta(&TASKS_DROPPED, dropped, 1, 3);
+        assert_delta(executor.registration.metrics().tasks_completed(), completed, 1, 3);
+        assert_delta(executor.registration.metrics().tasks_dropped(), dropped, 1, 3);
     }
 
     #[test]
     fn executor_drop_flushes_abort_metrics_without_counting_them_as_normal_drops() {
-        let mut executor = Executor::builder().build();
+        let mut executor = TestExecutor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         executor
             .tasks()
@@ -668,18 +750,21 @@ mod shutdown_tests {
             .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
             .register(Completion);
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
-        let aborted = metric(&TASKS_ABORTED_ON_SHUTDOWN);
-        let dropped = metric(&TASKS_DROPPED);
+        let metrics = executor.registration.metrics();
+        let aborted = metric(metrics.tasks_aborted_on_shutdown());
+        let dropped = metric(metrics.tasks_dropped());
         drop(executor);
-        assert_delta(&TASKS_ABORTED_ON_SHUTDOWN, aborted, 2, 2);
-        assert_delta(&TASKS_DROPPED, dropped, 0, 0);
-        assert_all_observations_pushed();
+        let replacement = TestExecutor::builder().build();
+        let metrics = replacement.registration.metrics();
+        assert_delta(metrics.tasks_aborted_on_shutdown(), aborted, 2, 2);
+        assert_delta(metrics.tasks_dropped(), dropped, 0, 0);
+        assert_all_observations_pushed(metrics.pusher());
     }
 
     #[test]
     fn finish_cycle_records_time_advanced_by_a_polled_task() {
         let control = tick::ClockControl::new_at(SystemTime::UNIX_EPOCH);
-        let mut executor = Executor::builder().build();
+        let mut executor = TestExecutor::builder().build();
         executor.stopwatch = Stopwatch::new(control.to_simple_clock());
         let task_control = control.clone();
         executor
@@ -688,23 +773,26 @@ mod shutdown_tests {
                 task_control.advance(Duration::from_millis(5));
             })
             .register(Completion);
-        let duration = metric(&CYCLE_DURATION_MILLIS);
-        let gap = metric(&CYCLE_GAP_MILLIS);
+        let metrics = executor.registration.metrics();
+        let duration = metric(metrics.cycle_duration_millis());
+        let gap = metric(metrics.cycle_gap_millis());
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         assert!(executor.stopwatch.is_running());
-        assert_delta(&CYCLE_DURATION_MILLIS, duration, 1, 5);
-        assert_delta(&CYCLE_GAP_MILLIS, gap, 0, 0);
-        assert_all_observations_pushed();
+        let metrics = executor.registration.metrics();
+        assert_delta(metrics.cycle_duration_millis(), duration, 1, 5);
+        assert_delta(metrics.cycle_gap_millis(), gap, 0, 0);
+        assert_all_observations_pushed(metrics.pusher());
         control.advance(Duration::from_millis(7));
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
-        assert_delta(&CYCLE_DURATION_MILLIS, duration, 2, 5);
-        assert_delta(&CYCLE_GAP_MILLIS, gap, 1, 7);
-        assert_all_observations_pushed();
+        let metrics = executor.registration.metrics();
+        assert_delta(metrics.cycle_duration_millis(), duration, 2, 5);
+        assert_delta(metrics.cycle_gap_millis(), gap, 1, 7);
+        assert_all_observations_pushed(metrics.pusher());
     }
 
     #[test]
     fn abort_preparation_clears_queued_wakes_before_task_retirement() {
-        let mut executor = Executor::builder().build();
+        let mut executor = TestExecutor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));
         let observed = Rc::clone(&captured);
@@ -720,27 +808,25 @@ mod shutdown_tests {
             .register(Completion);
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         captured.borrow().as_ref().unwrap().wake_by_ref();
-        assert!(executor_context::has_wakes(std::thread::current().id()));
+        assert!(executor.shared.has_wakes());
         let aborted = executor.prepare_task_abort();
         assert_eq!(aborted, 1);
-        assert!(!executor_context::has_wakes(std::thread::current().id()));
+        assert!(!executor.shared.has_wakes());
         assert_eq!(executor.active.len(), 1);
         assert!(executor.pending.is_empty());
-        let owner = std::thread::current().id();
-        executor_context::unregister(owner);
-        captured.borrow().as_ref().unwrap().wake_by_ref();
+        let waker = captured.borrow().as_ref().unwrap().clone();
+        std::thread::spawn(move || waker.wake()).join().unwrap();
         let remote_wake_pending = executor.shared.wake().has_remote_wakes();
-        executor_context::register(owner);
         assert!(!remote_wake_pending);
         executor.abort_prepared_tasks(aborted, false, &ShutdownCause::default());
         assert!(executor.active.is_empty());
         captured.borrow().as_ref().unwrap().wake_by_ref();
-        assert!(!executor_context::has_wakes(std::thread::current().id()));
+        assert!(!executor.shared.has_wakes());
     }
 
     #[test]
     fn shutdown_cancellation_reports_its_normal_drop_metric() {
-        let mut executor = Executor::builder().build();
+        let mut executor = TestExecutor::builder().build();
         executor
             .tasks()
             .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
@@ -750,17 +836,18 @@ mod shutdown_tests {
             .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
             .register(Completion);
         executor.shutdown().trigger(ShutdownCause::default());
-        let dropped = metric(&TASKS_DROPPED);
+        let dropped = metric(executor.registration.metrics().tasks_dropped());
         executor.cancel_if_shutting_down();
         let still_queued = executor.shared.has_new_tasks();
         drop(executor);
         assert!(!still_queued);
-        assert_delta(&TASKS_DROPPED, dropped, 1, 2);
+        let replacement = TestExecutor::builder().build();
+        assert_delta(replacement.registration.metrics().tasks_dropped(), dropped, 1, 2);
     }
 
     #[test]
     fn remote_only_wakes_keep_the_executor_runnable() {
-        let mut executor = Executor::builder().build();
+        let mut executor = TestExecutor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));
         let observed = Rc::clone(&captured);
@@ -775,74 +862,12 @@ mod shutdown_tests {
             )
             .register(Completion);
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
-        let owner = std::thread::current().id();
-        executor_context::unregister(owner);
-        captured.borrow().as_ref().unwrap().wake_by_ref();
-        executor_context::register(owner);
-        let remote_only = executor.shared.wake().has_remote_wakes() && !executor_context::has_wakes(owner);
+        let waker = captured.borrow_mut().take().unwrap();
+        std::thread::spawn(move || waker.wake()).join().unwrap();
+        let remote_only = executor.shared.wake().has_remote_wakes() && !executor.shared.has_wakes();
         let runnable = executor.has_work_to_do();
         drop(executor);
         assert!(remote_only);
         assert!(runnable);
     }
-}
-
-thread_local! {
-    static EXECUTOR_PUSHER: MetricsPusher = MetricsPusher::new();
-
-    static TASKS_ABORTED_ON_SHUTDOWN: Event<Push> = Event::builder()
-        .name("ae_tasks_aborted_on_shutdown")
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static TASKS_ACCEPTED: Event<Push> = Event::builder()
-        .name("ae_tasks_accepted_per_cycle")
-        .histogram(TASKS_MANAGED_PER_CYCLE_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static TASKS_COMPLETED: Event<Push> = Event::builder()
-        .name("ae_tasks_completed_per_cycle")
-        .histogram(TASKS_TOUCHED_PER_CYCLE_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static TASKS_INACTIVATED: Event<Push> = Event::builder()
-        .name("ae_tasks_inactivated_per_cycle")
-        .histogram(TASKS_TOUCHED_PER_CYCLE_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static TASKS_DROPPED: Event<Push> = Event::builder()
-        .name("ae_tasks_dropped_per_cycle")
-        .histogram(TASKS_MANAGED_PER_CYCLE_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static TASKS_ACTIVATED_VIA_AWAKENED_SET: Event<Push> = Event::builder()
-        .name("ae_tasks_activated_via_awakened_set")
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static CYCLE_DURATION_MILLIS: Event<Push> = Event::builder()
-        .name("ae_cycle_duration_millis")
-        .histogram(MILLIS_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static CYCLE_GAP_MILLIS: Event<Push> = Event::builder()
-        .name("ae_cycle_gap_millis")
-        .histogram(MILLIS_BUCKETS)
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static CYCLE_OUTCOME_CONTINUE: Event<Push> = Event::builder()
-        .name("ae_cycle_outcome_continue")
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
-
-    static CYCLE_OUTCOME_SUSPEND: Event<Push> = Event::builder()
-        .name("ae_cycle_outcome_suspend")
-        .pusher_local(&EXECUTOR_PUSHER)
-        .build();
 }

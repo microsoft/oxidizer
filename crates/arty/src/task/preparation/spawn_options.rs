@@ -35,6 +35,10 @@ impl SpawnOptions {
         }
     }
 
+    pub(crate) const fn from_parts(identity: TaskIdentity, task: Option<Task>, observers: Option<TaskObservers>) -> Self {
+        Self { identity, task, observers }
+    }
+
     pub(crate) const fn identity(&self) -> TaskIdentity {
         self.identity
     }

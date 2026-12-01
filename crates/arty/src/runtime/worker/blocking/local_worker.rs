@@ -1,16 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::cell::RefCell;
-
 use performables::arc::Arc;
 
-use crate::runtime::worker;
 use crate::runtime::worker::blocking::PoolIdentity;
-
-thread_local! {
-    static CURRENT: RefCell<Option<LocalWorker>> = const { RefCell::new(None) };
-}
+use crate::runtime::worker::{AttachedWorker, ThreadContext};
 
 /// Blocking pool identity attached to each pool thread.
 #[derive(Debug)]
@@ -22,23 +16,20 @@ pub(crate) struct LocalWorker {
 
 impl LocalWorker {
     pub(crate) fn install(pool: PoolIdentity, monitoring: Option<seismograph_runtime::Runtime>) {
-        worker::WorkerMarker::attach();
-        CURRENT.with_borrow_mut(|current| {
-            assert!(current.is_none(), "a blocking local worker is already attached to this thread");
-            *current = Some(Self { pool, monitoring });
-        });
+        ThreadContext::attach_worker(AttachedWorker::Blocking(Self { pool, monitoring }));
     }
 
     pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::Runtime>) -> R) -> R {
         let mut run = Some(run);
-        CURRENT
-            .try_with(|current| {
-                let current = current.borrow();
-                run.take().expect("the local-worker callback is invoked exactly once")(
-                    current.as_ref().and_then(|current| current.monitoring.as_ref()),
-                )
-            })
-            .unwrap_or_else(|_| run.take().expect("the local-worker callback is invoked exactly once")(None))
+        ThreadContext::try_with(|ctx| {
+            let worker = ctx.worker().borrow();
+            let monitoring = match worker.as_ref() {
+                Some(AttachedWorker::Blocking(current)) => current.monitoring.as_ref(),
+                Some(AttachedWorker::Async(_)) | None => None,
+            };
+            run.take().expect("the local-worker callback is invoked exactly once")(monitoring)
+        })
+        .unwrap_or_else(|_| run.take().expect("the local-worker callback is invoked exactly once")(None))
     }
 
     fn owns_pool(&self, pool: &PoolIdentity) -> bool {
@@ -46,9 +37,10 @@ impl LocalWorker {
     }
 
     pub(crate) fn is_current_pool(pool: &PoolIdentity) -> bool {
-        CURRENT
-            .try_with(|current| current.borrow().as_ref().is_some_and(|current| current.owns_pool(pool)))
-            .unwrap_or(false)
+        ThreadContext::try_with(
+            |ctx| matches!(ctx.worker().borrow().as_ref(), Some(AttachedWorker::Blocking(current)) if current.owns_pool(pool)),
+        )
+        .unwrap_or(false)
     }
 }
 
@@ -75,7 +67,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             PROBE.set(Some(TeardownProbe(sender)));
-            CURRENT.with(|_| {});
+            _ = ThreadContext::try_with(|_| {});
         })
         .join()
         .unwrap();

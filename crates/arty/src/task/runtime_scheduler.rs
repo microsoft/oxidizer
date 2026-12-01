@@ -13,7 +13,7 @@ use seismograph_runtime::TaskIdentity;
 use crate::core::ThreadAware;
 use crate::runtime::Error;
 use crate::runtime::dispatch::DispatcherClient;
-use crate::runtime::worker::asynchronous::LocalWorker;
+use crate::runtime::worker::ThreadContext;
 use crate::task::{Context, JoinHandle};
 
 type BoxedFutureFactory<'a, R> = Box<dyn (FnOnce(Context) -> LocalBoxFuture<'a, R>) + 'a + Send>;
@@ -101,7 +101,7 @@ impl RuntimeScheduler {
         F: Future<Output = R> + 'a,
         R: Send + 'static,
     {
-        if crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::thread::BlockingTask::is_running_here() {
+        if ThreadContext::is_on_runtime_thread() {
             return Err(Error::block_on_from_worker());
         }
         // Validate the ambient executor before any caller-borrowing work is submitted.
@@ -117,12 +117,9 @@ impl RuntimeScheduler {
         // is destroyed. The final sender is dropped after those fields, including on
         // cancellation or panic. Receiving the result alone is not a destruction guarantee.
         let factory = unsafe { std::mem::transmute::<BoxedFutureFactory<'a, R>, BoxedFutureFactory<'static, R>>(factory) };
-        let options = crate::task::preparation::SpawnOptions::new(
-            self.dispatcher.monitoring(),
-            TaskIdentity::from_location(Location::caller()),
-            || crate::task::preparation::SpawnOptions::context(size_of::<F>(), None),
-        );
-        let task = self.dispatcher.place(factory, options);
+        let task = self
+            .dispatcher
+            .place(factory, size_of::<F>(), TaskIdentity::from_location(Location::caller()), false);
         futures::executor::block_on(task).map_err(Error::new)
     }
 
@@ -149,18 +146,15 @@ impl RuntimeScheduler {
         F: Future<Output = R> + 'static,
         R: Send + 'static,
     {
-        let options = crate::task::preparation::SpawnOptions::new(
-            self.dispatcher.monitoring(),
-            TaskIdentity::from_location(Location::caller()),
-            || crate::task::preparation::SpawnOptions::context(size_of::<F>(), LocalWorker::current_task()),
-        );
         self.dispatcher.place(
             move |cx| {
                 let mut data = data;
                 data.relocate(None, cx.thread());
                 future_factory(cx, data)
             },
-            options,
+            size_of::<F>(),
+            TaskIdentity::from_location(Location::caller()),
+            true,
         )
     }
 

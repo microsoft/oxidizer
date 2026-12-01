@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering, fence};
@@ -15,6 +14,7 @@ use crate::runtime::config::RuntimeName;
 use crate::runtime::error::Error;
 use crate::runtime::monitoring::LateWorkers;
 use crate::runtime::thread::{self, BlockingTask, Registry, RemoteRequest, RemoteTask};
+use crate::runtime::worker::ThreadContext;
 use crate::runtime::worker::blocking::Pool;
 
 /// The default stack size of an async worker thread. A larger `RUST_MIN_STACK` value overrides it.
@@ -218,11 +218,6 @@ struct Slot {
     waker: OnceLock<Waker>,
 }
 
-thread_local! {
-    /// The slot of the `ThreadPool` worker on this thread: the address of the slots of its pool, and its index.
-    static CURRENT_SLOT: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
-}
-
 impl Placement {
     const fn new() -> Self {
         Self {
@@ -261,7 +256,7 @@ impl Placement {
         // A worker asks again before it sleeps, so its own submissions need no wake.
         if
         // #[gamma::skip(cond.always_true, call.replace_with_default, call_result.default, tag = "equivalent", reason = "A worker that its own submission wakes asks its pool once more before it sleeps, so the extra wake changes nothing.")]
-        CURRENT_SLOT.get() != Some((slots_address(slots), index)) {
+        ThreadContext::pool_slot() != Some((slots_address(slots), index)) {
             slot.wake();
         }
     }
@@ -269,7 +264,7 @@ impl Placement {
     /// Returns the next task in the queue of the worker on this thread.
     fn next(&self) -> Option<RemoteTask> {
         let slots = self.slots.get()?;
-        let (address, index) = CURRENT_SLOT.get()?;
+        let (address, index) = ThreadContext::pool_slot()?;
         if address != slots_address(slots) {
             return None;
         }
@@ -309,7 +304,7 @@ impl<'a> CurrentSlot<'a> {
         // Pairs with the fence in `Slot::wake`.
         // #[gamma::skip(stmt.delete_call, reason = "The fence orders the waker against a job that another thread queues at the same time. Only a concurrency model checker can observe a missing fence.")]
         fence(Ordering::SeqCst);
-        CURRENT_SLOT.set(Some((slots_address(slots), index)));
+        ThreadContext::set_pool_slot(Some((slots_address(slots), index)));
         Self(slot)
     }
 }
@@ -318,7 +313,7 @@ impl Drop for CurrentSlot<'_> {
     // #[gamma::skip(fn_value.unit, reason = "The worker empties its queue with cancel_jobs before it leaves run. This drop only cancels tasks that reach the queue after that, which a test cannot order with the stop of the worker.")]
     fn drop(&mut self) {
         // #[gamma::skip(stmt.delete_call, reason = "The thread of a ThreadPool worker ends right after its worker stops, so nothing reads the mark again.")]
-        CURRENT_SLOT.set(None);
+        ThreadContext::set_pool_slot(None);
         // The worker stopped. Later tasks for it fail to queue, which cancels them,
         // and dropping the queued ones cancels them too.
         // #[gamma::skip(stmt.delete_assign, reason = "Only a task that reaches the queue after the worker stopped needs the closed queue, and a test cannot order that with the stop of the worker.")]

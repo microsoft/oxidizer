@@ -779,6 +779,83 @@ fn spawn_hook_uses_the_actual_submitting_worker() {
 }
 
 #[test]
+fn foreign_runtime_submission_runs_one_neutral_spawn_hook() {
+    let source_calls = Arc::new(AtomicUsize::new(0));
+    let source = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(HookFn::<TaskSpawn, _>::new(PanicCount(Arc::clone(&source_calls)), |_, count| {
+            count.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }))
+        .build()
+        .unwrap();
+
+    let (observed, observations) = mpsc::channel();
+    let (observed_observer, observer_observations) = mpsc::channel();
+    let target = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(HookFn::<TaskSpawn, _>::new(
+            SpawnSourceProbe {
+                worker: None,
+                events: observed,
+                observers: observed_observer,
+            },
+            |event, probe| {
+                probe.events.send(probe.worker).unwrap();
+                event.observe(SpawnSourceObserver {
+                    source: None,
+                    destination: None,
+                    observations: probe.observers.clone(),
+                });
+                Ok(())
+            },
+        ))
+        .build()
+        .unwrap();
+
+    let (target_scheduler, target_worker) = target
+        .scheduler()
+        .block_on(async |cx| (cx.scheduler().clone(), cx.thread().clone()))
+        .unwrap();
+    for _ in observations.try_iter() {}
+    for _ in observer_observations.try_iter() {}
+
+    let results = source
+        .scheduler()
+        .block_on(async |_| {
+            let bound = target_scheduler.spawn(async |_| 1_i32).await.unwrap();
+            let anywhere = target_scheduler.spawn_anywhere((), |()| async { 2_i32 }).await.unwrap();
+            let targeted = target_scheduler.spawn_at(&target_worker, (), |()| async { 3_i32 }).await.unwrap();
+            let runtime_anywhere = target.scheduler().spawn_anywhere((), |_, ()| async { 4_i32 }).await.unwrap();
+            (bound, anywhere, targeted, runtime_anywhere)
+        })
+        .unwrap();
+
+    assert_eq!(results, (1, 2, 3, 4));
+    let events: Vec<_> = (0..4).map(|_| observations.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+    assert_eq!(events, [None, None, None, None]);
+    assert!(matches!(observations.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+    let relocated: Vec<_> = (0..4)
+        .map(|_| observer_observations.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect();
+    assert_eq!(
+        relocated,
+        [
+            (None, target_worker.id(), target_worker.id()),
+            (None, target_worker.id(), target_worker.id()),
+            (None, target_worker.id(), target_worker.id()),
+            (None, target_worker.id(), target_worker.id()),
+        ]
+    );
+    assert!(matches!(observer_observations.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert_eq!(source_calls.load(Ordering::SeqCst), 1);
+
+    target.stop().unwrap();
+    source.stop().unwrap();
+}
+
+#[test]
 fn worker_originated_spawn_runs_the_complete_hook_lifecycle() {
     let enabled = Arc::new(AtomicBool::new(false));
     let lifecycle = Arc::new(Mutex::new(SpawnLifecycle::default()));

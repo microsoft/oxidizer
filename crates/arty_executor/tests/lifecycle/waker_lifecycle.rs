@@ -12,10 +12,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
-use arty_executor::{CycleOutcome, Executor, PanicPolicy};
+use arty_executor::{CycleOutcome, PanicPolicy};
 use seismograph_runtime::TaskIdentity;
 
 use super::support::{TaskBuilderExt as _, TaskOutcome};
+use crate::host::Executor;
 
 struct CountingWake(AtomicUsize);
 
@@ -23,6 +24,79 @@ impl Wake for CountingWake {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+#[test]
+fn owner_notification_can_wake_another_local_task() {
+    #[derive(Default)]
+    struct NotifyNext(std::sync::Mutex<Option<Waker>>);
+
+    impl Wake for NotifyNext {
+        fn wake(self: Arc<Self>) {
+            let next = self.0.lock().unwrap().take();
+            if let Some(next) = next {
+                next.wake();
+            }
+        }
+    }
+
+    let owner = Arc::new(NotifyNext::default());
+    let mut executor = Executor::builder().owner_waker(Waker::from(Arc::clone(&owner))).build();
+    let retained = Rc::new(RefCell::new(Vec::new()));
+    let mut results = std::array::from_fn::<_, 2, _>(|id| {
+        let retained = Rc::clone(&retained);
+        let mut first = true;
+        executor
+            .tasks()
+            .task(
+                TaskIdentity::from_location(std::panic::Location::caller()),
+                poll_fn(move |cx| {
+                    if std::mem::take(&mut first) {
+                        retained.borrow_mut().push(cx.waker().clone());
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(id)
+                    }
+                }),
+            )
+            .register_test()
+    });
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    let [first, second]: [Waker; 2] = retained.take().try_into().unwrap();
+    *owner.0.lock().unwrap() = Some(second);
+    first.wake();
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    for (id, result) in results.iter_mut().enumerate() {
+        assert!(
+            matches!(Pin::new(result).poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(TaskOutcome::Completed(value)) if value == id)
+        );
+    }
+}
+
+#[test]
+fn a_retired_waker_does_not_notify_a_replacement_executor() {
+    let mut executor = Executor::builder().build();
+    let saved = Rc::new(RefCell::new(None));
+    let captured = Rc::clone(&saved);
+    executor
+        .tasks()
+        .task(
+            TaskIdentity::from_location(std::panic::Location::caller()),
+            poll_fn(move |cx| {
+                *captured.borrow_mut() = Some(cx.waker().clone());
+                Poll::<()>::Pending
+            }),
+        )
+        .register_test();
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    let retired_waker = saved.take().unwrap();
+    drop(executor);
+
+    let notifications = Arc::new(CountingWake(AtomicUsize::new(0)));
+    let mut replacement = Executor::builder().owner_waker(Waker::from(Arc::clone(&notifications))).build();
+    retired_waker.wake();
+    assert_eq!(notifications.0.load(Ordering::Relaxed), 0);
+    assert!(matches!(replacement.execute_cycle(), CycleOutcome::Suspend));
 }
 
 #[test]

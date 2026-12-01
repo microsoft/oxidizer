@@ -1,23 +1,17 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::LateWorkers;
+use crate::runtime::worker::ThreadContext;
 use crate::task::preparation::BlockingJob;
 
 /// Source of identities that tell the monitoring of different application pools apart.
 static NEXT_POOL: AtomicU64 = AtomicU64::new(1);
-
-thread_local! {
-    /// The monitoring workers of this thread, one for each application pool whose functions it ran.
-    ///
-    /// Thread exit drops them, which marks the workers stopped.
-    static POOL_WORKERS: RefCell<Vec<Rc<PoolWorker>>> = const { RefCell::new(Vec::new()) };
-}
 
 /// Monitoring for a blocking pool that the application supplies.
 ///
@@ -69,35 +63,34 @@ impl PoolMonitoring {
     /// Returns the monitoring worker of the calling thread, and registers it on first use.
     fn current_worker(&self) -> Option<Rc<PoolWorker>> {
         let gate = self.workers.get()?;
-        POOL_WORKERS
-            .try_with(|workers| {
-                // No borrow lasts while a function runs, so a nested function finds the list free.
-                // #[gamma::skip(try.propagate_to_unwrap, reason = "No borrow of the list lasts while a function runs, so the borrow never fails.")]
-                let mut workers = workers.try_borrow_mut().ok()?;
-                if let Some(worker) = workers.iter().find(|worker| worker.pool == self.id) {
-                    return Some(Rc::clone(worker));
-                }
-                // Forget the workers of runtimes that stopped.
-                // #[gamma::skip(stmt.delete_call, reason = "The entries of stopped runtimes have other pool identities, so keeping them only costs memory.")]
-                workers.retain(|worker| worker.gate.is_open());
-                // #[gamma::skip(try.propagate_to_unwrap, reason = "Registration fails only when the runtime stops between the shutdown check of a function and its start.")]
-                let worker = Rc::new(PoolWorker {
-                    pool: self.id,
-                    gate: gate.clone(),
-                    monitoring: gate.register_blocking()?,
-                    depth: Cell::new(0),
-                });
-                workers.push(Rc::clone(&worker));
-                Some(worker)
-            })
-            .ok()
-            .flatten()
+        ThreadContext::try_with_pool_workers(|workers| {
+            // No borrow lasts while a function runs, so a nested function finds the list free.
+            // #[gamma::skip(try.propagate_to_unwrap, reason = "No borrow of the list lasts while a function runs, so the borrow never fails.")]
+            let mut workers = workers.try_borrow_mut().ok()?;
+            if let Some(worker) = workers.iter().find(|worker| worker.pool == self.id) {
+                return Some(Rc::clone(worker));
+            }
+            // Forget the workers of runtimes that stopped.
+            // #[gamma::skip(stmt.delete_call, reason = "The entries of stopped runtimes have other pool identities, so keeping them only costs memory.")]
+            workers.retain(|worker| worker.gate.is_open());
+            // #[gamma::skip(try.propagate_to_unwrap, reason = "Registration fails only when the runtime stops between the shutdown check of a function and its start.")]
+            let worker = Rc::new(PoolWorker {
+                pool: self.id,
+                gate: gate.clone(),
+                monitoring: gate.register_blocking()?,
+                depth: Cell::new(0),
+            });
+            workers.push(Rc::clone(&worker));
+            Some(worker)
+        })
+        .ok()
+        .flatten()
     }
 }
 
 /// The monitoring worker of one thread for one application pool.
 #[derive(Debug)]
-struct PoolWorker {
+pub(crate) struct PoolWorker {
     pool: u64,
     gate: LateWorkers,
     monitoring: seismograph_runtime::Runtime,
@@ -141,9 +134,10 @@ mod tests {
     use seismograph::recorder::{Configuration, Policy};
     use seismograph_runtime::{Runtime, TaskIdentity};
 
-    use super::{POOL_WORKERS, PoolMonitoring};
+    use super::PoolMonitoring;
     use crate::runtime::monitoring::Monitoring;
     use crate::runtime::shutdown::Shutdown;
+    use crate::runtime::worker::ThreadContext;
     use crate::task::handle::JoinHandlePool;
     use crate::task::preparation::prepare_blocking;
 
@@ -164,7 +158,7 @@ mod tests {
                 let (job, handle) = prepare_blocking(&JoinHandlePool::new(Shutdown::default()), || (), monitoring);
                 pools[index].run(job).unwrap();
                 futures::executor::block_on(handle).unwrap();
-                POOL_WORKERS.with_borrow(Vec::len)
+                ThreadContext::try_with_pool_workers(|workers| workers.borrow().len()).unwrap()
             };
 
             // The worker of a runtime that still runs stays.
@@ -192,7 +186,7 @@ mod tests {
             let pool = std::sync::Arc::clone(&pool);
             let runtime = monitoring.runtime().clone();
             move || {
-                // Initialize this thread's recorder before POOL_WORKERS so
+                // Initialize this thread's recorder before ThreadContext so
                 // PoolWorker::drop runs while the recorder is still active.
                 let thread_id = seismograph::recorder::thread_id();
                 let identity = TaskIdentity::from_location(std::panic::Location::caller());

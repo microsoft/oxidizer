@@ -18,9 +18,9 @@ use crate::runtime::dispatch::{DispatcherClient, WorkerEndpoint, WorkerRef};
 use crate::runtime::error::Error;
 use crate::runtime::monitoring::LateWorkers;
 use crate::runtime::shutdown::Shutdown;
-use crate::runtime::thread::{BlockingTask, SharedPool};
+use crate::runtime::thread::SharedPool;
 use crate::runtime::worker::asynchronous::{self, RunOutcome, Signal, WorkerSignal, command_channel};
-use crate::runtime::worker::{WorkerMarker, blocking};
+use crate::runtime::worker::{ThreadContext, blocking};
 use crate::task::Context;
 
 /// An async worker bound to the calling thread.
@@ -174,7 +174,7 @@ pub(crate) struct WorkerServices {
 
 /// Makes the calling thread an async worker of `dispatcher`'s runtime.
 pub(crate) fn attach(dispatcher: &DispatcherClient) -> Result<Worker, Error> {
-    if WorkerMarker::is_current() || BlockingTask::is_running_here() {
+    if ThreadContext::is_on_runtime_thread() {
         return Err(Error::thread_already_attached());
     }
     let core = dispatcher.core();

@@ -3,13 +3,17 @@
 
 use std::panic::Location;
 
+use performables::arc::Arc;
 use seismograph_runtime::TaskIdentity;
 use thread_aware::{Thread, ThreadAware};
 
 use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
+#[cfg(test)]
 use crate::runtime::worker::asynchronous;
+use crate::runtime::worker::{AttachedWorker, ThreadContext};
 use crate::task::Context;
 use crate::task::handle::JoinHandle;
+use crate::task::preparation::SpawnOptions;
 
 /// Submits async tasks and blocking functions for one worker.
 ///
@@ -88,36 +92,41 @@ impl Scheduler {
         if let Some(join_handle) = JoinHandle::try_from_shutdown(self.dispatcher.shutdown()) {
             return join_handle;
         }
-        let identity = TaskIdentity::from_location(Location::caller());
-        let future_factory = match self.spawn_on_current_worker(future_factory, identity) {
-            Ok(join_handle) => return join_handle,
-            Err(future_factory) => future_factory,
-        };
-        self.dispatcher.spawn_on_worker(&self.binding.worker, future_factory, identity)
+        self.spawn_inner(future_factory, TaskIdentity::from_location(Location::caller()))
     }
 
-    fn spawn_on_current_worker<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> Result<JoinHandle<F::Output>, FF>
+    fn spawn_inner<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        asynchronous::LocalWorker::with_scheduler(|current| {
-            let Some(current) = current else {
-                return Err(future_factory);
-            };
-            if !performables::arc::Arc::ptr_eq(current.worker(), &self.binding.worker) {
-                // Another worker, or a later attachment of the same thread.
-                return Err(future_factory);
+        let mut future_factory = Some(future_factory);
+        ThreadContext::try_with(|ctx| {
+            {
+                let worker = ctx.worker().borrow();
+                if let Some(AttachedWorker::Async(local)) = worker.as_ref()
+                    && let Some(current) = local.scheduler()
+                    && Arc::ptr_eq(current.worker(), &self.binding.worker)
+                {
+                    let options = SpawnOptions::new(self.dispatcher.monitoring(), identity, || {
+                        SpawnOptions::context(size_of::<F>(), current.tasks().current())
+                    });
+                    let factory = future_factory.take().expect("try_with invokes its callback once");
+                    let handle = current.spawn(factory, options);
+                    if !current.tasks().is_executing() {
+                        self.binding.worker.waker.wake_by_ref();
+                    }
+                    return handle;
+                }
             }
-            let options = crate::task::preparation::SpawnOptions::new(self.dispatcher.monitoring(), identity, || {
-                crate::task::preparation::SpawnOptions::context(std::mem::size_of::<F>(), current.tasks().current())
-            });
-            let handle = current.spawn(future_factory, options);
-            if !current.tasks().is_executing() {
-                self.binding.worker.waker.wake_by_ref();
-            }
-            Ok(handle)
+            let factory = future_factory.take().expect("remote fallback consumes the factory once");
+            self.dispatcher.spawn_on_worker_in(ctx, &self.binding.worker, factory, identity)
+        })
+        .unwrap_or_else(|_| {
+            let factory = future_factory.take().expect("unavailable TLS did not invoke the callback");
+            self.dispatcher
+                .spawn_on_worker_without_context(&self.binding.worker, factory, identity)
         })
     }
 

@@ -16,12 +16,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use arty_executor::{
-    CycleOutcome, Executor, PanicAction, PanicPolicy, Shutdown, ShutdownCause, ShutdownError, TaskCompletion, TaskObserver,
-    TaskPanicPayload, TaskSet,
+    CycleOutcome, PanicAction, PanicPolicy, Shutdown, ShutdownCause, ShutdownError, TaskCompletion, TaskObserver, TaskPanicPayload, TaskSet,
 };
 use seismograph_runtime::TaskIdentity;
 
 use super::support::{CompletionHandle, TaskBuilderExt as _, TaskOutcome};
+use crate::host::Executor;
 
 thread_local! {
     static THREAD_LOCAL_EXECUTOR: RefCell<Option<Executor>> = const { RefCell::new(None) };
@@ -175,13 +175,8 @@ fn failed_construction_preserves_existing_executor_notifications() {
 }
 
 #[test]
-fn configured_current_thread_executes_tasks() {
-    let thread = thread_aware_core::__private::v1::new_thread(
-        thread_aware_core::__private::v1::new_owner(),
-        std::thread::current().id(),
-        thread_aware_core::__private::v1::new_numa_node(0),
-    );
-    let mut executor = Executor::builder().thread(thread).build();
+fn executor_on_current_thread_executes_tasks() {
+    let mut executor = Executor::builder().build();
     let mut handle = executor
         .tasks()
         .task(TaskIdentity::from_location(std::panic::Location::caller()), async { 42 })
@@ -777,7 +772,14 @@ fn shutdown_handle_cancels_tasks_without_executor_drop() {
 fn executor_drop_during_thread_local_teardown_is_safe() {
     std::thread::spawn(|| {
         THREAD_LOCAL_EXECUTOR.with(|slot| {
-            assert!(slot.replace(Some(Executor::builder().build())).is_none());
+            let executor = Executor::builder().build();
+            drop(
+                executor
+                    .tasks()
+                    .task(TaskIdentity::from_location(std::panic::Location::caller()), pending::<()>())
+                    .register_test(),
+            );
+            assert!(slot.replace(Some(executor)).is_none());
         });
         THREAD_LOCAL_EXECUTOR.with(|slot| {
             let mut executor = slot.borrow_mut();

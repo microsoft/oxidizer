@@ -8,8 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Waker;
 
-use arty_executor::{CycleOutcome, Executor, Shutdown, ShutdownCause, ShutdownError};
+use arty_executor::{CycleOutcome, Shutdown, ShutdownCause, ShutdownError};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
+
+use crate::host::Executor;
 
 #[derive(Debug)]
 struct SourceError;

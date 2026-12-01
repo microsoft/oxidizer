@@ -73,7 +73,7 @@ impl TaskSet {
     #[inline]
     #[must_use]
     pub fn is_executing(&self) -> bool {
-        crate::executor_context::is_executing(self.shared.wake().thread_id())
+        self.shared.is_executing()
     }
 }
 
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn empty_task_set_reports_zero_live_and_queued_tasks() {
-        let shared = ExecutorShared::new_with_monitoring(Waker::noop().clone(), std::thread::current().id(), PanicPolicy::IGNORE, None);
+        let shared = ExecutorShared::new::<crate::TestContext>(Waker::noop().clone(), PanicPolicy::IGNORE, None);
         let tasks = TaskSet::new(&shared);
 
         assert_eq!(tasks.len(), 0);

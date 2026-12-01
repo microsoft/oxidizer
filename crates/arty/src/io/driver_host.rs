@@ -88,13 +88,13 @@ impl RuntimeDriverHost {
 mod tests {
     use std::error::Error as _;
 
-    use arty_executor::Executor;
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions};
     use thread_aware::{ThreadAware, ThreadBuilder};
     use tick::runtime::InactiveClock;
 
     use super::*;
     use crate::io::Io;
+    use crate::runtime::worker::WorkerExecutor;
     use crate::task::Context;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,7 +144,7 @@ mod tests {
 
     struct InstalledHost {
         installed: bool,
-        executor: Option<Executor>,
+        executor: Option<WorkerExecutor>,
     }
 
     impl Drop for InstalledHost {
@@ -168,7 +168,7 @@ mod tests {
         let io = Io::new(runtime.clone(), dispatcher.clone(), thread.clone());
         let (clock, _clock_driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
         let context = Context::new(dispatcher.clone(), clock, io, thread.clone());
-        let executor = Executor::builder().thread(thread.clone()).build();
+        let executor = WorkerExecutor::builder().build();
         let (driver_host, _driver_waker) = RuntimeDriverHost::new(&runtime, dispatcher, &thread, Waker::noop().clone());
         LocalWorker::install(monitoring, context, executor.tasks(), executor.shutdown(), driver_host, Vec::new());
         (

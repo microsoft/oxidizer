@@ -9,14 +9,17 @@ use std::panic::{RefUnwindSafe, UnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
+use std::task::{Context, Poll, Waker};
+use std::thread;
 
-use arty_executor::{ExecutorBuilder, PanicPolicy, ShutdownCause, TaskBuilder, TaskObserver, TaskSet, discard_task_panic_payload};
+use arty_executor::{PanicPolicy, ShutdownCause, TaskBuilder, TaskCompletion, TaskObserver, TaskSet, discard_task_panic_payload};
 use seismograph::recorder::event::EventKind;
 use seismograph_runtime::TaskIdentity;
 use static_assertions::assert_not_impl_any;
 
 use super::support::{DiscardCompletion, TaskBuilderExt as _};
+
+type ExecutorBuilder = arty_executor::ExecutorBuilder<crate::host::ThreadContext>;
 
 assert_not_impl_any!(TaskSet: Send, Sync);
 // Captured enrichment can contain user-defined interior state.
@@ -27,6 +30,31 @@ static RECORDING: Mutex<()> = Mutex::new(());
 #[test]
 fn default_builder() {
     _ = ExecutorBuilder::default();
+}
+
+#[test]
+fn a_replacement_cannot_switch_context_type() {
+    use arty_executor::{ExecutorContext, ExecutorSlot};
+
+    #[derive(Debug)]
+    struct OtherContext(ExecutorSlot);
+
+    impl ExecutorContext for OtherContext {
+        fn key() -> &'static thread::LocalKey<Self> {
+            thread_local! {
+                static OTHER: OtherContext = const { OtherContext(ExecutorSlot::new()) };
+            }
+            &OTHER
+        }
+
+        fn executor_slot(&self) -> &ExecutorSlot {
+            &self.0
+        }
+    }
+
+    let executor = ExecutorBuilder::new().build();
+    drop(executor);
+    catch_unwind(|| arty_executor::Executor::<OtherContext>::builder().build()).unwrap_err();
 }
 
 #[test]
@@ -693,7 +721,9 @@ fn current_identity_belongs_to_the_task_set_instance() {
         .tasks()
         .task(identity, async move {
             assert_eq!(retired_tasks.current(), None);
+            assert!(!retired_tasks.is_executing());
             assert_eq!(tasks.current(), Some(identity));
+            assert!(tasks.is_executing());
             polled.set(true);
         })
         .register(DiscardCompletion);
@@ -773,27 +803,67 @@ fn task_observer_receives_each_poll_outcome() {
     assert_eq!(*outcomes.borrow(), [Poll::Pending, Poll::Ready(())]);
 }
 
-#[test]
-fn configured_thread_must_identify_the_current_thread() {
-    let foreign_id = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
-    let thread = thread_aware_core::__private::v1::new_thread(
-        thread_aware_core::__private::v1::new_owner(),
-        foreign_id,
-        thread_aware_core::__private::v1::new_numa_node(0),
-    );
+#[derive(Debug)]
+struct PanickingCancellation;
 
-    catch_unwind(|| ExecutorBuilder::new().thread(thread).build()).unwrap_err();
+impl TaskCompletion<()> for PanickingCancellation {
+    fn completed(self, (): ()) {}
+
+    fn panicked(self, panic: arty_executor::TaskPanicPayload, _cause: Option<ShutdownCause>) {
+        discard_task_panic_payload(panic);
+    }
+
+    fn cancelled(self, _cause: ShutdownCause) {
+        panic!("completion cancellation");
+    }
+}
+
+struct CaptureWaker {
+    waker: std::sync::mpsc::Sender<Waker>,
+    dropped: std::sync::mpsc::Sender<thread::ThreadId>,
+}
+
+impl Future for CaptureWaker {
+    type Output = ();
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.waker.send(cx.waker().clone()).unwrap();
+        Poll::Pending
+    }
+}
+
+impl Drop for CaptureWaker {
+    fn drop(&mut self) {
+        self.dropped.send(thread::current().id()).unwrap();
+    }
 }
 
 #[test]
-fn configured_current_thread_builds_the_executor() {
-    let thread = thread_aware_core::__private::v1::new_thread(
-        thread_aware_core::__private::v1::new_owner(),
-        std::thread::current().id(),
-        thread_aware_core::__private::v1::new_numa_node(0),
-    );
+fn panicking_cancellation_retires_payload_before_remote_waker_release() {
+    let owner = thread::current().id();
+    let (waker_tx, waker_rx) = std::sync::mpsc::channel();
+    let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
+    let mut executor = ExecutorBuilder::new().build();
+    executor
+        .tasks()
+        .task(
+            TaskIdentity::from_location(std::panic::Location::caller()),
+            CaptureWaker {
+                waker: waker_tx,
+                dropped: dropped_tx,
+            },
+        )
+        .register(PanickingCancellation);
+    _ = executor.execute_cycle();
+    let waker = waker_rx.recv().unwrap();
+    executor.shutdown().trigger(arty_executor::ShutdownCause::default());
 
-    drop(ExecutorBuilder::new().thread(thread).build());
+    let panic = catch_unwind(std::panic::AssertUnwindSafe(|| executor.execute_cycle())).unwrap_err();
+    assert_eq!(*panic.downcast::<&str>().unwrap(), "completion cancellation");
+    assert_eq!(dropped_rx.recv().unwrap(), owner);
+    drop(executor);
+
+    thread::spawn(move || drop(waker)).join().unwrap();
 }
 
 struct PanicOnce(Arc<AtomicUsize>);

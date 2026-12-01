@@ -15,6 +15,7 @@ use thread_aware::ThreadAware;
 use crate::runtime::dispatch::{DispatcherCore, WorkerRef};
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::Shutdown;
+use crate::runtime::worker::ThreadContext;
 use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
@@ -68,6 +69,7 @@ impl DispatcherClient {
     }
 
     /// Submits to a previously resolved worker without discarding destination affinity.
+    #[cfg(test)]
     pub(crate) fn spawn_on_worker<FF, F>(&self, worker: &WorkerRef, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
@@ -77,14 +79,50 @@ impl DispatcherClient {
         self.core.spawn_on_worker(worker, future_factory, identity)
     }
 
-    /// Gives a task to the thread pool.
-    pub(crate) fn place<FF, F>(&self, future_factory: FF, options: crate::task::preparation::SpawnOptions) -> JoinHandle<F::Output>
+    pub(crate) fn spawn_on_worker_in<FF, F>(
+        &self,
+        ctx: &ThreadContext,
+        worker: &WorkerRef,
+        future_factory: FF,
+        identity: TaskIdentity,
+    ) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        self.core.place(future_factory, options)
+        self.core.spawn_on_worker_in(ctx, worker, future_factory, identity)
+    }
+
+    #[cold]
+    pub(crate) fn spawn_on_worker_without_context<FF, F>(
+        &self,
+        worker: &WorkerRef,
+        future_factory: FF,
+        identity: TaskIdentity,
+    ) -> JoinHandle<F::Output>
+    where
+        FF: FnOnce(Context) -> F + Send + 'static,
+        F: Future + 'static,
+        F::Output: Send + 'static,
+    {
+        self.core.spawn_on_worker_without_context(worker, future_factory, identity)
+    }
+
+    /// Gives a task to the thread pool.
+    pub(crate) fn place<FF, F>(
+        &self,
+        future_factory: FF,
+        future_size: usize,
+        identity: TaskIdentity,
+        capture_parent: bool,
+    ) -> JoinHandle<F::Output>
+    where
+        FF: FnOnce(Context) -> F + Send + 'static,
+        F: Future + 'static,
+        F::Output: Send + 'static,
+    {
+        self.core.place(future_factory, future_size, identity, capture_parent)
     }
 
     /// Gives a task to the thread pool, and relocates its result.

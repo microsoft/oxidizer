@@ -23,6 +23,29 @@ of its worker. Other workers can continue. Separate workers control where tasks
 run, but they do not protect the data of one worker from another worker. Workers
 can share application data.
 
+## Thread context
+
+Arty stores its destructible per-thread state in one thread-local
+`ThreadContext`. That context holds the executor slot, the attached worker, the
+remote factory pool, and the monitoring entries for custom blocking pools. The
+factory pool initializes on the first remote submission, so a thread that only
+spawns locally does not allocate it.
+
+When an async worker detaches, Arty clears its slot in `ThreadContext`, so the
+same operating-system thread can attach again later. While attached, the async
+worker stores its scheduler, hook lists, I/O driver host, and monitoring handle
+directly inside `ThreadContext`.
+
+Arty also keeps one destructor-free `ThreadFlags` cell on each thread. It
+records whether a worker is attached, how many blocking functions run on the
+thread, and the `ThreadPool` slot of the thread. Because `ThreadFlags` has no
+destructor, worker lookups stay safe during thread teardown. External threads
+also read `ThreadFlags` without initializing `ThreadContext`.
+
+An ordinary local spawn reads `ThreadContext` once and registers the task with
+the worker task set. A remote submission reads `ThreadContext` at most once and
+reuses the factory pool of the submitting thread when it is available.
+
 ## Threads
 
 A thread pool creates the threads, not the runtime. The application passes a

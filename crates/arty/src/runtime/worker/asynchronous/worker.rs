@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::task::Waker;
 use std::time::{Duration, Instant};
 
-use arty_executor::{CycleOutcome, Executor, TaskSet};
+use arty_executor::{CycleOutcome, TaskSet};
 use performables::arc::Arc;
 use thread_aware::Thread;
 use tick::SimpleClock;
@@ -22,6 +22,7 @@ use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::thread::{RemoteRequest, SharedPool};
+use crate::runtime::worker::WorkerExecutor;
 use crate::runtime::worker::asynchronous::{CommandReceiver, LocalWorker, Signal, SpawnCommand, SystemCommand};
 #[cfg(test)]
 use crate::runtime::worker::asynchronous::{CommandSender, command_channel};
@@ -117,7 +118,7 @@ pub(crate) struct WorkerSignal(pub(crate) Arc<Signal>);
 struct ReadyWorkerState {
     commands: CommandReceiver,
     context: Context,
-    executor: Executor,
+    executor: WorkerExecutor,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -150,12 +151,11 @@ impl Worker {
         let (clock, clock_driver) = clock.activate(worker_waker.clone());
         let cycle_clock = SimpleClock::new_system();
 
-        let executor = Executor::builder()
+        let executor = WorkerExecutor::builder()
             .owner_waker(worker_waker)
-            .thread(thread.clone())
             .panic_policy(arty_executor::PanicPolicy::dynamic(resolve_task_panic))
-            .monitoring(monitoring.clone());
-        let executor = executor.build();
+            .monitoring(monitoring.clone())
+            .build();
         let tasks = executor.tasks();
         let executor_shutdown = executor.shutdown();
 
@@ -1027,11 +1027,11 @@ mod tests {
         &worker.state.as_ref().unwrap().context
     }
 
-    fn worker_executor(worker: &Worker) -> &Executor {
+    fn worker_executor(worker: &Worker) -> &WorkerExecutor {
         &worker.state.as_ref().unwrap().executor
     }
 
-    fn worker_executor_mut(worker: &mut Worker) -> &mut Executor {
+    fn worker_executor_mut(worker: &mut Worker) -> &mut WorkerExecutor {
         &mut worker.state.as_mut().unwrap().executor
     }
 

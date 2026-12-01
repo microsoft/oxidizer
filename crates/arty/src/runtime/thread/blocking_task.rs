@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
 
@@ -10,12 +9,8 @@ use thread_aware::Thread;
 
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::thread::PoolContext;
+use crate::runtime::worker::ThreadContext;
 use crate::task::preparation::BlockingJob as QueuedBody;
-
-thread_local! {
-    /// Number of blocking tasks that run on this thread now. Inline runs can nest.
-    static RUNNING_TASKS: Cell<usize> = const { Cell::new(0) };
-}
 
 /// A blocking function submitted through `spawn_blocking`.
 ///
@@ -90,8 +85,9 @@ impl BlockingTask {
     }
 
     /// Returns whether the calling thread runs a blocking task now.
+    #[cfg(test)]
     pub(crate) fn is_running_here() -> bool {
-        RUNNING_TASKS.try_with(Cell::get).is_ok_and(|running| running > 0)
+        ThreadContext::is_running_blocking_task()
     }
 
     /// Splits the task into its function, the runtime shutdown, and the application pool that received it.
@@ -153,14 +149,14 @@ struct RunningTask;
 
 impl RunningTask {
     fn enter() -> Self {
-        RUNNING_TASKS.set(RUNNING_TASKS.get().saturating_add(1));
+        ThreadContext::enter_blocking_task();
         Self
     }
 }
 
 impl Drop for RunningTask {
     fn drop(&mut self) {
-        _ = RUNNING_TASKS.try_with(|running| running.set(running.get().saturating_sub(1)));
+        ThreadContext::exit_blocking_task();
     }
 }
 

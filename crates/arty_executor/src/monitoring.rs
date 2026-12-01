@@ -111,9 +111,8 @@ mod tests {
     #[test]
     fn unmonitored_poll_hooks_ignore_disabled_runtimes() {
         let mut state = Unmonitored;
-        let shared = crate::ExecutorShared::new_with_monitoring(
+        let shared = crate::ExecutorShared::new::<crate::TestContext>(
             std::task::Waker::noop().clone(),
-            std::thread::current().id(),
             crate::PanicPolicy::IGNORE,
             Some(seismograph_runtime::Runtime::disabled("disabled")),
         );

@@ -1,30 +1,30 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::marker::PhantomData;
 use std::task::Waker;
 
-use thread_aware_core::Thread;
-
-use crate::{Executor, PanicPolicy};
+use crate::{Executor, ExecutorContext, PanicPolicy};
 
 /// Builds an instance of [`Executor`].
-#[derive(Debug)]
+#[derive(derive_more::Debug)]
 #[must_use]
-pub struct ExecutorBuilder {
+pub struct ExecutorBuilder<C: ExecutorContext> {
     owner_waker: Waker,
-    thread: Option<Thread>,
     panic_policy: PanicPolicy,
     monitoring: Option<seismograph_runtime::Runtime>,
+    #[debug(ignore)]
+    context: PhantomData<fn() -> C>,
 }
 
-impl ExecutorBuilder {
+impl<C: ExecutorContext> ExecutorBuilder<C> {
     /// Creates an [`ExecutorBuilder`] with default configuration.
     pub fn new() -> Self {
         Self {
             owner_waker: Waker::noop().clone(),
-            thread: None,
             panic_policy: PanicPolicy::default(),
             monitoring: None,
+            context: PhantomData,
         }
     }
 
@@ -38,15 +38,6 @@ impl ExecutorBuilder {
     /// By default, the executor does not notify the owner.
     pub fn owner_waker(mut self, owner_waker: Waker) -> Self {
         self.owner_waker = owner_waker;
-        self
-    }
-
-    /// Sets the thread coordinate that the executor owns.
-    ///
-    /// The coordinate must identify the current OS thread. If omitted, the
-    /// executor uses the current OS thread directly.
-    pub fn thread(mut self, thread: Thread) -> Self {
-        self.thread = Some(thread);
         self
     }
 
@@ -66,24 +57,19 @@ impl ExecutorBuilder {
     ///
     /// # Panics
     ///
-    /// Panics if another executor is already alive on the current thread or if
-    /// the configured thread coordinate identifies a different OS thread.
+    /// Panics if another executor is alive on this thread, if this thread
+    /// previously used a different context type, or if the context does not
+    /// return its previously initialized [`ExecutorSlot`](crate::ExecutorSlot).
+    ///
+    /// It can also panic if the context's thread-local value was already
+    /// destroyed, such as construction from a thread-local destructor.
     #[must_use]
-    pub fn build(self) -> Executor {
-        let current_thread_id = std::thread::current().id();
-        let thread_id = self.thread.map_or(current_thread_id, |thread| {
-            assert_eq!(
-                thread.id(),
-                current_thread_id,
-                "Executor thread coordinate must identify the current OS thread"
-            );
-            thread.id()
-        });
-        Executor::new(self.owner_waker, thread_id, self.panic_policy, self.monitoring)
+    pub fn build(self) -> Executor<C> {
+        Executor::new(self.owner_waker, self.panic_policy, self.monitoring)
     }
 }
 
-impl Default for ExecutorBuilder {
+impl<C: ExecutorContext> Default for ExecutorBuilder<C> {
     fn default() -> Self {
         Self::new()
     }

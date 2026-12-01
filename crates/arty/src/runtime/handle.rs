@@ -6,6 +6,7 @@ use crate::runtime::builder::RuntimeBuilder;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::error::Error;
 use crate::runtime::thread::Registry;
+use crate::runtime::worker::ThreadContext;
 use crate::task::RuntimeScheduler;
 
 /// Owns an Arty runtime, its thread pool, and its shutdown.
@@ -167,8 +168,7 @@ impl Runtime {
 
 /// Returns whether the calling thread is an Arty async worker or runs a blocking function.
 fn on_runtime_thread() -> bool {
-    // #[gamma::skip(logical.or_remove_right, tag = "timeout", reason = "Without the blocking check, a runtime that a blocking function drops waits for that function, so the regression test hangs.")]
-    crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::thread::BlockingTask::is_running_here()
+    ThreadContext::is_on_runtime_thread()
 }
 
 impl Drop for Runtime {

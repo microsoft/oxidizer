@@ -7,8 +7,25 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::thread;
 
-use arty_executor::{CycleOutcome, Executor, ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload};
+use arty_executor::{
+    CycleOutcome, Executor, ExecutorContext, ExecutorSlot, ShutdownCause, TaskCompletion, TaskPanicPayload, discard_task_panic_payload,
+};
 use seismograph_runtime::TaskIdentity;
+
+struct ThreadContext(ExecutorSlot);
+
+impl ExecutorContext for ThreadContext {
+    fn key() -> &'static thread::LocalKey<Self> {
+        thread_local! {
+            static CURRENT: ThreadContext = const { ThreadContext(ExecutorSlot::new()) };
+        }
+        &CURRENT
+    }
+
+    fn executor_slot(&self) -> &ExecutorSlot {
+        &self.0
+    }
+}
 
 /// Supplies completion callbacks without a result receiver.
 ///
@@ -28,7 +45,7 @@ impl TaskCompletion<()> for DiscardCompletion {
 }
 
 fn main() {
-    let mut executor = Executor::builder().build();
+    let mut executor = Executor::<ThreadContext>::builder().build();
     let tasks = executor.tasks();
 
     // The task sets this signal when the application can start shutdown.

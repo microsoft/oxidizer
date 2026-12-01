@@ -1,232 +1,270 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::thread::ThreadId;
+use std::any::TypeId;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::task::Waker;
+use std::thread::LocalKey;
 
-use crate::{TaskHandle, TaskPtr};
+use crate::metrics::ExecutorMetrics;
+use crate::{ExecutorShared, PanicPolicy, WakeShared};
 
+/// Supplies the thread-local storage for an [`Executor`](crate::Executor).
+///
+/// Return the same key on every call. On each thread, return the same
+/// [`ExecutorSlot`] for the lifetime of that thread. A runtime can store
+/// its own worker state beside the executor state.
+///
+/// The first executor built on a thread permanently selects its context type
+/// for that thread. Replacement executors must use the same type and slot.
+/// Executor metrics register each event name once per thread, so switching to
+/// another slot can panic when it tries to register the same names again.
+///
+/// Task wakes call [`key`](Self::key) on any calling thread, including threads
+/// that do not run an executor. Keep the thread-local initializer cheap and
+/// free of side effects. Prefer a `const` initializer when the context permits
+/// one. Calling `key` must not build an executor or wake a task.
+///
+/// # Examples
+///
+/// ```
+/// use std::thread::LocalKey;
+///
+/// use arty_executor::{Executor, ExecutorContext, ExecutorSlot};
+///
+/// struct Worker(ExecutorSlot);
+///
+/// impl ExecutorContext for Worker {
+///     fn key() -> &'static LocalKey<Self> {
+///         thread_local! {
+///             static WORKER: Worker = const { Worker(ExecutorSlot::new()) };
+///         }
+///         &WORKER
+///     }
+///
+///     fn executor_slot(&self) -> &ExecutorSlot {
+///         &self.0
+///     }
+/// }
+///
+/// let mut executor = Executor::<Worker>::builder().build();
+/// let _ = executor.execute_cycle();
+/// ```
+pub trait ExecutorContext: Sized + 'static {
+    /// Returns the key for the host's thread-local context.
+    fn key() -> &'static LocalKey<Self>;
+
+    /// Returns this thread's stable executor storage.
+    ///
+    /// Return the same slot for all calls on one thread.
+    fn executor_slot(&self) -> &ExecutorSlot;
+}
+
+/// The executor's part of a host's [`ExecutorContext`].
+///
+/// An external thread can receive a wake without allocating executor storage.
+#[derive(Default)]
+pub struct ExecutorSlot {
+    state: OnceCell<Rc<ThreadState>>,
+}
+
+impl std::fmt::Debug for ExecutorSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecutorSlot").finish_non_exhaustive()
+    }
+}
+
+impl ExecutorSlot {
+    /// Creates empty thread-local storage.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { state: OnceCell::new() }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ThreadState {
+    current: RefCell<Option<ExecutorShared>>,
+    metrics: ExecutorMetrics,
+}
+
+// Unlike the host context, this key has no destructor. Do not consult it on a wake or a cycle.
 thread_local! {
-    static CURRENT: RefCell<State> = const {
-        RefCell::new(State {
-            owner: None,
-            awakened: VecDeque::new(),
-            executing: false,
-        })
+    static REGISTRATION: ThreadRegistrationState = const {
+        ThreadRegistrationState { provider: Cell::new(None), claimed: Cell::new(false) }
     };
 }
 
-struct State {
-    owner: Option<ThreadId>,
-    awakened: VecDeque<TaskHandle>,
-    executing: bool,
+struct ThreadRegistrationState {
+    provider: Cell<Option<TypeId>>,
+    claimed: Cell<bool>,
 }
 
-// Initial capacity for the synchronization-free owner-thread wake queue.
-#[cfg(not(miri))]
-pub(crate) const AWAKENED_CAPACITY: usize = 1024;
+#[derive(Debug)]
+struct RegistrationClaim;
 
-// Miri performance scales with memory access count.
-#[cfg(miri)]
-pub(crate) const AWAKENED_CAPACITY: usize = 4;
-
-pub(crate) fn register(owner: ThreadId) {
-    CURRENT.with_borrow_mut(|current| {
-        assert!(current.owner.is_none(), "only one live Executor may exist on a thread");
-        current.owner = Some(owner);
-        current.awakened = VecDeque::with_capacity(AWAKENED_CAPACITY);
-        // #[gamma::skip(stmt.delete_assign, reason = "The initial state and unregister both set executing to false; registration requires no existing owner.")]
-        current.executing = false;
-    });
-}
-
-pub(crate) fn unregister(owner: ThreadId) {
-    _ = CURRENT.try_with(|current| {
-        let mut current = current.borrow_mut();
-        assert_eq!(current.owner, Some(owner), "the current thread must unregister its own Executor");
-        current.owner = None;
-        current.awakened.clear();
-        current.executing = false;
-    });
-}
-
-pub(crate) fn is_current(owner: ThreadId) -> bool {
-    CURRENT
-        .try_with(|current| {
-            let current = current.borrow();
-            current.owner == Some(owner)
-        })
-        .unwrap_or(false)
-}
-
-pub(crate) fn enter_cycle(owner: ThreadId) -> CycleGuard {
-    CURRENT.with_borrow_mut(|current| {
-        assert_eq!(current.owner, Some(owner));
-        assert!(!current.executing, "Executor::execute_cycle cannot be called reentrantly");
-        current.executing = true;
-    });
-    CycleGuard
-}
-
-pub(crate) fn is_executing(owner: ThreadId) -> bool {
-    CURRENT.with_borrow(|current| current.owner == Some(owner) && current.executing)
-}
-
-pub(crate) fn enqueue(owner: ThreadId, task_handle: TaskHandle) -> Result<(), TaskHandle> {
-    if !is_current(owner) {
-        return Err(task_handle);
-    }
-    CURRENT.with_borrow_mut(|current| current.awakened.push_back(task_handle));
-    Ok(())
-}
-
-pub(crate) fn append_wakes(owner: ThreadId, target: &mut VecDeque<TaskHandle>) {
-    if is_current(owner) {
-        CURRENT.with_borrow_mut(|current| target.append(&mut current.awakened));
-    }
-}
-
-pub(crate) fn has_wakes(owner: ThreadId) -> bool {
-    is_current(owner) && CURRENT.with_borrow(|current| !current.awakened.is_empty())
-}
-
-pub(crate) fn remove_wake(owner: ThreadId, task_ptr: TaskPtr) {
-    if is_current(owner) {
-        CURRENT.with_borrow_mut(|current| {
-            current.awakened.retain(|queued| queued.as_ptr() != task_ptr);
-        });
-    }
-}
-
-pub(crate) fn clear_wakes(owner: ThreadId) {
-    if is_current(owner) {
-        CURRENT.with_borrow_mut(|current| current.awakened.clear());
-    }
-}
-
-pub(crate) struct CycleGuard;
-
-impl Drop for CycleGuard {
+impl Drop for RegistrationClaim {
     fn drop(&mut self) {
-        _ = CURRENT.try_with(|current| {
-            let mut current = current.borrow_mut();
-            current.executing = false;
+        REGISTRATION.with(|state| state.claimed.set(false));
+    }
+}
+
+#[derive(derive_more::Debug)]
+pub(crate) struct ThreadRegistration<C> {
+    state: Rc<ThreadState>,
+    _claim: RegistrationClaim,
+    #[debug(ignore)]
+    _context: PhantomData<fn() -> C>,
+}
+
+impl<C: ExecutorContext> ThreadRegistration<C> {
+    pub(crate) fn new(
+        owner_waker: Waker,
+        panic_policy: PanicPolicy,
+        monitoring: Option<seismograph_runtime::Runtime>,
+    ) -> (Self, ExecutorShared) {
+        let provider = TypeId::of::<C>();
+        let replacement = REGISTRATION.with(|state| {
+            assert!(!state.claimed.get(), "only one live executor may exist on a thread");
+            let previous = state.provider.get();
+            assert!(
+                previous.is_none_or(|previous| previous == provider),
+                "a replacement executor must use the same context provider on this thread"
+            );
+            state.claimed.set(true);
+            previous.is_some()
         });
+        // Release the claim even if the host panics or its TLS has already been destroyed.
+        let claim = RegistrationClaim;
+        let shared = ExecutorShared::new::<C>(owner_waker, panic_policy, monitoring);
+        let state = C::key().with(|context| {
+            let slot = context.executor_slot();
+            assert!(
+                !replacement || slot.state.get().is_some(),
+                "a replacement executor must use the same executor slot on this thread"
+            );
+            Rc::clone(slot.state.get_or_init(Rc::default))
+        });
+        state.metrics.initialize_abort_event();
+        state.current.replace(Some(shared.clone()));
+        REGISTRATION.with(|registration| registration.provider.set(Some(provider)));
+        (
+            Self {
+                state,
+                _claim: claim,
+                _context: PhantomData,
+            },
+            shared,
+        )
+    }
+
+    pub(crate) fn metrics(&self) -> &ExecutorMetrics {
+        &self.state.metrics
+    }
+
+    pub(crate) fn with_owner<R>(wake: &WakeShared, f: impl FnOnce(&ExecutorShared) -> R) -> Option<R> {
+        C::key()
+            .try_with(|context| {
+                let current = context.executor_slot().state.get()?.current.borrow();
+                // Only registration installs a handle here. It cannot leave its OS thread (Rc).
+                // Matching the executor's own wake allocation also rules out a replacement.
+                let owner = current.as_ref().filter(|owner| owner.wake().same_executor(wake))?;
+                Some(f(owner))
+            })
+            .ok()
+            .flatten()
+    }
+}
+
+impl<C> Drop for ThreadRegistration<C> {
+    fn drop(&mut self) {
+        // The slot outlives host TLS if the executor itself lives in a TLS destructor.
+        // Drop its owner outside the borrow, before releasing the lifecycle claim.
+        drop(self.state.current.take());
     }
 }
 
 #[cfg(test)]
-// Public cycles cannot inject foreign owner registrations or invalid TLS transitions.
+pub(crate) struct TestContext(ExecutorSlot);
+
+#[cfg(test)]
+impl ExecutorContext for TestContext {
+    fn key() -> &'static LocalKey<Self> {
+        thread_local! {
+            static TEST: TestContext = const { TestContext(ExecutorSlot::new()) };
+        }
+        &TEST
+    }
+
+    fn executor_slot(&self) -> &ExecutorSlot {
+        &self.0
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
     use plurality::MultiPool;
 
     use super::*;
 
     #[test]
-    fn foreign_owner_cannot_remove_a_matching_live_pointer_from_the_registered_owner_queue() {
-        let owner = std::thread::current().id();
-        let foreign = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
+    fn registration_and_execution_guards_cannot_modify_a_replacement() {
+        let (first, old) = ThreadRegistration::<TestContext>::new(Waker::noop().clone(), PanicPolicy::default(), None);
+        let old_guard = old.enter_execution();
+        let state = Rc::clone(&first.state);
+        drop(first);
+
+        let (second, current) = ThreadRegistration::<TestContext>::new(Waker::noop().clone(), PanicPolicy::default(), None);
+        assert!(Rc::ptr_eq(&state, &second.state));
+        assert!(!current.is_executing());
+        let current_guard = current.enter_execution();
+        drop(old_guard);
+        assert!(current.is_executing());
+        assert!(!old.is_executing());
+
         let pool = MultiPool::new();
-        register(owner);
         let task = crate::allocate_test_task_in(&pool);
         let pointer = task.as_ptr();
-        enqueue(owner, task).unwrap();
-        remove_wake(foreign, pointer);
-        assert!(has_wakes(owner));
-        clear_wakes(owner);
-        unregister(owner);
+        current.enqueue(task);
+        assert!(ThreadRegistration::<TestContext>::with_owner(old.wake(), |owner| owner.remove_wake(pointer)).is_none());
+        assert_eq!(
+            ThreadRegistration::<TestContext>::with_owner(current.wake(), ExecutorShared::has_wakes),
+            Some(true)
+        );
+        let mut drained = VecDeque::new();
+        old.append_wakes(&mut drained);
+        old.clear_wakes();
+        assert!(drained.is_empty());
+        assert!(current.has_wakes());
+        current.append_wakes(&mut drained);
+        assert_eq!(drained.pop_front().unwrap().as_ptr(), pointer);
         assert!(pool.is_empty());
+        assert!(!current.has_wakes());
+        drop(current_guard);
+        assert!(!current.is_executing());
     }
 
     #[test]
-    fn registration_preallocates_the_owner_wake_queue() {
-        let owner = std::thread::current().id();
-        register(owner);
-        CURRENT.with_borrow(|current| {
-            assert_eq!(current.owner, Some(owner));
-            assert!(current.awakened.is_empty());
-            assert_eq!(current.awakened.capacity(), AWAKENED_CAPACITY);
-            assert!(!current.executing);
-        });
-        unregister(owner);
-    }
-
-    #[test]
-    fn foreign_owner_cannot_read_drain_or_clear_an_active_owner_queue() {
-        let owner = std::thread::current().id();
-        let foreign = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
-        let pool = MultiPool::new();
-        register(owner);
-        enqueue(owner, crate::allocate_test_task_in(&pool)).unwrap();
-        let guard = enter_cycle(owner);
-        assert!(!is_executing(foreign));
-        assert!(!has_wakes(foreign));
-        let mut target = VecDeque::new();
-        append_wakes(foreign, &mut target);
-        clear_wakes(foreign);
-        assert_eq!(target.len(), 0);
-        assert!(has_wakes(owner));
-        unregister(owner);
-        assert!(pool.is_empty());
-        assert!(!is_executing(owner));
-        CURRENT.with_borrow(|current| {
-            assert!(current.owner.is_none());
-            assert!(!current.executing);
-            assert_eq!(current.awakened.len(), 0);
-        });
-        register(owner);
-        assert!(!has_wakes(owner));
-        assert!(!is_executing(owner));
-        drop(guard);
-        unregister(owner);
-    }
-
-    #[test]
-    fn foreign_owner_operations_leave_local_wakes_unchanged() {
-        std::thread::spawn(|| {
-            let pool = MultiPool::new();
-            let foreign_owner = std::thread::spawn(|| std::thread::current().id()).join().unwrap();
-            let task_handle = crate::allocate_test_task_in(&pool);
-            let pointer = task_handle.as_ptr();
-            let returned = enqueue(foreign_owner, task_handle).unwrap_err();
-            let mut target = VecDeque::new();
-
-            append_wakes(foreign_owner, &mut target);
-            remove_wake(foreign_owner, pointer);
-            clear_wakes(foreign_owner);
-
-            assert!(target.is_empty());
-            drop(returned);
-            assert!(pool.is_empty());
+    fn a_foreign_wake_cannot_create_or_access_an_owner_slot() {
+        let (_registration, owner) = ThreadRegistration::<TestContext>::new(Waker::noop().clone(), PanicPolicy::default(), None);
+        let wake = owner.wake().clone();
+        std::thread::spawn(move || {
+            assert!(ThreadRegistration::<TestContext>::with_owner(&wake, ExecutorShared::has_wakes).is_none());
+            TestContext::key().with(|context| assert!(context.executor_slot().state.get().is_none()));
         })
         .join()
         .unwrap();
     }
 
     #[test]
-    fn cycle_state_and_queued_wakes_follow_owner_transitions() {
-        std::thread::spawn(|| {
-            let pool = MultiPool::new();
-            let owner = std::thread::current().id();
-            register(owner);
-            assert!(!is_executing(owner));
-
-            {
-                let _cycle = enter_cycle(owner);
-                assert!(is_executing(owner));
-            }
-            assert!(!is_executing(owner));
-
-            enqueue(owner, crate::allocate_test_task_in(&pool)).unwrap();
-            assert!(has_wakes(owner));
-            clear_wakes(owner);
-            assert!(!has_wakes(owner));
-
-            unregister(owner);
-            assert!(pool.is_empty());
-        })
-        .join()
-        .unwrap();
+    fn executor_slot_debug_is_opaque() {
+        let executor = crate::Executor::<TestContext>::builder().build();
+        let rendered = TestContext::key().with(|context| format!("{:?}", context.executor_slot()));
+        assert_eq!(rendered, "ExecutorSlot { .. }");
+        drop(executor);
     }
 }
