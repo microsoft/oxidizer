@@ -28,23 +28,59 @@ const ERROR_TIMEOUT: ErrorKind = ErrorKind::Timeout;
 
 /// Creates a bounded multi-producer, multi-consumer queue channel.
 ///
+/// The channel allocates room for `capacity` values when you create it, so a
+/// send never allocates. To allocate room only as values queue up, use
+/// [`bounded_lazy`].
+///
 /// # Panics
 ///
 /// Panics if `capacity` is zero.
 #[must_use]
 pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     assert!(capacity > 0, "bounded channel capacity must be nonzero");
-    queue(Some(capacity))
+    queue(Some(capacity), VecDeque::with_capacity(capacity))
+}
+
+/// Creates a bounded multi-producer, multi-consumer queue channel that
+/// allocates room for values only as they queue up.
+///
+/// The channel starts with no buffer. When a send finds the buffer full, the
+/// buffer doubles in size, but it never grows past `capacity`. The buffer does
+/// not shrink. So after the channel has held as many values as it ever will,
+/// a send does not allocate, as with [`bounded`].
+///
+/// Use it when you create many channels that usually hold few values, for
+/// example the mailboxes of many actors. In every other way it works like
+/// [`bounded`].
+///
+/// # Panics
+///
+/// Panics if `capacity` is zero.
+///
+/// # Examples
+///
+/// ```
+/// use performables::sync::channel;
+///
+/// let (sender, receiver) = channel::bounded_lazy::<u64>(1024);
+///
+/// // The channel has no buffer yet. This send allocates room for one value.
+/// sender.try_send(7).unwrap();
+/// assert_eq!(receiver.try_recv().unwrap(), 7);
+/// ```
+#[must_use]
+pub fn bounded_lazy<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    assert!(capacity > 0, "bounded channel capacity must be nonzero");
+    queue(Some(capacity), VecDeque::new())
 }
 
 /// Creates an unbounded multi-producer, multi-consumer queue channel.
 #[must_use]
 pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
-    queue(None)
+    queue(None, VecDeque::new())
 }
 
-fn queue<T>(capacity: Option<usize>) -> (Sender<T>, Receiver<T>) {
-    let values = capacity.map_or_else(VecDeque::new, VecDeque::with_capacity);
+fn queue<T>(capacity: Option<usize>, values: VecDeque<T>) -> (Sender<T>, Receiver<T>) {
     let shared = Arc::new(QueueShared {
         state: StateMutex::new(QueueState {
             values,
@@ -88,6 +124,17 @@ impl<T> QueueState<T> {
     fn has_send_capacity(&self) -> bool {
         self.capacity.is_none_or(|capacity| self.values.len() < capacity)
     }
+
+    /// Makes room for one more value. A full bounded buffer doubles, but it
+    /// never grows past the capacity of the channel.
+    fn reserve_one(&mut self) {
+        let len = self.values.len();
+        if let Some(capacity) = self.capacity
+            && len == self.values.capacity()
+        {
+            self.values.reserve_exact(len.max(1).min(capacity.saturating_sub(len)));
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -114,6 +161,7 @@ impl<T> QueueShared<T> {
         if !state.has_send_capacity() {
             return Err((ERROR_FULL, value));
         }
+        state.reserve_one();
         state.values.push_back(value);
         let len = state.values.len();
         let new_high_watermark = (len > state.high_watermark).then(|| {
@@ -1898,6 +1946,39 @@ mod tests {
 
         assert!(explicitly_closed.receive_is_closed());
         assert!(no_senders.receive_is_closed());
+    }
+
+    #[test]
+    fn lazy_queue_doubles_its_buffer_up_to_its_capacity() {
+        let (sender, _receiver) = super::bounded_lazy(5);
+        let buffer_size = || sender.shared.state().values.capacity();
+        assert_eq!(buffer_size(), 0);
+
+        let mut sizes = Vec::new();
+        for value in 0..5 {
+            sender.shared.try_send(value).unwrap();
+            sizes.push(buffer_size());
+        }
+
+        assert_eq!(sizes, [1, 2, 4, 4, 5]);
+        assert_eq!(sender.shared.try_send(5), Err((ERROR_FULL, 5)));
+        assert_eq!(buffer_size(), 5);
+    }
+
+    #[test]
+    fn eager_and_unbounded_queues_keep_their_growth() {
+        let (eager, _eager_receiver) = super::bounded::<u8>(5);
+        let (unbounded_sender, _unbounded_receiver) = super::unbounded::<u8>();
+        assert_eq!(eager.shared.state().values.capacity(), 5);
+
+        for value in 0..5 {
+            eager.shared.try_send(value).unwrap();
+            unbounded_sender.shared.try_send(value).unwrap();
+        }
+
+        assert_eq!(eager.shared.state().values.capacity(), 5);
+        // An unbounded queue grows as `VecDeque` decides, and it is not limited.
+        assert!(unbounded_sender.shared.state().values.capacity() >= 5);
     }
 
     #[test]
