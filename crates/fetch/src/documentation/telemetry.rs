@@ -56,7 +56,7 @@
 //! | Field | Events | Description | Sample value |
 //! |-------|--------|-------------|--------------|
 //! | `server.address` | all | Hostname of the target server | `"api.example.com"` |
-//! | `server.port` | all | Port number of the target server | `443` |
+//! | `server.port` | all, if the port is known | Port number of the target server | `443` |
 //! | `url.scheme` | all | URI scheme | `"https"` |
 //! | `url.full` | start, success, error | Base URI of the connection | `"https://api.example.com/"` |
 //! | `network.protocol.version` | success, closed | Negotiated protocol version (`"2"` for HTTP/2, `"1"` for HTTP/1) | `"2"` |
@@ -81,7 +81,7 @@
 //! | Attribute | Required | Description | Sample value |
 //! |-----------|----------|-------------|--------------|
 //! | `server.address` | always | Hostname of the target server | `"api.example.com"` |
-//! | `server.port` | always | Port number of the target server | `443` |
+//! | `server.port` | if the port is known | Port number of the target server | `443` |
 //! | `url.scheme` | always | URI scheme | `"https"` |
 //! | `network.protocol.version` | on success | Negotiated protocol version (`"2"` for HTTP/2, `"1"` for HTTP/1) | `"2"` |
 //! | `error.type` | on failure | Label classifying the failure | `"connect"` |
