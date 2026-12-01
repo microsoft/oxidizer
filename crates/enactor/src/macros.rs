@@ -6,7 +6,8 @@
 /// `ask!(actor, Message::Lookup(id))` is short for
 /// `actor.ask(move |reply| Message::Lookup(id, reply))`: it appends the
 /// [`Reply<T>`](crate::Reply) as the last field of the variant. The future owns
-/// a clone of the handle, so it does not borrow `actor`.
+/// a clone of the handle, so it does not borrow `actor`, even when `actor` is
+/// a reference such as `spawned.actor()`.
 ///
 /// # Examples
 ///
@@ -23,11 +24,11 @@
 #[macro_export]
 macro_rules! ask {
     ($actor:expr, $($variant:ident)::+ ( $($args:expr),* $(,)? ) $(,)?) => {{
-        let actor = ::core::clone::Clone::clone(&$actor);
+        let actor = ($actor).clone();
         async move { actor.ask(move |reply| $($variant)::+($($args,)* reply)).await }
     }};
     ($actor:expr, $variant:path $(,)?) => {{
-        let actor = ::core::clone::Clone::clone(&$actor);
+        let actor = ($actor).clone();
         async move { actor.ask($variant).await }
     }};
 }
@@ -63,7 +64,7 @@ macro_rules! ask {
 #[macro_export]
 macro_rules! ask_timeout {
     ($actor:expr, $($variant:ident)::+ ( $($args:expr),* $(,)? ), $clock:expr, $timeout:expr $(,)?) => {{
-        let actor = ::core::clone::Clone::clone(&$actor);
+        let actor = ($actor).clone();
         let clock = ::core::clone::Clone::clone($clock);
         let timeout = $timeout;
         async move {
@@ -73,7 +74,7 @@ macro_rules! ask_timeout {
         }
     }};
     ($actor:expr, $variant:path, $clock:expr, $timeout:expr $(,)?) => {{
-        let actor = ::core::clone::Clone::clone(&$actor);
+        let actor = ($actor).clone();
         let clock = ::core::clone::Clone::clone($clock);
         let timeout = $timeout;
         async move { actor.ask_timeout($variant, &clock, timeout).await }

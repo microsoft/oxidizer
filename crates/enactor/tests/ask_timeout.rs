@@ -149,12 +149,12 @@ async fn ask_timeout_macro_accepts_a_zero_payload_variant(cx: TaskContext) {
 
 #[arty::test]
 async fn ask_timeout_macro_futures_borrow_neither_the_handle_nor_the_clock(cx: TaskContext) {
-    let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
+    let spawned = ActorRuntime::new(&cx).builder().spawn(Responder::default());
     let clock = frozen_clock();
 
-    let ping = enactor::ask_timeout!(actor, Request::Ping, &clock, TIMEOUT);
-    let echo = enactor::ask_timeout!(actor, Request::Echo(5), &clock, TIMEOUT);
-    drop((actor, clock));
+    let ping = enactor::ask_timeout!(spawned.actor(), Request::Ping, &clock, TIMEOUT);
+    let echo = enactor::ask_timeout!(spawned.actor(), Request::Echo(5), &clock, TIMEOUT);
+    drop((spawned, clock));
 
     assert_eq!((ping.await.unwrap(), echo.await.unwrap()), ((), 5));
 }
