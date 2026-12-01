@@ -783,12 +783,12 @@ fn optimized_eq_ignore_ascii_case(_: &[u8], _: &[u8]) -> Option<bool> {
 }
 
 #[cfg(target_arch = "x86_64")]
-const fn sse2_available() -> bool {
+pub(super) const fn sse2_available() -> bool {
     true
 }
 
 #[cfg(target_arch = "x86")]
-fn sse2_available() -> bool {
+pub(super) fn sse2_available() -> bool {
     #[cfg(feature = "std")]
     {
         use std::arch;
@@ -848,7 +848,7 @@ fn cached_ssse3_available() -> bool {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn sse42_available() -> bool {
+pub(super) fn sse42_available() -> bool {
     #[cfg(test)]
     if let Some((_shuffle_table, packed_ranges)) = tests::FEATURE_OVERRIDE.get() {
         return packed_ranges;

@@ -233,7 +233,6 @@ required-features = ["headers-cors", "headers-cache-control", "headers-security"
 
 [[test]]
 name = "feature_boundaries"
-required-features = ["headers-conditional", "headers-range"]
 
 [[test]]
 name = "field_lines_iteration"
