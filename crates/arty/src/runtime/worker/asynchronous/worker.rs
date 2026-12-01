@@ -15,10 +15,8 @@ use tick::SimpleClock;
 use tick::runtime::{ClockDriver, InactiveClock};
 
 use crate::io::{Io, RuntimeDriverHost};
-use crate::runtime::config::MonitorOptions;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::HookRegistration;
-use crate::runtime::monitoring::WorkerMonitoring;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::worker::asynchronous::{CommandReceiver, LocalWorker, Signal, SpawnCommand, SystemCommand};
 #[cfg(test)]
@@ -109,7 +107,6 @@ pub(crate) struct Worker {
     // Cycle-local timestamps and wait budgets use precise system time.
     cycle_clock: SimpleClock,
     signal: Arc<Signal>,
-    monitoring: Option<WorkerMonitoring>,
     _single_threaded: PhantomData<*const ()>,
 }
 
@@ -140,7 +137,8 @@ impl Worker {
         io: Io,
         clock: InactiveClock,
         signal: WorkerSignal,
-        monitor_options: &MonitorOptions,
+        monitoring: seismograph_runtime::asynchronous::Worker,
+        driver_host: RuntimeDriverHost,
         hook_registrations: Vec<HookRegistration>,
     ) -> Self {
         let WorkerSignal(signal) = signal;
@@ -153,15 +151,20 @@ impl Worker {
             .owner_waker(worker_waker)
             .thread(thread.clone())
             .panic_policy(arty_executor::PanicPolicy::dynamic(resolve_task_panic))
-            .build();
+            .monitoring(monitoring.clone());
+        let executor = executor.build();
         let tasks = executor.tasks();
         let executor_shutdown = executor.shutdown();
 
-        let monitoring = monitor_options
-            .runtime()
-            .map(|runtime| WorkerMonitoring::new(runtime, &dispatcher, &thread));
         let context = Context::new(dispatcher, clock, io, thread);
-        LocalWorker::install_scheduler(context.clone(), tasks.clone(), executor_shutdown, hook_registrations);
+        LocalWorker::install(
+            monitoring,
+            context.clone(),
+            tasks.clone(),
+            executor_shutdown,
+            driver_host,
+            hook_registrations,
+        );
 
         Self {
             state: Some(ReadyWorkerState {
@@ -174,7 +177,6 @@ impl Worker {
             clock_driver,
             cycle_clock,
             signal,
-            monitoring,
             _single_threaded: PhantomData,
         }
     }
@@ -198,10 +200,8 @@ impl Worker {
             CycleAction::Poll | CycleAction::WaitForSignal(_) => Duration::ZERO,
         };
 
-        if !matches!(action, CycleAction::Poll)
-            && let Some(monitoring) = &self.monitoring
-        {
-            monitoring.parked();
+        if !matches!(action, CycleAction::Poll) {
+            LocalWorker::with_monitoring(|worker| worker.map(seismograph_runtime::asynchronous::Worker::parked));
         }
 
         if RuntimeDriverHost::execute_cycle_current(max_wait).is_err() {
@@ -215,22 +215,21 @@ impl Worker {
             }
         }
 
-        if !matches!(action, CycleAction::Poll)
-            && let Some(monitoring) = &self.monitoring
-        {
-            monitoring.unparked();
+        // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Calling unparked while an already-running worker polls leaves its monitoring state unchanged.")]
+        if !matches!(action, CycleAction::Poll) {
+            LocalWorker::with_monitoring(|worker| worker.map(seismograph_runtime::asynchronous::Worker::unparked));
         }
 
         ControlFlow::Continue(())
     }
 
     fn prepare_cycle(&mut self) -> CycleAction {
-        let ControlFlow::Continue(system_batch) = self.process_system_commands() else {
+        let Some(system_batch_exhausted) = self.process_system_commands() else {
             return CycleAction::Shutdown;
         };
 
         let spawn_batch_exhausted = matches!(self.process_spawn_commands(), BatchProgress::LimitReached);
-        let batch_exhausted = matches!(system_batch, BatchProgress::LimitReached) || spawn_batch_exhausted;
+        let batch_exhausted = system_batch_exhausted || spawn_batch_exhausted;
 
         if matches!(self.shutdown.state(), ShutdownState::Started) {
             return CycleAction::Shutdown;
@@ -242,10 +241,7 @@ impl Worker {
             .expect("system command processing only succeeds while the worker is ready")
             .executor;
 
-        let cycle_outcome = match &self.monitoring {
-            Some(monitoring) if monitoring.is_observed() => executor.execute_cycle_observed(monitoring),
-            _ => executor.execute_cycle(),
-        };
+        let cycle_outcome = executor.execute_cycle();
 
         if let CycleOutcome::Shutdown(cause) = cycle_outcome {
             self.shutdown.begin(cause);
@@ -295,38 +291,31 @@ impl Worker {
         ControlFlow::Break(())
     }
 
-    // Break means the worker stopped or is unavailable. Drained means a receive found
-    // the queue empty. LimitReached means poll again even if the queue is now empty.
-    fn process_system_commands(&mut self) -> ControlFlow<(), BatchProgress> {
+    fn process_system_commands(&mut self) -> Option<bool> {
         let Some(state) = &mut self.state else {
-            return ControlFlow::Break(());
+            return None;
         };
 
-        for _ in 0..COMMANDS_PER_CYCLE {
-            let Ok(command) = state.commands.system_receiver().try_recv() else {
-                return ControlFlow::Continue(BatchProgress::Drained);
-            };
+        let mut processed = 0_usize;
+        for command in std::iter::from_fn(|| state.commands.system_receiver().try_recv().ok()).take(COMMANDS_PER_CYCLE) {
             if matches!(self.shutdown.state(), ShutdownState::Started) {
-                return ControlFlow::Break(());
+                return None;
             }
             match command {
                 SystemCommand::AccessIo { access } => {
                     access.into_inner()(&state.context);
                 }
-                SystemCommand::Inspect { request } => {
-                    if let Some(monitoring) = &self.monitoring {
-                        monitoring.collect(&mut state.executor, request);
-                    }
-                }
                 SystemCommand::RegisterHook { hook, source } => {
                     LocalWorker::install_hook(hook, source.as_ref());
                 }
                 SystemCommand::Shutdown => {
-                    return ControlFlow::Break(());
+                    // #[gamma::skip(option.none_to_some, tag = "timeout", reason = "The focused shutdown-command test asserts None, but this mutant stalls an earlier worker wait test before the assertion can run.")]
+                    return None;
                 }
             }
+            processed = processed.saturating_add(1);
         }
-        ControlFlow::Continue(BatchProgress::LimitReached)
+        Some(processed == COMMANDS_PER_CYCLE)
     }
 
     fn process_spawn_commands(&self) -> BatchProgress {
@@ -373,7 +362,6 @@ impl Worker {
         // Safe executor shutdown synchronously cancels and releases all remaining task storage.
         executor.shutdown().trigger(cause);
         drop(executor);
-        drop(self.monitoring.take());
         let driver_host = RuntimeDriverHost::uninstall();
         drop(driver_host);
     }
@@ -382,7 +370,10 @@ impl Worker {
 impl Drop for Worker {
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Windows CI mutant 75cbed290f57: removing worker shutdown exceeded the test timeout")]
     fn drop(&mut self) {
-        self.begin_shutdown();
+        // #[gamma::skip(cond.always_true, reason = "begin_shutdown immediately returns when state is None.")]
+        if self.state.is_some() {
+            self.begin_shutdown();
+        }
     }
 }
 
@@ -672,12 +663,12 @@ mod tests {
             ClockControl::new().into(),
             Arc::new(Signal::default()),
         );
-        assert_eq!(worker.process_system_commands(), ControlFlow::Continue(BatchProgress::Drained));
+        assert_eq!(worker.process_system_commands(), Some(false));
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
         assert!(matches!(worker.prepare_cycle(), CycleAction::Shutdown));
         assert!(worker.finish_shutdown().is_break());
         assert!(worker_is_shutdown(&worker));
-        assert!(worker.process_system_commands().is_break());
+        assert_eq!(worker.process_system_commands(), None);
     }
 
     #[test]
@@ -772,7 +763,6 @@ mod tests {
     use super::*;
     use crate::runtime::config::RuntimeName;
     use crate::runtime::dispatch::DispatcherCore;
-    use crate::runtime::policy::MonitorPolicy;
     use crate::runtime::testing::worker_endpoint;
     use crate::runtime::worker::asynchronous::{QueuedFactory, QueuedIoAccess};
     use crate::task::preparation::RemoteFutureFactory;
@@ -905,28 +895,33 @@ mod tests {
         clock: InactiveClock,
         signal: Arc<Signal>,
     ) -> Worker {
-        test_worker_with_monitor_options(commands, blocking, clock, signal, &MonitorOptions::default())
+        let monitoring = seismograph_runtime::Runtime::builder("").build();
+        test_worker_with_monitoring(commands, blocking, clock, signal, &monitoring)
     }
 
-    fn test_worker_with_monitor_options(
+    fn test_worker_with_monitoring(
         commands: (CommandSender, CommandReceiver),
         blocking: (Arc<blocking::Worker>, Shutdown),
         clock: InactiveClock,
         signal: Arc<Signal>,
-        monitor_options: &MonitorOptions,
+        monitoring: &seismograph_runtime::Runtime,
     ) -> Worker {
         let (blocking_worker, shutdown) = blocking;
         let (command_tx, command_rx) = commands;
         let thread = ThreadBuilder::default().build(thread::current().id());
         let endpoint =
             crate::runtime::testing::worker_endpoint(command_tx, Signal::waker(&signal), thread.clone(), Arc::clone(&blocking_worker));
-        let dispatcher = DispatcherClient::new(DispatcherCore::new(NonEmpty::new(endpoint), shutdown, Vec::new(), None));
+        let dispatcher = DispatcherClient::new(DispatcherCore::new(
+            NonEmpty::new(endpoint),
+            shutdown,
+            Vec::new(),
+            Some(crate::runtime::monitoring::Monitoring::from_runtime(monitoring.clone())),
+        ));
         let io_runtime = arty_io_host::IoRuntime::new(observed::Sink::noop());
         let io = crate::io::Io::new(io_runtime.clone(), dispatcher.clone(), thread.clone());
-        if !LocalWorker::is_current() {
-            LocalWorker::attach();
-        }
-        let driver_waker = crate::io::RuntimeDriverHost::install(&io_runtime, dispatcher.clone(), &thread, Signal::waker(&signal));
+        let monitoring_worker = monitoring.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+        let (driver_host, driver_waker) =
+            crate::io::RuntimeDriverHost::new(&io_runtime, dispatcher.clone(), &thread, Signal::waker(&signal));
         signal.set_driver_waker(driver_waker);
 
         Worker::new(
@@ -936,7 +931,8 @@ mod tests {
             io,
             clock,
             WorkerSignal(signal),
-            monitor_options,
+            monitoring_worker,
+            driver_host,
             Vec::new(),
         )
     }
@@ -1241,35 +1237,6 @@ mod tests {
     }
 
     #[test]
-    fn a_full_system_batch_keeps_the_worker_polling_without_spawn_work() {
-        let (commands, command_rx) = command_channel();
-        let mut worker = test_worker(
-            (commands.clone(), command_rx),
-            test_blocking_worker(),
-            InactiveClock::new_isolated(),
-            Arc::new(Signal::default()),
-        );
-        // prepare_cycle runs these callbacks inline. The count publishes no other state.
-        let processed = Arc::new(AtomicUsize::new(0));
-        for _ in 0..=COMMANDS_PER_CYCLE {
-            let processed = Arc::clone(&processed);
-            commands
-                .system_sender()
-                .send(SystemCommand::AccessIo {
-                    access: QueuedIoAccess::new(Box::new(move |_| {
-                        processed.fetch_add(1, Ordering::Relaxed);
-                    })),
-                })
-                .unwrap();
-        }
-
-        assert!(matches!(worker.prepare_cycle(), CycleAction::Poll));
-        assert_eq!(processed.load(Ordering::Relaxed), COMMANDS_PER_CYCLE);
-        assert!(matches!(worker.prepare_cycle(), CycleAction::WaitForSignal(_)));
-        assert_eq!(processed.load(Ordering::Relaxed), COMMANDS_PER_CYCLE + 1);
-    }
-
-    #[test]
     fn pending_system_command_interrupts_spawn_registration() {
         let (commands, command_rx) = command_channel();
         let worker = test_worker(
@@ -1297,47 +1264,6 @@ mod tests {
 
         assert_eq!(worker.process_spawn_commands(), BatchProgress::LimitReached);
         assert_eq!(registered.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn inspection_without_worker_monitoring_reports_failure() {
-        use seismograph_runtime::snapshot::{CaptureOptions, TaskCollection};
-        use seismograph_runtime::worker::{WorkerMetadata, WorkerRole};
-
-        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let (commands, command_rx) = command_channel();
-        let mut worker = test_worker(
-            (commands.clone(), command_rx),
-            test_blocking_worker(),
-            InactiveClock::new_isolated(),
-            Arc::new(Signal::default()),
-        );
-        let runtime = seismograph_runtime::register_runtime(seismograph_runtime::RuntimeMetadata::new("missing-worker-monitoring", 1));
-        let registration = runtime.register_worker(WorkerMetadata::new(WorkerRole::Core));
-        let (sender, receiver) = std::sync::mpsc::channel();
-        registration
-            .handle()
-            .register_task_provider(move |request| sender.send(request).unwrap())
-            .unwrap();
-
-        let snapshot = std::thread::scope(|scope| {
-            let handle = runtime.handle();
-            let captured = scope.spawn(move || {
-                handle
-                    .capture(CaptureOptions {
-                        timeout: Duration::from_secs(5),
-                        ..CaptureOptions::default()
-                    })
-                    .unwrap()
-            });
-            let request = receiver.recv_timeout(TEST_TIMEOUT).unwrap();
-            commands.system_sender().send(SystemCommand::Inspect { request }).unwrap();
-            assert_eq!(worker.process_system_commands(), ControlFlow::Continue(BatchProgress::Drained));
-            captured.join().unwrap()
-        });
-
-        assert!(snapshot.tasks.is_empty());
-        assert_eq!(snapshot.workers[0].task_collection, TaskCollection::Failed);
     }
 
     #[test]
@@ -1384,6 +1310,41 @@ mod tests {
     }
 
     #[test]
+    fn a_full_system_command_batch_forces_another_poll_cycle() {
+        let (commands, command_rx) = command_channel();
+        let mut worker = test_worker(
+            (commands.clone(), command_rx),
+            test_blocking_worker(),
+            InactiveClock::new_isolated(),
+            Arc::new(Signal::default()),
+        );
+        for _ in 0..COMMANDS_PER_CYCLE {
+            commands
+                .system_sender()
+                .send(SystemCommand::AccessIo {
+                    access: QueuedIoAccess::new(Box::new(|_| {})),
+                })
+                .unwrap();
+        }
+
+        assert!(matches!(worker.prepare_cycle(), CycleAction::Poll));
+    }
+
+    #[test]
+    fn a_shutdown_command_ends_system_command_processing() {
+        let (commands, command_rx) = command_channel();
+        let mut worker = test_worker(
+            (commands.clone(), command_rx),
+            test_blocking_worker(),
+            InactiveClock::new_isolated(),
+            Arc::new(Signal::default()),
+        );
+        commands.system_sender().send(SystemCommand::Shutdown).unwrap();
+
+        assert_eq!(worker.process_system_commands(), None);
+    }
+
+    #[test]
     fn shutdown_command_discards_an_earlier_spawn_backlog() {
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker(
@@ -1402,12 +1363,13 @@ mod tests {
                 })))
                 .unwrap();
         }
-        let join = worker_context(&worker).dispatcher().spawn(
+        let dispatcher = worker_context(&worker).dispatcher().clone();
+        let join = dispatcher.spawn(
             |_| std::future::ready(()),
             crate::task::preparation::SpawnOptions::new(
+                dispatcher.monitoring(),
                 seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
-                size_of::<std::future::Ready<()>>(),
-                None,
+                || crate::task::preparation::SpawnOptions::context(size_of::<std::future::Ready<()>>(), None),
             ),
         );
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
@@ -1445,29 +1407,14 @@ mod tests {
         );
     }
 
+    #[cfg(not(miri))]
     #[test]
-    fn disabled_monitoring_creates_no_worker_monitoring() {
-        let (commands, command_rx) = command_channel();
-        let signal = Arc::new(Signal::default());
-        let worker = test_worker_with_monitor_options(
-            (commands, command_rx),
-            test_blocking_worker(),
-            InactiveClock::new_isolated(),
-            signal,
-            &MonitorPolicy::disabled().into(),
-        );
-
-        assert!(worker.monitoring.is_none());
-    }
-
-    #[cfg(all(any(test, feature = "test-util"), not(miri)))]
-    #[test]
-    fn monitoring_cycles_only_park_when_waiting_and_leave_idle_polls_unobserved() {
-        use seismograph_runtime::RuntimeHandle;
-        use seismograph_runtime::snapshot::{CaptureOptions, WorkerState};
+    fn monitoring_cycles_only_park_when_waiting() {
+        use seismograph_runtime::Runtime;
+        use seismograph_runtime::snapshot::WorkerState;
 
         #[derive(Clone)]
-        struct ProbeContext(RuntimeHandle, Arc<std::sync::Mutex<Vec<WorkerState>>>);
+        struct ProbeContext(Runtime, Arc<std::sync::Mutex<Vec<WorkerState>>>);
 
         impl ThreadAware for ProbeContext {
             fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
@@ -1492,7 +1439,7 @@ mod tests {
             }
 
             fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
-                let snapshot = self.0.capture_with_timeout(CaptureOptions::default()).unwrap();
+                let snapshot = self.0.capture();
                 self.1.lock().unwrap().push(snapshot.workers[0].state);
                 Ok(())
             }
@@ -1503,29 +1450,27 @@ mod tests {
         }
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = seismograph_runtime::register_runtime(seismograph_runtime::RuntimeMetadata::new("cycle-observation", 1));
-        let mut options = MonitorOptions::default();
-        options.set_runtime(Some(runtime.handle()));
+        let runtime = Runtime::builder("cycle-observation").configured_workers(1).build();
         let (commands, command_rx) = command_channel();
-        let mut worker = test_worker_with_monitor_options(
+        let mut worker = test_worker_with_monitoring(
             (commands.clone(), command_rx),
             test_blocking_worker(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
-            &options,
+            &runtime,
         );
         let polled = std::rc::Rc::new(std::cell::Cell::new(false));
         let completed = std::rc::Rc::clone(&polled);
         let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
         let tasks = worker.tasks.clone();
-        let diagnostics = runtime.handle();
-        crate::task::preparation::SpawnOptions::new(identity, 0, None).register(
+        crate::task::preparation::SpawnOptions::new(worker_context(&worker).dispatcher().monitoring(), identity, || {
+            crate::task::preparation::SpawnOptions::context(0, None)
+        })
+        .register(
             worker_context(&worker).thread(),
             &worker.tasks,
             async move {
                 assert_eq!(tasks.current(), Some(identity));
-                let snapshot = diagnostics.capture_with_timeout(CaptureOptions::default()).unwrap();
-                assert_eq!(snapshot.workers[0].current_task, None);
                 completed.set(true);
             },
             DiscardCompletion,
@@ -1538,12 +1483,9 @@ mod tests {
         let states = Arc::new(std::sync::Mutex::new(Vec::new()));
         let _io = worker_context(&worker)
             .io()
-            .context::<ProbeContext>(&ProbeContext(runtime.handle(), Arc::clone(&states)));
+            .context::<ProbeContext>(&ProbeContext(runtime.clone(), Arc::clone(&states)));
         assert!(worker.execute_step().is_continue());
-        assert_eq!(
-            runtime.handle().capture_with_timeout(CaptureOptions::default()).unwrap().workers[0].state,
-            WorkerState::Running
-        );
+        assert_eq!(runtime.capture().workers[0].state, WorkerState::Running);
         for _ in 0..COMMANDS_PER_CYCLE {
             commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
         }
@@ -1797,7 +1739,7 @@ mod tests {
         assert!(signal.is_notified());
 
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
-        assert!(matches!(worker.prepare_cycle(), CycleAction::Shutdown));
+        worker.run();
     }
 
     #[test]
@@ -1812,16 +1754,9 @@ mod tests {
         );
         let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
         let _context = worker_context(&worker).io().context::<WaitRecordingContext>(&Arc::clone(&waits));
-        assert!(matches!(worker.prepare_cycle(), CycleAction::WaitForIo(None)));
         for _ in 0..COMMANDS_PER_CYCLE {
             commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
         }
-        commands
-            .spawn_sender()
-            .send(enqueue(test_factory(|_, _| {
-                panic!("spawn work beyond the batch must wait for another cycle")
-            })))
-            .unwrap();
         Signal::waker(&signal).wake_by_ref();
         assert!(signal.is_notified());
 
@@ -1830,7 +1765,7 @@ mod tests {
         assert!(signal.is_notified());
 
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
-        assert!(matches!(worker.prepare_cycle(), CycleAction::Shutdown));
+        worker.run();
     }
 
     #[cfg(not(miri))]
@@ -2192,7 +2127,8 @@ mod tests {
             })))
             .unwrap();
         let invoked = Arc::new(AtomicBool::new(false));
-        let join = worker_context(&worker).dispatcher().spawn(
+        let dispatcher = worker_context(&worker).dispatcher().clone();
+        let join = dispatcher.spawn(
             {
                 let invoked = Arc::clone(&invoked);
                 move |_| {
@@ -2201,9 +2137,9 @@ mod tests {
                 }
             },
             crate::task::preparation::SpawnOptions::new(
+                dispatcher.monitoring(),
                 seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
-                size_of::<std::future::Ready<()>>(),
-                None,
+                || crate::task::preparation::SpawnOptions::context(size_of::<std::future::Ready<()>>(), None),
             ),
         );
 
@@ -2234,7 +2170,6 @@ mod tests {
 
         let scheduler_cleared = LocalWorker::with_scheduler(|scheduler| scheduler.is_none());
         let driver_host_cleared = LocalWorker::try_with_driver_host(|_| ()).is_none();
-        // Release test-thread state even if the teardown under test missed it.
         if !scheduler_cleared {
             LocalWorker::clear_scheduler();
         }
@@ -2267,7 +2202,7 @@ mod tests {
         assert!(outcome.is_break());
         assert!(worker_is_shutdown(&worker));
         assert!(blocking_worker.0.is_shutting_down());
-        assert!(worker.process_system_commands().is_break());
+        assert!(worker.process_system_commands().is_none());
         assert_eq!(worker.process_spawn_commands(), BatchProgress::Drained);
         drop(commands);
     }

@@ -4,7 +4,6 @@
 use crate::runtime::builder::RuntimeBuilder;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::error::Error;
-use crate::runtime::monitoring::RuntimeMonitoring;
 use crate::runtime::worker::WorkerJoiner;
 use crate::task::RuntimeScheduler;
 
@@ -57,7 +56,6 @@ pub struct Runtime {
     scheduler: RuntimeScheduler,
     worker_joiner: WorkerJoiner,
     shutdown_on_drop: bool,
-    monitoring: Option<RuntimeMonitoring>,
 }
 
 impl Runtime {
@@ -144,8 +142,8 @@ impl Runtime {
     /// This does not change the process-wide recorder.
     #[cfg(all(test, not(miri)))]
     #[must_use]
-    pub(crate) fn monitoring(&self) -> Option<seismograph_runtime::RuntimeHandle> {
-        self.monitoring.as_ref().map(RuntimeMonitoring::handle)
+    pub(crate) fn monitoring(&self) -> seismograph_runtime::Runtime {
+        self.scheduler.dispatcher.monitoring().clone()
     }
 
     /// Takes ownership of this runtime, requests shutdown, and waits for its workers to stop.
@@ -163,8 +161,7 @@ impl Runtime {
     /// Returns an error if a worker panicked or an I/O driver failed during
     /// startup or normal operation. It does not return I/O driver shutdown
     /// failures. It waits for all workers to stop before it reports a failure.
-    /// With monitoring enabled, also reports a stored monitor failure unless a
-    /// worker or runtime failure takes precedence.
+    /// Monitoring teardown does not add an error to the shutdown result.
     /// To receive a task failure, await its [`JoinHandle`](crate::task::JoinHandle).
     ///
     /// # Panics
@@ -212,23 +209,18 @@ impl Runtime {
     fn wait(&mut self) -> Result<(), Error> {
         let wait_error = self.worker_joiner.join().err();
         self.scheduler.dispatcher.release_retained_hooks();
-        let monitor_error = self.monitoring.take().and_then(|monitoring| monitoring.finish().err());
+        self.scheduler.dispatcher.finish_monitoring();
         if let Some(error) = self.scheduler.dispatcher.shutdown().error() {
             return Err(Error::shutdown_failure(error));
         }
-        monitor_result(wait_error, monitor_error)
+        wait_error.map_or(Ok(()), Err)
     }
 
-    pub(crate) const fn with_dispatcher(
-        dispatcher: DispatcherClient,
-        worker_joiner: WorkerJoiner,
-        monitoring: Option<RuntimeMonitoring>,
-    ) -> Self {
+    pub(crate) const fn with_dispatcher(dispatcher: DispatcherClient, worker_joiner: WorkerJoiner) -> Self {
         Self {
             scheduler: RuntimeScheduler::new(dispatcher),
             worker_joiner,
             shutdown_on_drop: true,
-            monitoring,
         }
     }
 }
@@ -252,11 +244,6 @@ impl Drop for Runtime {
     }
 }
 
-#[cfg_attr(coverage_nightly, coverage(off))] // Native monitor error forwarding does not justify a fault-injection fixture.
-fn monitor_result(worker_error: Option<Error>, monitor_error: Option<Error>) -> Result<(), Error> {
-    worker_error.or(monitor_error).map_or(Ok(()), Err)
-}
-
 #[cold]
 #[inline(never)]
 #[expect(clippy::panic, reason = "runtime ownership on a worker is a programming error")]
@@ -268,21 +255,6 @@ fn panic_shutdown_from_worker(operation: &str) -> ! {
 #[cfg_attr(coverage_nightly, coverage(off))]
 // These checks inject worker failures or retain the private joiner after consuming the runtime.
 mod tests {
-    #[test]
-    fn shutdown_preserves_monitor_errors_and_prefers_worker_errors() {
-        monitor_result(None, None).unwrap();
-        assert_eq!(
-            monitor_result(None, Some(Error::new("monitor"))).unwrap_err().to_string(),
-            "monitor"
-        );
-        assert_eq!(
-            monitor_result(Some(Error::new("worker")), Some(Error::new("monitor")))
-                .unwrap_err()
-                .to_string(),
-            "worker"
-        );
-    }
-
     #[test]
     fn gamma_round2_worker_stop_disarms_drop_shutdown_before_reporting_the_programming_error() {
         let shutdown = crate::runtime::shutdown::Shutdown::default();
@@ -296,7 +268,7 @@ mod tests {
             ),
         );
         let dispatcher = DispatcherClient::new(DispatcherCore::new(nonempty::NonEmpty::new(endpoint), shutdown, Vec::new(), None));
-        let mut runtime = Runtime::with_dispatcher(dispatcher, WorkerJoiner::new(Vec::new()), None);
+        let mut runtime = Runtime::with_dispatcher(dispatcher, WorkerJoiner::new(Vec::new()));
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             runtime.stop_with(true, |_| panic!("worker stop must not join its own workers"))
         }));
@@ -339,7 +311,7 @@ mod tests {
             Vec::new(),
             None,
         ));
-        let runtime = Runtime::with_dispatcher(dispatcher, WorkerJoiner::new(vec![worker]), None);
+        let runtime = Runtime::with_dispatcher(dispatcher, WorkerJoiner::new(vec![worker]));
         assert!(runtime.stop().unwrap_err().to_string().contains("panicked"));
     }
 
@@ -362,7 +334,7 @@ mod tests {
             Vec::new(),
             None,
         ));
-        let runtime = Runtime::with_dispatcher(dispatcher.clone(), WorkerJoiner::new(vec![worker]), None);
+        let runtime = Runtime::with_dispatcher(dispatcher.clone(), WorkerJoiner::new(vec![worker]));
         dispatcher.stop(Error::new(std::io::Error::other("first runtime failure")).into_shutdown_cause());
 
         assert_eq!(runtime.stop().unwrap_err().to_string(), "first runtime failure");

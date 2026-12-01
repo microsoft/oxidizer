@@ -277,12 +277,14 @@ dependencies = [
  "performables",
  "pin-project",
  "plurality 0.2.4",
+ "rallocator",
  "scopeguard",
  "seismograph",
  "seismograph_protocol",
  "seismograph_runtime",
  "smallvec",
  "static_assertions",
+ "tempfile",
  "testing_aids",
  "thread_aware",
  "thread_aware_core",
@@ -304,6 +306,7 @@ dependencies = [
  "performables",
  "pin-project",
  "plurality 0.2.4",
+ "seismograph",
  "seismograph_runtime",
  "static_assertions",
  "thread_aware",
@@ -5286,8 +5289,6 @@ name = "seismograph_runtime"
 version = "0.6.0"
 dependencies = [
  "seismograph",
- "static_assertions",
- "tick",
 ]
 
 [[package]]
