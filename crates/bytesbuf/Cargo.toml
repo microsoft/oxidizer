@@ -65,7 +65,7 @@ criterion = { workspace = true }
 insta = { workspace = true, features = ["filters"] }
 new_zealand = { workspace = true }
 nm = { workspace = true }
-plurality = { path = "../plurality" }
+plurality = { workspace = true, features = ["std"] }
 seismograph = { path = "../seismograph" }
 seismograph_io = { path = "../seismograph_io" }
 static_assertions = { workspace = true }

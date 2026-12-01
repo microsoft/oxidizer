@@ -18,6 +18,9 @@ Executor {
             task_count: Cell {
                 value: 0,
             },
+            current: Cell {
+                value: None,
+            },
             shutdown: Shutdown { .. },
             wake: WakeShared {
                 inner: WakeSharedInner {
