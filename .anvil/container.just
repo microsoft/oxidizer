@@ -896,7 +896,8 @@ anvil-container *command:
     # `anvil-pr-title` reads PR_TITLE, `_anvil-base-ref` reads BASE_REF and its
     # CI equivalents, `anvil-impact` reads ANVIL_IMPACT to decide whether to
     # compute scoping, consume a downloaded cache, or skip, and the Miri package
-    # scheduler reads ANVIL_MIRI_JOBS to cap package processes -- so dropping them at the
+    # scheduler reads ANVIL_MIRI_JOBS to cap package processes and
+    # ANVIL_MIRI_PACKAGE_FILE to select a shard -- so dropping them at the
     # boundary makes the same command mean different things inside and out.
     # anvil-pr-title is the sharp case: with PR_TITLE unset it exits 0 with a
     # skip notice, so a title a native run rejects passes in a container and the
@@ -922,10 +923,36 @@ anvil-container *command:
         exit 1
     }
 
+    # The Miri package file is mounted with the checkout. Normalize a host path
+    # to a checkout-relative path, and reject files outside the mounted tree.
+    if ((Test-Path -LiteralPath 'Env:ANVIL_MIRI_PACKAGE_FILE') -and -not [string]::IsNullOrEmpty($env:ANVIL_MIRI_PACKAGE_FILE)) {
+        $packageFilePath = if ([System.IO.Path]::IsPathRooted($env:ANVIL_MIRI_PACKAGE_FILE)) {
+            $env:ANVIL_MIRI_PACKAGE_FILE
+        } else {
+            Join-Path $repoRoot $env:ANVIL_MIRI_PACKAGE_FILE
+        }
+        try {
+            $resolvedPackageFile = (Resolve-Path -LiteralPath $packageFilePath -ErrorAction Stop).Path
+        } catch {
+            Write-Error "anvil-container: ANVIL_MIRI_PACKAGE_FILE does not identify an existing file ($env:ANVIL_MIRI_PACKAGE_FILE)."
+            exit 1
+        }
+        $relativePackageFile = [System.IO.Path]::GetRelativePath($repoRoot, $resolvedPackageFile)
+        if ($relativePackageFile -eq '..' -or $relativePackageFile.StartsWith("..$([System.IO.Path]::DirectorySeparatorChar)", [System.StringComparison]::Ordinal)) {
+            Write-Error "anvil-container: ANVIL_MIRI_PACKAGE_FILE must identify a file inside the repository ($env:ANVIL_MIRI_PACKAGE_FILE)."
+            exit 1
+        }
+        if (-not (Test-Path -LiteralPath $resolvedPackageFile -PathType Leaf)) {
+            Write-Error "anvil-container: ANVIL_MIRI_PACKAGE_FILE must identify a file ($env:ANVIL_MIRI_PACKAGE_FILE)."
+            exit 1
+        }
+        $env:ANVIL_MIRI_PACKAGE_FILE = $relativePackageFile.Replace('\', '/')
+    }
+
     foreach ($name in @(
         'PR_TITLE',
         'BASE_REF', 'GITHUB_BASE_REF', 'SYSTEM_PULLREQUEST_TARGETBRANCH',
-        'ANVIL_IMPACT', 'ANVIL_MIRI_JOBS')) {
+        'ANVIL_IMPACT', 'ANVIL_MIRI_JOBS', 'ANVIL_MIRI_PACKAGE_FILE')) {
         if ((Test-Path -LiteralPath "Env:$name") -and -not [string]::IsNullOrEmpty((Get-Item -LiteralPath "Env:$name").Value)) {
             $forwardedEnv += $name
             $runArgs += @('-e', $name)
