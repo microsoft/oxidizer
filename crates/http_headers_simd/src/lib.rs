@@ -45,14 +45,14 @@ mod x86;
 #[cfg(target_arch = "aarch64")]
 mod arm;
 
-#[cfg(all(any(test, feature = "benchmarking"), any(test, feature = "std")))]
+#[cfg(any(test, all(feature = "benchmarking", feature = "std")))]
 pub mod tracking;
 
 /// Direct reference-backend access for differential benchmarks.
 #[cfg(any(test, feature = "benchmarking"))]
 pub mod benchmarking;
 
-#[cfg(any(any(test, feature = "benchmarking"), any(test, feature = "test-util")))]
+#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
 #[doc(inline)]
 pub use api::{Backend, backend, backend_for, simd_threshold};
 #[doc(inline)]

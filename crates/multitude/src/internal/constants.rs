@@ -137,11 +137,11 @@ pub(crate) fn refcount_overflow_abort() -> ! {
     {
         panic!("multitude: refcount overflow (test)");
     }
-    #[cfg(all(any(test, feature = "std"), not(test)))]
+    #[cfg(all(feature = "std", not(test)))]
     {
         std::process::abort();
     }
-    #[cfg(all(not(any(test, feature = "std")), not(test)))]
+    #[cfg(all(not(test), not(feature = "std")))]
     {
         struct ForceAbort;
         impl Drop for ForceAbort {

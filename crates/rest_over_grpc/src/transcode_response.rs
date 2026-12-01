@@ -19,7 +19,7 @@
 use core::fmt;
 use core::pin::Pin;
 
-#[cfg(any(any(test, feature = "serving"), any(test, feature = "axum")))]
+#[cfg(any(test, feature = "serving", feature = "axum"))]
 use http::header;
 use http::{HeaderMap, HeaderValue};
 use serde::Serialize;
@@ -256,24 +256,24 @@ impl From<StreamingResponse> for TranscodeResponse {
 /// the response.
 ///
 /// Shared by the streaming HTTP adapter and the optional `axum` integration.
-#[cfg(any(any(test, feature = "serving"), any(test, feature = "axum")))]
+#[cfg(any(test, feature = "serving", feature = "axum"))]
 #[derive(Debug)]
 pub(crate) struct StreamingError(pub(crate) Status);
 
-#[cfg(any(any(test, feature = "serving"), any(test, feature = "axum")))]
+#[cfg(any(test, feature = "serving", feature = "axum"))]
 impl fmt::Display for StreamingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "server-streaming response failed: {} ({})", self.0.message(), self.0.code())
     }
 }
 
-#[cfg(any(any(test, feature = "serving"), any(test, feature = "axum")))]
+#[cfg(any(test, feature = "serving", feature = "axum"))]
 impl std::error::Error for StreamingError {}
 
 /// Writes a streaming response's custom `headers` and its negotiated
 /// `content_type` onto `dst`. The negotiated content type overrides custom
 /// values.
-#[cfg(any(any(test, feature = "serving"), any(test, feature = "axum")))]
+#[cfg(any(test, feature = "serving", feature = "axum"))]
 pub(crate) fn apply_stream_headers(dst: &mut HeaderMap, content_type: HeaderValue, mut headers: HeaderMap) {
     strip_uncontrolled_response_headers(&mut headers);
     // #[gamma::skip(stmt.delete_call, reason = "The unconditional HeaderMap::insert below replaces every appended CONTENT_TYPE value; both production callers supply freshly empty response headers")]
@@ -288,7 +288,7 @@ mod tests {
 
     use super::*;
 
-    #[cfg(any(any(test, feature = "serving"), any(test, feature = "axum")))]
+    #[cfg(any(test, feature = "serving", feature = "axum"))]
     #[test]
     fn gamma_round2_stream_headers_strip_hop_by_hop_and_replace_content_type() {
         let mut destination = HeaderMap::new();
@@ -339,7 +339,7 @@ mod tests {
         assert!(debug.contains("content_type"));
     }
 
-    #[cfg(any(any(test, feature = "serving"), any(test, feature = "axum")))]
+    #[cfg(any(test, feature = "serving", feature = "axum"))]
     #[test]
     fn streaming_error_display_carries_message_and_code() {
         let rendered = StreamingError(Status::internal("boom")).to_string();
@@ -347,7 +347,7 @@ mod tests {
         assert!(rendered.contains("server-streaming response failed"));
     }
 
-    #[cfg(any(any(test, feature = "serving"), any(test, feature = "axum")))]
+    #[cfg(any(test, feature = "serving", feature = "axum"))]
     #[test]
     fn apply_stream_headers_keeps_content_type_authoritative() {
         let mut custom = http::HeaderMap::new();

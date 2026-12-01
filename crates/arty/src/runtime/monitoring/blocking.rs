@@ -184,7 +184,7 @@ impl BlockingWorkerMonitoring {
     }
 }
 
-#[cfg(all(test, any(test, feature = "test-util")))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;

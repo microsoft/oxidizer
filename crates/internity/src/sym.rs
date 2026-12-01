@@ -180,7 +180,7 @@ impl core::fmt::Debug for Sym {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
-#[cfg(all(test, any(test, feature = "std")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

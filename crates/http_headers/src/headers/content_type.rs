@@ -242,7 +242,7 @@ pub struct MediaTypeParameters<'a> {
 }
 
 impl ContentTypeOwned {
-    #[cfg(all(any(test, feature = "serde"), any(test, feature = "headers-content-type")))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-content-type")))]
     pub(crate) fn field_value(&self) -> FieldValueRef<'_> {
         self.value.as_field_value_ref()
     }

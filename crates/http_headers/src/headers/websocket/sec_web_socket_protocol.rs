@@ -103,7 +103,7 @@ impl fmt::Display for SecWebSocketProtocolOwned {
 }
 
 impl SecWebSocketProtocolOwned {
-    #[cfg(all(any(test, feature = "serde"), any(test, feature = "headers-websocket")))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-websocket")))]
     pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'_>> + '_ {
         self.values.iter().map(FieldValue::as_field_value_ref)
     }

@@ -406,7 +406,7 @@ where
 /// # }
 /// # }
 /// ```
-#[cfg(any(any(test, feature = "tower"), any(test, feature = "layered")))]
+#[cfg(any(test, feature = "tower", feature = "layered"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "tower", feature = "layered"))))]
 #[derive(Debug, Clone)]
 pub struct RestService<T> {
@@ -414,7 +414,7 @@ pub struct RestService<T> {
     max_body_bytes: usize,
 }
 
-#[cfg(any(any(test, feature = "tower"), any(test, feature = "layered")))]
+#[cfg(any(test, feature = "tower", feature = "layered"))]
 impl<T> RestService<T> {
     /// Wraps a [`Transcode`] implementation
     /// (typically a generated `Transcoder`) as a service.

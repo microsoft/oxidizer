@@ -151,7 +151,7 @@ impl CacheTelemetry {
     }
 
     #[cfg_attr(
-        all(not(any(test, feature = "logs")), not(test)),
+        all(not(test), not(feature = "logs")),
         expect(clippy::unused_self, reason = "self.logging_enabled is used when logs is enabled")
     )]
     // The body is a no-op when `logs` is off; under `--no-default-features`
@@ -175,7 +175,7 @@ impl CacheTelemetry {
     }
 
     #[cfg_attr(
-        all(not(any(test, feature = "logs")), not(test)),
+        all(not(test), not(feature = "logs")),
         expect(clippy::unused_self, reason = "self.logging_enabled is used when logs is enabled")
     )]
     #[cfg_attr(coverage_nightly, coverage(off))]
@@ -195,7 +195,7 @@ impl CacheTelemetry {
     }
 
     #[cfg_attr(
-        all(not(any(test, feature = "logs")), not(test)),
+        all(not(test), not(feature = "logs")),
         expect(clippy::unused_self, reason = "self.logging_enabled is used when logs is enabled")
     )]
     #[cfg_attr(coverage_nightly, coverage(off))]

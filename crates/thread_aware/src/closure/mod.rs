@@ -470,7 +470,7 @@ where
     AsyncClosureOnce { data, f }
 }
 
-#[cfg(all(test, any(test, feature = "std")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

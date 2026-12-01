@@ -95,7 +95,7 @@ const fn identity_after_allocation_race(existing: u64) -> u64 {
     existing
 }
 
-#[cfg(all(test, any(test, feature = "seismograph")))]
+#[cfg(test)]
 mod tests {
     // The test exercises private identity transfer and clearing primitives.
     use super::*;

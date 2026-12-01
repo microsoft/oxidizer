@@ -101,7 +101,7 @@ impl MaybeBacktrace {
     /// Unconditionally captures a backtrace, ignoring the `RUST_BACKTRACE`
     /// setting. Used only in tests to exercise the [`MaybeBacktrace::Captured`]
     /// path regardless of the environment.
-    #[cfg(all(test, any(test, feature = "std")))]
+    #[cfg(test)]
     fn force_capture() -> Self {
         Self::from_backtrace(Backtrace::force_capture())
     }
@@ -221,7 +221,7 @@ impl fmt::Display for ParseError {
 
 impl core::error::Error for ParseError {}
 
-#[cfg(all(test, any(test, feature = "std")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

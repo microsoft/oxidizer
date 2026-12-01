@@ -133,7 +133,7 @@
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/thread_aware/favicon.ico")]
 
 extern crate alloc;
-#[cfg(all(any(test, feature = "std"), not(test)))]
+#[cfg(all(feature = "std", not(test)))]
 extern crate std;
 
 mod wrappers;

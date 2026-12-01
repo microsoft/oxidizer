@@ -249,7 +249,7 @@ type UriScanner = unsafe fn(&[u8]) -> bool;
 
 #[inline]
 fn neon_uri_scanner() -> Option<UriScanner> {
-    #[cfg(all(test, any(test, feature = "std")))]
+    #[cfg(test)]
     if let Some((available, scan)) = tests::NEON_URI_OVERRIDE.get() {
         return available.then_some(scan as UriScanner);
     }

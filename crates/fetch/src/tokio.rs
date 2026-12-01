@@ -336,7 +336,7 @@ fn build_tls_backend(options: &TransportOptions, tls: TlsOptions) -> TlsBackend 
         builder = builder.configure_rustls(provider, verifier);
     }
 
-    #[cfg(all(any(test, feature = "native-tls"), not(any(feature = "rustls", test))))]
+    #[cfg(all(not(test), feature = "native-tls", not(feature = "rustls")))]
     {
         builder = builder.defaults_to_native_tls();
     }

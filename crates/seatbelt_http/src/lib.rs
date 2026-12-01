@@ -6,12 +6,7 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seatbelt_http/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seatbelt_http/favicon.ico")]
 #![cfg_attr(
-    not(all(
-        any(test, feature = "retry"),
-        any(test, feature = "timeout"),
-        any(test, feature = "breaker"),
-        any(test, feature = "hedging")
-    )),
+    not(any(test, all(feature = "retry", feature = "timeout", feature = "breaker", feature = "hedging"))),
     expect(
         rustdoc::broken_intra_doc_links,
         reason = "intra-doc links break when not all features are enabled"
@@ -66,12 +61,12 @@ pub mod hedging;
 #[cfg(any(test, feature = "breaker"))]
 pub mod breaker;
 
-#[cfg(any(any(test, feature = "retry"), any(test, feature = "hedging"), any(test, feature = "breaker")))]
+#[cfg(any(test, feature = "retry", feature = "hedging", feature = "breaker"))]
 mod http_recovery;
-#[cfg(any(any(test, feature = "retry"), any(test, feature = "hedging"), any(test, feature = "breaker")))]
+#[cfg(any(test, feature = "retry", feature = "hedging", feature = "breaker"))]
 pub use http_recovery::HttpRecovery;
 
-#[cfg(any(any(test, feature = "retry"), any(test, feature = "hedging")))]
+#[cfg(any(test, feature = "retry", feature = "hedging"))]
 mod http_clone;
-#[cfg(any(any(test, feature = "retry"), any(test, feature = "hedging")))]
+#[cfg(any(test, feature = "retry", feature = "hedging"))]
 pub use http_clone::HttpClone;

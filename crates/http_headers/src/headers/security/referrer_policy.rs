@@ -345,7 +345,7 @@ impl ReferrerPolicyOwned {
             .ok_or_else(|| super::super::invalid_syntax(&FieldName::ReferrerPolicy))
     }
 
-    #[cfg(all(any(test, feature = "serde"), any(test, feature = "headers-security")))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-security")))]
     pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'_>> + '_ {
         self.values.iter().map(FieldValue::as_field_value_ref)
     }

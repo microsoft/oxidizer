@@ -216,7 +216,7 @@ impl AccessControlRequestMethodOwned {
         self.into()
     }
 
-    #[cfg(all(any(test, feature = "serde"), any(test, feature = "headers-cors")))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-cors")))]
     pub(crate) fn field_value(&self) -> FieldValueRef<'_> {
         match &self.method {
             RequestMethodStore::Registered(method) => FieldValueRef::new(method.as_bytes()),

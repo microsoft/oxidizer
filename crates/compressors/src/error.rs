@@ -98,10 +98,7 @@ impl Error {
     }
 
     #[cfg_attr(
-        all(
-            not(test),
-            not(any(any(test, feature = "deflate"), any(test, feature = "gzip"), any(test, feature = "zlib")))
-        ),
+        all(not(test), not(any(feature = "deflate", feature = "gzip", feature = "zlib"))),
         expect(dead_code, reason = "only the flate codecs attach a source")
     )]
     pub(crate) fn with_source(mut self, source: impl StdError + Send + Sync + 'static) -> Self {
@@ -363,7 +360,7 @@ pub struct BuildError {
 }
 
 #[cfg_attr(
-    all(not(test), not(any(test, feature = "zstd"))),
+    all(not(test), not(feature = "zstd")),
     expect(dead_code, reason = "only the zstd engine validates a configuration")
 )]
 impl BuildError {

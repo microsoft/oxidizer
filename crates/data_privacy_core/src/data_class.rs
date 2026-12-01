@@ -232,7 +232,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, any(test, feature = "serde")))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod serde_tests {
     use super::*;

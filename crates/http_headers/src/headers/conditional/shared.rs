@@ -242,7 +242,7 @@ macro_rules! entity_tag_list_header {
         }
 
         impl $owned {
-            #[cfg(all(any(test, feature = "serde"), any(test, feature = "headers-conditional")))]
+            #[cfg(any(test, all(feature = "serde", feature = "headers-conditional")))]
             pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'_>> + '_ {
                 self.values.iter().map(FieldValue::as_field_value_ref)
             }

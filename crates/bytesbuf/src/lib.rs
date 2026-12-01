@@ -627,7 +627,7 @@
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/bytesbuf/favicon.ico")]
 
 extern crate alloc;
-#[cfg(all(any(test, feature = "std"), not(test)))]
+#[cfg(all(feature = "std", not(test)))]
 extern crate std;
 
 // The root level contains "byte sequence" types, whereas the closely related

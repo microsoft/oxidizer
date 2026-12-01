@@ -426,7 +426,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, any(test, feature = "serde")))]
+#[cfg(test)]
 mod serde_tests {
     use super::PathAndQuery;
 

@@ -1464,7 +1464,7 @@ fn rewrite_expect_meta(meta: &mut Meta) {
     }
 }
 
-#[cfg(all(test, any(test, feature = "mockall")))]
+#[cfg(test)]
 #[path = "../tests/output_verification.rs"]
 mod output_verification;
 

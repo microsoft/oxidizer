@@ -6,11 +6,11 @@
 //! immutable task-event context so submissions do not lock this queue for it.
 
 use std::collections::VecDeque;
-#[cfg(not(all(test, any(test, feature = "test-util"))))]
+#[cfg(not(test))]
 use std::sync::Condvar;
 use std::sync::{Arc, Mutex};
 
-#[cfg(all(test, any(test, feature = "test-util")))]
+#[cfg(test)]
 use tests::ScriptedCondvar as Condvar;
 
 use crate::runtime::monitoring::{BlockingJob, BlockingPoolMonitoring, BlockingWorkerMonitoring, MonitoredBlockingJob};
@@ -87,7 +87,7 @@ impl Queue {
             slot.running = false;
         }
         loop {
-            #[cfg(all(test, any(test, feature = "test-util")))]
+            #[cfg(test)]
             self.ready.check_progress();
             if worker.handle.is_none()
                 && let Some(registration) = &state.workers[index].registration

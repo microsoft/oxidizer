@@ -90,12 +90,7 @@ impl Format {
     #[cfg_attr(
         all(
             not(any(test, feature = "deflate")),
-            any(
-                any(test, feature = "brotli"),
-                any(test, feature = "gzip"),
-                any(test, feature = "zlib"),
-                any(test, feature = "zstd")
-            )
+            any(test, feature = "brotli", feature = "gzip", feature = "zlib", feature = "zstd")
         ),
         expect(
             clippy::unnecessary_wraps,
