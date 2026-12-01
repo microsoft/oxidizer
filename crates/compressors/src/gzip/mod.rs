@@ -15,7 +15,7 @@
 //! use bytesbuf::mem::GlobalPool;
 //! use compressors::{Resources, gzip};
 //!
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::builder(GlobalPool::new().into()).build();
 //! let compressed = gzip::compress(b"the quick brown fox", &resources)?;
 //! assert_eq!(compressed.range(0..2).to_vec(), vec![0x1f, 0x8b]);
 //!

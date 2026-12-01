@@ -124,16 +124,16 @@ stream, so output is provisional until the decompressor reports that it is done.
 `Resources` supplies a memory provider and a pool of idle engine state.
 A builder describes engine behavior. Keep one `Resources` value per application,
 or per subsystem that needs separate memory accounting. The application
-creates or selects the memory provider and passes it to `Resources::new`.
-Production services use this constructor so the application controls provider
-lifetime and configuration.
+creates or selects the memory provider and passes it to `Resources::builder`.
+Production services use this builder so the application controls provider
+lifetime and configuration. The builder accepts an `OpaqueMemory` value.
 
-`Resources::global` and `Resources::default` are convenience APIs for examples
-and demos. They share a library-owned `GlobalPool` and cannot express an
+`Resources::new` and `Resources::default` are convenience APIs for examples and
+demos. Each call creates a separate `GlobalPool`. These APIs cannot express an
 application's provider policy.
 
 Recycling is enabled by default. Each engine-building API therefore takes
-`Resources` instead of only a memory provider. `with_pool_capacity` sets the
+`Resources` instead of only a memory provider. `pool_capacity` sets the
 number of retained idle engines. A value of zero disables recycling.
 
 The public contract does not specify which engines are recycled. The pool keeps

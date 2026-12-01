@@ -21,7 +21,7 @@ use crate::{Error, Resources, Result};
 pub(crate) static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 /// The general-purpose compression resources owned by the unit-test binary.
-pub(crate) static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(MEMORY.clone()));
+pub(crate) static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::builder(MEMORY.clone().into()).build());
 
 /// Operations requested from a [`counting_memory`] provider.
 ///

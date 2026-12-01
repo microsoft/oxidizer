@@ -160,7 +160,7 @@ impl Input {
         Self {
             format,
             bytes: view(&payload(size), &memory),
-            resources: Resources::new(memory),
+            resources: Resources::builder(memory.into()).build(),
         }
     }
 
@@ -274,7 +274,7 @@ fn decompression(criterion: &mut Criterion) {
 fn pooling_input(format: Format, pooled: bool) -> Input {
     let mut input = Input::new(format, 4096);
     if !pooled {
-        input.resources = input.resources.with_pool_capacity(0);
+        input.resources = Resources::builder(input.resources.memory().clone()).pool_capacity(0).build();
     }
     input.warm_compression(None, None);
     input
@@ -359,7 +359,7 @@ fn segmentation_input(segment: Option<usize>) -> Input {
             Some(segment) => fragmented(&bytes, segment, &memory),
             None => view(&bytes, &memory),
         },
-        resources: Resources::new(memory),
+        resources: Resources::builder(memory.into()).build(),
     };
     input.warm_compression(None, None);
     input
@@ -575,7 +575,7 @@ fn brotli_window(criterion: &mut Criterion) {
 /// once rather than benchmarked.
 fn ratios() {
     let memory = MEMORY.clone();
-    let resources = Resources::new(memory.clone());
+    let resources = Resources::builder(memory.clone().into()).build();
     let bytes = payload(64 * 1024);
     let input = view(&bytes, &memory);
 

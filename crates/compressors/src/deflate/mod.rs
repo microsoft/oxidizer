@@ -13,7 +13,7 @@
 //! use bytesbuf::mem::GlobalPool;
 //! use compressors::{Resources, deflate};
 //!
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::builder(GlobalPool::new().into()).build();
 //! let compressed = deflate::compress(b"the quick brown fox", &resources)?;
 //!
 //! assert_eq!(

@@ -39,7 +39,7 @@
 //! use bytesbuf::mem::GlobalPool;
 //! use compressors::{Resources, gzip};
 //!
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::builder(GlobalPool::new().into()).build();
 //! let compressed = gzip::compress(b"hello", &resources)?;
 //!
 //! assert_eq!(
@@ -68,7 +68,7 @@
 //! use futures::{TryStreamExt, stream};
 //!
 //! # futures::executor::block_on(async {
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::builder(GlobalPool::new().into()).build();
 //! let body = stream::iter(vec![
 //!     Ok::<_, IoError>(BytesView::copied_from_slice(b"a body ", resources.memory())),
 //!     Ok(BytesView::copied_from_slice(
@@ -115,7 +115,7 @@
 //!
 //! let format = Format::from_content_encoding("gzip").expect("this build supports gzip");
 //!
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::builder(GlobalPool::new().into()).build();
 //! let compressed = format::compress(format, b"runtime selected", &resources)?;
 //!
 //! assert_eq!(
@@ -133,7 +133,7 @@
 //! to each compressor and decompressor.
 //!
 //! Recycling is enabled by default. Each API that builds an engine therefore takes `Resources`.
-//! Set the pool capacity to zero with [`with_pool_capacity`][Resources::with_pool_capacity] to
+//! Set the pool capacity to zero with [`pool_capacity`][ResourcesBuilder::pool_capacity] to
 //! disable recycling.
 //!
 //! ```
@@ -143,7 +143,7 @@
 //! use compressors::{Level, Resources, gzip};
 //!
 //! // Keep one value for the application.
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::builder(GlobalPool::new().into()).build();
 //!
 //! // Build one compressor for each request. Dropping it recycles its engine.
 //! let compressor = gzip::Compressor::builder()
@@ -247,7 +247,7 @@ pub use error::{BuildError, Error, Result};
 pub use input::InputData;
 pub use level::Level;
 pub use limits::DecompressorLimits;
-pub use resources::Resources;
+pub use resources::{Resources, ResourcesBuilder};
 #[cfg(any(test, feature = "futures-stream"))]
 pub use stream::CompressionStream;
 pub use trailing::TrailingData;
@@ -281,7 +281,7 @@ use crate::core::{Compress, Compression, Decompress, process};
 /// use compressors::format::Format;
 /// use compressors::{CompressorBuilder, Resources, gzip};
 ///
-/// let resources = Resources::new(GlobalPool::new());
+/// let resources = Resources::builder(GlobalPool::new().into()).build();
 /// let input = BytesView::copied_from_slice(b"either way", resources.memory());
 ///
 /// // A compressor built by hand, or one for a format chosen at runtime.

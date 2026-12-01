@@ -139,7 +139,7 @@ pin_project! {
     ///
     /// # futures::executor::block_on(async {
     /// let memory = GlobalPool::new();
-    /// let resources = Resources::new(memory.clone());
+    /// let resources = Resources::builder(memory.clone().into()).build();
     /// let source = stream::iter(vec![
     ///     Ok::<_, std::io::Error>(BytesView::copied_from_slice(b"first ", &memory)),
     ///     Ok(BytesView::copied_from_slice(b"second", &memory)),
@@ -235,7 +235,7 @@ where
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # futures::executor::block_on(async {
-    /// let resources = Resources::new(GlobalPool::new());
+    /// let resources = Resources::builder(GlobalPool::new().into()).build();
     /// let compressed = gzip::compress(b"payload", &resources)?;
     ///
     /// // Deliver the gzip stream one byte at a time, the worst case for a decompressor.

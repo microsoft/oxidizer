@@ -267,6 +267,10 @@ impl Transport {
     pub(crate) fn create_body_builder(&self, options: &ClientOptions) -> HttpBodyBuilder {
         create_body_builder(&self.memory, &self.clock, options)
     }
+
+    pub(crate) fn memory(&self) -> &OpaqueMemory {
+        &self.memory
+    }
 }
 
 impl Debug for Transport {
@@ -297,7 +301,7 @@ mod tests {
     fn custom_deps() -> CustomDeps {
         CustomDeps {
             clock: FakeDeps::default().clock,
-            memory: crate::MEMORY.clone().into(),
+            memory: crate::testing::MEMORY.clone().into(),
             extras: (),
         }
     }
@@ -340,7 +344,7 @@ mod tests {
         let counter = Arc::new(AtomicUsize::new(0));
         let deps = CustomDeps {
             clock: FakeDeps::default().clock,
-            memory: crate::MEMORY.clone().into(),
+            memory: crate::testing::MEMORY.clone().into(),
             extras: unaware(Arc::clone(&counter)),
         };
 

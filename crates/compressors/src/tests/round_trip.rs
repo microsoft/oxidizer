@@ -173,7 +173,7 @@ fn a_custom_memory_provider_is_used_for_output() {
     // of its own. Counting the reservations is what proves it, rather than merely building a
     // provider and hoping.
     let (memory, activity) = crate::testing::counting_memory();
-    let resources = Resources::new(memory);
+    let resources = Resources::builder(bytesbuf::mem::OpaqueMemory::new(memory)).build();
 
     let compressed = gzip::compress(view(b"provider supplied"), &resources).unwrap();
     let after_compress = activity.reservations();

@@ -34,9 +34,10 @@ mod startup;
 use std::future::poll_fn;
 use std::io::Read as _;
 use std::pin::Pin;
+use std::sync::LazyLock;
 use std::time::Duration;
 
-use bytesbuf::mem::OpaqueMemory;
+use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch::{HttpBodyBuilder, HttpClient, HttpClientBuilder};
 use http::{HeaderMap, Version};
 use http_body::Body as _;
@@ -48,6 +49,9 @@ pub use server::TestServer;
 use tick::Clock;
 
 use crate::{HttpClientWinHttpExt as _, WinHttpDeps, WinHttpTlsConfig};
+
+/// Supplies the one general-purpose provider for WinHTTP test support.
+pub(crate) static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 /// A client built over the WinHTTP transport, paired with its body builder.
 ///
@@ -80,7 +84,7 @@ pub fn client(versions: &[Version], tls: WinHttpTlsConfig, clock: Clock) -> Test
 ///
 /// Plain HTTP is allowed so a fixture can be reached without TLS.
 pub fn client_builder(versions: &[Version], tls: WinHttpTlsConfig, clock: Clock) -> (HttpClientBuilder, HttpBodyBuilder) {
-    let memory: OpaqueMemory = crate::MEMORY.clone().into();
+    let memory: OpaqueMemory = MEMORY.clone().into();
     let body_builder = HttpBodyBuilder::new(memory.clone(), &clock);
     let deps = WinHttpDeps::builder(clock, memory, Sink::noop()).tls(tls).build();
     let mut builder = HttpClient::builder_winhttp(deps)

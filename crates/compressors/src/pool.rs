@@ -24,7 +24,7 @@ type EngineMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 /// ordinary request burst is served from the pool rather than rebuilding, low enough that idle
 /// engine state is not retained indefinitely for a workload that has gone quiet. A conservative
 /// starting point rather than a measured optimum. A caller that knows its concurrency can set it
-/// with [`Resources::with_pool_capacity`][crate::Resources::with_pool_capacity].
+/// with [`ResourcesBuilder::pool_capacity`][crate::ResourcesBuilder::pool_capacity].
 const DEFAULT_CAPACITY: usize = 16;
 
 /// Identifies engines that are interchangeable with one another.
@@ -334,8 +334,8 @@ mod tests {
 
     #[test]
     fn nov6_zero_capacity_resources_reuse_the_process_wide_disabled_pool() {
-        let first = RESOURCES.clone().with_pool_capacity(0);
-        let second = RESOURCES.clone().with_pool_capacity(0);
+        let first = crate::Resources::builder(RESOURCES.memory().clone()).pool_capacity(0).build();
+        let second = crate::Resources::builder(RESOURCES.memory().clone()).pool_capacity(0).build();
         assert!(Arc::ptr_eq(&first.pool().inner, &Pool::disabled().inner));
         assert!(Arc::ptr_eq(&first.pool().inner, &second.pool().inner));
         assert_eq!(first.pool().capacity(), 0);

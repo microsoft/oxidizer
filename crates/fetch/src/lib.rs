@@ -872,6 +872,9 @@ pub mod resilience;
 /// Standard, custom, and minimal request pipeline configuration.
 pub mod pipeline;
 
+#[cfg(test)]
+pub(crate) mod testing;
+
 /// Longer-form documentation for [`fetch`](crate).
 #[cfg(any(doc, test))]
 pub mod documentation;
@@ -880,14 +883,5 @@ pub mod documentation;
 // unit test in this crate runs. This keeps `tracing` emission paths executing
 // deterministically (never poisoned into the "disabled" state) and lets per-test
 // thread-local subscribers compose safely. See `docs/tracing-tests.md`.
-#[cfg(test)]
-use std::sync::LazyLock;
-
-/// Supplies the one general-purpose provider used by the unit-test binary.
-#[cfg(test)]
-use bytesbuf::mem::GlobalPool;
-#[cfg(test)]
-static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
-
 #[cfg(test)]
 testing_aids::init_tracing!();

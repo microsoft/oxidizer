@@ -116,7 +116,7 @@ impl OriginalBody {
 /// # use bytesbuf::mem::GlobalPool;
 /// # use compressors::Resources;
 /// # use http_compression::Compression;
-/// Compression::client(Resources::new(GlobalPool::new())).compress_responses(&[]);
+/// Compression::client(Resources::builder(GlobalPool::new().into()).build()).compress_responses(&[]);
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -138,7 +138,7 @@ pub struct Client {
 /// # use bytesbuf::mem::GlobalPool;
 /// # use compressors::Resources;
 /// # use http_compression::Compression;
-/// Compression::server(Resources::new(GlobalPool::new())).decompress_responses(&[]);
+/// Compression::server(Resources::builder(GlobalPool::new().into()).build()).decompress_responses(&[]);
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -378,7 +378,7 @@ impl CompressionLayer<Server> {
     /// use compressors::format::Format;
     /// use compressors::{Level, Resources};
     /// use http_compression::Compression;
-    /// let layer = Compression::server(Resources::new(GlobalPool::new()))
+    /// let layer = Compression::server(Resources::builder(GlobalPool::new().into()).build())
     ///     .compress_responses(&[Format::Gzip])
     ///     .level(Level::DEFAULT);
     /// # let _ = layer;
@@ -413,7 +413,7 @@ impl CompressionLayer<Server> {
     /// # use bytesbuf::mem::GlobalPool;
     /// # use compressors::{Resources, format::Format};
     /// # use http_compression::{Compression, DEFAULT_COMPRESSIBLE_TYPES};
-    /// let layer = Compression::server(Resources::new(GlobalPool::new()))
+    /// let layer = Compression::server(Resources::builder(GlobalPool::new().into()).build())
     ///     .compress_responses(&[Format::Gzip])
     ///     .compressible_types(DEFAULT_COMPRESSIBLE_TYPES.iter().copied())
     ///     .unwrap();
@@ -1070,7 +1070,7 @@ mod tests {
     #[test]
     fn gamma_round2_negotiation_skips_head_and_disabled_formats() {
         for (formats, method) in [(&[Format::Gzip][..], Method::HEAD), (&[][..], Method::GET)] {
-            let layer = Compression::server(crate::RESOURCES.clone()).compress_responses(formats);
+            let layer = Compression::server(crate::testing::RESOURCES.clone()).compress_responses(formats);
             let request = http::Request::builder()
                 .method(method)
                 .header(ACCEPT_ENCODING, "gzip, identity;q=0")
@@ -1105,7 +1105,7 @@ mod tests {
 
     #[test]
     fn raw_deflate_has_no_http_content_encoding() {
-        let layer = Compression::server(crate::RESOURCES.clone());
+        let layer = Compression::server(crate::testing::RESOURCES.clone());
         let mut headers = HeaderMap::new();
         let body = http_extensions::HttpResponseBuilder::new_fake()
             .text("unchanged")

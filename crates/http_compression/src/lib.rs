@@ -9,7 +9,7 @@
 //! use compressors::Resources;
 //! use compressors::format::Format;
 //! use http_compression::Compression;
-//! let layer = Compression::client(Resources::new(GlobalPool::new()))
+//! let layer = Compression::client(Resources::builder(GlobalPool::new().into()).build())
 //!     .decompress_responses(&[Format::Gzip]);
 //! # let _ = layer;
 //! # }
@@ -71,7 +71,7 @@
 //! use compressors::format::Format;
 //! use compressors::{DecompressorLimits, Resources};
 //! use http_compression::Compression;
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::builder(GlobalPool::new().into()).build();
 //! let client = Compression::client(resources.clone())
 //!     .decompress_responses(&[Format::Gzip])
 //!     .limits(
@@ -133,19 +133,11 @@ mod body;
 mod compression;
 mod error;
 mod negotiate;
+#[cfg(test)]
+pub(crate) mod testing;
 
 pub(crate) const CONTENT_DIGEST_HEADER: &str = "content-digest";
 pub(crate) const REPR_DIGEST_HEADER: &str = "repr-digest";
 
-#[cfg(test)]
-use std::sync::LazyLock;
-
-/// Supplies the one general-purpose resource set used by unit tests.
-#[cfg(test)]
-use bytesbuf::mem::GlobalPool;
 pub use compression::{Client, Compression, CompressionLayer, DEFAULT_COMPRESSIBLE_TYPES, OriginalBody, Server, UnsupportedCompression};
-#[cfg(test)]
-use compressors::Resources;
 pub use error::CompressibleTypeError;
-#[cfg(test)]
-pub(crate) static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));

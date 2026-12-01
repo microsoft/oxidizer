@@ -22,7 +22,7 @@ use ohno::Labeled as _;
 
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(MEMORY.clone()));
+static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::builder(MEMORY.clone().into()).build());
 
 fn request(method: Method, accept: Option<&str>) -> HttpRequest {
     let mut request = http::Request::builder()
@@ -378,7 +378,7 @@ fn gamma_survivor_layer_uses_injected_resource_memory() {
         memory.reserve(size)
     }
     block_on(async {
-        let resources = Resources::new(CallbackMemory::new(MEMORY.clone(), reserve));
+        let resources = Resources::builder(bytesbuf::mem::OpaqueMemory::new(CallbackMemory::new(MEMORY.clone(), reserve))).build();
         let before = RESERVATIONS.load(Ordering::Relaxed);
         let handler = Compression::server(resources.clone())
             .compress_responses(&[Format::Gzip])

@@ -17,7 +17,7 @@
 //! use bytesbuf::mem::GlobalPool;
 //! use compressors::{Resources, zstd};
 //!
-//! let resources = Resources::new(GlobalPool::new());
+//! let resources = Resources::builder(GlobalPool::new().into()).build();
 //! let compressed = zstd::compress(b"the quick brown fox", &resources)?;
 //! assert_eq!(
 //!     compressed.range(0..4).to_vec(),
@@ -230,7 +230,7 @@ impl TryFrom<u32> for WindowLog {
 /// // Select a negative fast level that is below the portable scale.
 /// let compressor = zstd::Compressor::builder()
 ///     .compression_level(CompressionLevel::new(-3).expect("-3 is in range"))
-///     .build(&Resources::new(GlobalPool::new()))?;
+///     .build(&Resources::builder(GlobalPool::new().into()).build())?;
 /// # let _ = compressor;
 /// # Ok::<(), compressors::BuildError>(())
 /// ```

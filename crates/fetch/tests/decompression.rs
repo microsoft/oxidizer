@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytesbuf::BytesView;
+use bytesbuf::mem::GlobalPool;
 use compressors::Resources;
 use compressors::format::Format;
 use fetch::fake::{FakeDeps, FakeHandler};
@@ -26,7 +27,8 @@ testing_aids::init_tracing!();
 
 const URL: &str = "https://example.com/resource";
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(fetch::HttpBodyBuilder::new_fake()));
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
+static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::builder(MEMORY.clone().into()).build());
 
 fn payload() -> String {
     "the quick brown fox jumps over the lazy dog. ".repeat(64)

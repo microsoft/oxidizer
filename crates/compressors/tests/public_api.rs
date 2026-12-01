@@ -15,12 +15,12 @@ use compressors::DecompressorLimits;
 use compressors::format::Format;
 use compressors::{Level, Resources};
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
+static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::builder(GlobalPool::new().into()).build());
 
 #[cfg(all(feature = "deflate", not(feature = "zlib")))]
 #[test]
 fn afternoon_raw_deflate_pool_restores_raw_headers_without_the_zlib_feature() {
-    let resources = RESOURCES.clone().with_pool_capacity(1);
+    let resources = Resources::builder(RESOURCES.memory().clone()).pool_capacity(1).build();
     let plain = b"raw deflate must retain its framing when a pooled decompressor is reset";
     let compressed = compressors::format::compress(Format::Deflate, plain.as_slice(), &resources).unwrap();
     for _ in 0..3 {
@@ -106,12 +106,10 @@ fn resources_expose_usable_memory() {
 }
 
 #[test]
-fn demo_resources_share_the_global_provider() {
-    let first = Resources::global();
-    let second = Resources::global();
-    assert!(std::ptr::eq(first, second));
-
+fn demo_resources_are_usable() {
+    let new = Resources::new();
     let default = Resources::default();
+    assert!(new.memory().reserve(16).remaining_capacity() >= 16);
     assert!(default.memory().reserve(16).remaining_capacity() >= 16);
 }
 

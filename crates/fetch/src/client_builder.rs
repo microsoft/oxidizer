@@ -501,7 +501,7 @@ impl Aware {
     fn into_pipeline(self) -> Pipeline {
         let meter: Meter = self.metering.into();
         let body_builder = self.transport.create_body_builder(&self.options);
-        let dispatch = create_dispatch_handler(&meter, self.options.clone(), &self.transport, &body_builder);
+        let dispatch = create_dispatch_handler(&meter, self.options.clone(), &self.transport);
         let context = PipelineContext::new(
             self.resilience_context,
             &meter,

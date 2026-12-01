@@ -541,7 +541,7 @@ mod tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         harness.reader.memory = OpaqueMemory::new(CallbackMemory::new(unaware(Arc::clone(&requests)), |requests, min_bytes| {
             requests.lock().unwrap().push(min_bytes);
-            crate::MEMORY.clone().reserve(min_bytes)
+            crate::testing::MEMORY.clone().reserve(min_bytes)
         }));
         let into = harness.memory.reserve(8);
         let spare = into.remaining_capacity();
@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn a_filled_buffer_becomes_a_data_frame_and_leaves_spare_capacity() {
-        let pool = crate::MEMORY.clone();
+        let pool = crate::testing::MEMORY.clone();
         let mut buffer = BytesBuf::new();
         buffer.reserve(64, &pool);
         buffer.put_slice(*b"abc");
@@ -820,7 +820,7 @@ mod tests {
         );
         harness.reader.memory = OpaqueMemory::new(CallbackMemory::new(unaware(Arc::clone(&requests)), |requests, min_bytes| {
             requests.lock().unwrap().push(min_bytes);
-            let pool = crate::MEMORY.clone();
+            let pool = crate::testing::MEMORY.clone();
             let mut buffer = pool.reserve(min_bytes);
             // Leave a prefix-sized first region while preserving the requested total capacity.
             let prefix = buffer.first_unfilled_slice().len() - b"abc".len();
@@ -955,7 +955,7 @@ mod tests {
     fn reads_only_the_first_contiguous_region_and_bounds_it_by_u32() {
         // The completion has to fill the region exactly, because a flagged read
         // that comes back short reports a response that has already ended.
-        let mut probe = crate::MEMORY.clone().reserve(8);
+        let mut probe = crate::testing::MEMORY.clone().reserve(8);
         let first_region = probe.first_unfilled_slice().len();
         assert!(first_region < DESIRED_READ_SIZE, "the test requires a small first allocation");
 
@@ -1457,7 +1457,7 @@ mod tests {
         .unwrap();
         let context = installed_context(&guard);
         drop((session, contexts));
-        let memory: OpaqueMemory = crate::MEMORY.clone().into();
+        let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
         ReaderHarness {
             reader: WinHttpBodyReader::new(guard, facade, memory.clone(), declared_length),
             memory,
