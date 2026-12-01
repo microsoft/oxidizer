@@ -49,4 +49,7 @@ mutants-job.log
 
 # Local Seismograph captures
 *.seismograph
+*.duckdb
+*.duckdb.meta
+*.duckdb.lock
 

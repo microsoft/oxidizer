@@ -15,14 +15,28 @@
 
 Command-line access to Seismograph monitoring and snapshot data.
 
-The default `monitor` feature provides the `monitor` and `view` commands.
-These commands use the terminal UI, live protocol, and allocator views.
-A build without default features still supports `--help` and `--version`,
-but it has no subcommands.
+The default build enables both command groups:
+
+|Feature|Commands|Main dependencies|
+|-------|--------|-----------------|
+|`monitor`|`monitor`, `view`|Terminal UI, live protocol, and allocator views.|
+|`execute`|`execute`|Bundled DuckDB and cache hashing.|
+
+Disable default features to build one group without the dependencies of the
+other group. A build with no features still supports `--help` and
+`--version`, but it has no subcommands.
 Call [`execute`][__link0] to run the same parser from another Rust application.
 
 The `monitor` command opens a live terminal UI. The `view` command opens a
-saved snapshot in the same UI.
+saved snapshot in the same UI. The `execute` command runs one read-only SQL
+`SELECT` against raw snapshot tables and writes diagnostic rows to standard
+output.
+
+The first `execute` call creates a `.duckdb` database, a `.duckdb.meta`
+manifest, and an empty `.duckdb.lock` file. A matching cache opens without
+decoding the snapshot. A changed snapshot rebuilds an owned cache. An owned
+cache with an older SQL schema also rebuilds under the exclusive lock.
+Corrupt, incomplete, foreign, and aliased files are not overwritten.
 
 
 <hr/>
@@ -30,5 +44,5 @@ saved snapshot in the same UI.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_cli">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb4Qpnligdq4Ibf1GaFNWshpQbRBmPa0wXQ6UbsAczNRoSkkZhZIGCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbVFMVpOV88NwbzefCx3QmcOwbOiMUr8gl-NIb4aJAH1XAsjthZIGCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMA
  [__link0]: https://docs.rs/seismograph_cli/0.6.0/seismograph_cli/fn.execute.html

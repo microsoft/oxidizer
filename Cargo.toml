@@ -124,6 +124,7 @@ data_privacy_macros = { path = "crates/data_privacy_macros", default-features = 
 data_privacy_macros_impl = { path = "crates/data_privacy_macros_impl", default-features = false, version = "=0.13.3" }
 deadpool = { version = "0.13.0", default-features = false }
 derive_more = { version = "2.0.1", default-features = false }
+duckdb = { version = "~1.20001.0", default-features = false }
 duct = { version = "1.1.1", default-features = false }
 dynosaur = { version = "0.3.0", default-features = false }
 either-or-both = { version = "0.3", default-features = false }
@@ -257,6 +258,7 @@ rustc-hash = { version = "2.1.0", default-features = false }
 rustls = { version = "0.23.46", default-features = false }
 rustls-pki-types = { version = "1.14.1", default-features = false }
 rustls-platform-verifier = { version = "0.7.0", default-features = false }
+same-file = { version = "1.0.6", default-features = false }
 scopeguard = { version = "1.2.0", default-features = false }
 seatbelt = { path = "crates/seatbelt", default-features = false, version = "0.13.0" }
 seatbelt_http = { path = "crates/seatbelt_http", default-features = false, version = "0.14.0" }
@@ -267,6 +269,7 @@ seismograph_model = { path = "crates/seismograph_model", default-features = fals
 seismograph_protocol = { path = "crates/seismograph_protocol", default-features = false, version = "0.4.0" }
 seismograph_rallocator = { path = "crates/seismograph_rallocator", default-features = false, version = "0.6.0" }
 seismograph_runtime = { path = "crates/seismograph_runtime", default-features = false, version = "0.6.0" }
+seismograph_sql = { path = "crates/seismograph_sql", default-features = false, version = "0.1.0" }
 serde = { version = "1.0.228", default-features = false }
 serde_core = { version = "1.0.228", default-features = false }
 serde_html_form = { version = "0.4.1", default-features = false }
@@ -274,6 +277,7 @@ serde_json = { version = "1.0.145", default-features = false }
 serde_urlencoded = { version = "0.7.1", default-features = false }
 serial_test = { version = "4.0.1", default-features = false }
 sha1 = { version = "0.10.7", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
 sharded-slab = { version = "0.1.7", default-features = false }
 slab = { version = "0.4.12", default-features = false }
 slotmap = { version = "1.1.1", default-features = false }

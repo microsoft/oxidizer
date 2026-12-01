@@ -11,14 +11,28 @@
 
 //! Command-line access to Seismograph monitoring and snapshot data.
 //!
-//! The default `monitor` feature provides the `monitor` and `view` commands.
-//! These commands use the terminal UI, live protocol, and allocator views.
-//! A build without default features still supports `--help` and `--version`,
-//! but it has no subcommands.
+//! The default build enables both command groups:
+//!
+//! | Feature | Commands | Main dependencies |
+//! | --- | --- | --- |
+//! | `monitor` | `monitor`, `view` | Terminal UI, live protocol, and allocator views. |
+//! | `execute` | `execute` | Bundled DuckDB and cache hashing. |
+//!
+//! Disable default features to build one group without the dependencies of the
+//! other group. A build with no features still supports `--help` and
+//! `--version`, but it has no subcommands.
 //! Call [`execute`] to run the same parser from another Rust application.
 //!
 //! The `monitor` command opens a live terminal UI. The `view` command opens a
-//! saved snapshot in the same UI.
+//! saved snapshot in the same UI. The `execute` command runs one read-only SQL
+//! `SELECT` against raw snapshot tables and writes diagnostic rows to standard
+//! output.
+//!
+//! The first `execute` call creates a `.duckdb` database, a `.duckdb.meta`
+//! manifest, and an empty `.duckdb.lock` file. A matching cache opens without
+//! decoding the snapshot. A changed snapshot rebuilds an owned cache. An owned
+//! cache with an older SQL schema also rebuilds under the exclusive lock.
+//! Corrupt, incomplete, foreign, and aliased files are not overwritten.
 
 #[cfg(all(test, feature = "monitor"))]
 mod allocation_identities;
@@ -61,6 +75,9 @@ enum Command {
     /// Opens a saved native snapshot in the read-only interactive viewer.
     #[cfg(feature = "monitor")]
     View(commands::monitor::ViewArgs),
+    /// Runs one read-only SQL SELECT against a saved snapshot.
+    #[cfg(feature = "execute")]
+    Execute(commands::execute::Args),
 }
 
 /// Runs the command-line interface with explicit process arguments.
@@ -104,6 +121,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Monitor(args) => commands::monitor::verb(args).map_err(Into::into),
         #[cfg(feature = "monitor")]
         Command::View(args) => commands::monitor::view(args).map_err(Into::into),
+        #[cfg(feature = "execute")]
+        Command::Execute(args) => commands::execute::run(&args),
     }
 }
 
@@ -124,7 +143,7 @@ mod tests {
 
     #[test]
     fn help_version_and_unknown_commands_use_standard_parser_results() {
-        let unknown = if cfg!(feature = "monitor") {
+        let unknown = if cfg!(any(feature = "monitor", feature = "execute")) {
             clap::error::ErrorKind::InvalidSubcommand
         } else {
             clap::error::ErrorKind::UnknownArgument
@@ -144,12 +163,20 @@ mod tests {
         let command = Cli::command();
         assert_eq!(command.find_subcommand("monitor").is_some(), cfg!(feature = "monitor"));
         assert_eq!(command.find_subcommand("view").is_some(), cfg!(feature = "monitor"));
+        assert_eq!(command.find_subcommand("execute").is_some(), cfg!(feature = "execute"));
     }
 
     #[cfg(feature = "monitor")]
     #[test]
     fn view_requires_a_snapshot_path() {
         let error = Cli::try_parse_from(["seismograph", "view"]).err().unwrap();
+        assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    #[cfg(feature = "execute")]
+    #[test]
+    fn execute_requires_a_snapshot_and_sql() {
+        let error = Cli::try_parse_from(["seismograph", "execute"]).err().unwrap();
         assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 }

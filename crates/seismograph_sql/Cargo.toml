@@ -1,0 +1,42 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+[package]
+name = "seismograph_sql"
+version = "0.1.0"
+description = "Embedded SQL access to raw Seismograph snapshot data."
+readme = "README.md"
+keywords = ["telemetry", "diagnostics", "profiling", "database"]
+categories = ["development-tools::debugging", "database"]
+
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+include.workspace = true
+repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_sql"
+
+# DuckDB executes native C++ code, which Miri cannot interpret.
+[package.metadata.anvil.miri]
+exclude = true
+
+[package.metadata.cargo_check_external_types]
+allowed_external_types = [
+    "seismograph_model::*",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+duckdb = { workspace = true, features = ["appender-arrow", "bundled", "json"] }
+seismograph.workspace = true
+seismograph_model.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+tempfile.workspace = true
+
+# >>> anvil-managed: anvil-lints
+[lints]
+workspace = true
+# <<< anvil-managed: anvil-lints

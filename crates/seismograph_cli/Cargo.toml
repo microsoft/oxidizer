@@ -33,7 +33,7 @@ path = "src/main.rs"
 doc = false
 
 [features]
-default = ["monitor"]
+default = ["monitor", "execute"]
 monitor = [
     "dep:crossterm",
     "dep:jiff",
@@ -46,10 +46,22 @@ monitor = [
     "dep:seismograph_runtime",
     "dep:serde_json",
 ]
+execute = [
+    "dep:same-file",
+    "dep:seismograph",
+    "dep:seismograph_model",
+    "dep:seismograph_sql",
+    "dep:sha2",
+    "dep:tempfile",
+]
 
 [[test]]
 name = "cli"
 required-features = ["monitor"]
+
+[[test]]
+name = "execute"
+required-features = ["execute"]
 
 [dependencies]
 clap = { workspace = true, features = ["color", "derive", "error-context", "help", "std", "suggestions", "usage"] }
@@ -57,14 +69,19 @@ crossterm = { workspace = true, optional = true }
 jiff = { workspace = true, default-features = true, optional = true }
 performables = { workspace = true, features = ["seismograph"], optional = true }
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"], optional = true }
+same-file = { workspace = true, optional = true }
 seismograph = { workspace = true, optional = true }
 seismograph_model = { workspace = true, optional = true }
 seismograph_protocol = { workspace = true, optional = true }
 seismograph_rallocator = { workspace = true, optional = true }
 seismograph_runtime = { workspace = true, optional = true }
+seismograph_sql = { workspace = true, optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
+sha2 = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
+duckdb.workspace = true
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 
 # >>> anvil-managed: anvil-lints
