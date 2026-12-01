@@ -466,6 +466,17 @@ mod tests {
     }
 
     #[test]
+    fn owner_retirement_adds_a_removal_veto() {
+        let (work, pending) = mpsc::channel();
+        let (shared, _actor) = ComponentShared::new(Arc::from("clients"), 7, work, Arc::default());
+        let owner = test_owner(&shared);
+
+        drop(owner);
+
+        assert!(matches!(pending.try_recv(), Ok(Work::Remove(7, 2))));
+    }
+
+    #[test]
     fn publisher_keeps_registration_after_component_handle_drops() {
         use crate::Aggregator;
 
@@ -712,6 +723,38 @@ mod tests {
             assert!(changes.changed_async().now_or_never().is_some());
             assert_eq!(clients.report().publisher_count(Health::Healthy), retained.len());
         }
+    }
+
+    #[test]
+    fn retiring_a_component_releases_its_pending_slot_receiver() {
+        use futures::executor::block_on;
+
+        use crate::Aggregator;
+
+        let root = Aggregator::new(Sink::noop());
+        let mut component = root.component("retiring");
+        let shared = Arc::clone(&component.owner.shared);
+        let publisher = component.publisher();
+        block_on(component.changed());
+        drop(publisher);
+        block_on(component.changed());
+        drop(component);
+
+        let mut probe = root.component("probe");
+        let _live = probe.publisher();
+        block_on(probe.changed());
+
+        let slot = Arc::new(Slot {
+            id: 1,
+            pending: ArcSwapOption::from_pointee(Signal::healthy()),
+            queued: AtomicBool::new(false),
+            removed: AtomicBool::new(false),
+        });
+        shared.dispatch.enqueue(&slot);
+        let retained = Arc::downgrade(&slot);
+        drop(slot);
+
+        assert!(retained.upgrade().is_none());
     }
 
     #[test]

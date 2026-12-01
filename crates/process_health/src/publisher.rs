@@ -174,6 +174,26 @@ mod tests {
     }
 
     #[test]
+    fn degraded_stores_its_reason_before_the_worker_turn() {
+        let (work, _pending) = mpsc::channel();
+        let (clients, _actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::default());
+        let owner = test_owner(&clients);
+        let mut publisher = Publisher::register_owned(&owner, Signal::healthy());
+
+        publisher.degraded("retrying");
+
+        assert_eq!(publisher.signal.health(), Health::Degraded);
+        assert_eq!(
+            publisher
+                .signal
+                .attributes()
+                .map(|attribute| (attribute.name(), attribute.value()))
+                .collect::<Vec<_>>(),
+            vec![("reason", "retrying")]
+        );
+    }
+
+    #[test]
     #[cfg_attr(panic = "abort", ignore = "requires worker unwinding")]
     fn worker_exit_releases_slots_queued_before_and_after_failure() {
         fn receive<T>(rx: &Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
