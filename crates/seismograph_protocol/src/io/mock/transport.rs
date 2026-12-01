@@ -453,6 +453,35 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn mocked_unix_listener_requires_an_existing_directory_owned_by_the_descriptor_user() {
+        let runtime = Runtime::new();
+        let owner = runtime.owner();
+        let directory = runtime.current_directory(&owner).unwrap();
+        let instance_id = runtime.instance_id();
+        let mut descriptor = MonitorDescriptor {
+            name: "worker".into(),
+            instance: None,
+            process_id: runtime.process_id(),
+            instance_id,
+            endpoint: crate::monitor::MonitorEndpoint::UnixSocket(PathBuf::from("/")),
+            owner,
+        };
+        assert_eq!(
+            Listener::bind(&runtime, &descriptor).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        descriptor.endpoint = crate::monitor::MonitorEndpoint::UnixSocket(directory.join("missing/socket"));
+        assert_eq!(Listener::bind(&runtime, &descriptor).unwrap_err().kind(), io::ErrorKind::NotFound);
+        descriptor.endpoint = crate::monitor::MonitorEndpoint::UnixSocket(directory.join("socket"));
+        descriptor.owner = MonitorOwner::UnixUser(2002);
+        assert_eq!(
+            Listener::bind(&runtime, &descriptor).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
     fn gamma_survivor_mock_peer_owner_and_clone_overflow_are_rejected() {
         let runtime = Runtime::new();
         let owner = runtime.owner();
@@ -523,6 +552,7 @@ mod tests {
     fn closed_streams_reject_io_without_changing_empty_buffer_semantics() {
         let runtime = Runtime::new();
         let (mut client, mut server) = Connection::pair(&runtime);
+        server.write_all(b"x").unwrap();
         client.close();
         assert!(client.channel.state.lock().unwrap().closed[client.side]);
         assert_eq!(client.read(&mut []).unwrap(), 0);

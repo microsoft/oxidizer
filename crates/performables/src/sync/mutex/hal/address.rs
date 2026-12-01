@@ -192,6 +192,32 @@ fn wait_with_elapsed(
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn contended_mutex_waits_for_release_before_taking_ownership() {
+        let mutex = Mutex::new();
+        mutex.state.store(LOCKED, Ordering::Relaxed);
+
+        platform::with_test_wait(
+            |state, expected, timeout| {
+                assert_eq!(expected, CONTENDED);
+                assert_eq!(state.load(Ordering::Relaxed), CONTENDED);
+                assert!(timeout.is_none());
+                state.store(UNLOCKED, Ordering::Release);
+                false
+            },
+            || {
+                crate::sync::effects::with_retry_budget(2, || {
+                    let guard = mutex.lock();
+                    assert_eq!(mutex.state.load(Ordering::Relaxed), CONTENDED);
+                    mutex.unlock(guard);
+                });
+            },
+        );
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn nov4_contended_mutex_dispatches_its_wait_before_retrying_ownership() {
@@ -218,8 +244,6 @@ mod tests {
         );
         assert_eq!(calls.get(), 1);
     }
-    use super::*;
-
     #[test]
     fn unlock_dispatches_a_wake_only_after_contention() {
         let mutex = Mutex::new();

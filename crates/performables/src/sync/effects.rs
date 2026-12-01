@@ -92,7 +92,7 @@ mod observation {
         }
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     pub(in crate::sync) fn with_retry_budget(budget: usize, run: impl FnOnce()) {
         struct Reset(Option<usize>);
         impl Drop for Reset {
@@ -105,7 +105,7 @@ mod observation {
     }
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
 pub(super) use observation::with_retry_budget;
 #[cfg(test)]
 pub(super) use observation::{
