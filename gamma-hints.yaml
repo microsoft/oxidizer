@@ -172758,6 +172758,9 @@ files:
   - package: seismograph_protocol
     target: test:monitor_io
     test: tests::unsafe_entries_and_injected_registry_errors_remain_visible
+  - package: seismograph_protocol
+    target: test:native_default
+    test: native_enumeration_reports_a_directory_removed_after_open
   mutants:
   - id: 0251da20a483
     unviable: true
@@ -172933,6 +172936,8 @@ files:
     killer: 20
   - id: e05c73cd3154
     killer: 9
+  - id: e0b8f1f0ae9f
+    killer: 25
   - id: e1427299dfa9
     unviable: true
   - id: e1e7a23dee1a
@@ -210658,8 +210663,8 @@ generalized:
     target: lib:seismograph_protocol
     test: io::tests::native_capabilities_share_the_os_but_never_a_mock_registry
   - package: seismograph_protocol
-    target: lib:seismograph_protocol
-    test: io::tests::native_enumeration_reports_a_missing_directory
+    target: test:native_default
+    test: native_enumeration_reports_a_directory_removed_after_open
   - package: seismograph_protocol
     target: lib:seismograph_protocol
     test: io::tests::native_wait_and_snapshot_persistence_have_observable_effects

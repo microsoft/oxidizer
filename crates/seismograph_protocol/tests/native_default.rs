@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Native monitor startup and transfer without requiring test-only features.
+//! Native monitor discovery, startup, and transfer without test-only features.
 
 #![cfg(not(miri))]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
@@ -66,4 +66,30 @@ fn native_transport_works_without_test_utilities() {
     server.read_exact(&mut bytes).unwrap();
     assert_eq!(&bytes, b"native");
     io.remove_descriptor(&publication.path).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn native_enumeration_reports_a_directory_removed_after_open() {
+    use std::fs;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use seismograph_protocol::Error;
+
+    let permissions = fs::Permissions::from_mode(0o700);
+    let temporary = tempfile::Builder::new().permissions(permissions.clone()).tempdir().unwrap();
+    // The creation mode is filtered by the process umask.
+    fs::set_permissions(temporary.path(), permissions).unwrap();
+    let path = temporary.path().to_owned();
+    let io = MonitorIo::new_native();
+    let owner = io.current_owner().unwrap();
+    let directory = Directory::open(&io, &path, &owner).unwrap();
+    temporary.close().unwrap();
+
+    let Err(Error::Registry { path: actual_path, source }) = directory.descriptors() else {
+        panic!("enumerating a removed directory must return a registry error");
+    };
+    assert_eq!(actual_path, path);
+    assert_eq!(source.kind(), ErrorKind::NotFound);
 }
