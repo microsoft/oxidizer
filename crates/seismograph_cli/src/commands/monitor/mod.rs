@@ -9,8 +9,10 @@ mod data;
 mod filter;
 mod filter_index;
 mod filter_ui;
+mod formatting;
 mod help;
 mod help_content;
+mod hotspot_analysis;
 mod live_activity;
 mod mimalloc_ui;
 mod mouse;
@@ -22,6 +24,7 @@ mod profile;
 mod runtime;
 mod runtime_timeline;
 mod snapshot;
+mod table_ui;
 mod task_events;
 mod ui;
 
@@ -132,7 +135,7 @@ fn refresh_is_due(now: Instant, next_refresh: Instant) -> bool {
 
 fn should_exit(app: &mut app::App, key: crossterm::event::KeyEvent) -> bool {
     let control_c = key.code == crossterm::event::KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
-    key.kind == KeyEventKind::Press && ((control_c && app.help.is_none()) || app.handle_key(key.code))
+    key.kind == KeyEventKind::Press && ((control_c && app.help.is_none()) || app.handle_key_with_modifiers(key.code, key.modifiers))
 }
 
 struct TerminalGuard<W: Write, D: FnMut() -> io::Result<()>> {

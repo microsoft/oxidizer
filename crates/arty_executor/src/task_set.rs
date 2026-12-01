@@ -28,10 +28,28 @@ impl TaskSet {
         self.shared.current()
     }
 
+    /// Returns the number of live tasks before a new task is registered.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.shared.task_count()
+    }
+
+    /// Returns whether the executor has no live tasks.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Returns the number of tasks waiting for the executor to accept them.
+    #[must_use]
+    pub fn queue_len(&self) -> usize {
+        self.shared.queued_task_count()
+    }
+
     /// Configures a future for registration as a new task.
     ///
     /// Call [`TaskBuilder::register`] to submit the task with its completion target.
-    /// The default configuration has no inspector or task observer.
+    /// The default configuration has no task monitor or task observer.
     /// The caller supplies the task's identity. Each task must have its own identity.
     ///
     /// # Examples
@@ -56,5 +74,23 @@ impl TaskSet {
     #[must_use]
     pub fn is_executing(&self) -> bool {
         crate::executor_context::is_executing(self.shared.wake().thread_id())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::Waker;
+
+    use super::*;
+    use crate::PanicPolicy;
+
+    #[test]
+    fn empty_task_set_reports_zero_live_and_queued_tasks() {
+        let shared = ExecutorShared::new_with_monitoring(Waker::noop().clone(), std::thread::current().id(), PanicPolicy::IGNORE, None);
+        let tasks = TaskSet::new(&shared);
+
+        assert_eq!(tasks.len(), 0);
+        assert!(tasks.is_empty());
+        assert_eq!(tasks.queue_len(), 0);
     }
 }
