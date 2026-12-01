@@ -107,10 +107,10 @@
 //! | Send and wait for mailbox space | [`ActorRef::tell`] or [`tell!`](macro@tell) |
 //! | Send and get the message back if the mailbox is closed | [`ActorRef::tell_owned`] |
 //! | Send only if the mailbox has space now | [`ActorRef::try_tell`] |
-//! | Ask with a variant that has only a `Reply` | [`ActorRef::ask`] |
+//! | Ask with a variant that has only a `Reply`, or with a closure | [`ActorRef::ask`] |
 //! | Ask with a variant that has one more field | [`ActorRef::ask_with`] |
 //! | Ask with a variant that has more fields | [`ask!`](macro@ask) |
-//! | Ask with a deadline | [`ActorRef::ask_timeout`], [`ActorRef::ask_with_timeout`], or [`ask_t!`](macro@ask_t) |
+//! | Ask with a deadline | [`ActorRef::ask_timeout`], [`ActorRef::ask_with_timeout`], or [`ask_timeout!`](macro@ask_timeout) |
 //!
 //! One deadline covers the wait for mailbox space and the wait for the answer.
 //! If the deadline passes after the mailbox took the request, the actor still

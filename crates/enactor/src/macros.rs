@@ -33,7 +33,7 @@ macro_rules! ask {
 
 /// Sends an ask message and waits up to a timeout for the reply.
 ///
-/// `ask_t!` takes the same message forms as [`ask!`](macro@crate::ask), then a
+/// `ask_timeout!` takes the same message forms as [`ask!`](macro@crate::ask), then a
 /// [`&Clock`](tick::Clock) and a [`Duration`](std::time::Duration). One
 /// deadline covers the wait for mailbox capacity and the wait for the reply.
 /// [`AskError::is_timeout`](crate::AskError::is_timeout) reports a missed
@@ -53,12 +53,12 @@ macro_rules! ask {
 /// # #[derive(Debug, PartialEq, Eq)] struct User;
 /// # enum Message { Lookup(UserId, Reply<User>) }
 /// # async fn example(actor: ActorRef<Message>, id: UserId, clock: &Clock) -> Result<User, AskError> {
-/// let user = enactor::ask_t!(actor, Message::Lookup(id), clock, Duration::from_secs(1)).await?;
+/// let user = enactor::ask_timeout!(actor, Message::Lookup(id), clock, Duration::from_secs(1)).await?;
 /// # Ok(user)
 /// # }
 /// ```
 #[macro_export]
-macro_rules! ask_t {
+macro_rules! ask_timeout {
     ($actor:expr, $($variant:ident)::+ ( $($args:expr),* $(,)? ), $clock:expr, $timeout:expr $(,)?) => {{
         let actor = ::core::clone::Clone::clone(&$actor);
         let clock = ::core::clone::Clone::clone($clock);

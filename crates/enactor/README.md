@@ -114,10 +114,10 @@ with a [`Reply<T>`][__link19] field, and the handler sends the answer through it
 |Send and wait for mailbox space|[`ActorRef::tell`][__link20] or [`tell!`][__link21]|
 |Send and get the message back if the mailbox is closed|[`ActorRef::tell_owned`][__link22]|
 |Send only if the mailbox has space now|[`ActorRef::try_tell`][__link23]|
-|Ask with a variant that has only a `Reply`|[`ActorRef::ask`][__link24]|
+|Ask with a variant that has only a `Reply`, or with a closure|[`ActorRef::ask`][__link24]|
 |Ask with a variant that has one more field|[`ActorRef::ask_with`][__link25]|
 |Ask with a variant that has more fields|[`ask!`][__link26]|
-|Ask with a deadline|[`ActorRef::ask_timeout`][__link27], [`ActorRef::ask_with_timeout`][__link28], or [`ask_t!`][__link29]|
+|Ask with a deadline|[`ActorRef::ask_timeout`][__link27], [`ActorRef::ask_with_timeout`][__link28], or [`ask_timeout!`][__link29]|
 
 One deadline covers the wait for mailbox space and the wait for the answer.
 If the deadline passes after the mailbox took the request, the actor still
@@ -257,7 +257,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbFHI_J0-9xKMbpKHHEglhuL4bsCOql494-v8bnPl7KGOumPlhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbe1aSHmv5MtMbdHAyIZua4qIbx6UrAMx4_kgbTPYUhpd85CthZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
  [__link0]: https://crates.io/crates/arty/0.7.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
@@ -280,7 +280,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link26]: macro@ask
  [__link27]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::ask_timeout
  [__link28]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::ask_with_timeout
- [__link29]: macro@ask_t
+ [__link29]: macro@ask_timeout
  [__link3]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef
  [__link30]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::tell
  [__link31]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::with_capacity

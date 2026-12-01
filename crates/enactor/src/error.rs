@@ -68,7 +68,7 @@ pub struct AskTimeoutError {
 /// [`ActorRef::ask`](crate::ActorRef::ask), [`ask!`](macro@crate::ask), and
 /// their forms with a deadline, such as
 /// [`ActorRef::ask_timeout`](crate::ActorRef::ask_timeout) and
-/// [`ask_t!`](macro@crate::ask_t), return this error. Each method below tests
+/// [`ask_timeout!`](macro@crate::ask_timeout), return this error. Each method below tests
 /// for one cause. Exactly one of them returns `true`.
 ///
 /// # Examples

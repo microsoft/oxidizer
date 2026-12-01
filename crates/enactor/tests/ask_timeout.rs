@@ -134,7 +134,7 @@ async fn ask_t_appends_the_reply_to_a_payload_variant(cx: TaskContext) {
     let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
     let clock = frozen_clock();
 
-    let value = enactor::ask_t!(actor, Request::Echo(5), &clock, TIMEOUT).await.unwrap();
+    let value = enactor::ask_timeout!(actor, Request::Echo(5), &clock, TIMEOUT).await.unwrap();
 
     assert_eq!(value, 5);
 }
@@ -144,7 +144,7 @@ async fn ask_t_accepts_a_zero_payload_variant(cx: TaskContext) {
     let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
     let clock = frozen_clock();
 
-    enactor::ask_t!(actor, Request::Ping, &clock, TIMEOUT).await.unwrap();
+    enactor::ask_timeout!(actor, Request::Ping, &clock, TIMEOUT).await.unwrap();
 }
 
 #[arty::test]
@@ -152,7 +152,7 @@ async fn ask_t_works_on_a_spawned_handle(cx: TaskContext) {
     let actor = ActorRuntime::new(&cx).builder().spawn(Responder::default());
     let clock = frozen_clock();
 
-    let value = enactor::ask_t!(actor, Request::Echo(5), &clock, TIMEOUT).await.unwrap();
+    let value = enactor::ask_timeout!(actor, Request::Echo(5), &clock, TIMEOUT).await.unwrap();
 
     assert_eq!(value, 5);
 }
