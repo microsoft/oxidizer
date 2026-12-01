@@ -81,13 +81,11 @@ The bundled transport runs on Tokio. Use a custom transport for another runtime.
 
 ```rust
 use fetch::{HttpClient, HttpError};
-use observed::Sink;
 
 #[tokio::main]
 async fn main() -> Result<(), HttpError> {
     // Create a client with the bundled Tokio transport.
-    // An application passes its own sink. `Sink::noop()` drops every event.
-    let client: HttpClient = HttpClient::new_tokio(Sink::noop());
+    let client: HttpClient = HttpClient::new_tokio();
 
     // Return an error for a `4xx` or `5xx` status, then read the body as text.
     let body: String = client.get("https://example.com").fetch_text_body().await?;
@@ -534,8 +532,7 @@ Reuse clients, parse repeated URIs once, and keep binary data in [`BytesView`][_
 
 ```rust
 // Create one client and reuse it.
-// An application passes its own sink. `Sink::noop()` drops every event.
-let client = HttpClient::new_tokio(Sink::noop());
+let client = HttpClient::new_tokio();
 
 // Parse repeated URIs once.
 let users_uri: Uri = "https://api.example.com/users".parse()?;
@@ -591,12 +588,10 @@ The default client applies the selected TLS backend:
 
 ```rust
 use fetch::HttpClient;
-use observed::Sink;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // An application passes its own sink. `Sink::noop()` drops every event.
-    let client = HttpClient::new_tokio(Sink::noop());
+    let client = HttpClient::new_tokio();
 
     // Send an HTTPS request.
     let response = client.get("https://www.example.com").fetch_text().await?;
@@ -718,7 +713,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb2nEvYZ07DMsbqS-GpL6T0sQbn8M1fPbMLTgbSeILmFVa7plhZIeCZWJ5dGVzZjEuMTIuMYJoYnl0ZXNidWZmMC4xNS4wgmVmZXRjaGYwLjIyLjCCb2h0dHBfZXh0ZW5zaW9uc2YwLjE2LjCCZ2xheWVyZWRmMC4zLjEwgmhzZWF0YmVsdGYwLjEzLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbjnPB2dqfMiobKgH-yrgsRM0bH0nTEWEFWeEb9Z1V2ibxmaVhZIeCZWJ5dGVzZjEuMTIuMYJoYnl0ZXNidWZmMC4xNS4wgmVmZXRjaGYwLjIyLjCCb2h0dHBfZXh0ZW5zaW9uc2YwLjE2LjCCZ2xheWVyZWRmMC4zLjEwgmhzZWF0YmVsdGYwLjEzLjCCbXRlbXBsYXRlZF91cmllMC43LjI
  [__link0]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient::post

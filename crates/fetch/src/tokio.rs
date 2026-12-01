@@ -167,8 +167,9 @@ impl HttpClient {
 
     /// Creates an HTTP client for Tokio.
     ///
-    /// This method uses the default configuration. Use [`builder_tokio`][Self::builder_tokio] to
-    /// change the configuration or pass custom [`TokioDeps`].
+    /// This method uses the default configuration and [`Sink::noop()`], so the client records no
+    /// telemetry. Use [`builder_tokio`][Self::builder_tokio] to change the configuration or pass
+    /// custom [`TokioDeps`] with a sink.
     ///
     /// Available only when compiled with the `tokio` feature and a TLS backend
     /// (`rustls` and/or `native-tls`).
@@ -177,8 +178,8 @@ impl HttpClient {
     ///
     /// Panics if called outside of a Tokio runtime context.
     #[must_use]
-    pub fn new_tokio(sink: Sink) -> Self {
-        Self::builder_tokio(TokioDeps::new(sink)).build()
+    pub fn new_tokio() -> Self {
+        Self::builder_tokio(TokioDeps::new(Sink::noop())).build()
     }
 }
 
@@ -580,7 +581,7 @@ mod tests {
     #[tokio::test]
     async fn new_tokio_uses_default_deps() {
         // new_tokio uses TokioDeps::new, Clock::new_tokio, and the standard pipeline.
-        let client = HttpClient::new_tokio(Sink::noop());
+        let client = HttpClient::new_tokio();
 
         assert!(client.pipeline().is_standard());
     }

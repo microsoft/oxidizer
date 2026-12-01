@@ -82,13 +82,11 @@
 //! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 //! # {
 //! use fetch::{HttpClient, HttpError};
-//! use observed::Sink;
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), HttpError> {
 //!     // Create a client with the bundled Tokio transport.
-//!     // An application passes its own sink. `Sink::noop()` drops every event.
-//!     let client: HttpClient = HttpClient::new_tokio(Sink::noop());
+//!     let client: HttpClient = HttpClient::new_tokio();
 //!
 //!     // Return an error for a `4xx` or `5xx` status, then read the body as text.
 //!     let body: String = client.get("https://example.com").fetch_text_body().await?;
@@ -623,12 +621,10 @@
 //!
 //! ```rust,no_run
 //! # use fetch::{HttpClient, Uri};
-//! # use observed::Sink;
 //! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! // Create one client and reuse it.
-//! // An application passes its own sink. `Sink::noop()` drops every event.
-//! let client = HttpClient::new_tokio(Sink::noop());
+//! let client = HttpClient::new_tokio();
 //!
 //! // Parse repeated URIs once.
 //! let users_uri: Uri = "https://api.example.com/users".parse()?;
@@ -689,12 +685,10 @@
 //! # #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 //! # {
 //! use fetch::HttpClient;
-//! use observed::Sink;
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     // An application passes its own sink. `Sink::noop()` drops every event.
-//!     let client = HttpClient::new_tokio(Sink::noop());
+//!     let client = HttpClient::new_tokio();
 //!
 //!     // Send an HTTPS request.
 //!     let response = client.get("https://www.example.com").fetch_text().await?;
