@@ -3,16 +3,18 @@
 
 //! Compares Arty task spawning with Observed disabled and enabled.
 //!
-//! Runtime setup and warm-up are outside measurement. Each workload measures
-//! 4096 tasks. The local workload spawns and awaits sequential children on one
-//! worker. The remote workload submits 64 batches of 64 tasks to four workers.
-//! Use Criterion for the wall-clock comparison. Native probes include
-//! multithreaded scheduler activity, so their instruction counts are not
-//! isolated task-spawn costs.
+//! The workload shape and Criterion settings match the Arty task-spawn benchmark
+//! so the Observed-disabled result can serve as a local comparison. The local
+//! workload spawns sequential children on one worker. The remote workload
+//! submits batches across multiple workers. Runtime setup and warm-up are
+//! outside measurement. Native instruction counts include multithreaded
+//! scheduler activity, so they are not isolated task-spawn costs.
 
+use std::any::type_name;
 use std::borrow::BorrowMut;
+use std::fmt;
 use std::hint::black_box;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use arty::runtime::Runtime;
 use arty::runtime::policy::{MonitorPolicy, WorkersPolicy};
@@ -21,7 +23,9 @@ use criterion::{BenchmarkId, Criterion, Throughput};
 use metabench::benchmark;
 use observed::Sink;
 use observed_arty::ObservedExt as _;
+use tick::SimpleClock;
 
+// These values match the Arty task-spawn benchmark for a comparable workload.
 const BATCH_SIZE: usize = 64;
 const BATCHES: usize = 64;
 const TASK_COUNT: usize = BATCH_SIZE * BATCHES;
@@ -48,14 +52,29 @@ impl Workload {
     }
 }
 
-#[derive(Debug)]
+/// Retains one runtime and its reusable remote handle storage across benchmark calls.
 struct Case {
     runtime: Runtime,
+    /// Keeps the remote batch allocation across measured runs.
+    ///
+    /// Each remote batch clears and refills this vector instead of growing a
+    /// fresh allocation inside the timed workload.
     handles: Vec<JoinHandle<()>>,
+    clock: SimpleClock,
     workload: Workload,
 }
 
+impl fmt::Debug for Case {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(type_name::<Self>())
+            .field("workload", &self.workload)
+            .field("handle_count", &self.handles.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Case {
+    /// Creates and warms one benchmark configuration.
     fn new(workload: Workload, observed_enabled: bool) -> Self {
         let builder = Runtime::builder()
             .workers(WorkersPolicy::exactly(workload.workers()))
@@ -69,6 +88,7 @@ impl Case {
         let mut case = Self {
             runtime,
             handles: Vec::with_capacity(BATCH_SIZE),
+            clock: SimpleClock::new_system(),
             workload,
         };
         black_box(case.run());
@@ -78,8 +98,8 @@ impl Case {
     fn run(&mut self) -> Duration {
         match self.workload {
             Workload::Local => {
-                let parent = self.runtime.scheduler().spawn_anywhere((), |cx, ()| async move {
-                    let start = Instant::now();
+                let parent = self.runtime.scheduler().spawn_anywhere(self.clock.clone(), |cx, clock| async move {
+                    let start = clock.instant();
                     for _ in 0..TASK_COUNT {
                         cx.scheduler()
                             .spawn(async |_| black_box(()))
@@ -91,7 +111,7 @@ impl Case {
                 futures::executor::block_on(parent).expect("benchmark parent succeeds")
             }
             Workload::Remote => {
-                let start = Instant::now();
+                let start = self.clock.instant();
                 for _ in 0..BATCHES {
                     self.handles.clear();
                     self.handles
@@ -107,6 +127,8 @@ impl Case {
 }
 
 fn configured_criterion() -> Criterion {
+    // Match the Arty task-spawn benchmark so both Criterion reports use the
+    // same statistical workload for the wall-clock comparison.
     Criterion::default()
         .sample_size(50)
         .warm_up_time(Duration::from_millis(500))

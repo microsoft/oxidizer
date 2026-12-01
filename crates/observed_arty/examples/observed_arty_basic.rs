@@ -22,6 +22,8 @@ use observed_arty::ObservedExt as _;
 #[derive(Enrichment)]
 struct RequestContext {
     #[dimension(log = "request.id")]
+    // `request-42` is a synthetic constant for this demonstration. Production
+    // values that can contain user data need data classification instead.
     #[unredacted]
     request_id: &'static str,
 }
@@ -39,7 +41,7 @@ impl EventProcessor for PrintingProcessor {
 
     fn process(&self, event: &EventView<'_>) {
         let mut enrichment_names = Vec::new();
-        let _ = event.visit_enrichments(&mut |description, _get_value| {
+        _ = event.visit_enrichments(&mut |description, _get_value| {
             enrichment_names.push(description.field_name());
             ControlFlow::Continue(())
         });
@@ -51,7 +53,7 @@ impl EventProcessor for PrintingProcessor {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn main() -> Result<(), ohno::AppError> {
     let sink = Sink::builder("example").processors(vec![Arc::new(PrintingProcessor)]).build();
     let runtime = Runtime::builder()
         .workers(WorkersPolicy::exactly(2))
@@ -74,11 +76,10 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     emit!(sink, TaskObserved);
                 })
                 .await
-                .expect("the child task must complete");
         }
         .enrich(&sink, RequestContext { request_id: "request-42" })
-        .await;
-    })?;
+        .await
+    })??;
 
     runtime.stop()?;
     Ok(())
