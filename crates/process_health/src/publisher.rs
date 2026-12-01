@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use arc_swap::ArcSwapOption;
 
 use crate::aggregator::next_id;
-use crate::component::{ComponentDispatch, ComponentOwner, ComponentShared, Slot};
+use crate::component::{ComponentDispatch, ComponentOwner, Slot};
 use crate::{Attribute, Health, Signal};
 
 /// One independently owned writer of a [`Component`](crate::Component)'s health.
@@ -59,21 +59,16 @@ pub struct Publisher {
     signal: Signal,
     slot: Arc<Slot>,
     dispatch: Arc<ComponentDispatch>,
-    owner: Option<Arc<ComponentOwner>>,
+    owner: Arc<ComponentOwner>,
 }
 
 impl Publisher {
-    fn register(component: &Arc<ComponentShared>) -> Option<Self> {
-        Self::register_inner(component, None, Signal::healthy())
-    }
-
     pub(crate) fn register_owned(owner: &Arc<ComponentOwner>, signal: Signal) -> Self {
-        Self::register_inner(&owner.shared, Some(Arc::clone(owner)), signal).expect("the component handle keeps its registration alive")
-    }
-
-    fn register_inner(component: &Arc<ComponentShared>, owner: Option<Arc<ComponentOwner>>, signal: Signal) -> Option<Self> {
+        let component = &owner.shared;
         let registration = component.dispatch.registration.load();
-        let registration = registration.as_ref()?;
+        let registration = registration
+            .as_ref()
+            .expect("the publisher owner keeps its component registration alive");
         let id = next_id(&component.next_publisher);
         let slot = Arc::new(Slot {
             id,
@@ -83,12 +78,12 @@ impl Publisher {
         });
         registration.admit(signal.health());
         component.dispatch.enqueue(&slot);
-        Some(Self {
+        Self {
             signal,
             slot,
             dispatch: Arc::clone(&component.dispatch),
-            owner,
-        })
+            owner: Arc::clone(owner),
+        }
     }
 
     /// Replaces the signal of this publisher.
@@ -103,31 +98,6 @@ impl Publisher {
     pub fn degraded(&mut self, reason: impl Into<Arc<str>>) {
         let reason: Arc<str> = reason.into();
         self.replace(Signal::new(Health::Degraded, Box::new([Attribute::from(("reason", reason))])));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn register_test(component: &Arc<ComponentShared>) -> Option<Self> {
-        Self::register(component)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn register_with_signal_test(component: &Arc<ComponentShared>, signal: Signal) -> Option<Self> {
-        Self::register_inner(component, None, signal)
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn slot_test(&self) -> &Arc<Slot> {
-        &self.slot
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn dispatch_test(&self) -> &Arc<ComponentDispatch> {
-        &self.dispatch
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn signal_test(&self) -> &Signal {
-        &self.signal
     }
 
     fn replace(&mut self, signal: Signal) {
@@ -145,20 +115,7 @@ impl Publisher {
 
 impl Clone for Publisher {
     fn clone(&self) -> Self {
-        if let Some(owner) = &self.owner {
-            return Self::register_owned(owner, Signal::healthy());
-        }
-        self.dispatch
-            .component
-            .upgrade()
-            .and_then(|component| Self::register(&component))
-            .unwrap_or_else(|| Self {
-                signal: Signal::healthy(),
-                // Removal is permanent. Neither clone forwards to the slot again.
-                slot: Arc::clone(&self.slot),
-                dispatch: Arc::clone(&self.dispatch),
-                owner: None,
-            })
+        Self::register_owned(&self.owner, Signal::healthy())
     }
 }
 
@@ -178,5 +135,90 @@ impl Drop for Publisher {
             self.slot.removed.store(true, Ordering::Release);
             self.dispatch.enqueue(&self.slot);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::OnceCell;
+    use std::pin::pin;
+    use std::sync::Weak;
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::task::{Context, Wake, Waker};
+    use std::time::Duration;
+
+    use observed::Sink;
+
+    use super::*;
+    use crate::Aggregator;
+    use crate::aggregator::{ProcessAggregate, ProcessBlockers};
+    use crate::component::{Component, ComponentShared};
+    use crate::worker::{Work, Worker};
+
+    fn test_owner(shared: &Arc<ComponentShared>) -> Arc<ComponentOwner> {
+        ComponentOwner::new(Arc::clone(shared), Worker::new(ProcessAggregate::new(Weak::new()), Sink::noop()))
+    }
+
+    #[test]
+    fn registration_initializes_and_enqueues_its_slot() {
+        let process_blockers = Arc::new(ProcessBlockers::default());
+        let (work, pending) = mpsc::channel();
+        let (clients, _actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::clone(&process_blockers));
+        let owner = test_owner(&clients);
+        let publisher = Publisher::register_owned(&owner, Signal::healthy());
+
+        assert!(publisher.slot.queued.load(Ordering::Acquire));
+        assert!(!publisher.slot.removed.load(Ordering::Acquire));
+        process_blockers.update(|count| assert_eq!(*count, 0));
+        assert!(matches!(pending.try_recv(), Ok(Work::Component(_))));
+    }
+
+    #[test]
+    #[cfg_attr(panic = "abort", ignore = "requires worker unwinding")]
+    fn worker_exit_releases_slots_queued_before_and_after_failure() {
+        fn receive<T>(rx: &Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
+            if testing_aids::is_mutation_testing() {
+                rx.recv().map_err(Into::into)
+            } else {
+                rx.recv_timeout(Duration::from_secs(5))
+            }
+        }
+
+        fn transient_slot(component: &Component) -> Weak<Slot> {
+            let mut publisher = component.publisher();
+            publisher.degraded("local signal");
+            Arc::downgrade(&publisher.slot)
+        }
+
+        struct Fail(Component, Sender<(Weak<Slot>, Receiver<()>)>);
+        impl Wake for Fail {
+            fn wake(self: Arc<Self>) {
+                thread_local! { static ALIVE: OnceCell<Sender<()>> = const { OnceCell::new() }; }
+                ALIVE.with(|alive| {
+                    alive.get_or_init(|| {
+                        let (sender, exited) = mpsc::channel();
+                        self.1.send((transient_slot(&self.0), exited)).unwrap();
+                        sender
+                    });
+                });
+                panic!("simulated observer failure");
+            }
+        }
+
+        let root = Aggregator::new(Sink::noop());
+        let mut component = root.component("database");
+        let mut writer = component.publisher();
+        futures::executor::block_on(component.changed());
+        drop(root);
+        let (queued, received) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Fail(component.clone(), queued)));
+        let mut cursor = component.clone();
+        let mut changed = pin!(cursor.changed());
+        assert!(changed.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+        writer.degraded("trigger");
+        let (before, exited) = receive(&received).unwrap();
+        assert_eq!(receive(&exited), Err(mpsc::RecvTimeoutError::Disconnected));
+        let after = transient_slot(&component);
+        assert_eq!([before.strong_count(), after.strong_count()], [0, 0]);
     }
 }

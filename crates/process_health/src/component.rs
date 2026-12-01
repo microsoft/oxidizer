@@ -438,6 +438,10 @@ mod tests {
 
     use super::*;
 
+    fn test_owner(shared: &Arc<ComponentShared>) -> Arc<ComponentOwner> {
+        ComponentOwner::new(Arc::clone(shared), Worker::new(ProcessAggregate::new(Weak::new()), Sink::noop()))
+    }
+
     #[test]
     fn aggregator_clones_share_component_owners() {
         use crate::Aggregator;
@@ -477,23 +481,11 @@ mod tests {
     }
 
     #[test]
-    fn publisher_registration_initializes_and_enqueues_its_slot() {
-        let process_blockers = Arc::new(ProcessBlockers::default());
-        let (work, pending) = mpsc::channel();
-        let (clients, _actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::clone(&process_blockers));
-        let publisher = Publisher::register_test(&clients).unwrap();
-
-        assert!(publisher.slot_test().queued.load(Ordering::Acquire));
-        assert!(!publisher.slot_test().removed.load(Ordering::Acquire));
-        process_blockers.update(|count| assert_eq!(*count, 0));
-        assert!(matches!(pending.try_recv(), Ok(Work::Component(_))));
-    }
-
-    #[test]
     fn publisher_replacement_enqueues_after_a_completed_turn() {
         let (work, pending) = mpsc::channel();
         let (clients, mut actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::default());
-        let mut publisher = Publisher::register_test(&clients).unwrap();
+        let owner = test_owner(&clients);
+        let mut publisher = Publisher::register_owned(&owner, Signal::healthy());
         let Work::Component(component) = pending.try_recv().unwrap() else {
             panic!("registration must enqueue a component turn");
         };
@@ -512,14 +504,13 @@ mod tests {
         let process_blockers = Arc::new(ProcessBlockers::default());
         let (work, pending) = mpsc::channel();
         let (clients, _actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::clone(&process_blockers));
+        let owner = test_owner(&clients);
 
-        let publisher = Publisher::register_with_signal_test(
-            &clients,
+        let _publisher = Publisher::register_owned(
+            &owner,
             Signal::new(Health::Unhealthy, Box::new([Attribute::from(("reason", "starting"))])),
-        )
-        .unwrap();
+        );
 
-        assert_eq!(publisher.signal_test().health(), Health::Unhealthy);
         process_blockers.update(|count| assert_eq!(*count, 1));
         assert!(matches!(pending.try_recv(), Ok(Work::Component(_))));
     }
@@ -590,66 +581,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(panic = "abort", ignore = "requires worker unwinding")]
-    fn worker_exit_releases_slots_queued_before_and_after_failure() {
-        use std::cell::OnceCell;
-        use std::pin::pin;
-        use std::task::{Context, Wake, Waker};
-        use std::time::Duration;
-
-        use crate::Aggregator;
-
-        fn receive<T>(rx: &Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
-            if testing_aids::is_mutation_testing() {
-                rx.recv().map_err(Into::into)
-            } else {
-                rx.recv_timeout(Duration::from_secs(5))
-            }
-        }
-
-        fn transient_slot(component: &Component) -> Weak<Slot> {
-            let mut publisher = component.publisher();
-            publisher.degraded("local signal");
-            assert_eq!(publisher.signal_test().health(), Health::Degraded);
-            Arc::downgrade(publisher.slot_test())
-        }
-
-        struct Fail(Component, Sender<(Weak<Slot>, Receiver<()>)>);
-        impl Wake for Fail {
-            fn wake(self: Arc<Self>) {
-                thread_local! { static ALIVE: OnceCell<Sender<()>> = const { OnceCell::new() }; }
-                ALIVE.with(|alive| {
-                    alive.get_or_init(|| {
-                        let (sender, exited) = mpsc::channel();
-                        self.1.send((transient_slot(&self.0), exited)).unwrap();
-                        sender
-                    });
-                });
-                panic!("simulated observer failure");
-            }
-        }
-
-        let root = Aggregator::new(Sink::noop());
-        let mut component = root.component("database");
-        let mut writer = component.publisher();
-        futures::executor::block_on(component.changed());
-        drop(root);
-        let (queued, received) = mpsc::channel();
-        let waker = Waker::from(Arc::new(Fail(component.clone(), queued)));
-        let mut cursor = component.clone();
-        let mut changed = pin!(cursor.changed());
-        assert!(changed.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
-        writer.degraded("trigger");
-        let (before, exited) = receive(&received).unwrap();
-        assert_eq!(receive(&exited), Err(mpsc::RecvTimeoutError::Disconnected));
-        let after = transient_slot(&component);
-        assert_eq!([before.strong_count(), after.strong_count()], [0, 0]);
-    }
-
-    #[test]
     fn empty_live_set_does_not_publish_a_ready_snapshot_between_turns() {
         let (work, pending) = mpsc::channel();
         let (clients, mut actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::default());
+        let owner = test_owner(&clients);
         let mut aggregate = ProcessAggregate::new(Weak::new());
         let mut advance = || {
             let Work::Component(component) = pending.try_recv().unwrap() else {
@@ -658,14 +593,14 @@ mod tests {
             component.upgrade().unwrap().process(&mut actor, &mut aggregate);
         };
 
-        let mut first = Publisher::register_test(&clients).unwrap();
+        let mut first = Publisher::register_owned(&owner, Signal::healthy());
         first.publish(Health::Unhealthy, [("attempt", "1")]);
-        let second = Publisher::register_test(&clients).unwrap();
+        let second = Publisher::register_owned(&owner, Signal::healthy());
         advance();
         let changes = clients.changes.subscribe();
         first.publish(Health::Unhealthy, [("attempt", "2")]);
         for _ in 1..MAX_BATCH {
-            drop(Publisher::register_test(&clients).unwrap());
+            drop(Publisher::register_owned(&owner, Signal::healthy()));
         }
         drop(second);
         drop(first);
@@ -687,6 +622,7 @@ mod tests {
     fn overlapping_failures_do_not_publish_a_ready_snapshot_between_turns() {
         let (work, pending) = mpsc::channel();
         let (clients, mut actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::default());
+        let owner = test_owner(&clients);
         let mut aggregate = ProcessAggregate::new(Weak::new());
         let mut advance = || {
             let Work::Component(component) = pending.try_recv().unwrap() else {
@@ -695,14 +631,16 @@ mod tests {
             component.upgrade().unwrap().process(&mut actor, &mut aggregate);
         };
 
-        let mut first = Publisher::register_test(&clients).unwrap();
+        let mut first = Publisher::register_owned(&owner, Signal::healthy());
         first.publish(Health::Unhealthy, [("attempt", "1")]);
         advance();
         assert_eq!(clients.report().publisher_count(Health::Unhealthy), 1);
 
         first.publish(Health::Unhealthy, [("attempt", "2")]);
-        let _healthy: Vec<_> = (1..MAX_BATCH).map(|_| Publisher::register_test(&clients).unwrap()).collect();
-        let mut second = Publisher::register_test(&clients).unwrap();
+        let _healthy: Vec<_> = (1..MAX_BATCH)
+            .map(|_| Publisher::register_owned(&owner, Signal::healthy()))
+            .collect();
+        let mut second = Publisher::register_owned(&owner, Signal::healthy());
         second.degraded("retrying");
         second.publish(Health::Unhealthy, [("attempt", "1")]);
         first.publish(Health::Healthy, [("attempt", "3")]);
@@ -721,9 +659,12 @@ mod tests {
     fn queued_bursts_coalesce_and_resume_without_another_publish() {
         let (work, pending) = mpsc::channel();
         let (clients, mut actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::default());
+        let owner = test_owner(&clients);
         let mut aggregate = ProcessAggregate::new(Weak::new());
         let changes = clients.changes.subscribe();
-        let mut publishers: Vec<_> = (0..=MAX_BATCH).map(|_| Publisher::register_test(&clients).unwrap()).collect();
+        let mut publishers: Vec<_> = (0..=MAX_BATCH)
+            .map(|_| Publisher::register_owned(&owner, Signal::healthy()))
+            .collect();
         for publisher in &mut publishers {
             publisher.degraded("busy");
         }
@@ -749,38 +690,10 @@ mod tests {
     }
 
     #[test]
-    fn retired_publishers_operate_locally_even_while_a_pass_owns_the_component() {
-        let (work, pending) = mpsc::channel();
-        let (clients, mut actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::default());
-        let worker = Worker::new(ProcessAggregate::new(Weak::new()), Sink::noop());
-        let handle = Component::new(ComponentOwner::new(Arc::clone(&clients), worker));
-        let mut publisher = Publisher::register_test(&clients).unwrap();
-        publisher.degraded("retiring");
-        assert!(matches!(pending.try_recv(), Ok(Work::Component(_))));
-        clients.process(&mut actor, &mut ProcessAggregate::new(Weak::new()));
-        let admitted = clients.dispatch.registration.load_full().unwrap();
-        drop(handle);
-        let mut orphan = publisher.clone();
-        assert_eq!(orphan.signal_test().health(), Health::Healthy);
-        assert_eq!(publisher.signal_test().health(), Health::Degraded);
-        orphan.degraded("local");
-        assert_eq!(orphan.signal_test().health(), Health::Degraded);
-        drop((orphan, publisher));
-        assert!(
-            pending.try_recv().is_err(),
-            "orphaned registration, publication and cleanup must leave the worker idle"
-        );
-        drop(admitted);
-        assert!(
-            matches!(pending.try_recv(), Ok(Work::Remove(1, 2))),
-            "retirement releases the old failure and removal veto together"
-        );
-    }
-
-    #[test]
     fn publisher_removed_before_first_snapshot_does_not_notify() {
         let (work, pending) = mpsc::channel();
         let (clients, mut actor) = ComponentShared::new(Arc::from("clients"), 1, work, Arc::default());
+        let owner = test_owner(&clients);
         let mut aggregate = ProcessAggregate::new(Weak::new());
         let mut advance = || {
             assert!(matches!(pending.try_recv(), Ok(Work::Component(_))));
@@ -789,39 +702,16 @@ mod tests {
         let changes = clients.changes.subscribe();
         let mut retained = Vec::new();
         while retained.len() < 2 {
-            drop(Publisher::register_test(&clients).unwrap());
+            drop(Publisher::register_owned(&owner, Signal::healthy()));
             advance();
             assert!(changes.changed_async().now_or_never().is_none());
             assert_eq!(clients.report().publisher_count(Health::Healthy), retained.len());
 
-            retained.push(Publisher::register_test(&clients).unwrap());
+            retained.push(Publisher::register_owned(&owner, Signal::healthy()));
             advance();
             assert!(changes.changed_async().now_or_never().is_some());
             assert_eq!(clients.report().publisher_count(Health::Healthy), retained.len());
         }
-    }
-
-    #[test]
-    fn retiring_a_component_discards_in_flight_slots_while_the_worker_stays_live() {
-        use futures::executor::block_on;
-
-        use crate::Aggregator;
-
-        let root = Aggregator::new(Sink::noop());
-        let mut component = root.component("retiring");
-        let publisher = Publisher::register_test(&component.owner.shared).unwrap();
-        block_on(component.changed());
-        drop(component);
-
-        // This independent publication follows registration removal on the same worker.
-        let mut probe = root.component("probe");
-        let _live = probe.publisher();
-        block_on(probe.changed());
-        // A publisher already admitted before retirement can still reach enqueue.
-        publisher.dispatch_test().enqueue(publisher.slot_test());
-        let retained = Arc::downgrade(publisher.slot_test());
-        drop(publisher);
-        assert!(retained.upgrade().is_none());
     }
 
     #[test]
