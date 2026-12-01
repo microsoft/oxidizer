@@ -8,7 +8,7 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::time::Duration;
 
 use enactor::{
-    Actor, ActorExit, ActorId, ActorRef, ActorRuntime, AskError, CompletionTimeoutError, Context, Reply, SpawnedActor, TellError,
+    Actor, ActorExit, ActorId, ActorRef, ActorRuntime, AskError, CompletionTimeoutError, Context, Inbox, Reply, SpawnedActor, TellError,
     TimerHandle, TryTellError,
 };
 
@@ -162,6 +162,30 @@ fn future_size<A: 'static, F>(_: impl FnOnce(&'static A) -> F) -> usize {
     size_of::<F>()
 }
 
+/// A message type with no `Debug` impl.
+struct Opaque;
+
+#[arty::test]
+async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
+    let (printed_tx, printed) = oneshot::channel();
+    let spawned = ActorRuntime::new(&cx)
+        .builder()
+        .spawn_with(async move |inbox: &mut Inbox<Opaque>, ctx: &Context<Opaque>| {
+            let _ = printed_tx.send((format!("{inbox:?}"), format!("{ctx:?}")));
+        });
+    let id = spawned.id();
+    let (inbox, ctx) = printed.await.unwrap();
+
+    assert_eq!(format!("{:?}", spawned.actor()), format!("ActorRef {{ id: {id:?}, .. }}"));
+    assert_eq!(
+        format!("{spawned:?}"),
+        format!("SpawnedActor {{ id: {id:?}, thread: {:?}, .. }}", spawned.thread())
+    );
+    assert_eq!(ctx, format!("Context {{ id: {id:?}, .. }}"));
+    assert_eq!(inbox, "Inbox { state: Running, .. }");
+    assert_eq!(format!("{:?}", Reply::<Opaque>::channel().0), "Reply { .. }");
+}
+
 #[test]
 fn retained_handle_futures_match_actor_ref_sizes() {
     type Payload = [u8; 1024];
@@ -240,7 +264,7 @@ async fn clones_of_a_handle_are_equal(cx: arty::task::Context) {
 
     let clone = actor.clone();
 
-    assert!(clone == actor);
+    assert_eq!(clone, actor);
 }
 
 #[arty::test]
@@ -250,7 +274,7 @@ async fn handles_of_different_actors_are_not_equal_and_hash_differently(cx: arty
     let second: ActorRef<Identify> = runtime.spawn(IdActor);
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
 
-    assert!(first != second);
+    assert_ne!(first, second);
     assert_eq!(hasher.hash_one(&first), hasher.hash_one(first.clone()));
     assert_ne!(hasher.hash_one(&first), hasher.hash_one(&second));
 }

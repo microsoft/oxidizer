@@ -77,7 +77,7 @@ async fn spawn_return_types_are_consistent(cx: TaskContext) {
     let spawned_from_builder: SpawnedActor<ThreadMessage> = rt.builder().spawn(ThreadActor { thread_id: None });
     let builder_actor_ref: ActorRef<ThreadMessage> = spawned_from_builder.into();
     let borrowed: &ActorRef<ThreadMessage> = spawned.as_ref();
-    assert!(borrowed == spawned.actor());
+    assert_eq!(borrowed, spawned.actor());
 
     actor_ref.stop().await.expect("actor stop failed");
     spawned.actor().stop().await.expect("spawned actor stop failed");

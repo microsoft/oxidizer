@@ -233,19 +233,3 @@ fn inbox_errors_say_why_no_message_came() {
 
     assert_eq!(texts, ["the inbox is closed", "the inbox is empty", "the inbox is closed"]);
 }
-
-#[arty::test]
-async fn debug_output_names_the_parts_of_the_inbox_and_the_context(cx: TaskContext) {
-    let (output_tx, output) = oneshot::channel();
-    let _actor: ActorRef<u32> = ActorRuntime::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
-        let _ = output_tx.send((format!("{inbox:?}"), format!("{ctx:?}")));
-    });
-
-    let (inbox, ctx) = output.await.unwrap();
-
-    assert!(
-        ["Inbox {", "Delivery {", "Timers {"].iter().all(|part| inbox.contains(part)),
-        "{inbox}"
-    );
-    assert!(["Context {", "TimerStarter"].iter().all(|part| ctx.contains(part)), "{ctx}");
-}

@@ -62,14 +62,6 @@ impl<M: Message> Delivery<M> {
     }
 }
 
-impl<M: Message> std::fmt::Debug for Delivery<M> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Delivery")
-            .field("has_stream", &self.stream.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::future::poll_fn;

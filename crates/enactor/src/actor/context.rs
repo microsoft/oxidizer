@@ -3,6 +3,7 @@
 
 //! Context passed to [`Actor::handle`](crate::Actor::handle).
 
+use std::fmt;
 use std::time::Duration;
 
 use futures::stream;
@@ -54,12 +55,18 @@ const MIN_DELAY: Duration = Duration::from_millis(1);
 ///     }
 /// }
 /// ```
-#[derive(Debug)]
 pub struct Context<M: Message> {
     actor_ref: ActorRef<M>,
     runtime: ActorRuntime,
     timers: TimerStarter<M>,
     control: Option<Control>,
+}
+
+/// Prints the id of the actor, so the message type needs no `Debug` impl.
+impl<M: Message> fmt::Debug for Context<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Context").field("id", &self.id()).finish_non_exhaustive()
+    }
 }
 
 impl<M: Message> Context<M> {

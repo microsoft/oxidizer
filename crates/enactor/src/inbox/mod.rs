@@ -12,6 +12,7 @@ mod delivery;
 mod state;
 
 use std::cell::Cell;
+use std::fmt;
 use std::future::poll_fn;
 use std::task::{Context as TaskContext, Poll};
 
@@ -68,7 +69,6 @@ async fn yield_now() {
 /// [`Actor`](crate::Actor) never sees its inbox. A receive-loop actor gets
 /// `&mut Inbox` and calls [`recv`](Self::recv) itself. See
 /// [`ActorSpawner::spawn_with`](crate::ActorSpawner::spawn_with) for an example.
-#[derive(Debug)]
 pub struct Inbox<M: Message> {
     delivery: Delivery<M>,
     control_rx: Receiver<Control>,
@@ -76,6 +76,13 @@ pub struct Inbox<M: Message> {
     state: Cell<State>,
     /// `recv` calls left before the next cooperative yield.
     recv_budget: u8,
+}
+
+/// Prints the delivery state, so the message type needs no `Debug` impl.
+impl<M: Message> fmt::Debug for Inbox<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Inbox").field("state", &self.state()).finish_non_exhaustive()
+    }
 }
 
 impl<M: Message> Inbox<M> {

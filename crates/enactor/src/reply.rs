@@ -3,6 +3,8 @@
 
 //! Reply handles for ask responses.
 
+use std::fmt;
+
 /// Sends one answer back to the caller of an ask.
 ///
 /// An ask variant of a message enum ends with a `Reply<T>` field. The caller
@@ -31,8 +33,14 @@
 ///     }
 /// }
 /// ```
-#[derive(Debug)]
 pub struct Reply<T>(oneshot::Sender<T>);
+
+/// Prints no value, so the answer type needs no `Debug` impl.
+impl<T> fmt::Debug for Reply<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reply").finish_non_exhaustive()
+    }
+}
 
 impl<T> Reply<T> {
     /// Creates a `Reply` and the receiver that gets its answer.

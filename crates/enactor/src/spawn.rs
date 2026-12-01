@@ -141,11 +141,21 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug)]
 pub struct SpawnedActor<M: Message> {
     actor: ActorRef<M>,
     thread: Thread,
     completion: Completion,
+}
+
+/// Prints the id and the worker thread of the actor, so the message type
+/// needs no `Debug` impl.
+impl<M: Message> fmt::Debug for SpawnedActor<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SpawnedActor")
+            .field("id", &self.id())
+            .field("thread", &self.thread)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<M: Message> Clone for SpawnedActor<M> {

@@ -7,7 +7,6 @@
 //! its actor. The inbox polls its timers in [`Inbox::recv`](crate::Inbox::recv),
 //! after the control queue and before the mailbox.
 
-use std::fmt;
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
@@ -72,12 +71,6 @@ impl<M: Message> Clone for TimerStarter<M> {
     }
 }
 
-impl<M: Message> fmt::Debug for TimerStarter<M> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TimerStarter").finish_non_exhaustive()
-    }
-}
-
 /// The timers of one actor. Its inbox holds them.
 pub(crate) struct Timers<M: Message> {
     starter: TimerStarter<M>,
@@ -114,13 +107,5 @@ impl<M: Message> Timers<M> {
             // An empty set wakes the actor through the queue of started timers.
             Poll::Ready(None) | Poll::Pending => Poll::Pending,
         }
-    }
-}
-
-impl<M: Message> fmt::Debug for Timers<M> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Timers")
-            .field("running", &self.running.len())
-            .finish_non_exhaustive()
     }
 }
