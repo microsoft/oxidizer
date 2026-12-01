@@ -23336,7 +23336,7 @@ files:
     test: native_tls::tests::gamma_round2_root_certificate_setter_retains_the_exact_certificate
   - package: fetch_tls
     target: lib:fetch_tls
-    test: native_tls::tests::gamma_round2_windows_connector_retains_protocol_alpn_and_identity
+    test: native_tls::tests::connector_builder_receives_protocol_alpn_and_identity
   - package: fetch_tls
     target: lib:fetch_tls
     test: native_tls::tests::new_native_tls_produces_native_tls_options
@@ -81702,7 +81702,7 @@ files:
     test: plan::gamma_round2::gamma_round2_required_environment_errors_propagate_without_panicking
   - package: msvc_spectre_libs_build
     target: lib:msvc_spectre_libs_build
-    test: plan::gamma_round2::gamma_round2_toolchain_root_accepts_absent_parent
+    test: plan::gamma_round2::toolchain_root_rejects_paths_with_too_few_ancestors
   - package: msvc_spectre_libs_build
     target: lib:msvc_spectre_libs_build
     test: plan::tests::accepts_a_requirement_that_reached_rustc
@@ -195475,7 +195475,7 @@ generalized:
     test: native_tls::tests::gamma_round2_root_certificate_setter_retains_the_exact_certificate
   - package: fetch_tls
     target: lib:fetch_tls
-    test: native_tls::tests::gamma_round2_windows_connector_retains_protocol_alpn_and_identity
+    test: native_tls::tests::connector_builder_receives_protocol_alpn_and_identity
   - package: fetch_tls
     target: lib:fetch_tls
     test: native_tls::tests::new_native_tls_produces_native_tls_options
@@ -200635,7 +200635,7 @@ generalized:
     test: plan::gamma_round2::gamma_round2_required_environment_errors_propagate_without_panicking
   - package: msvc_spectre_libs_build
     target: lib:msvc_spectre_libs_build
-    test: plan::gamma_round2::gamma_round2_toolchain_root_accepts_absent_parent
+    test: plan::gamma_round2::toolchain_root_rejects_paths_with_too_few_ancestors
   - package: msvc_spectre_libs_build
     target: lib:msvc_spectre_libs_build
     test: plan::tests::accepts_a_requirement_that_reached_rustc

@@ -1468,7 +1468,8 @@ fn launch_perf_worker_native(
     let control_argument = perf_fifo_argument(&control, &acknowledgement)?;
     (fifo_ops.create)(&control, FileMode::S_IRUSR | FileMode::S_IWUSR).map_err(Error::PerfControl)?;
     (fifo_ops.create)(&acknowledgement, FileMode::S_IRUSR | FileMode::S_IWUSR).map_err(Error::PerfControl)?;
-    // Keep both ends open while the worker and perf connect in either order.
+    // Keep both ends open so the worker and perf can connect in either order.
+    // A nonblocking open cannot wait for a peer even if it opens only one end.
     let mut guard_options = fs::OpenOptions::new();
     guard_options.read(true).write(true).custom_flags(nix::libc::O_NONBLOCK);
     let control_guard = (fifo_ops.open)(&guard_options, &control).map_err(Error::PerfControl)?;

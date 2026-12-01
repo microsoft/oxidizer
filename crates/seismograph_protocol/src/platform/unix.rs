@@ -19,23 +19,6 @@ pub(crate) use discovery::{current_directory, registry_directories};
 
 use crate::monitor::{MonitorDescriptor, MonitorEndpoint, MonitorOwner};
 
-#[cfg(any(
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const SOCKET_CLOEXEC: libc::c_int = libc::SOCK_CLOEXEC;
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-)))]
-const SOCKET_CLOEXEC: libc::c_int = 0;
-
 #[expect(
     clippy::unnecessary_wraps,
     reason = "shared platform API also covers fallible Windows token queries"
@@ -187,8 +170,9 @@ fn read_descriptor_with<F>(
     Ok((file, MonitorOwner::UnixUser(owner)))
 }
 
+#[expect(clippy::verbose_bit_mask, reason = "the octal mask shows the group and other permission bits")]
 const fn is_private_mode(mode: u32) -> bool {
-    mode.trailing_zeros() >= 6
+    mode & 0o077 == 0
 }
 
 #[derive(Debug)]
@@ -622,39 +606,56 @@ fn connect_socket_with(
 
 #[cfg_attr(coverage_nightly, coverage(off))] // Socket/fcntl failures require exhausting or invalidating process-owned descriptors.
 fn connecting_socket() -> io::Result<OwnedFd> {
-    // Linux accepts PF_UNIX as well as the default protocol for Unix sockets.
-    #[cfg(target_os = "linux")]
-    let protocol = libc::PF_UNIX;
-    #[cfg(not(target_os = "linux"))]
-    let protocol = 0;
     // SAFETY: creating a stream socket has no pointer preconditions. Supported
     // kernels install close-on-exec atomically, before another thread can fork.
-    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | SOCKET_CLOEXEC, protocol) };
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | SOCKET_CLOEXEC,
+            // #[gamma::skip(literal.int_increment, reason = "Linux accepts both the default protocol 0 and PF_UNIX (1) for AF_UNIX sockets")]
+            0,
+        )
+    };
     own_descriptor(fd, io::Error::last_os_error, |fd| {
         // SAFETY: socket returned a fresh owned descriptor.
         unsafe { OwnedFd::from_raw_fd(fd) }
     })
-    .and_then(|fd| {
-        #[cfg(not(any(
-            target_os = "linux",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            target_os = "dragonfly"
-        )))]
-        {
+    .and_then(configure_connecting_socket)
+}
+
+cfg_select! {
+    any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ) => {
+        const SOCKET_CLOEXEC: libc::c_int = libc::SOCK_CLOEXEC;
+        use self::set_socket_nonblocking as configure_connecting_socket;
+    }
+    _ => {
+        const SOCKET_CLOEXEC: libc::c_int = 0;
+
+        #[cfg_attr(coverage_nightly, coverage(off))] // fcntl failure requires invalidating the fresh descriptor.
+        fn configure_connecting_socket(fd: OwnedFd) -> io::Result<OwnedFd> {
             // Apple and other kernels without SOCK_CLOEXEC require this non-atomic fallback.
             // SAFETY: fd is valid and fcntl uses integer close-on-exec flags.
             if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
                 return Err(io::Error::last_os_error());
             }
+            set_socket_nonblocking(fd)
         }
-        // SAFETY: fd is valid and fcntl uses integer socket status flags.
-        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(fd)
-    })
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))] // fcntl failure requires invalidating the fresh descriptor.
+fn set_socket_nonblocking(fd: OwnedFd) -> io::Result<OwnedFd> {
+    // SAFETY: fd is valid and fcntl uses integer socket status flags.
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(fd)
 }
 
 fn wait_connected(stream: &UnixStream, deadline: Instant) -> io::Result<()> {

@@ -1767,22 +1767,23 @@ fn capture_platform_stack(frames: &mut [u64]) -> usize {
 }
 
 #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
+const UNIX_STACK_SKIP: usize = 4;
+
+#[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
 fn capture_platform_stack(frames: &mut [u64]) -> usize {
-    capture_unix_stack_with(frames, |addresses| {
-        let capacity = i32::try_from(addresses.len()).expect("the fixed frame buffer fits in i32");
-        // SAFETY: addresses contains capacity writable pointer-sized elements.
-        unsafe { libc::backtrace(addresses.as_mut_ptr().cast(), capacity) }
-    })
+    // #[gamma::skip(literal.int_increment, reason = "backtrace writes each reported frame and the unreported suffix is never read")]
+    let mut addresses = [0usize; MAX_STACK_FRAMES + UNIX_STACK_SKIP];
+    let capacity = i32::try_from(addresses.len()).expect("the fixed frame buffer fits in i32");
+    // SAFETY: addresses contains capacity writable pointer-sized elements.
+    let count = unsafe { libc::backtrace(addresses.as_mut_ptr().cast(), capacity) };
+    copy_unix_stack_frames(frames, &addresses, count)
 }
 
 #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
-fn capture_unix_stack_with(frames: &mut [u64], capture: impl FnOnce(&mut [usize]) -> libc::c_int) -> usize {
-    const SKIPPED_FRAMES: usize = 4;
-    // #[gamma::skip(literal.int_increment, reason = "backtrace writes each reported frame and the unreported suffix is never read")]
-    let mut addresses = [0usize; MAX_STACK_FRAMES + SKIPPED_FRAMES];
-    let count = usize::try_from(capture(&mut addresses)).unwrap_or_default();
-    let retained = count.saturating_sub(SKIPPED_FRAMES).min(frames.len());
-    for (destination, address) in frames.iter_mut().zip(addresses.into_iter().skip(SKIPPED_FRAMES)).take(retained) {
+fn copy_unix_stack_frames(frames: &mut [u64], addresses: &[usize; MAX_STACK_FRAMES + UNIX_STACK_SKIP], count: libc::c_int) -> usize {
+    let count = usize::try_from(count).unwrap_or_default();
+    let retained = count.saturating_sub(UNIX_STACK_SKIP).min(frames.len());
+    for (destination, &address) in frames.iter_mut().zip(addresses.iter().skip(UNIX_STACK_SKIP)).take(retained) {
         *destination = address as u64;
     }
     retained
@@ -2082,15 +2083,10 @@ mod tests {
     #[test]
     #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
     fn unix_stack_capture_discards_internal_frames_and_respects_the_destination() {
+        let addresses = std::array::from_fn(|index| 20 + index);
         for (count, expected_count, expected) in [(-1, 0, [0, 0]), (3, 0, [0, 0]), (5, 1, [24, 0]), (7, 2, [24, 25])] {
             let mut frames = [0; 2];
-            let retained = capture_unix_stack_with(&mut frames, |addresses| {
-                assert_eq!(addresses.len(), MAX_STACK_FRAMES + 4);
-                for (index, address) in addresses.iter_mut().take(usize::try_from(count).unwrap_or_default()).enumerate() {
-                    *address = 20 + index;
-                }
-                count
-            });
+            let retained = copy_unix_stack_frames(&mut frames, &addresses, count);
             assert_eq!((retained, frames), (expected_count, expected));
         }
     }

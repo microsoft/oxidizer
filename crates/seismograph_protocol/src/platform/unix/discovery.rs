@@ -603,6 +603,7 @@ mod tests {
         for path in [&explicit, &conventional, &fallback] {
             fs::create_dir_all(path).unwrap();
         }
+        let fallback = fs::canonicalize(fallback).unwrap();
         let unrelated = runtime_users.join(uid.wrapping_add(1).to_string());
         fs::write(&unrelated, []).unwrap();
 
