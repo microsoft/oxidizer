@@ -11,10 +11,10 @@
 //!   with a deadline that never passes, so it shows the cost of the deadline.
 //! - `bounded_ask_receive_loop` uses `ActorRef::ask_with` on an actor written
 //!   as a receive loop with [`ActorSpawner::spawn_with`](enactor::ActorSpawner::spawn_with).
-//! - `plain_task` uses a task that reads a bounded `flume` channel and replies
-//!   through a `oneshot` channel. These are the same channels that the actor
-//!   uses, so the difference between `actor` and `plain_task` is the cost of
-//!   the actor layer.
+//! - `plain_task` uses a task that reads a bounded `performables` channel and
+//!   replies through a `oneshot` channel. These are the same channels that the
+//!   actor uses, so the difference between `actor` and `plain_task` is the
+//!   cost of the actor layer.
 //!
 //! Every mailbox holds 10 messages, as in the kameo benchmark. Each sample
 //! spawns its receiver and sends one request before measurement starts.
@@ -29,6 +29,7 @@ use arty::task::RuntimeScheduler;
 use benchmarking::time_sample_async;
 use criterion::{Criterion, criterion_group, criterion_main};
 use enactor::{Actor, ActorRef, ActorRuntime, Context, Inbox, Reply};
+use performables::sync::channel;
 
 const CAPACITY: usize = 10;
 
@@ -106,7 +107,7 @@ fn sample_receive_loop(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
 fn sample_plain_task(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
-            let (requests, inbox) = flume::bounded::<(u32, oneshot::Sender<u32>)>(CAPACITY);
+            let (requests, inbox) = channel::bounded_lazy::<(u32, oneshot::Sender<u32>)>(CAPACITY);
             let _task = cx.scheduler().spawn(move |_| async move {
                 while let Ok((value, reply)) = inbox.recv_async().await {
                     let _ = reply.send(value);
