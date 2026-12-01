@@ -104,11 +104,13 @@ impl Publisher {
         if signal == self.signal {
             return;
         }
-        if let Some(registration) = self.dispatch.registration.load().as_ref() {
-            registration.change_health(self.signal.health(), signal.health());
-            self.slot.pending.store(Some(Arc::new(signal.clone())));
-            self.dispatch.enqueue(&self.slot);
-        }
+        let registration = self.dispatch.registration.load();
+        let registration = registration
+            .as_ref()
+            .expect("the publisher owner keeps its component registration alive");
+        registration.change_health(self.signal.health(), signal.health());
+        self.slot.pending.store(Some(Arc::new(signal.clone())));
+        self.dispatch.enqueue(&self.slot);
         self.signal = signal;
     }
 }
@@ -129,12 +131,14 @@ impl Debug for Publisher {
 
 impl Drop for Publisher {
     fn drop(&mut self) {
-        if let Some(registration) = self.dispatch.registration.load().as_ref() {
-            registration.leave(self.signal.health());
-            // Release: the worker that observes removal must not apply an older pending signal.
-            self.slot.removed.store(true, Ordering::Release);
-            self.dispatch.enqueue(&self.slot);
-        }
+        let registration = self.dispatch.registration.load();
+        let registration = registration
+            .as_ref()
+            .expect("the publisher owner keeps its component registration alive");
+        registration.leave(self.signal.health());
+        // Release: the worker that observes removal must not apply an older pending signal.
+        self.slot.removed.store(true, Ordering::Release);
+        self.dispatch.enqueue(&self.slot);
     }
 }
 

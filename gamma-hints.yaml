@@ -1,7 +1,7 @@
 version: 4
 tool: cargo-gamma 0.4.0
 context:
-  repo_sha: 87fd7ccfbc79d4964125a549a4b1414908f62a46
+  repo_sha: 7a351dfa9a35a711640140321c7c9020091d4398
   generated_on: 2026-12-01
 files:
 - path: crates/allocation_hints/src/heaps.rs
@@ -113342,6 +113342,8 @@ files:
   mutants:
   - id: 00f4a6f5631a
     killer: 5
+  - id: 08edf6d70f94
+    killer: 9
   - id: 0e5b4e73b217
     killer: 4
   - id: 11cb21b8e93c
@@ -113423,6 +113425,8 @@ files:
   - id: ee490a164ac3
     killer: 8
   - id: f2d79d590dd6
+    killer: 4
+  - id: faca2d0b8c13
     killer: 4
 - path: crates/process_health/src/report.rs
   killers:
