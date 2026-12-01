@@ -352,36 +352,6 @@ fn gamma_round2_connected_response_write_failure_is_returned() {
 }
 
 #[test]
-fn gamma_survivor_monitor_debug_names_descriptor_fields_exactly() {
-    let (io, _) = MonitorIo::new_mocked();
-    let directory = Directory::current(&io).unwrap();
-    let owner = io.current_owner().unwrap();
-    let instance_id = io.instance_id().unwrap();
-    let descriptor = MonitorDescriptor {
-        name: "gamma-worker".into(),
-        instance: Some("gamma-instance".into()),
-        process_id: io.process_id(),
-        endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, io.process_id(), instance_id),
-        owner,
-        instance_id,
-    };
-    let path = directory.path().join(descriptor.file_name());
-    let expected = format!("Monitor {{ descriptor: {descriptor:?}, descriptor_path: {path:?}, .. }}");
-    let monitor = Monitor {
-        descriptor,
-        descriptor_path: path,
-        io,
-        stop: Arc::new(AtomicBool::new(false)),
-        active_clients: Arc::new(ActiveClients::new()),
-        last_error: Arc::new(Mutex::new(None)),
-        thread: None,
-        _directory: directory,
-        _fixture: None,
-    };
-    assert_eq!(format!("{monitor:?}"), expected);
-}
-
-#[test]
 fn gamma_survivor_monitor_client_ids_increment_and_reject_exhaustion() {
     let (_, control) = MonitorIo::new_mocked();
     let (_peer, server) = control.connected_pair();

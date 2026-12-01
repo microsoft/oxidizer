@@ -47,16 +47,24 @@ const MAX_CONCURRENT_CLIENTS: usize = 16;
 static SNAPSHOT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 /// Running OS-authorized local monitor.
+#[derive(derive_more::Debug)]
 pub struct Monitor {
     descriptor: MonitorDescriptor,
     descriptor_path: PathBuf,
+    #[debug(skip)]
     io: MonitorIo,
+    #[debug(skip)]
     stop: Arc<AtomicBool>,
+    #[debug(skip)]
     active_clients: Arc<ActiveClients>,
+    #[debug(skip)]
     last_error: Arc<Mutex<Option<String>>>,
+    #[debug(skip)]
     thread: Option<ListenerThread>,
+    #[debug(skip)]
     _directory: Directory,
     #[cfg(any(test, feature = "test-util"))]
+    #[debug(skip)]
     _fixture: Option<seismograph_protocol::testing::Directory>,
 }
 
@@ -120,15 +128,6 @@ impl Monitor {
             .values()
             .map(Connection::try_clone)
             .collect()
-    }
-}
-
-impl fmt::Debug for Monitor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Monitor")
-            .field("descriptor", &self.descriptor)
-            .field("descriptor_path", &self.descriptor_path)
-            .finish_non_exhaustive()
     }
 }
 

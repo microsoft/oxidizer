@@ -5241,6 +5241,7 @@ name = "seismograph"
 version = "0.6.0"
 dependencies = [
  "backtrace",
+ "derive_more",
  "libc",
  "seismograph_protocol",
  "tempfile",
