@@ -13,10 +13,7 @@ mod state;
 
 use std::cell::Cell;
 use std::future::poll_fn;
-use std::task::Poll;
-
-use futures::future::{Either, select};
-use futures::pin_mut;
+use std::task::{Context as TaskContext, Poll};
 
 pub(crate) use self::channel::{Channel, Receiver, SendError, Sender, TrySendError};
 pub use self::channel::{RecvError, TryRecvError};
@@ -105,11 +102,6 @@ impl<M: Message> Inbox<M> {
     ///
     /// Returns [`RecvError`] after a stop, or after a drain delivers the last
     /// message in the mailbox.
-    ///
-    /// # Panics
-    ///
-    /// Never panics in practice. The actor context keeps a control sender alive
-    /// while the inbox receives, so the control queue cannot close first.
     pub async fn recv(&mut self) -> Result<M, RecvError> {
         if self.recv_budget == 0 {
             self.recv_budget = MESSAGES_PER_YIELD;
@@ -117,49 +109,39 @@ impl<M: Message> Inbox<M> {
         }
         self.recv_budget = self.recv_budget.saturating_sub(1);
 
+        poll_fn(|cx| self.poll_recv(cx)).await
+    }
+
+    /// Checks the sources of the inbox in a fixed order: stop and drain
+    /// requests, then timers that are due, then the mailbox.
+    ///
+    /// Each source keeps its registration for a wake-up between polls. So when
+    /// a message is ready, a poll creates no future and does not allocate.
+    fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<M, RecvError>> {
         loop {
-            match self.advance() {
+            // A closed control queue only means that no more requests can come.
+            while let Poll::Ready(Ok(control)) = self.control_rx.poll_recv(cx) {
+                self.transition(control);
+            }
+            match self.state() {
                 State::Running => {}
-                State::Draining => return self.recv_while_draining(),
-                State::Stopped => return Err(RecvError),
+                State::Draining => return Poll::Ready(self.recv_while_draining()),
+                State::Stopped => return Poll::Ready(Err(RecvError)),
             }
 
-            // Receive either a control command or an actual message, prioritizing
-            // control commands, then timer messages.
-            let control = {
-                let control_rx = &self.control_rx;
-                let timers = &mut self.timers;
-                let delivery = &mut self.delivery;
-
-                let control_recv = async {
-                    control_rx.recv().await.expect(
-                        "the actor context holds a control sender while the inbox receives, so the control queue cannot close first",
-                    )
-                };
-                let message_recv = async move {
-                    let mailbox_recv = delivery.recv();
-                    pin_mut!(mailbox_recv);
-                    poll_fn(|cx| match timers.poll_next(cx) {
-                        Poll::Ready(message) => Poll::Ready(Ok(message)),
-                        Poll::Pending => mailbox_recv.as_mut().poll(cx),
-                    })
-                    .await
-                };
-                pin_mut!(control_recv, message_recv);
-
-                match select(control_recv, message_recv).await {
-                    Either::Left((control, _)) => control,
-                    Either::Right((Ok(message), _)) => return Ok(message),
-                    // A stop or drain request from a handle queues itself before
-                    // it closes the mailbox, so read the request that closed it.
-                    Either::Right((Err(RecvError), _)) => match control_rx.try_recv() {
-                        Ok(control) => control,
-                        Err(_) => return Err(RecvError),
-                    },
-                }
-            };
-
-            self.transition(control);
+            if let Poll::Ready(message) = self.timers.poll_next(cx) {
+                return Poll::Ready(Ok(message));
+            }
+            match self.delivery.poll_recv(cx) {
+                Poll::Ready(Ok(message)) => return Poll::Ready(Ok(message)),
+                // A stop or drain request from a handle queues itself before
+                // it closes the mailbox, so read the request that closed it.
+                Poll::Ready(Err(RecvError)) => match self.control_rx.try_recv() {
+                    Ok(control) => self.transition(control),
+                    Err(_) => return Poll::Ready(Err(RecvError)),
+                },
+                Poll::Pending => return Poll::Pending,
+            }
         }
     }
 
@@ -317,6 +299,32 @@ mod tests {
             .expect("stop control should queue while recv waits");
 
         assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+    }
+
+    #[test]
+    fn recv_returns_a_queued_message_on_the_first_poll() {
+        let (message_tx, message_rx) = Channel::<u8>::bounded(1);
+        let (_control_tx, control_rx) = Channel::unbounded();
+        let mut inbox = Inbox::new(message_rx, control_rx, None);
+        message_tx.try_send(7).unwrap();
+        let mut cx = TaskContext::from_waker(Waker::noop());
+
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Ok(7))));
+    }
+
+    #[test]
+    fn recv_applies_every_queued_request_before_a_message() {
+        let (message_tx, message_rx) = Channel::<u8>::bounded(1);
+        let (control_tx, control_rx) = Channel::unbounded();
+        let mut inbox = Inbox::new(message_rx, control_rx, None);
+        message_tx.try_send(7).unwrap();
+        control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+        let mut cx = TaskContext::from_waker(Waker::noop());
+
+        // The stop behind the drain wins, so the queued message is not delivered.
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
+        assert!(matches!(inbox.exit(), LoopExit::Stopped));
     }
 
     #[test]

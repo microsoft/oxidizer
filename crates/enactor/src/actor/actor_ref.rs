@@ -524,6 +524,7 @@ where
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::future::poll_fn;
     use std::pin::pin;
     use std::task::{Context as TaskContext, Poll, Waker};
 
@@ -780,13 +781,13 @@ mod tests {
 
     #[test]
     fn test_ask_returns_canceled_when_actor_drops_reply() {
-        let (message_tx, message_rx) = Channel::<TestMessage>::bounded(1);
+        let (message_tx, mut message_rx) = Channel::<TestMessage>::bounded(1);
         let (control_tx, _control_rx) = Channel::<Control>::unbounded();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let result = block_on(async {
             let receive = async {
-                let message = message_rx.recv().await.expect("message should arrive");
+                let message = poll_fn(|cx| message_rx.poll_recv(cx)).await.expect("message should arrive");
                 let TestMessage::Ask(reply) = message else {
                     panic!("expected Ask variant");
                 };
@@ -808,13 +809,13 @@ mod tests {
 
     #[test]
     fn test_ask_with_sends_payload_and_receives_reply() {
-        let (message_tx, message_rx) = Channel::<TestMessage>::bounded(1);
+        let (message_tx, mut message_rx) = Channel::<TestMessage>::bounded(1);
         let (control_tx, _control_rx) = Channel::<Control>::unbounded();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let result = block_on(async {
             let receive = async {
-                let message = message_rx.recv().await.expect("message should arrive");
+                let message = poll_fn(|cx| message_rx.poll_recv(cx)).await.expect("message should arrive");
                 let TestMessage::Lookup(value, reply) = message else {
                     panic!("expected Lookup variant");
                 };

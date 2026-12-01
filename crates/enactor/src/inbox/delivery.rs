@@ -7,9 +7,9 @@
 //! merged with a stream installed at spawn time.
 
 use std::pin::Pin;
+use std::task::{Context as TaskContext, Poll};
 
-use futures::future::{Either, select};
-use futures::{Stream, StreamExt, pin_mut};
+use futures::{Stream, StreamExt};
 
 use super::channel::{Receiver, RecvError, TryRecvError};
 use crate::Message;
@@ -27,33 +27,28 @@ impl<M: Message> Delivery<M> {
         Self { channel, stream }
     }
 
-    /// Waits for the next message, returning `Err(RecvError)` once the channel
-    /// is closed and exhausted.
+    /// Polls for the next message, and returns `Err(RecvError)` once the
+    /// channel is closed and exhausted.
     ///
-    /// When a stream is merged, buffered channel messages are preferred so
-    /// addressed work is never starved by a hot stream.
-    pub(crate) async fn recv(&mut self) -> Result<M, RecvError> {
-        if let Some(stream) = self.stream.as_mut() {
-            match self.channel.try_recv() {
-                Ok(message) => return Ok(message),
-                Err(TryRecvError::Closed) => return Err(RecvError),
-                Err(TryRecvError::Empty) => {}
+    /// The channel comes before the merged stream, so a hot stream cannot
+    /// starve the messages sent to the actor. A closed channel ends delivery,
+    /// even if the stream has more items.
+    pub(crate) fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<M, RecvError>> {
+        loop {
+            if let Poll::Ready(result) = self.channel.poll_recv(cx) {
+                return Poll::Ready(result);
             }
-
-            let mailbox_recv = self.channel.recv();
-            let stream_next = stream.next();
-            pin_mut!(mailbox_recv, stream_next);
-
-            match select(mailbox_recv, stream_next).await {
-                Either::Left((Ok(message), _)) | Either::Right((Some(message), _)) => {
-                    return Ok(message);
-                }
-                Either::Left((Err(RecvError), _)) => return Err(RecvError),
-                Either::Right((None, _)) => self.stream = None,
+            let Some(stream) = self.stream.as_mut() else {
+                return Poll::Pending;
+            };
+            match stream.poll_next_unpin(cx) {
+                Poll::Ready(Some(message)) => return Poll::Ready(Ok(message)),
+                // Read the channel again: the stream may have sent or closed
+                // something before it ended.
+                Poll::Ready(None) => self.stream = None,
+                Poll::Pending => return Poll::Pending,
             }
         }
-
-        self.channel.recv().await
     }
 
     /// Returns a buffered channel message without waiting.
@@ -77,7 +72,7 @@ impl<M: Message> std::fmt::Debug for Delivery<M> {
 
 #[cfg(test)]
 mod tests {
-    use std::pin::pin;
+    use std::future::poll_fn;
     use std::task::{Context as TaskContext, Poll, Waker};
 
     use futures::executor::block_on;
@@ -90,13 +85,17 @@ mod tests {
         Box::pin(stream::iter(items.to_vec()))
     }
 
+    fn recv(delivery: &mut Delivery<u8>) -> impl Future<Output = Result<u8, RecvError>> {
+        poll_fn(|cx| delivery.poll_recv(cx))
+    }
+
     #[test]
     fn recv_without_stream_delivers_channel_messages() {
         let (tx, rx) = Channel::<u8>::bounded(4);
         let mut delivery = Delivery::new(rx, None);
         tx.try_send(7).expect("message should queue");
 
-        assert_eq!(block_on(delivery.recv()), Ok(7));
+        assert_eq!(block_on(recv(&mut delivery)), Ok(7));
     }
 
     #[test]
@@ -105,7 +104,7 @@ mod tests {
         let mut delivery = Delivery::new(rx, None);
         drop(tx);
 
-        assert_eq!(block_on(delivery.recv()), Err(RecvError));
+        assert_eq!(block_on(recv(&mut delivery)), Err(RecvError));
     }
 
     #[test]
@@ -114,7 +113,7 @@ mod tests {
         tx.try_send(1).expect("message should queue");
         let mut delivery = Delivery::new(rx, Some(stream_of(&[10, 20])));
 
-        assert_eq!(block_on(delivery.recv()), Ok(1));
+        assert_eq!(block_on(recv(&mut delivery)), Ok(1));
     }
 
     #[test]
@@ -123,7 +122,7 @@ mod tests {
         let (_tx, rx) = Channel::<u8>::bounded(4);
         let mut delivery = Delivery::new(rx, Some(stream_of(&[10])));
 
-        assert_eq!(block_on(delivery.recv()), Ok(10));
+        assert_eq!(block_on(recv(&mut delivery)), Ok(10));
     }
 
     #[test]
@@ -133,7 +132,7 @@ mod tests {
         drop(tx);
 
         // A closed mailbox stops the actor even though the stream has items.
-        assert_eq!(block_on(delivery.recv()), Err(RecvError));
+        assert_eq!(block_on(recv(&mut delivery)), Err(RecvError));
     }
 
     #[test]
@@ -144,13 +143,10 @@ mod tests {
         let waker = Waker::noop();
         let mut cx = TaskContext::from_waker(waker);
 
-        {
-            let mut recv = pin!(delivery.recv());
-            assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Pending));
-        }
+        assert!(delivery.poll_recv(&mut cx).is_pending());
 
         tx.try_send(42).expect("message should queue");
-        assert_eq!(block_on(delivery.recv()), Ok(42));
+        assert_eq!(block_on(recv(&mut delivery)), Ok(42));
     }
 
     #[test]
@@ -158,12 +154,11 @@ mod tests {
         let (tx, rx) = Channel::<u8>::bounded(1);
         let mut delivery = Delivery::new(rx, Some(Box::pin(stream::pending())));
         let mut cx = TaskContext::from_waker(Waker::noop());
-        let mut recv = pin!(delivery.recv());
-        assert!(recv.as_mut().poll(&mut cx).is_pending());
+        assert!(delivery.poll_recv(&mut cx).is_pending());
 
         drop(tx);
 
-        assert_eq!(recv.as_mut().poll(&mut cx), Poll::Ready(Err(RecvError)));
+        assert_eq!(delivery.poll_recv(&mut cx), Poll::Ready(Err(RecvError)));
     }
 
     #[test]

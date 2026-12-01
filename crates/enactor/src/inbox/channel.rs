@@ -14,6 +14,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::task::{Context as TaskContext, Poll};
 
 use futures::FutureExt;
 use performables::sync::channel;
@@ -149,13 +150,14 @@ impl<T> Receiver<T> {
         })
     }
 
-    /// Receives the next value.
+    /// Polls for the next value. While the channel is empty, the task of `cx`
+    /// gets a wake-up when a value arrives or the channel closes.
     ///
     /// # Errors
     ///
     /// Returns [`RecvError`] if the channel is closed and exhausted.
-    pub(crate) async fn recv(&self) -> Result<T, RecvError> {
-        self.0.recv_async().await.map_err(|_closed| RecvError)
+    pub(crate) fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<T, RecvError>> {
+        self.0.poll_recv(cx).map(|result| result.map_err(|_closed| RecvError))
     }
 
     /// Closes the channel to new sends.
@@ -216,7 +218,7 @@ mod tests {
 
     #[test]
     fn receive_wakes_a_waiting_send() {
-        let (tx, rx) = Channel::<u32>::bounded(1);
+        let (tx, mut rx) = Channel::<u32>::bounded(1);
         tx.try_send(1).unwrap();
         let flag = Arc::new(WakeFlag::default());
         let waker = Waker::from(Arc::clone(&flag));
@@ -224,7 +226,7 @@ mod tests {
         let mut send = pin!(tx.send(2));
         assert!(send.as_mut().poll(&mut cx).is_pending());
 
-        assert_eq!(pin!(rx.recv()).poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(1)));
+        assert_eq!(rx.poll_recv(&mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(1)));
 
         assert!(flag.0.load(Ordering::SeqCst), "a receive must wake a waiting send");
         assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Ok(())));

@@ -99,6 +99,8 @@ macro_rules! tell {
 
 #[cfg(test)]
 mod tests {
+    use std::future::poll_fn;
+
     use futures::executor::block_on;
 
     use crate::Reply;
@@ -111,13 +113,13 @@ mod tests {
 
     #[test]
     fn ask_macro_accepts_constructor_syntax() {
-        let (message_tx, message_rx) = Channel::<Message>::bounded(1);
+        let (message_tx, mut message_rx) = Channel::<Message>::bounded(1);
         let (control_tx, _control_rx) = Channel::<Control>::unbounded();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let result = block_on(async {
             let receive = async {
-                let message = message_rx.recv().await.expect("message should arrive");
+                let message = poll_fn(|cx| message_rx.poll_recv(cx)).await.expect("message should arrive");
                 let Message::Lookup(value, reply) = message;
                 reply.send(value + 1).expect("reply should be received");
             };
