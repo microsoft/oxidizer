@@ -193,7 +193,7 @@ where
     /// actor ends. A closed mailbox does not mean that the actor ended: a
     /// handler or [`Actor::on_shutdown`](crate::Actor::on_shutdown) can still
     /// run. To wait for the end, use
-    /// [`ActorWithPlacement::exit`](crate::ActorWithPlacement::exit).
+    /// [`SpawnedActor::exit`](crate::SpawnedActor::exit).
     ///
     /// # Examples
     ///
@@ -471,7 +471,7 @@ where
     ///
     /// The method returns when the request is queued, not when the actor ends.
     /// To wait for the end, use
-    /// [`ActorWithPlacement::exit`](crate::ActorWithPlacement::exit).
+    /// [`SpawnedActor::exit`](crate::SpawnedActor::exit).
     ///
     /// # Errors
     ///

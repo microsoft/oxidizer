@@ -261,7 +261,7 @@ async fn clones_and_late_waiters_see_the_same_exit(cx: TaskContext) {
 }
 
 #[test]
-fn placement_on_another_runtime_reports_aborted() {
+fn thread_of_another_runtime_reports_aborted() {
     let home = single_worker_runtime();
     let other = single_worker_runtime();
     let foreign = other.scheduler().block_on(async |cx| cx.thread().clone()).unwrap();
@@ -269,7 +269,7 @@ fn placement_on_another_runtime_reports_aborted() {
     let exit = home
         .scheduler()
         .block_on(async move |cx| {
-            let spawned = ActorRuntime::new(&cx).builder().placement(foreign).spawn(ExitActor);
+            let spawned = ActorRuntime::new(&cx).builder().thread(foreign).spawn(ExitActor);
             spawned.exit().await
         })
         .unwrap();

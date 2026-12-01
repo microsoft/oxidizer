@@ -125,9 +125,9 @@ impl<M: Message> Context<M> {
 
     /// Returns a runtime that spawns onto the worker of this actor.
     ///
-    /// A spawn with no placement, such as [`ActorRuntime::spawn`], runs the new
-    /// actor on the same worker as this actor. Other placements work as they do
-    /// on any [`ActorRuntime`].
+    /// A spawn that sets no thread, such as [`ActorRuntime::spawn`], runs the
+    /// new actor on the same worker as this actor. A spawn that sets a thread
+    /// works as it does on any [`ActorRuntime`].
     ///
     /// # Examples
     ///

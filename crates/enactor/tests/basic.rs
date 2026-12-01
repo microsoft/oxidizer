@@ -8,7 +8,7 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::time::Duration;
 
 use enactor::{
-    Actor, ActorExit, ActorId, ActorRef, ActorRuntime, ActorWithPlacement, AskError, CompletionTimeoutError, Context, Reply, TellError,
+    Actor, ActorExit, ActorId, ActorRef, ActorRuntime, AskError, CompletionTimeoutError, Context, Reply, SpawnedActor, TellError,
     TimerHandle, TryTellError,
 };
 
@@ -126,7 +126,7 @@ fn assert_send<T: Send>(_: &T) {}
 #[test]
 fn handles_and_errors_can_move_between_threads() {
     assert_send_sync::<ActorRef<Message>>();
-    assert_send_sync::<ActorWithPlacement<Message>>();
+    assert_send_sync::<SpawnedActor<Message>>();
     assert_send_sync::<ActorRuntime>();
     assert_send_sync::<TimerHandle>();
     assert_send_sync::<ActorId>();
@@ -171,32 +171,32 @@ fn retained_handle_futures_match_actor_ref_sizes() {
         (
             "tell",
             future_size(|actor: &'static ActorRef<Payload>| actor.tell([0; 1024])),
-            future_size(|actor: &'static ActorWithPlacement<Payload>| actor.tell([0; 1024])),
+            future_size(|actor: &'static SpawnedActor<Payload>| actor.tell([0; 1024])),
         ),
         (
             "tell_owned",
             future_size(|actor: &'static ActorRef<Payload>| actor.tell_owned([0; 1024])),
-            future_size(|actor: &'static ActorWithPlacement<Payload>| actor.tell_owned([0; 1024])),
+            future_size(|actor: &'static SpawnedActor<Payload>| actor.tell_owned([0; 1024])),
         ),
         (
             "ask",
             future_size(|actor: &'static ActorRef<Reply<()>>| actor.ask(std::convert::identity)),
-            future_size(|actor: &'static ActorWithPlacement<Reply<()>>| actor.ask(std::convert::identity)),
+            future_size(|actor: &'static SpawnedActor<Reply<()>>| actor.ask(std::convert::identity)),
         ),
         (
             "ask_with",
             future_size(|actor: &'static ActorRef<Request>| actor.ask_with(|payload, reply| (payload, reply), [0; 1024])),
-            future_size(|actor: &'static ActorWithPlacement<Request>| actor.ask_with(|payload, reply| (payload, reply), [0; 1024])),
+            future_size(|actor: &'static SpawnedActor<Request>| actor.ask_with(|payload, reply| (payload, reply), [0; 1024])),
         ),
         (
             "stop",
             future_size(|actor: &'static ActorRef<Payload>| actor.stop()),
-            future_size(|actor: &'static ActorWithPlacement<Payload>| actor.stop()),
+            future_size(|actor: &'static SpawnedActor<Payload>| actor.stop()),
         ),
         (
             "drain",
             future_size(|actor: &'static ActorRef<Payload>| actor.drain()),
-            future_size(|actor: &'static ActorWithPlacement<Payload>| actor.drain()),
+            future_size(|actor: &'static SpawnedActor<Payload>| actor.drain()),
         ),
     ] {
         assert_eq!(retained, reference, "{method} must not add another future state machine");

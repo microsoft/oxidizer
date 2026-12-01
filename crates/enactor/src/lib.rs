@@ -76,9 +76,9 @@
 //! - [`ActorRuntime`] spawns actors onto Arty workers.
 //! - [`ActorRef`] sends messages and stop or drain requests to one actor.
 //!   Clones of a handle share the same mailbox.
-//! - [`ActorWithPlacement`] is the handle that a builder spawn returns. It also
-//!   knows the worker of the actor and can wait for the actor to end.
-//! - [`ActorSpawner`] sets the placement, the mailbox capacity, or an extra
+//! - [`SpawnedActor`] is the handle that a builder spawn returns. It also
+//!   knows the worker thread of the actor and can wait for the actor to end.
+//! - [`ActorSpawner`] sets the worker thread, the mailbox capacity, or an extra
 //!   message stream before a spawn.
 //! - [`Context`] gives a handler its own handle, its [`ActorId`], a runtime for
 //!   child actors, timers, and stop and drain requests.
@@ -141,18 +141,17 @@
 //! request, timers give no more messages. Every timer ends when its actor ends.
 //! To end a timer earlier, call [`TimerHandle::cancel`].
 //!
-//! # Placement
+//! # Worker threads
 //!
 //! [`ActorRuntime::spawn`] runs the actor on the worker of the runtime.
-//! [`ActorSpawner::placement`] puts an actor on another worker of the same
-//! Arty runtime. Pass it the [`ActorWithPlacement::placement`] of another
-//! actor, so the two can trade messages without a cross-thread wake-up, or a
-//! worker from Arty's
+//! [`ActorSpawner::thread`] puts an actor on another worker of the same Arty
+//! runtime. Pass it the [`SpawnedActor::thread`] of another actor, so the two
+//! can trade messages without a cross-thread wake-up, or a worker from Arty's
 //! [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers) to
 //! spread actors over the workers.
 //!
 //! Inside a handler, [`Context::runtime`] spawns child actors. A child that is
-//! spawned with no placement runs on the worker of its parent.
+//! spawned without a thread runs on the worker of its parent.
 //!
 //! # Lifecycle and supervision
 //!
@@ -167,8 +166,8 @@
 //!
 //! After a stop or a drain, the actor runs [`Actor::on_shutdown`] to finish
 //! work that it owns. A stop or drain request returns before the actor ends.
-//! To wait for the end, use [`ActorWithPlacement::wait_for_completion`] or
-//! [`ActorWithPlacement::exit`].
+//! To wait for the end, use [`SpawnedActor::wait_for_completion`] or
+//! [`SpawnedActor::exit`].
 //!
 //! [`ActorRuntime::monitor`] sends the [`ActorExit`] of one actor to another
 //! actor as a message. A supervisor actor uses it to start a new actor after a
@@ -272,5 +271,5 @@ pub use message::Message;
 #[doc(inline)]
 pub use reply::Reply;
 pub use runtime::ActorRuntime;
-pub use spawn::{ActorSpawner, ActorWithPlacement, NoStream, WithStream};
+pub use spawn::{ActorSpawner, NoStream, SpawnedActor, WithStream};
 pub use timer::TimerHandle;

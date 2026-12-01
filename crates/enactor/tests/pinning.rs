@@ -6,7 +6,7 @@
 use std::thread;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorRuntime, ActorWithPlacement, Context, Inbox, Reply};
+use enactor::{Actor, ActorRef, ActorRuntime, Context, Inbox, Reply, SpawnedActor};
 
 enum ThreadMessage {
     Ping(Reply<thread::ThreadId>),
@@ -34,7 +34,7 @@ impl Actor for ThreadActor {
     }
 }
 
-fn spawn_thread_actor(rt: &ActorRuntime) -> ActorWithPlacement<ThreadMessage> {
+fn spawn_thread_actor(rt: &ActorRuntime) -> SpawnedActor<ThreadMessage> {
     rt.builder().spawn(ThreadActor { thread_id: None })
 }
 
@@ -56,17 +56,14 @@ async fn actor_is_pinned(cx: TaskContext) {
 async fn actor_can_share_thread_with_previously_spawned_actor(cx: TaskContext) {
     let rt = ActorRuntime::new(&cx);
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let first = rt.builder().placement(other).spawn(ThreadActor { thread_id: None });
-    let second = rt
-        .builder()
-        .placement(first.placement().clone())
-        .spawn(ThreadActor { thread_id: None });
+    let first = rt.builder().thread(other).spawn(ThreadActor { thread_id: None });
+    let second = rt.builder().thread(first.thread().clone()).spawn(ThreadActor { thread_id: None });
 
     let first_thread = first.actor().ask(ThreadMessage::Ping).await.expect("first actor call failed");
     let second_thread = second.actor().ask(ThreadMessage::Ping).await.expect("second actor call failed");
 
     assert_eq!(first_thread, second_thread);
-    assert_eq!(first_thread, first.placement().id());
+    assert_eq!(first_thread, first.thread().id());
 
     first.actor().stop().await.expect("first actor stop failed");
     second.actor().stop().await.expect("second actor stop failed");
@@ -76,8 +73,8 @@ async fn actor_can_share_thread_with_previously_spawned_actor(cx: TaskContext) {
 async fn spawn_return_types_are_consistent(cx: TaskContext) {
     let rt = ActorRuntime::new(&cx);
     let actor_ref: ActorRef<ThreadMessage> = rt.spawn(ThreadActor { thread_id: None });
-    let spawned: ActorWithPlacement<ThreadMessage> = rt.builder().spawn(ThreadActor { thread_id: None });
-    let spawned_from_builder: ActorWithPlacement<ThreadMessage> = rt.builder().spawn(ThreadActor { thread_id: None });
+    let spawned: SpawnedActor<ThreadMessage> = rt.builder().spawn(ThreadActor { thread_id: None });
+    let spawned_from_builder: SpawnedActor<ThreadMessage> = rt.builder().spawn(ThreadActor { thread_id: None });
     let builder_actor_ref: ActorRef<ThreadMessage> = spawned_from_builder.into();
     let borrowed: &ActorRef<ThreadMessage> = spawned.as_ref();
     assert!(borrowed == spawned.actor());
@@ -99,14 +96,14 @@ async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
 }
 
 #[arty::test(workers = 2)]
-async fn receive_loop_runs_on_the_worker_of_its_placement(cx: TaskContext) {
+async fn receive_loop_runs_on_the_thread_that_the_spawn_sets(cx: TaskContext) {
     let rt = ActorRuntime::new(&cx);
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
     let (thread_tx, thread_rx) = oneshot::channel();
 
     let _actor = rt
         .builder()
-        .placement(other.clone())
+        .thread(other.clone())
         .spawn_with(async move |_inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
             let _ = thread_tx.send(thread::current().id());
         });

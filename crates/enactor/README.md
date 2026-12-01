@@ -83,9 +83,9 @@ plain task and a channel do not give you:
 * [`ActorRuntime`][__link2] spawns actors onto Arty workers.
 * [`ActorRef`][__link3] sends messages and stop or drain requests to one actor.
   Clones of a handle share the same mailbox.
-* [`ActorWithPlacement`][__link4] is the handle that a builder spawn returns. It also
-  knows the worker of the actor and can wait for the actor to end.
-* [`ActorSpawner`][__link5] sets the placement, the mailbox capacity, or an extra
+* [`SpawnedActor`][__link4] is the handle that a builder spawn returns. It also
+  knows the worker thread of the actor and can wait for the actor to end.
+* [`ActorSpawner`][__link5] sets the worker thread, the mailbox capacity, or an extra
   message stream before a spawn.
 * [`Context`][__link6] gives a handler its own handle, its [`ActorId`][__link7], a runtime for
   child actors, timers, and stop and drain requests.
@@ -148,18 +148,17 @@ and drain requests and before mailbox messages. After a stop or drain
 request, timers give no more messages. Every timer ends when its actor ends.
 To end a timer earlier, call [`TimerHandle::cancel`][__link35].
 
-## Placement
+## Worker threads
 
 [`ActorRuntime::spawn`][__link36] runs the actor on the worker of the runtime.
-[`ActorSpawner::placement`][__link37] puts an actor on another worker of the same
-Arty runtime. Pass it the [`ActorWithPlacement::placement`][__link38] of another
-actor, so the two can trade messages without a cross-thread wake-up, or a
-worker from Arty’s
+[`ActorSpawner::thread`][__link37] puts an actor on another worker of the same Arty
+runtime. Pass it the [`SpawnedActor::thread`][__link38] of another actor, so the two
+can trade messages without a cross-thread wake-up, or a worker from Arty’s
 [`RuntimeControl::workers`][__link39] to
 spread actors over the workers.
 
 Inside a handler, [`Context::runtime`][__link40] spawns child actors. A child that is
-spawned with no placement runs on the worker of its parent.
+spawned without a thread runs on the worker of its parent.
 
 ## Lifecycle and supervision
 
@@ -174,8 +173,8 @@ An actor ends in one of these ways:
 
 After a stop or a drain, the actor runs [`Actor::on_shutdown`][__link45] to finish
 work that it owns. A stop or drain request returns before the actor ends.
-To wait for the end, use [`ActorWithPlacement::wait_for_completion`][__link46] or
-[`ActorWithPlacement::exit`][__link47].
+To wait for the end, use [`SpawnedActor::wait_for_completion`][__link46] or
+[`SpawnedActor::exit`][__link47].
 
 [`ActorRuntime::monitor`][__link48] sends the [`ActorExit`][__link49] of one actor to another
 actor as a message. A supervisor actor uses it to start a new actor after a
@@ -258,7 +257,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbQplmWueBIx0bbGE8aeyrmYgbZOeLtFFsC3EbLXY3h1mdPH1hZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbFHI_J0-9xKMbpKHHEglhuL4bsCOql494-v8bnPl7KGOumPlhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
  [__link0]: https://crates.io/crates/arty/0.7.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
@@ -290,18 +289,18 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link34]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::start_interval
  [__link35]: https://docs.rs/enactor/0.1.0/enactor/?search=TimerHandle::cancel
  [__link36]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::spawn
- [__link37]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSpawner::placement
- [__link38]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement::placement
+ [__link37]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSpawner::thread
+ [__link38]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor::thread
  [__link39]: https://docs.rs/arty/0.7.0/arty/?search=runtime::RuntimeControl::workers
- [__link4]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement
+ [__link4]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor
  [__link40]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::runtime
  [__link41]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::stop
  [__link42]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::stop
  [__link43]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::drain
  [__link44]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::drain
  [__link45]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor::on_shutdown
- [__link46]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement::wait_for_completion
- [__link47]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorWithPlacement::exit
+ [__link46]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor::wait_for_completion
+ [__link47]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor::exit
  [__link48]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRuntime::monitor
  [__link49]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorExit
  [__link5]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSpawner

@@ -109,7 +109,7 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 /// messaging methods as [`ActorRef`], and each returns the same future as the
 /// [`ActorRef`] method, with no extra wrapper. It adds three things:
 ///
-/// - [`placement`](Self::placement) returns the worker of the actor.
+/// - [`thread`](Self::thread) returns the worker of the actor.
 /// - [`exit`](Self::exit) waits for the actor to end and tells how it ended.
 /// - [`wait_for_completion`](Self::wait_for_completion) waits with a deadline.
 ///
@@ -142,27 +142,27 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 /// # }
 /// ```
 #[derive(Debug)]
-pub struct ActorWithPlacement<M: Message> {
+pub struct SpawnedActor<M: Message> {
     actor: ActorRef<M>,
-    placement: Thread,
+    thread: Thread,
     completion: Completion,
 }
 
-impl<M: Message> Clone for ActorWithPlacement<M> {
+impl<M: Message> Clone for SpawnedActor<M> {
     fn clone(&self) -> Self {
         Self {
             actor: self.actor.clone(),
-            placement: self.placement.clone(),
+            thread: self.thread.clone(),
             completion: self.completion.clone(),
         }
     }
 }
 
-impl<M: Message> ActorWithPlacement<M> {
-    fn new((actor, placement, task): Dispatched<M>) -> Self {
+impl<M: Message> SpawnedActor<M> {
+    fn new((actor, thread, task): Dispatched<M>) -> Self {
         Self {
             actor,
-            placement,
+            thread,
             completion: completion(task),
         }
     }
@@ -308,11 +308,11 @@ impl<M: Message> ActorWithPlacement<M> {
 
     /// Returns the worker thread that runs the actor.
     ///
-    /// Pass a clone to [`ActorSpawner::placement`] to put another actor on the
+    /// Pass a clone to [`ActorSpawner::thread`] to put another actor on the
     /// same worker.
     #[must_use]
-    pub const fn placement(&self) -> &Thread {
-        &self.placement
+    pub const fn thread(&self) -> &Thread {
+        &self.thread
     }
 
     /// Waits at most `timeout` for the actor to end.
@@ -348,11 +348,11 @@ impl<M: Message> ActorWithPlacement<M> {
     ///
     /// ```
     /// # use std::time::Duration;
-    /// # use enactor::{ActorWithPlacement, CompletionTimeoutError};
+    /// # use enactor::{SpawnedActor, CompletionTimeoutError};
     /// # use tick::Clock;
     /// // Give the writer 10 seconds to save its queue.
     /// async fn shut_down(
-    ///     writer: &ActorWithPlacement<Vec<u8>>,
+    ///     writer: &SpawnedActor<Vec<u8>>,
     ///     clock: &Clock,
     /// ) -> Result<(), CompletionTimeoutError> {
     ///     // An error means that the writer already left its message loop.
@@ -389,8 +389,8 @@ impl<M: Message> ActorWithPlacement<M> {
     /// # Examples
     ///
     /// ```
-    /// # use enactor::{ActorExit, ActorWithPlacement};
-    /// async fn report(worker: &ActorWithPlacement<u32>) {
+    /// # use enactor::{ActorExit, SpawnedActor};
+    /// async fn report(worker: &SpawnedActor<u32>) {
     ///     match worker.exit().await {
     ///         ActorExit::Panicked => eprintln!("worker {} panicked", worker.id()),
     ///         exit => println!("worker {}: {exit}", worker.id()),
@@ -402,14 +402,14 @@ impl<M: Message> ActorWithPlacement<M> {
     }
 }
 
-/// Consumes the spawn, discarding the placement, when only the actor is needed.
-impl<M: Message> From<ActorWithPlacement<M>> for ActorRef<M> {
-    fn from(spawned: ActorWithPlacement<M>) -> Self {
+/// Keeps only the [`ActorRef`], when you no longer need the thread or the end of the actor.
+impl<M: Message> From<SpawnedActor<M>> for ActorRef<M> {
+    fn from(spawned: SpawnedActor<M>) -> Self {
         spawned.actor
     }
 }
 
-impl<M: Message> AsRef<ActorRef<M>> for ActorWithPlacement<M> {
+impl<M: Message> AsRef<ActorRef<M>> for SpawnedActor<M> {
     fn as_ref(&self) -> &ActorRef<M> {
         &self.actor
     }
@@ -419,11 +419,11 @@ impl<M: Message> AsRef<ActorRef<M>> for ActorWithPlacement<M> {
 ///
 /// Get a builder from [`ActorRuntime::builder`]. Set the options you need,
 /// then call `spawn` for an [`Actor`] or `spawn_with` for a receive loop.
-/// Each spawn returns an [`ActorWithPlacement`].
+/// Each spawn returns a [`SpawnedActor`].
 ///
 /// | Option | Default |
 /// | --- | --- |
-/// | [`placement`](Self::placement) | The worker of the runtime |
+/// | [`thread`](Self::thread) | The worker of the runtime |
 /// | [`capacity`](Self::capacity) | [`ActorRuntime::capacity`] |
 /// | [`stream`](Self::stream) | No stream |
 ///
@@ -452,7 +452,7 @@ impl<M: Message> AsRef<ActorRef<M>> for ActorWithPlacement<M> {
 ///     .expect("a runtime has at least one worker");
 /// let indexer = ActorRuntime::new(&cx)
 ///     .builder()
-///     .placement(worker)
+///     .thread(worker)
 ///     .capacity(NonZeroUsize::new(1024).expect("1024 is not zero"))
 ///     .spawn(Indexer);
 /// # let _ = indexer;
@@ -462,7 +462,7 @@ impl<M: Message> AsRef<ActorRef<M>> for ActorWithPlacement<M> {
 // [`stream`](Self::stream) is available only before one is set.
 pub struct ActorSpawner<'rt, S = NoStream> {
     runtime: &'rt ActorRuntime,
-    placement: Option<Thread>,
+    thread: Option<Thread>,
     capacity: NonZeroUsize,
     stream: S,
 }
@@ -470,7 +470,7 @@ pub struct ActorSpawner<'rt, S = NoStream> {
 impl<S: fmt::Debug> fmt::Debug for ActorSpawner<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ActorSpawner")
-            .field("placement", &self.placement)
+            .field("thread", &self.thread)
             .field("capacity", &self.capacity)
             .field("stream", &self.stream)
             .finish_non_exhaustive()
@@ -482,7 +482,7 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     pub(crate) const fn new(runtime: &'rt ActorRuntime) -> Self {
         Self {
             runtime,
-            placement: None,
+            thread: None,
             capacity: runtime.capacity(),
             stream: NoStream,
         }
@@ -526,7 +526,7 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     {
         ActorSpawner {
             runtime: self.runtime,
-            placement: self.placement,
+            thread: self.thread,
             capacity: self.capacity,
             stream: WithStream(Box::pin(stream)),
         }
@@ -535,11 +535,11 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     /// Spawns `actor` with the options of this builder.
     ///
     /// See the [`ActorSpawner`] example.
-    pub fn spawn<A>(self, actor: A) -> ActorWithPlacement<A::Message>
+    pub fn spawn<A>(self, actor: A) -> SpawnedActor<A::Message>
     where
         A: Actor,
     {
-        ActorWithPlacement::new(self.runtime.dispatch(self.placement, self.capacity, actor, None))
+        SpawnedActor::new(self.runtime.dispatch(self.thread, self.capacity, actor, None))
     }
 
     /// Spawns an actor written as a receive loop.
@@ -602,12 +602,12 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn spawn_with<M, F>(self, body: F) -> ActorWithPlacement<M>
+    pub fn spawn_with<M, F>(self, body: F) -> SpawnedActor<M>
     where
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        ActorWithPlacement::new(self.runtime.dispatch_with(self.placement, self.capacity, body, None))
+        SpawnedActor::new(self.runtime.dispatch_with(self.thread, self.capacity, body, None))
     }
 }
 
@@ -615,22 +615,22 @@ impl<M: Message> ActorSpawner<'_, WithStream<M>> {
     /// Spawns `actor` with the options of this builder, including the stream.
     ///
     /// See [`stream`](ActorSpawner::stream) for how stream items arrive.
-    pub fn spawn<A>(self, actor: A) -> ActorWithPlacement<M>
+    pub fn spawn<A>(self, actor: A) -> SpawnedActor<M>
     where
         A: Actor<Message = M>,
     {
-        ActorWithPlacement::new(self.runtime.dispatch(self.placement, self.capacity, actor, Some(self.stream.0)))
+        SpawnedActor::new(self.runtime.dispatch(self.thread, self.capacity, actor, Some(self.stream.0)))
     }
 
     /// Spawns a receive loop with the options of this builder, including the stream.
     ///
     /// [`Inbox::recv`] returns stream items like mailbox messages. The body
     /// runs as described in [`ActorSpawner::spawn_with`].
-    pub fn spawn_with<F>(self, body: F) -> ActorWithPlacement<M>
+    pub fn spawn_with<F>(self, body: F) -> SpawnedActor<M>
     where
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        ActorWithPlacement::new(self.runtime.dispatch_with(self.placement, self.capacity, body, Some(self.stream.0)))
+        SpawnedActor::new(self.runtime.dispatch_with(self.thread, self.capacity, body, Some(self.stream.0)))
     }
 }
 
@@ -648,14 +648,14 @@ impl<S> ActorSpawner<'_, S> {
 
     /// Sets the worker thread for this spawn.
     ///
-    /// Without a placement, the actor runs on the worker of the runtime. The
+    /// Without this setting, the actor runs on the worker of the runtime. The
     /// thread must be a worker of the same Arty runtime, for example from
-    /// [`ActorWithPlacement::placement`] of another actor, or from
+    /// [`SpawnedActor::thread`] of another actor, or from
     /// [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers).
     /// Otherwise Arty rejects the task, and messages to the actor fail.
     #[must_use]
-    pub fn placement(mut self, thread: Thread) -> Self {
-        self.placement = Some(thread);
+    pub fn thread(mut self, thread: Thread) -> Self {
+        self.thread = Some(thread);
         self
     }
 }
@@ -680,11 +680,11 @@ mod tests {
     }
 
     #[arty::test]
-    async fn placement_sets_the_worker(cx: TaskContext) {
+    async fn thread_sets_the_worker(cx: TaskContext) {
         let runtime = ActorRuntime::new(&cx);
-        assert_eq!(runtime.builder().placement, None);
+        assert_eq!(runtime.builder().thread, None);
 
-        let same_thread = runtime.builder().placement(cx.thread().clone());
-        assert_eq!(same_thread.placement.as_ref(), Some(cx.thread()));
+        let same_thread = runtime.builder().thread(cx.thread().clone());
+        assert_eq!(same_thread.thread.as_ref(), Some(cx.thread()));
     }
 }

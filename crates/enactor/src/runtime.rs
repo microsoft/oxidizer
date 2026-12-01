@@ -15,7 +15,7 @@ use tick::Clock;
 
 use crate::exit::LoopExit;
 use crate::inbox::{Channel, MessageStream};
-use crate::spawn::{ActorSpawner, ActorWithPlacement};
+use crate::spawn::{ActorSpawner, SpawnedActor};
 use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message};
 
 /// Values moved into the task that runs one actor.
@@ -23,7 +23,7 @@ use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message};
 /// The task gets a runtime, the actor's inbox, its behavior, and a handle to
 /// itself. The behavior is a boxed [`Actor`] or a receive-loop body. When the
 /// actor runs on another worker, Arty relocates the runtime there, so the
-/// actor's own spawns with no placement stay on its worker.
+/// actor's own spawns that set no thread stay on its worker.
 ///
 /// An actor is boxed: every layer between the spawn call and the actor loop
 /// keeps its own slot for these values until the task ends, so an inline actor
@@ -43,7 +43,7 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is 
 /// Spawns actors onto the workers of an Arty runtime.
 ///
 /// Create one from the [`Context`](arty::task::Context) of an Arty task, with
-/// [`new`](Self::new) or with `From`. A spawn with no placement runs the actor
+/// [`new`](Self::new) or with `From`. A spawn that sets no thread runs the actor
 /// on the worker of that task.
 ///
 /// A clone is cheap and uses the same Arty runtime. Inside a handler,
@@ -85,7 +85,7 @@ pub struct ActorRuntime {
 impl ActorRuntime {
     /// Creates a runtime from the context of the current Arty task.
     ///
-    /// Actors that you spawn with no placement run on the worker of `cx`.
+    /// Actors that you spawn without a thread run on the worker of `cx`.
     /// Mailboxes hold 31 messages until you call
     /// [`with_capacity`](Self::with_capacity).
     #[must_use]
@@ -134,7 +134,7 @@ impl ActorRuntime {
     /// Spawns an actor on the worker of this runtime.
     ///
     /// The returned handle cannot wait for the actor to end. To wait, spawn
-    /// with [`builder`](Self::builder), which returns an [`ActorWithPlacement`].
+    /// with [`builder`](Self::builder), which returns a [`SpawnedActor`].
     ///
     /// See the [`ActorRuntime`] example.
     pub fn spawn<A>(&self, actor: A) -> ActorRef<A::Message>
@@ -158,19 +158,19 @@ impl ActorRuntime {
 
     /// Starts an [`ActorSpawner`] to set spawn options.
     ///
-    /// Use it for a placement, a mailbox capacity, or a message stream. A
-    /// builder spawn returns an [`ActorWithPlacement`], which can also wait for
+    /// Use it to set the worker thread, the mailbox capacity, or a message
+    /// stream. A builder spawn returns a [`SpawnedActor`], which can also wait for
     /// the actor to end.
     #[must_use]
     pub const fn builder(&self) -> ActorSpawner<'_> {
         ActorSpawner::new(self)
     }
 
-    /// Spawns an actor with the selected placement, inbox capacity, and an
+    /// Spawns an actor with the selected thread, inbox capacity, and an
     /// optional stream merged into its inbox.
     pub(crate) fn dispatch<A>(
         &self,
-        placement: Option<Thread>,
+        thread: Option<Thread>,
         capacity: NonZeroUsize,
         actor: A,
         stream: Option<MessageStream<A::Message>>,
@@ -178,13 +178,13 @@ impl ActorRuntime {
     where
         A: Actor,
     {
-        self.dispatch_task(placement, capacity, stream, Box::new(actor), Self::run::<A>)
+        self.dispatch_task(thread, capacity, stream, Box::new(actor), Self::run::<A>)
     }
 
     /// Spawns a receive-loop body with the same options as [`dispatch`](Self::dispatch).
     pub(crate) fn dispatch_with<M, F>(
         &self,
-        placement: Option<Thread>,
+        thread: Option<Thread>,
         capacity: NonZeroUsize,
         body: F,
         stream: Option<MessageStream<M>>,
@@ -193,12 +193,12 @@ impl ActorRuntime {
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        self.dispatch_task(placement, capacity, stream, body, Self::run_with::<M, F>)
+        self.dispatch_task(thread, capacity, stream, body, Self::run_with::<M, F>)
     }
 
     fn dispatch_task<M, B, Fut>(
         &self,
-        placement: Option<Thread>,
+        thread: Option<Thread>,
         capacity: NonZeroUsize,
         stream: Option<MessageStream<M>>,
         behavior: B,
@@ -215,9 +215,9 @@ impl ActorRuntime {
         let inbox = Inbox::new(message_rx, control_rx, stream);
         let data: TaskData<M, B> = (self.clone(), unaware((inbox, behavior, actor_ref.clone())));
 
-        let (placement, completion) = self.spawn_internal_task(placement, data, run);
+        let (thread, completion) = self.spawn_internal_task(thread, data, run);
 
-        (actor_ref, placement, completion)
+        (actor_ref, thread, completion)
     }
 
     /// Sends `supervisor` a message when `actor` ends.
@@ -263,7 +263,7 @@ impl ActorRuntime {
     ///     }
     /// }
     /// ```
-    pub fn monitor<M, S, F>(&self, actor: &ActorWithPlacement<M>, supervisor: &ActorRef<S>, notify: F)
+    pub fn monitor<M, S, F>(&self, actor: &SpawnedActor<M>, supervisor: &ActorRef<S>, notify: F)
     where
         M: crate::Message,
         S: crate::Message,
@@ -274,14 +274,14 @@ impl ActorRuntime {
         let _ = self.spawn_internal_task(None, data, Self::run_monitor);
     }
 
-    /// Spawns an internal runtime task on `placement`, or on the worker of this runtime.
-    pub(crate) fn spawn_internal_task<D, F, R>(&self, placement: Option<Thread>, data: D, run: fn(D) -> F) -> (Thread, JoinHandle<R>)
+    /// Spawns an internal runtime task on `thread`, or on the worker of this runtime.
+    pub(crate) fn spawn_internal_task<D, F, R>(&self, thread: Option<Thread>, data: D, run: fn(D) -> F) -> (Thread, JoinHandle<R>)
     where
         D: ThreadAware + Send + 'static,
         F: Future<Output = R> + 'static,
         R: ThreadAware + Send + 'static,
     {
-        let thread = placement.unwrap_or_else(|| self.cx.thread().clone());
+        let thread = thread.unwrap_or_else(|| self.cx.thread().clone());
         let scheduler = self.cx.scheduler();
         // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "spawn_at to the current worker runs the task on the same worker. spawn only skips the dispatcher queue.")]
         let completion = if thread == *self.cx.thread() {

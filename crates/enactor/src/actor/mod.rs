@@ -72,7 +72,7 @@ pub trait Actor: Send + 'static {
     /// The runtime calls this hook once, after a stop or a drain, before the
     /// actor ends. The mailbox is already closed, so new sends fail. Messages
     /// that were still in the mailbox are already dropped, and their asks fail.
-    /// [`ActorWithPlacement::wait_for_completion`](crate::ActorWithPlacement::wait_for_completion)
+    /// [`SpawnedActor::wait_for_completion`](crate::SpawnedActor::wait_for_completion)
     /// waits for this hook to return.
     ///
     /// The default implementation does nothing. The hook does not run after a

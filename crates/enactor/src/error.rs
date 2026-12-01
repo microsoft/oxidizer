@@ -10,7 +10,7 @@ use crate::inbox::SendError as ChannelSendError;
 
 /// An actor did not end before the deadline of a completion wait.
 ///
-/// [`ActorWithPlacement::wait_for_completion`](crate::ActorWithPlacement::wait_for_completion)
+/// [`SpawnedActor::wait_for_completion`](crate::SpawnedActor::wait_for_completion)
 /// returns this error. The actor can still be running. A later wait can still
 /// see the end.
 #[ohno::error]

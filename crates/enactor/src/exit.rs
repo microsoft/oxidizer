@@ -7,7 +7,7 @@ use std::fmt;
 
 /// How an actor ended.
 ///
-/// Get it from [`ActorWithPlacement::exit`](crate::ActorWithPlacement::exit),
+/// Get it from [`SpawnedActor::exit`](crate::SpawnedActor::exit),
 /// or receive it in a supervisor through
 /// [`ActorRuntime::monitor`](crate::ActorRuntime::monitor). New variants can
 /// be added later, so a `match` needs a wildcard arm.
