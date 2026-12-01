@@ -1,0 +1,756 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Captured thread relationships backed by typed model collections.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use ratatui::layout::{Alignment, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph};
+use seismograph::recorder::thread::ThreadId;
+use seismograph_model::StackId;
+use seismograph_model::operations::{Family, Operation};
+use seismograph_model::threads::ObjectIdentity;
+
+use super::app::{ThreadFocus, ThreadListSort, ThreadObjectSort, ThreadOperationSort, ThreadParticipantSort, ThreadViewState};
+use super::data::CapturedSnapshot;
+use super::formatting::{format_count, operation_label};
+use super::grid::{self, Column, Grid, Presentation, Source};
+use super::mouse::{ListTarget, MouseRows};
+use super::primitive_ui::{self, StackDetail};
+use super::table_ui;
+
+#[derive(Default)]
+pub(super) struct Queries {
+    threads: Grid<ThreadRow>,
+    operations: Grid<OperationRow>,
+    participants: Grid<ParticipantRow>,
+    objects: Grid<ObjectRow>,
+    detail: Option<(DetailKey, InteractionStacks)>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct DetailKey {
+    thread: u64,
+    operation: Operation,
+    participant: u64,
+    object: ObjectIdentity,
+}
+
+struct InteractionStacks {
+    own: Option<(u64, StackDetail)>,
+    related: Option<(u64, StackDetail)>,
+}
+
+struct ThreadRow {
+    id: ThreadId,
+    name: String,
+    retained: u64,
+    lost: u64,
+}
+
+struct OperationRow {
+    operation: Operation,
+    label: &'static str,
+    events: u64,
+    objects: u64,
+    threads: u64,
+    contention: bool,
+}
+
+pub(super) const fn relationship_label(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Allocation => "Threads that resized or deallocated these allocations",
+        Operation::Deallocation => "Threads that created or resized these allocations",
+        _ => match operation.family() {
+            Family::Allocation => "Threads observed on these allocation lifetimes",
+            Family::Arc => "Threads (including self) observed on the same Arc objects",
+            Family::Mutex => "Threads (including self) observed on the same Mutex objects",
+            Family::RwLock => "Threads (including self) observed on the same RwLock objects",
+            Family::Barrier => "Threads (including self) observed on the same Barrier objects",
+            Family::Condvar => "Threads (including self) observed on the same Condvar objects",
+            Family::Notify => "Threads (including self) observed on the same Notify objects",
+            Family::Once => "Threads (including self) observed on the same once-initialized objects",
+            Family::Channel => "Threads (including self) observed on the same Channel objects",
+            Family::UnknownLock => "Threads (including self) observed on the same Mutex or RwLock objects",
+        },
+    }
+}
+
+struct ParticipantRow {
+    id: ThreadId,
+    name: String,
+    objects: u64,
+    events: u64,
+    is_self: bool,
+}
+
+struct ObjectRow {
+    identity: ObjectIdentity,
+    numeric: u64,
+    own: u64,
+    related: u64,
+    total: u64,
+}
+
+fn sort_indices(view: ThreadViewState) -> [usize; 4] {
+    [
+        match view.thread_sort {
+            ThreadListSort::Id => 0,
+            ThreadListSort::Name => 1,
+            ThreadListSort::Retained => 2,
+            ThreadListSort::Overwritten => 3,
+        },
+        match view.operation_sort {
+            ThreadOperationSort::Operation => 0,
+            ThreadOperationSort::Events => 1,
+            ThreadOperationSort::Objects => 2,
+            ThreadOperationSort::Threads => 3,
+        },
+        match view.participant_sort {
+            ThreadParticipantSort::Id => 0,
+            ThreadParticipantSort::Name => 1,
+            ThreadParticipantSort::Objects => 2,
+            ThreadParticipantSort::Events => 3,
+        },
+        match view.object_sort {
+            ThreadObjectSort::Object => 0,
+            ThreadObjectSort::Own => 1,
+            ThreadObjectSort::Related => 2,
+            ThreadObjectSort::Total => 3,
+        },
+    ]
+}
+
+fn compare_threads(left: &ThreadRow, right: &ThreadRow, view: ThreadViewState) -> Ordering {
+    let primary = match view.thread_sort {
+        ThreadListSort::Id => left.id.cmp(&right.id),
+        ThreadListSort::Name => left.name.cmp(&right.name),
+        ThreadListSort::Retained => left.retained.cmp(&right.retained),
+        ThreadListSort::Overwritten => left.lost.cmp(&right.lost),
+    };
+    table_ui::directed(primary, view.thread_descending).then_with(|| {
+        if view.thread_sort == ThreadListSort::Name && view.thread_descending {
+            right.id.cmp(&left.id)
+        } else {
+            left.id.cmp(&right.id)
+        }
+    })
+}
+
+fn compare_operations(left: &OperationRow, right: &OperationRow, view: ThreadViewState) -> Ordering {
+    let primary = match view.operation_sort {
+        ThreadOperationSort::Operation => left.label.cmp(right.label),
+        ThreadOperationSort::Events => left.events.cmp(&right.events),
+        ThreadOperationSort::Objects => left.objects.cmp(&right.objects),
+        ThreadOperationSort::Threads => left.threads.cmp(&right.threads),
+    };
+    table_ui::directed(primary, view.operation_descending).then_with(|| left.label.cmp(right.label))
+}
+
+fn compare_participants(left: &ParticipantRow, right: &ParticipantRow, view: ThreadViewState) -> Ordering {
+    let primary = match view.participant_sort {
+        ThreadParticipantSort::Id => left.id.cmp(&right.id),
+        ThreadParticipantSort::Name => left.name.cmp(&right.name),
+        ThreadParticipantSort::Objects => left.objects.cmp(&right.objects),
+        ThreadParticipantSort::Events => left.events.cmp(&right.events),
+    };
+    table_ui::directed(primary, view.participant_descending).then_with(|| {
+        if view.participant_sort == ThreadParticipantSort::Name && view.participant_descending {
+            right.id.cmp(&left.id)
+        } else {
+            left.id.cmp(&right.id)
+        }
+    })
+}
+
+fn compare_objects(left: &ObjectRow, right: &ObjectRow, view: ThreadViewState) -> Ordering {
+    let primary = match view.object_sort {
+        ThreadObjectSort::Object => left.numeric.cmp(&right.numeric),
+        ThreadObjectSort::Own => left.own.cmp(&right.own),
+        ThreadObjectSort::Related => left.related.cmp(&right.related),
+        ThreadObjectSort::Total => left.total.cmp(&right.total),
+    };
+    table_ui::directed(primary, view.object_descending).then_with(|| left.numeric.cmp(&right.numeric))
+}
+
+fn thread_names(snapshot: &CapturedSnapshot) -> BTreeMap<ThreadId, String> {
+    snapshot
+        .model()
+        .capture()
+        .thread_logs()
+        .iter()
+        .filter(|thread| !thread.name.is_empty())
+        .map(|thread| (thread.thread_id, thread.name.clone()))
+        .collect()
+}
+
+fn thread_columns(width: u16, participant: bool, id_width: u16) -> [Column<ThreadRow>; 4] {
+    [
+        Column {
+            heading: "ID",
+            width: id_width,
+            alignment: Alignment::Left,
+            sortable: true,
+            format: |row| format!("#{}", row.id.get()),
+            target: if participant {
+                ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Id)
+            } else {
+                ListTarget::ThreadHeader(ThreadListSort::Id)
+            },
+        },
+        Column {
+            heading: "Name",
+            width: width
+                .saturating_sub(if participant { 29 } else { 35 })
+                .saturating_sub(id_width - 10)
+                .max(12),
+            alignment: Alignment::Left,
+            sortable: true,
+            format: |row| if row.name.is_empty() { "-".into() } else { row.name.clone() },
+            target: if participant {
+                ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Name)
+            } else {
+                ListTarget::ThreadHeader(ThreadListSort::Name)
+            },
+        },
+        Column {
+            heading: if participant { "Objects" } else { "Retained" },
+            width: if participant { 7 } else { 9 },
+            alignment: Alignment::Right,
+            sortable: true,
+            format: |row| format_count(row.retained),
+            target: if participant {
+                ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Objects)
+            } else {
+                ListTarget::ThreadHeader(ThreadListSort::Retained)
+            },
+        },
+        Column {
+            heading: if participant { "Events" } else { "Overwritten" },
+            width: if participant { 7 } else { 11 },
+            alignment: Alignment::Right,
+            sortable: true,
+            format: |row| format_count(row.lost),
+            target: if participant {
+                ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Events)
+            } else {
+                ListTarget::ThreadHeader(ThreadListSort::Overwritten)
+            },
+        },
+    ]
+}
+
+fn participant_columns(width: u16, id_width: u16) -> [Column<ParticipantRow>; 4] {
+    [
+        Column {
+            heading: "ID",
+            width: id_width,
+            alignment: Alignment::Left,
+            sortable: true,
+            format: |row| format!("#{}", row.id.get()),
+            target: ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Id),
+        },
+        Column {
+            heading: "Name",
+            width: width.saturating_sub(29).saturating_sub(id_width - 10).max(12),
+            alignment: Alignment::Left,
+            sortable: true,
+            format: |row| {
+                let name = if row.name.is_empty() { "-" } else { &row.name };
+                if row.is_self { format!("{name} (self)") } else { name.into() }
+            },
+            target: ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Name),
+        },
+        Column {
+            heading: "Objects",
+            width: 7,
+            alignment: Alignment::Right,
+            sortable: true,
+            format: |row| format_count(row.objects),
+            target: ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Objects),
+        },
+        Column {
+            heading: "Events",
+            width: 7,
+            alignment: Alignment::Right,
+            sortable: true,
+            format: |row| format_count(row.events),
+            target: ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Events),
+        },
+    ]
+}
+
+const OPERATION_COLUMNS: &[Column<OperationRow>] = &[
+    Column {
+        heading: "Operation",
+        width: 28,
+        alignment: Alignment::Left,
+        sortable: true,
+        format: |row| row.label.into(),
+        target: ListTarget::ThreadOperationHeader(ThreadOperationSort::Operation),
+    },
+    Column {
+        heading: "Events",
+        width: 10,
+        alignment: Alignment::Right,
+        sortable: true,
+        format: |row| format_count(row.events),
+        target: ListTarget::ThreadOperationHeader(ThreadOperationSort::Events),
+    },
+    Column {
+        heading: "Objects",
+        width: 10,
+        alignment: Alignment::Right,
+        sortable: true,
+        format: |row| format_count(row.objects),
+        target: ListTarget::ThreadOperationHeader(ThreadOperationSort::Objects),
+    },
+    Column {
+        heading: "Threads",
+        width: 13,
+        alignment: Alignment::Right,
+        sortable: true,
+        format: |row| format_count(row.threads),
+        target: ListTarget::ThreadOperationHeader(ThreadOperationSort::Threads),
+    },
+];
+
+const OBJECT_COLUMNS: &[Column<ObjectRow>] = &[
+    Column {
+        heading: "Object",
+        width: 16,
+        alignment: Alignment::Left,
+        sortable: true,
+        format: |row| format!("{:016x}", row.numeric),
+        target: ListTarget::ThreadObjectHeader(ThreadObjectSort::Object),
+    },
+    Column {
+        heading: "Own",
+        width: 5,
+        alignment: Alignment::Right,
+        sortable: true,
+        format: |row| format_count(row.own),
+        target: ListTarget::ThreadObjectHeader(ThreadObjectSort::Own),
+    },
+    Column {
+        heading: "Rel",
+        width: 5,
+        alignment: Alignment::Right,
+        sortable: true,
+        format: |row| format_count(row.related),
+        target: ListTarget::ThreadObjectHeader(ThreadObjectSort::Related),
+    },
+    Column {
+        heading: "Total",
+        width: 5,
+        alignment: Alignment::Right,
+        sortable: true,
+        format: |row| format_count(row.total),
+        target: ListTarget::ThreadObjectHeader(ThreadObjectSort::Total),
+    },
+];
+
+pub(super) fn total(snapshot: &CapturedSnapshot, focus: ThreadFocus) -> usize {
+    snapshot.ui.threads.lock().ok().map_or(0, |queries| match focus {
+        ThreadFocus::Threads => queries.threads.total(),
+        ThreadFocus::Operations => queries.operations.total(),
+        ThreadFocus::Participants => queries.participants.total(),
+        ThreadFocus::Objects => queries.objects.total(),
+    })
+}
+
+pub(super) fn draw(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    areas: [Rect; 5],
+    snapshot: Option<&CapturedSnapshot>,
+    unavailable: Option<&str>,
+    view: ThreadViewState,
+) {
+    if areas.iter().all(|area| area.is_empty()) {
+        return;
+    }
+    let result = snapshot.map_or_else(
+        || Err(unavailable.unwrap_or("Capture a snapshot to inspect thread activity.").to_owned()),
+        |snapshot| draw_capture(frame, mouse, areas, snapshot, view),
+    );
+    if let Err(error) = result {
+        messages(frame, &areas, 0, &error);
+    }
+}
+
+fn messages(frame: &mut ratatui::Frame<'_>, areas: &[Rect; 5], from: usize, message: &str) {
+    for (area, title) in areas
+        .iter()
+        .zip(["Threads", "Operations", "Related Threads", "Objects", "Stack Trace"])
+        .skip(from)
+    {
+        if !area.is_empty() {
+            grid::draw_message(frame, *area, format!(" {title} "), message, false);
+        }
+    }
+}
+
+fn draw_capture(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    areas: [Rect; 5],
+    snapshot: &CapturedSnapshot,
+    view: ThreadViewState,
+) -> Result<(), String> {
+    let mut queries = snapshot
+        .ui
+        .threads
+        .lock()
+        .map_err(|error| format!("The thread cache is unavailable after a panic: {error}"))?;
+    let model = snapshot.model().threads();
+    let names = thread_names(snapshot);
+    let hidden = model
+        .threads()
+        .iter()
+        .filter(|thread| names.get(&thread.id()).is_some_and(|name| name.starts_with("seismograph-monitor")))
+        .count();
+    let threads = queries.threads.load(
+        Source::single(0),
+        sort_indices(view)[0],
+        view.thread_descending,
+        || {
+            model
+                .threads()
+                .iter()
+                .filter(|thread| !names.get(&thread.id()).is_some_and(|name| name.starts_with("seismograph-monitor")))
+                .map(|thread| ThreadRow {
+                    id: thread.id(),
+                    name: names.get(&thread.id()).cloned().unwrap_or_default(),
+                    retained: thread.events().summary().selected,
+                    lost: thread.events().summary().lost.unwrap_or(0),
+                })
+                .collect()
+        },
+        |left, right| compare_threads(left, right, view),
+        view.thread_selected,
+    );
+    let selected_thread = threads.selected(view.thread_selected).map(|row| row.id);
+    let id_width = threads.rows().iter().fold(10, |width, row| {
+        width.max(u16::try_from(row.id.get().to_string().len() + 1).unwrap_or(21))
+    });
+    let columns = thread_columns(areas[0].width, false, id_width);
+    grid::draw(
+        frame,
+        mouse,
+        areas[0],
+        &threads,
+        Presentation {
+            title: " Threads ".into(),
+            context: if hidden == 0 {
+                String::new()
+            } else {
+                format!(" · {hidden} telemetry sources hidden")
+            },
+            detail: None,
+            empty: "No retained thread activity.",
+            columns: &columns,
+            sort: sort_indices(view)[0],
+            descending: view.thread_descending,
+            selected: view.thread_selected,
+            focused: view.focus == ThreadFocus::Threads,
+            target: ListTarget::Threads,
+            style: |_, _| Style::default(),
+        },
+    );
+    let Some(thread_id) = selected_thread else {
+        draw_empty_dependents(frame, &areas, 0);
+        return Ok(());
+    };
+    let thread = model
+        .get(thread_id)
+        .expect("a selected thread row comes from the same thread model");
+    let operations = queries.operations.load(
+        Source::single(thread_id.get()),
+        sort_indices(view)[1],
+        view.operation_descending,
+        || {
+            thread
+                .operations()
+                .iter()
+                .map(|operation| OperationRow {
+                    operation: operation.operation(),
+                    label: operation_label(operation.operation()),
+                    events: operation.summary().events(),
+                    objects: operation.summary().objects(),
+                    threads: u64::try_from(operation.participants().len()).unwrap_or(u64::MAX),
+                    contention: operation.operation().is_contention(),
+                })
+                .collect()
+        },
+        |left, right| compare_operations(left, right, view),
+        view.operation_selected,
+    );
+    let selected_operation = operations.selected(view.operation_selected).map(|row| row.operation);
+    grid::draw(
+        frame,
+        mouse,
+        areas[1],
+        &operations,
+        Presentation {
+            title: " Operations ".into(),
+            context: String::new(),
+            detail: None,
+            empty: "No operations match this thread.",
+            columns: OPERATION_COLUMNS,
+            sort: sort_indices(view)[1],
+            descending: view.operation_descending,
+            selected: view.operation_selected,
+            focused: view.focus == ThreadFocus::Operations,
+            target: ListTarget::ThreadOperations,
+            style: |row, _| {
+                if row.contention {
+                    Style::default().fg(Color::Yellow)
+                } else {
+                    Style::default()
+                }
+            },
+        },
+    );
+    let Some(operation_kind) = selected_operation else {
+        draw_empty_dependents(frame, &areas, 1);
+        return Ok(());
+    };
+    let operation = thread
+        .operations()
+        .iter()
+        .find(|operation| operation.operation() == operation_kind)
+        .expect("a selected operation row comes from the same thread");
+    let operation_index = Operation::ALL
+        .iter()
+        .position(|operation| *operation == operation_kind)
+        .expect("a selected thread operation belongs to the operation catalog");
+    let participant_source = Source::pair(thread_id.get(), u64::try_from(operation_index).unwrap_or(u64::MAX));
+    let participants = queries.participants.load(
+        participant_source,
+        sort_indices(view)[2],
+        view.participant_descending,
+        || {
+            operation
+                .participants()
+                .iter()
+                .map(|participant| ParticipantRow {
+                    id: participant.thread_id(),
+                    name: names.get(&participant.thread_id()).cloned().unwrap_or_default(),
+                    objects: participant.summary().objects(),
+                    events: participant.summary().events(),
+                    is_self: participant.is_self(),
+                })
+                .collect()
+        },
+        |left, right| compare_participants(left, right, view),
+        view.participant_selected,
+    );
+    let selected_participant = participants.selected(view.participant_selected).map(|row| row.id);
+    let participant_width = participants.rows().iter().fold(10, |width, row| {
+        width.max(u16::try_from(row.id.get().to_string().len() + 1).unwrap_or(21))
+    });
+    let columns = participant_columns(areas[2].width, participant_width);
+    grid::draw(
+        frame,
+        mouse,
+        areas[2],
+        &participants,
+        Presentation {
+            title: format!(" {} ", relationship_label(operation_kind)),
+            context: String::new(),
+            detail: None,
+            empty: "No related retained thread activity for these objects.",
+            columns: &columns,
+            sort: sort_indices(view)[2],
+            descending: view.participant_descending,
+            selected: view.participant_selected,
+            focused: view.focus == ThreadFocus::Participants,
+            target: ListTarget::ThreadParticipants,
+            style: |_, _| Style::default(),
+        },
+    );
+    let Some(participant_id) = selected_participant else {
+        draw_empty_dependents(frame, &areas, 2);
+        return Ok(());
+    };
+    let participant = operation
+        .participants()
+        .iter()
+        .find(|participant| participant.thread_id() == participant_id)
+        .expect("a selected participant row comes from the same operation");
+    let object_source = Source::values([
+        thread_id.get(),
+        u64::try_from(operation_index).unwrap_or(u64::MAX),
+        participant_id.get(),
+        0,
+    ]);
+    let objects = queries.objects.load(
+        object_source,
+        sort_indices(view)[3],
+        view.object_descending,
+        || {
+            participant
+                .objects()
+                .iter()
+                .map(|object| {
+                    let numeric = match object.identity() {
+                        ObjectIdentity::Allocation(id) => id.get(),
+                        ObjectIdentity::Address(id) => id.get(),
+                    };
+                    ObjectRow {
+                        identity: object.identity().clone(),
+                        numeric,
+                        own: object.own_events(),
+                        related: object.related_events(),
+                        total: object.own_events().saturating_add(object.related_events()),
+                    }
+                })
+                .collect()
+        },
+        |left, right| compare_objects(left, right, view),
+        view.object_selected,
+    );
+    let selected_object = objects.selected(view.object_selected).map(|row| row.identity.clone());
+    grid::draw(
+        frame,
+        mouse,
+        areas[3],
+        &objects,
+        Presentation {
+            title: " Objects ".into(),
+            context: String::new(),
+            detail: None,
+            empty: "No shared retained objects.",
+            columns: OBJECT_COLUMNS,
+            sort: sort_indices(view)[3],
+            descending: view.object_descending,
+            selected: view.object_selected,
+            focused: view.focus == ThreadFocus::Objects,
+            target: ListTarget::ThreadObjects,
+            style: |_, _| Style::default(),
+        },
+    );
+    if let Some(identity) = selected_object {
+        let object = participant
+            .objects()
+            .iter()
+            .find(|object| object.identity() == &identity)
+            .expect("a selected object row comes from the same participant");
+        draw_selected_stacks(
+            frame,
+            areas[4],
+            snapshot,
+            &mut queries,
+            DetailKey {
+                thread: thread_id.get(),
+                operation: operation_kind,
+                participant: participant_id.get(),
+                object: identity,
+            },
+            object,
+            view,
+        )?;
+    } else {
+        draw_empty_dependents(frame, &areas, 3);
+    }
+    Ok(())
+}
+
+fn draw_empty_dependents(frame: &mut ratatui::Frame<'_>, areas: &[Rect; 5], level: usize) {
+    for dependent in level + 1..5 {
+        let message = match dependent {
+            1 => "No operations match this thread.",
+            2 => "No related retained thread activity for these objects.",
+            3 => "No shared retained objects.",
+            _ => "Select retained activity to inspect its stack.",
+        };
+        let mut visible = [Rect::default(); 5];
+        visible[dependent] = areas[dependent];
+        messages(frame, &visible, dependent, message);
+    }
+}
+
+fn top_stack(groups: &[seismograph_model::threads::StackGroup]) -> Option<(u64, Option<StackId>)> {
+    let maximum = groups.iter().map(seismograph_model::threads::StackGroup::events).max()?;
+    groups
+        .iter()
+        .filter(|group| group.events() == maximum)
+        .min_by_key(|group| group.stack_id())
+        .map(|group| (group.events(), group.stack_id()))
+}
+
+fn draw_selected_stacks(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    snapshot: &CapturedSnapshot,
+    queries: &mut Queries,
+    key: DetailKey,
+    object: &seismograph_model::threads::RelatedObject,
+    view: ThreadViewState,
+) -> Result<(), String> {
+    if !queries.detail.as_ref().is_some_and(|(cached, _)| cached == &key) {
+        let allocation = matches!(key.object, ObjectIdentity::Allocation(_));
+        let load = |group: Option<(u64, Option<StackId>)>| {
+            group
+                .map(|(events, stack)| primitive_ui::selected_frames(snapshot, stack.as_ref(), allocation).map(|detail| (events, detail)))
+                .transpose()
+        };
+        queries.detail = Some((
+            key.clone(),
+            InteractionStacks {
+                own: load(top_stack(object.own_stacks()))?,
+                related: load(top_stack(object.related_stacks()))?,
+            },
+        ));
+    }
+    let stacks = &queries.detail.as_ref().expect("selected objects initialize stack details").1;
+    let numeric = match &key.object {
+        ObjectIdentity::Allocation(id) => id.get(),
+        ObjectIdentity::Address(id) => id.get(),
+    };
+    draw_stacks(frame, area, stacks, numeric, view);
+    Ok(())
+}
+
+fn draw_stacks(frame: &mut ratatui::Frame<'_>, area: Rect, stacks: &InteractionStacks, object: u64, view: ThreadViewState) {
+    let mut lines = Vec::new();
+    for (label, stack) in [
+        ("Selected thread operation", &stacks.own),
+        ("Related thread operation", &stacks.related),
+    ] {
+        if !lines.is_empty() {
+            lines.push(Line::from(""));
+        }
+        let count = stack.as_ref().map_or(0, |(count, _)| *count);
+        lines.push(Line::from(Span::styled(
+            format!("{label} · {} event(s)", format_count(count)),
+            Style::default().add_modifier(Modifier::BOLD),
+        )));
+        let frames = stack.as_ref().map_or(&[][..], |(_, detail)| detail.frames(view.stack_filter));
+        if frames.is_empty() {
+            lines.push(Line::from("  Backtraces were not captured."));
+        } else {
+            lines.extend(
+                frames
+                    .iter()
+                    .enumerate()
+                    .map(|(index, frame)| Line::from(format!("  {index:>3}  {frame}"))),
+            );
+        }
+    }
+    let visible = usize::from(area.height.saturating_sub(2));
+    let scroll = view.stack_scroll.min(lines.len().saturating_sub(visible));
+    frame.render_widget(
+        Paragraph::new(lines.into_iter().skip(scroll).take(visible).collect::<Vec<_>>()).block(
+            Block::default()
+                .title(format!(" Stack Trace · object 0x{object:016x} "))
+                .borders(Borders::ALL),
+        ),
+        area,
+    );
+}

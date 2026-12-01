@@ -1,0 +1,39 @@
+---
+source: crates/seismograph_cli/src/commands/hotspot.rs
+expression: output
+---
+# Hotspot report
+
+This report uses retained evidence. An empty report does not rule out performance problems.
+
+## Capture warning
+
+Lost \<events\>
+
+## 1. Slow \<task\> \# injected
+
+Severity: High
+
+Category: Async runtime
+
+Location: C:\\src\\my\_task.rs:42 \[task\]
+
+Evidence: 3 polls \* 10 ms
+
+Explanation: Work delays \`other\` tasks.
+
+Agent instruction: Reduce the measured work.
+
+## 2. Second finding
+
+Severity: High
+
+Category: Async runtime
+
+Location: C:\\src\\my\_task.rs:42 \[task\]
+
+Evidence: 3 polls \* 10 ms
+
+Explanation: Work delays \`other\` tasks.
+
+Agent instruction: Reduce the measured work.

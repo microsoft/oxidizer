@@ -1,0 +1,502 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Retained events, shared stacks, and indexed interval lookup.
+
+use std::num::NonZeroU64;
+use std::ops::Range;
+use std::slice;
+use std::sync::Arc;
+use std::time::Instant;
+
+use seismograph::recorder::event::{Address, EventKind, EventPayload, EventSequence, EventTimestamp};
+use seismograph::recorder::thread::ThreadId;
+
+use crate::Error;
+use crate::capture::{CompactEvent, Storage};
+
+/// Original zero-based event position within one capture.
+#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct EventId(NonZeroU64);
+
+impl EventId {
+    pub(crate) fn from_index(index: usize) -> Result<Self, Error> {
+        let index = u64::try_from(index).map_err(|source| Error::source("event position exceeds 64 bits", source))?;
+        index
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .map(Self)
+            .ok_or_else(|| Error::message("event position cannot use the reserved maximum value"))
+    }
+
+    /// Returns the original zero-based source position.
+    #[must_use]
+    pub const fn get(&self) -> u64 {
+        self.0.get() - 1
+    }
+}
+
+/// Identity of one distinct ordered stack within a capture.
+#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct StackId(NonZeroU64);
+
+impl StackId {
+    pub(crate) fn from_index(index: usize) -> Result<Self, Error> {
+        let index = u64::try_from(index).map_err(|source| Error::source("stack position exceeds 64 bits", source))?;
+        index
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .map(Self)
+            .ok_or_else(|| Error::message("stack position cannot use the reserved maximum value"))
+    }
+
+    /// Returns the capture-scoped stack position.
+    #[must_use]
+    pub const fn get(&self) -> u64 {
+        self.0.get() - 1
+    }
+}
+
+impl std::fmt::Debug for EventId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_tuple("EventId").field(&self.get()).finish()
+    }
+}
+
+impl std::fmt::Debug for StackId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_tuple("StackId").field(&self.get()).finish()
+    }
+}
+
+/// Event counts for one collection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EventSummary {
+    /// Source-reported events before retention loss, when known.
+    pub reported: Option<u64>,
+    /// Events retained in this collection.
+    pub retained: u64,
+    /// Source-reported overwritten events, when known.
+    pub lost: Option<u64>,
+    /// Events selected by this collection.
+    pub selected: u64,
+}
+
+/// An immutable event collection with source-order and chronological indexes.
+pub struct EventCollection {
+    pub(crate) storage: Arc<Storage>,
+    source_order: SourceOrder,
+    chronological: Box<[EventIndex]>,
+    summary: EventSummary,
+}
+
+/// A borrowed typed view of one retained event.
+pub struct EventRef<'a> {
+    id: EventId,
+    event: &'a CompactEvent,
+    storage: &'a Storage,
+}
+
+/// Events selected by one or more timestamp intervals.
+pub struct EventRange<'a> {
+    storage: &'a Storage,
+    indices: Vec<EventIndex>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct EventIndex(u32);
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct ChronologicalKey {
+    instant: Instant,
+    thread_id: ThreadId,
+    sequence: EventSequence,
+    index: EventIndex,
+}
+
+enum SourceOrder {
+    All(usize),
+    Selected(Box<[EventIndex]>),
+}
+
+enum SourceIndices<'a> {
+    All(Range<usize>),
+    Selected(slice::Iter<'a, EventIndex>),
+}
+
+impl Iterator for SourceIndices<'_> {
+    type Item = EventIndex;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::All(indices) => indices
+                .next()
+                .map(|index| EventIndex::from_usize(index).expect("event count was validated before collections were built")),
+            Self::Selected(indices) => indices.next().copied(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len();
+        (len, Some(len))
+    }
+}
+
+impl ExactSizeIterator for SourceIndices<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::All(indices) => indices.len(),
+            Self::Selected(indices) => indices.len(),
+        }
+    }
+}
+
+impl ChronologicalKey {
+    fn for_event(index: EventIndex, event: &CompactEvent) -> Option<Self> {
+        event.instant.map(|instant| Self {
+            instant,
+            thread_id: event.thread_id,
+            sequence: event.sequence,
+            index,
+        })
+    }
+
+    fn lower_bound(instant: Instant) -> Self {
+        Self {
+            instant,
+            thread_id: ThreadId::new(0),
+            sequence: EventSequence::new(0),
+            index: EventIndex(0),
+        }
+    }
+}
+
+impl EventCollection {
+    pub(crate) fn all(storage: Arc<Storage>, summary: EventSummary) -> Self {
+        let len = storage.events.len();
+        Self::from_order(storage, SourceOrder::All(len), summary)
+    }
+
+    pub(crate) fn new(storage: Arc<Storage>, source_order: Vec<usize>, summary: EventSummary) -> Self {
+        let source_order = source_order
+            .into_iter()
+            .map(|index| EventIndex::from_usize(index).expect("event count was validated before collections were built"))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self::from_order(storage, SourceOrder::Selected(source_order), summary)
+    }
+
+    fn from_order(storage: Arc<Storage>, source_order: SourceOrder, summary: EventSummary) -> Self {
+        let mut chronological = Vec::with_capacity(source_order.len());
+        for index in source_order.indices() {
+            if storage.events[index.as_usize()].instant.is_some() {
+                chronological.push(index);
+            }
+        }
+        chronological.sort_unstable_by_key(|&index| {
+            ChronologicalKey::for_event(index, &storage.events[index.as_usize()])
+                .expect("chronological indexes include only events with normalized instants")
+        });
+        Self {
+            storage,
+            source_order,
+            chronological: chronological.into_boxed_slice(),
+            summary,
+        }
+    }
+
+    /// Returns this collection's event counts.
+    #[must_use]
+    pub fn summary(&self) -> &EventSummary {
+        &self.summary
+    }
+
+    /// Returns the number of retained event occurrences.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.source_order.len()
+    }
+
+    /// Returns true when the collection contains no event occurrences.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.source_order.len() == 0
+    }
+
+    /// Iterates event occurrences in original source order.
+    #[must_use]
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = EventRef<'_>> {
+        self.source_order
+            .indices()
+            .map(|index| EventRef::new(index.as_usize(), &self.storage))
+    }
+
+    /// Selects events in one half-open timestamp interval.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the interval is reversed or the capture clock is
+    /// unavailable.
+    pub fn in_range(&self, range: Range<Instant>) -> Result<EventRange<'_>, Error> {
+        self.require_clock()?;
+        validate_range(&range)?;
+        let indices = if range.is_empty() {
+            Vec::new()
+        } else {
+            self.interval(range.start, range.end)
+        };
+        Ok(EventRange {
+            storage: &self.storage,
+            indices,
+        })
+    }
+
+    /// Selects the union of half-open timestamp intervals.
+    ///
+    /// Overlapping and adjacent intervals are merged before lookup. Each event
+    /// occurrence appears at most once, while distinct identical records remain
+    /// distinct events.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when any interval is reversed or the capture clock is
+    /// unavailable.
+    pub fn in_ranges(&self, ranges: &[Range<Instant>]) -> Result<EventRange<'_>, Error> {
+        self.require_clock()?;
+        let mut intervals = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            validate_range(range)?;
+            if !range.is_empty() {
+                intervals.push((range.start, range.end));
+            }
+        }
+        intervals.sort_unstable();
+        let mut merged: Vec<(Instant, Instant)> = Vec::with_capacity(intervals.len());
+        for (start, end) in intervals {
+            if let Some((_, previous_end)) = merged.last_mut()
+                && start <= *previous_end
+            {
+                if end > *previous_end {
+                    *previous_end = end;
+                }
+            } else {
+                merged.push((start, end));
+            }
+        }
+        let mut indices = Vec::new();
+        for (start, end) in merged {
+            indices.extend(self.interval(start, end));
+        }
+        Ok(EventRange {
+            storage: &self.storage,
+            indices,
+        })
+    }
+
+    fn require_clock(&self) -> Result<(), Error> {
+        self.storage
+            .clock
+            .ticks_per_second()
+            .ok_or_else(Error::unavailable_clock)
+            .map(|_| ())
+    }
+
+    fn interval(&self, start: Instant, end: Instant) -> Vec<EventIndex> {
+        let start = ChronologicalKey::lower_bound(start);
+        let end = ChronologicalKey::lower_bound(end);
+        let key = |index| {
+            ChronologicalKey::for_event(index, &self.storage.events[index.as_usize()])
+                .expect("chronological indexes include only events with normalized instants")
+        };
+        let first = self.chronological.partition_point(|&index| key(index) < start);
+        let last = self.chronological.partition_point(|&index| key(index) < end);
+        self.chronological[first..last].to_vec()
+    }
+}
+
+impl SourceOrder {
+    fn len(&self) -> usize {
+        match self {
+            Self::All(len) => *len,
+            Self::Selected(indices) => indices.len(),
+        }
+    }
+
+    fn indices(&self) -> SourceIndices<'_> {
+        match self {
+            Self::All(len) => SourceIndices::All(0..*len),
+            Self::Selected(indices) => SourceIndices::Selected(indices.iter()),
+        }
+    }
+}
+
+impl<'a> EventRef<'a> {
+    pub(crate) fn new(index: usize, storage: &'a Storage) -> Self {
+        Self {
+            id: EventId::from_index(index).expect("event indexes were validated while the model was built"),
+            event: &storage.events[index],
+            storage,
+        }
+    }
+
+    /// Returns the event's original source position.
+    #[must_use]
+    pub fn id(&self) -> EventId {
+        self.id.clone()
+    }
+
+    /// Returns the recorder thread identity.
+    #[must_use]
+    pub fn thread_id(&self) -> ThreadId {
+        self.event.thread_id
+    }
+
+    /// Returns the recorder-local sequence.
+    #[must_use]
+    pub fn sequence(&self) -> EventSequence {
+        self.event.sequence
+    }
+
+    /// Returns the original captured timestamp.
+    #[must_use]
+    pub fn timestamp(&self) -> EventTimestamp {
+        self.event.timestamp
+    }
+
+    /// Returns the normalized instant when the timestamp clock is usable.
+    #[must_use]
+    pub fn instant(&self) -> Option<Instant> {
+        self.event.instant
+    }
+
+    /// Returns the producer event kind.
+    #[must_use]
+    pub fn kind(&self) -> EventKind {
+        self.event.kind
+    }
+
+    /// Returns the fixed-shape producer payload.
+    #[must_use]
+    pub fn payload(&self) -> EventPayload {
+        self.event.payload
+    }
+
+    /// Returns the interned stack identity, when the event captured frames.
+    #[must_use]
+    pub fn stack_id(&self) -> Option<StackId> {
+        self.event.stack.clone()
+    }
+
+    /// Returns captured frames in their original order, including recursion.
+    #[must_use]
+    pub fn stack(&self) -> Option<&'a [Address]> {
+        self.event
+            .stack
+            .as_ref()
+            .and_then(|id| usize::try_from(id.get()).ok())
+            .and_then(|index| self.storage.stacks.get(index))
+            .map(AsRef::as_ref)
+    }
+}
+
+impl EventRange<'_> {
+    /// Returns the number of selected event occurrences.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.indices.len()
+    }
+
+    /// Returns true when no event occurrence matched.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
+    /// Iterates selected events in chronological order.
+    #[must_use]
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = EventRef<'_>> {
+        self.indices.iter().map(|index| EventRef::new(index.as_usize(), self.storage))
+    }
+}
+
+impl EventIndex {
+    fn from_usize(index: usize) -> Result<Self, Error> {
+        u32::try_from(index)
+            .map(Self)
+            .map_err(|source| Error::source("event position exceeds 32 bits", source))
+    }
+
+    fn as_usize(self) -> usize {
+        usize::try_from(self.0).expect("u32 fits in usize")
+    }
+}
+
+impl std::fmt::Debug for EventRef<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventRef")
+            .field("id", &self.id)
+            .field("thread_id", &self.event.thread_id)
+            .field("sequence", &self.event.sequence)
+            .field("instant", &self.event.instant)
+            .field("kind", &self.event.kind)
+            .field("payload", &self.event.payload)
+            .field("stack", &self.event.stack)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for EventRange<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventRange").field("len", &self.len()).finish()
+    }
+}
+
+impl std::fmt::Debug for EventCollection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventCollection")
+            .field("summary", &self.summary)
+            .finish_non_exhaustive()
+    }
+}
+
+fn validate_range(range: &Range<Instant>) -> Result<(), Error> {
+    if range.start > range.end {
+        Err(Error::invalid_range())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EventId, EventIndex, StackId};
+
+    #[test]
+    fn public_ids_keep_zero_based_values_and_debug_output() {
+        let event = EventId::from_index(0).unwrap();
+        let stack = StackId::from_index(7).unwrap();
+
+        assert_eq!(event.get(), 0);
+        assert_eq!(stack.get(), 7);
+        assert_eq!(format!("{event:?}"), "EventId(0)");
+        assert_eq!(format!("{stack:?}"), "StackId(7)");
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn compact_indexes_reject_values_above_u32() {
+        assert_eq!(EventIndex::from_usize(u32::MAX as usize).unwrap().as_usize(), u32::MAX as usize);
+        assert_eq!(
+            EventIndex::from_usize(u32::MAX as usize + 1).unwrap_err().to_string(),
+            "event position exceeds 32 bits: out of range integral type conversion attempted"
+        );
+        assert_eq!(
+            EventId::from_index(usize::MAX).unwrap_err().to_string(),
+            "event position cannot use the reserved maximum value"
+        );
+        assert_eq!(
+            StackId::from_index(usize::MAX).unwrap_err().to_string(),
+            "stack position cannot use the reserved maximum value"
+        );
+    }
+}

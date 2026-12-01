@@ -1,0 +1,204 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Public filtered-model contracts.
+
+#![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
+
+use seismograph::recorder::Policies;
+use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
+use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::thread::ThreadId;
+use seismograph::snapshot::{DecodedSnapshot, Symbol};
+use seismograph_model::{Filter, Match, Model, RuntimeStackMode, StackProvenance};
+
+fn event(sequence: u64, kind: EventKind, payload: EventPayload, stack: &[u64]) -> Event {
+    Event {
+        thread_id: ThreadId::new(sequence % 2 + 1),
+        sequence: EventSequence::new(sequence),
+        timestamp: EventTimestamp::from_ticks(sequence),
+        kind,
+        payload,
+        call_stack: stack.iter().copied().map(Address::new).collect(),
+    }
+}
+
+fn symbol(address: u64, name: &str) -> Symbol {
+    Symbol {
+        address: Address::new(address),
+        name: Some(name.into()),
+        filename: None,
+        line: None,
+        column: None,
+    }
+}
+
+fn snapshot(events: Vec<Event>, symbols: Vec<Symbol>) -> DecodedSnapshot {
+    DecodedSnapshot {
+        events: Events {
+            total_events: u64::try_from(events.len()).unwrap(),
+            recording: Policies {
+                runtime_tasks: seismograph::recorder::Policy::all(false),
+                ..Policies::default()
+            },
+            events,
+            ..Events::default()
+        },
+        symbols,
+        ..DecodedSnapshot::default()
+    }
+}
+
+fn runtime_payload(task: u64, worker: Option<u64>, descriptor: u64, value_0: u64, value_1: u64) -> EventPayload {
+    EventPayload::Runtime(RuntimeEvent {
+        runtime_id: RuntimeId::from_raw(1).unwrap(),
+        worker_id: worker.and_then(WorkerId::from_raw),
+        type_id: TypeDescriptorId::from_raw(descriptor),
+        subject_id: task,
+        related_id: 0,
+        value_0,
+        value_1,
+    })
+}
+
+#[test]
+fn parser_and_classification_preserve_original_text_and_unknown_policy() {
+    let filter = Filter::parse(
+        "crate:app module:worker::pool",
+        "function:app::hidden",
+        true,
+        RuntimeStackMode::Spawn,
+    )
+    .unwrap();
+    assert_eq!(filter.includes(), "crate:app module:worker::pool");
+    assert_eq!(filter.excludes(), "function:app::hidden");
+    assert_eq!(filter.runtime_stack(), &RuntimeStackMode::Spawn);
+    assert_eq!(
+        filter.classify(&StackProvenance::from_symbols([Some("core::run"), None])),
+        Match::Unknown
+    );
+    assert!(filter.accepts(&Match::Unknown));
+    assert_eq!(
+        Filter::parse("crate:bad-name", "", false, RuntimeStackMode::Event)
+            .unwrap_err()
+            .to_string(),
+        "invalid filter rule \"crate:bad-name\": target must contain nonempty Rust identifiers separated by ::"
+    );
+}
+
+#[test]
+fn equal_count_noncontiguous_models_are_independent_and_share_source_storage() {
+    let model = Model::from_snapshot(snapshot(
+        vec![
+            event(1, EventKind::ArcClone, EventPayload::Object(ObjectId::new(1)), &[10]),
+            event(2, EventKind::ArcClone, EventPayload::Object(ObjectId::new(2)), &[20]),
+            event(3, EventKind::ArcClone, EventPayload::Object(ObjectId::new(3)), &[10]),
+            event(4, EventKind::ArcClone, EventPayload::Object(ObjectId::new(4)), &[20]),
+        ],
+        vec![symbol(10, "one::work"), symbol(20, "two::work")],
+    ))
+    .unwrap();
+
+    let one = model
+        .filter(&Filter::parse("crate:one", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    let two = model
+        .filter(&Filter::parse("crate:two", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+
+    assert_eq!(model.capture().events().len(), 4);
+    assert_eq!(
+        one.capture().events().iter().map(|event| event.id().get()).collect::<Vec<_>>(),
+        [0, 2]
+    );
+    assert_eq!(
+        two.capture().events().iter().map(|event| event.id().get()).collect::<Vec<_>>(),
+        [1, 3]
+    );
+    assert!(std::ptr::eq(model.capture().symbols(), one.capture().symbols()));
+    assert!(std::ptr::eq(model.capture().symbols(), two.capture().symbols()));
+    assert_eq!(one.selection().events.selected, two.selection().events.selected);
+    assert_eq!(one.primitives().summary().events(), 2);
+    assert_eq!(two.primitives().summary().events(), 2);
+    assert_eq!(one.threads().threads().iter().map(|thread| thread.events().len()).sum::<usize>(), 2);
+}
+
+#[test]
+fn hidden_allocation_endpoints_keep_complete_lifetime_context() {
+    let allocation = Allocation {
+        allocation_id: AllocationId::new(1),
+        event_thread_id: EventThreadId::new(1),
+        heap_id: HeapId::new(1),
+        heap_kind: HeapKind::General,
+        freed_after_heap_release: false,
+        address: Address::new(0x1000),
+        size: 64,
+        alignment: 16,
+    };
+    let resize = Reallocation {
+        allocation_id: AllocationId::new(1),
+        heap_id: HeapId::new(1),
+        heap_kind: HeapKind::General,
+        old_address: Address::new(0x1000),
+        new_address: Address::new(0x2000),
+        old_size: 64,
+        new_size: 4096,
+        alignment: 16,
+    };
+    let model = Model::from_snapshot(snapshot(
+        vec![
+            event(1, EventKind::Allocation, EventPayload::Allocation(allocation), &[10]),
+            event(2, EventKind::Reallocation, EventPayload::Reallocation(resize), &[20]),
+        ],
+        vec![symbol(10, "app::allocate"), symbol(20, "noise::resize")],
+    ))
+    .unwrap();
+    let view = model
+        .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+
+    let record = view.allocations().records().next().unwrap();
+    assert_eq!(record.event_id().get(), 0);
+    assert_eq!(record.final_size(), 4096);
+    assert_eq!(view.allocations().summary().live_bytes(), 4096);
+}
+
+#[test]
+fn runtime_spawn_mode_uses_spawn_provenance_and_event_mode_never_fabricates_a_poll() {
+    let mut events = vec![
+        event(1, EventKind::TaskSpawned, runtime_payload(7, None, 17, 0, 0), &[10]),
+        event(2, EventKind::TaskPollStarted, runtime_payload(7, Some(1), 17, 0, 0), &[20]),
+        event(3, EventKind::TaskPollFinished, runtime_payload(7, Some(1), 17, 1, 0), &[20]),
+    ];
+    for event in &mut events {
+        event.thread_id = ThreadId::new(1);
+    }
+    let model = Model::from_snapshot(snapshot(events, vec![symbol(10, "app::spawn"), symbol(20, "noise::poll")])).unwrap();
+
+    let spawned = model
+        .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Spawn).unwrap())
+        .unwrap();
+    assert_eq!(spawned.capture().events().len(), 3);
+    assert_eq!(spawned.runtime().summary().polls, 1);
+
+    let event_view = model
+        .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    assert_eq!(event_view.capture().events().len(), 1);
+    assert_eq!(event_view.runtime().summary().polls, 0);
+    assert_eq!(event_view.runtime().diagnostics().skipped_polls(), 0);
+
+    let incomplete = Model::from_snapshot(snapshot(
+        vec![
+            event(1, EventKind::TaskPollStarted, runtime_payload(7, Some(1), 17, 0, 0), &[10]),
+            event(2, EventKind::TaskPollFinished, runtime_payload(7, Some(1), 17, 1, 0), &[20]),
+        ],
+        vec![symbol(10, "app::poll"), symbol(20, "noise::poll")],
+    ))
+    .unwrap()
+    .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap())
+    .unwrap();
+    assert_eq!(incomplete.runtime().summary().polls, 0);
+    assert_eq!(incomplete.runtime().diagnostics().skipped_polls(), 1);
+}

@@ -52,7 +52,7 @@ impl FilterPopup {
             includes: spec.includes().to_owned(),
             excludes: spec.excludes().to_owned(),
             show_unknown: spec.show_unknown(),
-            runtime_stack: spec.runtime_stack,
+            runtime_stack: spec.runtime_stack().clone(),
             selected: 0,
             error: None,
         }
@@ -66,7 +66,7 @@ impl FilterPopup {
                 if self.selected == 2 {
                     self.show_unknown = !self.show_unknown;
                 } else {
-                    self.runtime_stack = match self.runtime_stack {
+                    self.runtime_stack = match &self.runtime_stack {
                         RuntimeStackMode::Event => RuntimeStackMode::Spawn,
                         RuntimeStackMode::Spawn => RuntimeStackMode::Event,
                     };
@@ -93,11 +93,15 @@ impl FilterPopup {
     }
 
     fn parse(&self) -> Result<FilterSpec, super::filter::FilterParseError> {
-        FilterSpec::parse(&self.includes, &self.excludes, self.show_unknown, self.runtime_stack)
+        FilterSpec::parse(&self.includes, &self.excludes, self.show_unknown, self.runtime_stack.clone())
     }
 }
 
 impl Filters {
+    pub(super) const fn is_running(&self) -> bool {
+        self.started_at.is_some()
+    }
+
     /// Cancel publication, but retain the worker slot until its CPU work finishes.
     pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -235,9 +239,9 @@ impl App {
         }
     }
 
-    pub(super) fn poll_filter(&mut self) {
+    pub(super) fn poll_filter(&mut self) -> bool {
         let Some(result) = self.filters.poll() else {
-            return;
+            return false;
         };
         let pending = self.filters.pending.take();
         let queued = std::mem::take(&mut self.filters.queued);
@@ -251,6 +255,7 @@ impl App {
         {
             self.status = error;
         }
+        true
     }
 
     fn finish_filter(&mut self, completion: FilterCompletion) {
@@ -365,14 +370,7 @@ impl App {
             ("Include", popup.includes.clone()),
             ("Exclude", popup.excludes.clone()),
             ("Unknown stacks", if popup.show_unknown { "show" } else { "hide" }.into()),
-            (
-                "Runtime stack",
-                match popup.runtime_stack {
-                    RuntimeStackMode::Event => "event stack (left/right to change)",
-                    RuntimeStackMode::Spawn => "spawn provenance (left/right to change)",
-                }
-                .into(),
-            ),
+            ("Runtime stack", format!("{} (left/right to change)", popup.runtime_stack.caption())),
         ];
         for (index, (label, value)) in rows.into_iter().enumerate() {
             let y = fields.y.saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
@@ -615,13 +613,12 @@ mod tests {
     #[test]
     fn applying_filter_resets_panel_positions_but_preserves_display_options() {
         use super::super::app::{
-            CacheFocus, GroupHistogram, HeapFocus, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus,
+            CacheFocus, GroupHistogram, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus,
             TaskEventsFocus, ThreadFocus,
         };
         use super::super::data::AllocationStackFilter;
 
         let mut app = offline();
-        app.heap_view.stack_filter = AllocationStackFilter::All;
         app.allocation_view.descending = false;
         app.allocation_view.stack_filter = AllocationStackFilter::All;
         app.primitive_view.descending = false;
@@ -638,10 +635,6 @@ mod tests {
             app.io_view,
             app.cache_view,
         );
-        app.heap_view.focus = HeapFocus::Hotspots;
-        app.heap_view.bucket_selected = 4;
-        app.heap_view.hotspot_selected = 3;
-        app.heap_view.stack_scroll = 2;
         app.allocation_view.selected = 4;
         app.allocation_view.stack_scroll = 2;
         app.primitive_view.focus = PrimitiveFocus::Hotspots;

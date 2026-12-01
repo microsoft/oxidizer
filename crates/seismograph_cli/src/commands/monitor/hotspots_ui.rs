@@ -7,15 +7,14 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
+use seismograph_model::hotspot::{Finding, Report, Severity};
 
 use super::super::app::{HotspotSort, HotspotViewState};
 use super::super::data::CapturedSnapshot;
-use super::super::hotspot_analysis::{Finding, Report, Severity};
 use super::super::mouse::{ListTarget, MouseRows};
 use super::super::table_ui;
 use super::draw_empty_panel_with_message;
 
-// #[gamma::skip(all, reason = "This private renderer coordinates empty state, sorted findings, selection, and details; terminal tests cover the user-visible screen")]
 pub(super) fn draw(
     frame: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
@@ -24,12 +23,22 @@ pub(super) fn draw(
     unavailable: Option<&str>,
     view: HotspotViewState,
 ) {
+    if findings_area.is_empty() && details_area.is_empty() {
+        return;
+    }
     let Some(snapshot) = snapshot else {
         draw_empty_panel_with_message(frame, findings_area, " Hotspots ", unavailable);
         draw_empty_panel_with_message(frame, details_area, " Finding Details ", unavailable);
         return;
     };
-    let report = snapshot.hotspots();
+    let report = match snapshot.hotspots() {
+        Ok(report) => report,
+        Err(error) => {
+            draw_empty_panel_with_message(frame, findings_area, " Hotspots ", Some(error));
+            draw_empty_panel_with_message(frame, details_area, " Finding Details ", Some(error));
+            return;
+        }
+    };
     let findings = sorted_findings(report, view);
     draw_findings(frame, mouse, findings_area, report, &findings, view);
     let selected = view.selected.min(findings.len().saturating_sub(1));
@@ -46,7 +55,7 @@ fn sorted_findings(report: &Report, view: HotspotViewState) -> Vec<&Finding> {
     findings.sort_unstable_by(|(left_index, left), (right_index, right)| {
         let ordering = match view.sort {
             HotspotSort::Severity => left.severity.cmp(&right.severity),
-            HotspotSort::Category => left.category.label().cmp(right.category.label()),
+            HotspotSort::Category => left.category.caption().cmp(right.category.caption()),
             HotspotSort::Finding => left.title.cmp(&right.title),
             HotspotSort::Location => left.location.cmp(&right.location),
         };
@@ -58,7 +67,6 @@ fn sorted_findings(report: &Report, view: HotspotViewState) -> Vec<&Finding> {
     findings.into_iter().map(|(_, finding)| finding).collect()
 }
 
-// #[gamma::skip(all, reason = "This private table renderer contains responsive columns, row windows, styling, and mouse geometry; exhaustive mutation assertions would mirror layout code")]
 fn draw_findings(
     frame: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
@@ -78,24 +86,24 @@ fn draw_findings(
     let rows = findings.iter().skip(first).take(visible).map(|finding| {
         let values = if area.width >= 76 {
             vec![
-                finding.severity.label().to_owned(),
-                finding.category.label().to_owned(),
+                finding.severity.caption().to_owned(),
+                finding.category.caption().to_owned(),
                 finding.title.clone(),
                 finding.location.clone(),
             ]
         } else if area.width >= 52 {
             vec![
-                finding.severity.label().to_owned(),
-                finding.category.label().to_owned(),
+                finding.severity.caption().to_owned(),
+                finding.category.caption().to_owned(),
                 finding.title.clone(),
             ]
         } else {
-            vec![finding.severity.label().to_owned(), finding.title.clone()]
+            vec![finding.severity.caption().to_owned(), finding.title.clone()]
         };
         Row::new(values.into_iter().enumerate().map(|(index, value)| {
             let cell = Cell::from(value);
             if index == 0 {
-                cell.style(severity_style(finding.severity))
+                cell.style(severity_style(&finding.severity))
             } else {
                 cell
             }
@@ -135,7 +143,6 @@ fn draw_findings(
     table_ui::register_headers(mouse, area, &widths, &targets);
 }
 
-// #[gamma::skip(all, reason = "This private responsive-layout helper selects column sets and widths; exhaustive mutation assertions would mirror layout constants")]
 fn columns(width: u16) -> (Vec<&'static str>, Vec<HotspotSort>, Vec<Constraint>) {
     if width >= 76 {
         (
@@ -168,8 +175,10 @@ fn columns(width: u16) -> (Vec<&'static str>, Vec<HotspotSort>, Vec<Constraint>)
     }
 }
 
-// #[gamma::skip(all, reason = "This private details renderer assembles text, warning lines, styling, and wrapping; terminal tests cover visible content")]
 fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, finding: Option<&Finding>, capture_warning: Option<&str>) {
+    if area.is_empty() {
+        return;
+    }
     let mut lines = finding.map_or_else(
         || {
             vec![Line::from(
@@ -180,10 +189,10 @@ fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, finding: Option<&Fin
             vec![
                 Line::from(vec![
                     Span::styled(
-                        finding.severity.label(),
-                        severity_style(finding.severity).add_modifier(Modifier::BOLD),
+                        finding.severity.caption(),
+                        severity_style(&finding.severity).add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(format!(" · {}", finding.category.label())),
+                    Span::raw(format!(" · {}", finding.category.caption())),
                 ]),
                 Line::from(Span::styled(&finding.title, Style::default().add_modifier(Modifier::BOLD))),
                 Line::from(format!("Location: {}", finding.location)),
@@ -224,8 +233,7 @@ fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, finding: Option<&Fin
     );
 }
 
-// #[gamma::skip(all, reason = "This private style helper maps finding severity to terminal colors")]
-fn severity_style(severity: Severity) -> Style {
+fn severity_style(severity: &Severity) -> Style {
     Style::default().fg(match severity {
         Severity::High => Color::LightRed,
         Severity::Medium => Color::Yellow,
@@ -236,20 +244,22 @@ fn severity_style(severity: Severity) -> Style {
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use seismograph_model::hotspot::{Category, FindingKind};
 
     use super::*;
-    use crate::commands::monitor::hotspot_analysis::Category;
 
     fn finding(severity: Severity, category: Category, title: &str) -> Finding {
         Finding {
             severity,
             category,
+            kind: FindingKind::Allocation,
             title: title.into(),
             evidence: "evidence".into(),
             location: "src/lib.rs:1:1".into(),
             explanation: "explanation".into(),
             agent_instruction: "instruction".into(),
             score: 1,
+            source: None,
         }
     }
 
@@ -273,6 +283,57 @@ mod tests {
         );
 
         assert_eq!(sorted[0].title, "allocation");
+    }
+
+    #[test]
+    fn category_sort_uses_visible_labels_and_keeps_severity_as_the_secondary_key() {
+        let report = Report {
+            findings: vec![
+                finding(Severity::Medium, Category::Contention, "contended"),
+                finding(Severity::Medium, Category::AsyncRuntime, "async medium"),
+                finding(Severity::High, Category::AsyncRuntime, "async high"),
+            ],
+            capture_warning: None,
+        };
+        let view = HotspotViewState {
+            selected: 0,
+            sort: HotspotSort::Category,
+            descending: false,
+        };
+        let titles = |view| {
+            sorted_findings(&report, view)
+                .into_iter()
+                .map(|finding| finding.title.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(view), ["async high", "async medium", "contended"]);
+        assert_eq!(
+            titles(HotspotViewState { descending: true, ..view }),
+            ["contended", "async high", "async medium"]
+        );
+    }
+
+    #[test]
+    fn hidden_hotspots_panes_do_not_initialize_the_report() {
+        let capture = crate::commands::monitor::snapshot::prepare(seismograph::snapshot::DecodedSnapshot::default()).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &MouseRows::default(),
+                    [Rect::default(); 2],
+                    Some(&capture),
+                    None,
+                    HotspotViewState {
+                        selected: 0,
+                        sort: HotspotSort::Severity,
+                        descending: true,
+                    },
+                );
+            })
+            .unwrap();
+        assert!(capture.hotspots.get().is_none());
     }
 
     #[test]

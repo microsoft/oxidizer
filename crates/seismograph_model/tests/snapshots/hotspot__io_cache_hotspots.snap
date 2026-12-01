@@ -1,0 +1,63 @@
+---
+source: crates/seismograph_model/tests/hotspot.rs
+expression: report
+---
+Report {
+    findings: [
+        Finding {
+            severity: High,
+            category: Cache,
+            kind: CacheErrors,
+            title: "Cache operation errors",
+            evidence: "2 errors across 102 lookup outcomes",
+            location: "cache tier 0xffffffffffffffff",
+            explanation: "Cache errors can turn an optimization into request failures or repeated fallback work.",
+            agent_instruction: "Find the cache instrumentation for tier 0xffffffffffffffff. Fix the 2 retained cache errors without hiding them or converting them to hits. Preserve fallback behavior. Add deterministic error and recovery tests, then compare the error count.",
+            score: 2,
+            source: Some(
+                Event(
+                    EventId(
+                        101,
+                    ),
+                ),
+            ),
+        },
+        Finding {
+            severity: High,
+            category: Io,
+            kind: IoFailures,
+            title: "I/O failures",
+            evidence: "1 errors across 1 reads and 1 writes",
+            location: "I/O resource #18446744073709551615",
+            explanation: "Failed I/O can trigger retries, partial work, and latency amplification.",
+            agent_instruction: "Find the instrumentation for I/O resource #18446744073709551615. Handle the 1 retained errors explicitly. Retry only idempotent operations with bounded policy, preserve the original error, and add success, partial-completion, and failure tests.",
+            score: 1,
+            source: Some(
+                Event(
+                    EventId(
+                        103,
+                    ),
+                ),
+            ),
+        },
+        Finding {
+            severity: Medium,
+            category: Cache,
+            kind: CacheMisses,
+            title: "Low cache hit rate",
+            evidence: "40 hits, 60 misses, 2 errors (58% misses)",
+            location: "cache tier 0xffffffffffffffff",
+            explanation: "A low hit rate adds compute, allocation, or I/O work while retaining cache maintenance overhead.",
+            agent_instruction: "Find the cache instrumentation for tier 0xffffffffffffffff. Improve the observed hit rate by checking key normalization, capacity, lifetime, and invalidation behavior. Do not extend lifetime beyond correctness requirements. Add deterministic hit, miss, and eviction tests, then compare the same workload.",
+            score: 60,
+            source: Some(
+                Event(
+                    EventId(
+                        59,
+                    ),
+                ),
+            ),
+        },
+    ],
+    capture_warning: None,
+}

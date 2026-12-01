@@ -1,31 +1,38 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+mod allocation_ui;
 mod app;
 #[cfg(test)]
 mod backend_tests;
+mod cache_ui;
 mod client;
 mod data;
 mod filter;
 mod filter_index;
 mod filter_ui;
 mod formatting;
+mod grid;
 mod help;
 mod help_content;
-mod hotspot_analysis;
+mod io_ui;
 mod live_activity;
 mod mimalloc_ui;
 mod mouse;
 mod native_ui;
 mod offline;
 mod panels;
+mod primitive_ui;
 #[cfg(test)]
 mod profile;
 mod runtime;
+mod runtime_model_ui;
 mod runtime_timeline;
 mod snapshot;
 mod table_ui;
 mod task_events;
+mod task_events_model_ui;
+mod thread_ui;
 mod ui;
 
 use std::io::{IsTerminal, Write};
@@ -40,13 +47,20 @@ use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_ra
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+/// Maximum delay before the terminal checks background workers.
+///
+/// One frame keeps worker completion responsive without redrawing unchanged
+/// terminal content or spinning while the application is idle.
+const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(16);
+/// Redraw cadence for elapsed-time text while an operation is active.
+///
+/// A tenth of a second keeps the timer readable without repainting every
+/// background-worker poll.
+const BUSY_REDRAW_INTERVAL: Duration = Duration::from_millis(100);
+
 /// Arguments for the live monitor TUI.
 #[derive(Args, Clone, Copy, Debug)]
-pub(crate) struct VerbArgs {
-    #[cfg(test)]
-    #[arg(skip)]
-    pub(crate) terminal_error: Option<io::ErrorKind>,
-}
+pub(crate) struct VerbArgs {}
 
 /// Arguments for inspecting a saved snapshot.
 #[derive(Args, Debug)]
@@ -69,14 +83,7 @@ pub(crate) fn view(args: ViewArgs) -> Result<(), Error> {
 
 /// Runs the live monitor TUI.
 #[cfg_attr(coverage_nightly, coverage(off))]
-pub(crate) fn verb(args: VerbArgs) -> Result<(), Error> {
-    #[cfg(test)]
-    if let Some(kind) = args.terminal_error {
-        return Err(Error::Io(kind.into()));
-    }
-    #[cfg(not(test))]
-    let _ = args;
-
+pub(crate) fn verb(_args: VerbArgs) -> Result<(), Error> {
     run_terminal(app::App::with_io(seismograph_protocol::io::MonitorIo::new_native()), None)
 }
 
@@ -88,6 +95,8 @@ fn run_terminal(mut app: app::App, mut loader: Option<offline::Loader>) -> Resul
     terminal.clear().map_err(Error::Io)?;
     app.refresh();
     let mut load_error = None;
+    let mut redraw = true;
+    let mut next_busy_redraw = app.io.instant();
 
     loop {
         if let Some(active) = &mut loader
@@ -102,25 +111,45 @@ fn run_terminal(mut app: app::App, mut loader: Option<offline::Loader>) -> Resul
                 }
             }
             loader = None;
+            redraw = true;
         }
-        app.poll_discovery();
-        app.poll_snapshot_capture();
-        app.poll_filter();
-        app.poll_recorder_statistics();
-        app.poll_recording_configuration();
-        terminal.draw(|frame| app.draw(frame)).map_err(Error::Io)?;
-        let wait = app
-            .next_refresh()
-            .saturating_duration_since(app.io.instant())
-            .min(Duration::from_millis(200));
+        redraw |= app.poll_discovery();
+        redraw |= app.poll_snapshot_capture();
+        redraw |= app.poll_filter();
+        redraw |= app.poll_recorder_statistics();
+        redraw |= app.poll_recording_configuration();
+        let now = app.io.instant();
+        let busy = app.has_animated_status();
+        if busy && now >= next_busy_redraw {
+            redraw = true;
+            next_busy_redraw = now.checked_add(BUSY_REDRAW_INTERVAL).unwrap_or(now);
+        } else if !busy {
+            next_busy_redraw = now;
+        }
+        if redraw {
+            terminal.draw(|frame| app.draw(frame)).map_err(Error::Io)?;
+            redraw = false;
+        }
+        let now = app.io.instant();
+        let mut wait = app.next_refresh().saturating_duration_since(now).min(BACKGROUND_POLL_INTERVAL);
+        if busy {
+            wait = wait.min(next_busy_redraw.saturating_duration_since(now));
+        }
         if event::poll(wait).map_err(Error::Io)? {
             match event::read().map_err(Error::Io)? {
-                Event::Key(key) if should_exit(&mut app, key) => return load_error.map_or(Ok(()), Err),
+                Event::Key(key) => {
+                    if should_exit(&mut app, key) {
+                        return load_error.map_or(Ok(()), Err);
+                    }
+                    redraw |= key.kind == KeyEventKind::Press;
+                }
                 Event::Mouse(mouse) => {
                     let size = terminal.size().map_err(Error::Io)?;
                     app.handle_mouse(mouse, ratatui::layout::Rect::new(0, 0, size.width, size.height));
+                    redraw = true;
                 }
-                _ => {}
+                Event::Resize(_, _) => redraw = true,
+                Event::FocusGained | Event::FocusLost | Event::Paste(_) => {}
             }
         }
         if refresh_is_due(app.io.instant(), app.next_refresh()) {
@@ -180,11 +209,15 @@ impl<W: Write, D: FnMut() -> io::Result<()>> Drop for TerminalGuard<W, D> {
 pub(crate) enum Error {
     Io(io::Error),
     Protocol(seismograph_protocol::Error),
+    #[cfg(test)]
     MemorySnapshot(seismograph_rallocator::Error),
     Remote(String),
     Clock(String),
     UnexpectedResponse,
-    SnapshotFile { path: PathBuf, message: String },
+    SnapshotFile {
+        path: PathBuf,
+        message: String,
+    },
 }
 
 impl Error {
@@ -201,6 +234,7 @@ impl fmt::Display for Error {
         match self {
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Protocol(error) => write!(formatter, "{error}"),
+            #[cfg(test)]
             Self::MemorySnapshot(error) => write!(formatter, "invalid rallocator snapshot: {error}"),
             Self::Remote(message) => write!(formatter, "monitor rejected the request: {message}"),
             Self::Clock(message) => write!(formatter, "system clock failed: {message}"),
@@ -215,6 +249,7 @@ impl std::error::Error for Error {
         match self {
             Self::Io(error) => Some(error),
             Self::Protocol(error) => Some(error),
+            #[cfg(test)]
             Self::MemorySnapshot(error) => Some(error),
             Self::Remote(_) | Self::Clock(_) | Self::UnexpectedResponse | Self::SnapshotFile { .. } => None,
         }
@@ -230,17 +265,7 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
-    use super::{Error, TerminalGuard, VerbArgs, app, refresh_is_due, should_exit, verb};
-
-    #[test]
-    fn verb_propagates_terminal_initialization_failure() {
-        assert!(matches!(
-            verb(VerbArgs {
-                terminal_error: Some(io::ErrorKind::PermissionDenied),
-            }),
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied
-        ));
-    }
+    use super::{Error, TerminalGuard, app, refresh_is_due, should_exit};
 
     #[test]
     fn monitor_errors_have_specific_messages() {
@@ -307,6 +332,17 @@ mod tests {
             ],
             [false, true, true]
         );
+    }
+
+    #[test]
+    fn idle_background_poll_does_not_request_a_redraw() {
+        let mut app = app::App::new();
+
+        assert!(!app.poll_discovery());
+        assert!(!app.poll_snapshot_capture());
+        assert!(!app.poll_filter());
+        assert!(!app.poll_recorder_statistics());
+        assert!(!app.poll_recording_configuration());
     }
 
     #[test]

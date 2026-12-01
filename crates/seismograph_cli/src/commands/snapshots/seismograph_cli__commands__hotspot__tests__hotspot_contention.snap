@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/hotspot.rs
+expression: markdown(&report)
+---
+# Hotspot report
+
+This report uses retained evidence. An empty report does not rule out performance problems.
+
+## Capture warning
+
+50.0% of accepted telemetry was overwritten. Findings are retained lower-bound evidence.
+
+## 1. Mutex contention
+
+Severity: Medium
+
+Category: Contention
+
+Location: 0x0000000000000001
+
+Evidence: 1 retained Contention events across 1 objects and 1 threads; top stack 1 events
+
+Explanation: Frequent contention can serialize work and increase tail latency. Counts are retained events, not wait duration.
+
+Agent instruction: At 0x0000000000000001, reduce the observed Contention (1 retained Contention events across 1 objects and 1 threads; top stack 1 events). Shorten the critical section, move unrelated work outside the synchronization boundary, or partition shared state. Preserve synchronization semantics. Add a deterministic concurrency test and compare retained contention events with the same workload.
