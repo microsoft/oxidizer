@@ -295,10 +295,11 @@ where
 
     /// Sends a request and waits for the answer.
     ///
-    /// `variant` builds the request from a [`Reply`]. Pass the name of an enum
-    /// variant that has only a `Reply` field. For a variant with one more field,
-    /// use [`ask_with`](Self::ask_with). For more fields, use
-    /// [`ask!`](macro@crate::ask).
+    /// `request` builds the request from a [`Reply`]. Pass the name of an enum
+    /// variant that has only a `Reply` field, or a closure that puts the
+    /// `Reply` into any request, such as `|reply| Message::Lookup(id, reply)`.
+    /// [`ask_with`](Self::ask_with) and [`ask!`](macro@crate::ask) are shorter
+    /// forms for variants with more fields.
     ///
     /// # Errors
     ///
@@ -312,24 +313,29 @@ where
     /// # use enactor::{ActorRef, AskError, Reply};
     /// enum Message {
     ///     Count(Reply<usize>),
+    ///     Find(String, u32, Reply<bool>),
     /// }
     ///
     /// async fn count(queue: &ActorRef<Message>) -> Result<usize, AskError> {
     ///     queue.ask(Message::Count).await
     /// }
+    ///
+    /// async fn find(queue: &ActorRef<Message>, name: String, limit: u32) -> Result<bool, AskError> {
+    ///     queue.ask(|reply| Message::Find(name, limit, reply)).await
+    /// }
     /// ```
-    pub async fn ask<R>(&self, variant: fn(Reply<R>) -> M) -> Result<R, AskError>
+    pub async fn ask<R>(&self, request: impl FnOnce(Reply<R>) -> M) -> Result<R, AskError>
     where
         R: Send + 'static,
     {
-        let (reply, rx) = Reply::channel();
-        self.tell(variant(reply)).await?;
-        rx.await.map_err(Into::into)
+        let (reply, answer) = Reply::channel();
+        self.tell(request(reply)).await?;
+        answer.await.map_err(Into::into)
     }
 
     /// Sends a request with one data field and waits for the answer.
     ///
-    /// `variant` builds the request from `payload` and a [`Reply`]. Pass the
+    /// `request` builds the request from `payload` and a [`Reply`]. Pass the
     /// name of an enum variant with two fields: the data, then the `Reply`.
     ///
     /// # Errors
@@ -348,14 +354,14 @@ where
     ///     users.ask_with(Message::Lookup, id).await
     /// }
     /// ```
-    pub async fn ask_with<A, R>(&self, variant: fn(A, Reply<R>) -> M, payload: A) -> Result<R, AskError>
+    pub async fn ask_with<A, R>(&self, request: impl FnOnce(A, Reply<R>) -> M, payload: A) -> Result<R, AskError>
     where
         A: Send + 'static,
         R: Send + 'static,
     {
-        let (reply, rx) = Reply::channel();
-        self.tell(variant(payload, reply)).await?;
-        rx.await.map_err(Into::into)
+        let (reply, answer) = Reply::channel();
+        self.tell(request(payload, reply)).await?;
+        answer.await.map_err(Into::into)
     }
 
     /// Sends a request like [`ask`](Self::ask), and waits at most `timeout`.
@@ -394,12 +400,12 @@ where
     ///     }
     /// }
     /// ```
-    pub async fn ask_timeout<R>(&self, variant: fn(Reply<R>) -> M, clock: &Clock, timeout: Duration) -> Result<R, AskError>
+    pub async fn ask_timeout<R>(&self, request: impl FnOnce(Reply<R>) -> M, clock: &Clock, timeout: Duration) -> Result<R, AskError>
     where
         R: Send + 'static,
     {
-        let (reply, rx) = Reply::channel();
-        self.ask_message_timeout(variant(reply), rx, clock, timeout).await
+        let (reply, answer) = Reply::channel();
+        self.ask_message_timeout(request(reply), answer, clock, timeout).await
     }
 
     /// Sends a request like [`ask_with`](Self::ask_with), and waits at most `timeout`.
@@ -434,7 +440,7 @@ where
     /// ```
     pub async fn ask_with_timeout<A, R>(
         &self,
-        variant: fn(A, Reply<R>) -> M,
+        request: impl FnOnce(A, Reply<R>) -> M,
         payload: A,
         clock: &Clock,
         timeout: Duration,
@@ -443,24 +449,21 @@ where
         A: Send + 'static,
         R: Send + 'static,
     {
-        let (reply, rx) = Reply::channel();
-        self.ask_message_timeout(variant(payload, reply), rx, clock, timeout).await
+        let (reply, answer) = Reply::channel();
+        self.ask_message_timeout(request(payload, reply), answer, clock, timeout).await
     }
 
-    /// Sends `message` and waits for `rx` within one deadline.
-    ///
-    /// This method supports [`ask_t!`](macro@crate::ask_t) and is not public API.
-    #[doc(hidden)]
-    pub async fn ask_message_timeout<R>(
+    /// Sends `message` and waits for `answer` within one deadline.
+    async fn ask_message_timeout<R>(
         &self,
         message: M,
-        rx: oneshot::Receiver<R>,
+        answer: oneshot::Receiver<R>,
         clock: &Clock,
         timeout: Duration,
     ) -> Result<R, AskError> {
         async {
             self.tell(message).await?;
-            rx.await.map_err(AskError::from)
+            answer.await.map_err(AskError::from)
         }
         .timeout(clock, timeout)
         .await

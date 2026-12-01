@@ -3,9 +3,10 @@
 
 /// Sends an ask message and waits for the reply.
 ///
-/// Use [`ActorRef::ask`](crate::ActorRef::ask) when the ask variant takes only
-/// [`Reply<T>`](crate::Reply). Use `ask!` when the ask variant also carries
-/// payload and the trailing reply field needs to be appended.
+/// `ask!(actor, Message::Lookup(id))` is short for
+/// `actor.ask(move |reply| Message::Lookup(id, reply))`: it appends the
+/// [`Reply<T>`](crate::Reply) as the last field of the variant. The future owns
+/// a clone of the handle, so it does not borrow `actor`.
 ///
 /// # Examples
 ///
@@ -23,11 +24,7 @@
 macro_rules! ask {
     ($actor:expr, $($variant:ident)::+ ( $($args:expr),* $(,)? ) $(,)?) => {{
         let actor = ::core::clone::Clone::clone(&$actor);
-        async move {
-            let (reply, rx) = $crate::Reply::channel();
-            actor.tell($($variant)::+($($args,)* reply)).await?;
-            rx.await.map_err($crate::AskError::from)
-        }
+        async move { actor.ask(move |reply| $($variant)::+($($args,)* reply)).await }
     }};
     ($actor:expr, $variant:path $(,)?) => {
         ($actor).ask($variant)
@@ -67,9 +64,8 @@ macro_rules! ask_t {
         let clock = ::core::clone::Clone::clone($clock);
         let timeout = $timeout;
         async move {
-            let (reply, rx) = $crate::Reply::channel();
             actor
-                .ask_message_timeout($($variant)::+($($args,)* reply), rx, &clock, timeout)
+                .ask_timeout(move |reply| $($variant)::+($($args,)* reply), &clock, timeout)
                 .await
         }
     }};

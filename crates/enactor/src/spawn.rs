@@ -227,11 +227,11 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns the same errors as [`ActorRef::ask`].
-    pub fn ask<R>(&self, variant: fn(Reply<R>) -> M) -> impl Future<Output = Result<R, AskError>>
+    pub fn ask<R>(&self, request: impl FnOnce(Reply<R>) -> M) -> impl Future<Output = Result<R, AskError>>
     where
         R: Send + 'static,
     {
-        self.actor.ask(variant)
+        self.actor.ask(request)
     }
 
     /// Sends a request with one data field and waits for the answer, as [`ActorRef::ask_with`] does.
@@ -239,12 +239,12 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns the same errors as [`ActorRef::ask`].
-    pub fn ask_with<A, R>(&self, variant: fn(A, Reply<R>) -> M, payload: A) -> impl Future<Output = Result<R, AskError>>
+    pub fn ask_with<A, R>(&self, request: impl FnOnce(A, Reply<R>) -> M, payload: A) -> impl Future<Output = Result<R, AskError>>
     where
         A: Send + 'static,
         R: Send + 'static,
     {
-        self.actor.ask_with(variant, payload)
+        self.actor.ask_with(request, payload)
     }
 
     /// Sends a request and waits at most `timeout`, as [`ActorRef::ask_timeout`] does.
@@ -252,11 +252,16 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns the same errors as [`ActorRef::ask_timeout`].
-    pub fn ask_timeout<R>(&self, variant: fn(Reply<R>) -> M, clock: &Clock, timeout: Duration) -> impl Future<Output = Result<R, AskError>>
+    pub fn ask_timeout<R>(
+        &self,
+        request: impl FnOnce(Reply<R>) -> M,
+        clock: &Clock,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<R, AskError>>
     where
         R: Send + 'static,
     {
-        self.actor.ask_timeout(variant, clock, timeout)
+        self.actor.ask_timeout(request, clock, timeout)
     }
 
     /// Sends a request with one data field and waits at most `timeout`, as [`ActorRef::ask_with_timeout`] does.
@@ -266,7 +271,7 @@ impl<M: Message> SpawnedActor<M> {
     /// Returns the same errors as [`ActorRef::ask_with_timeout`].
     pub fn ask_with_timeout<A, R>(
         &self,
-        variant: fn(A, Reply<R>) -> M,
+        request: impl FnOnce(A, Reply<R>) -> M,
         payload: A,
         clock: &Clock,
         timeout: Duration,
@@ -275,21 +280,7 @@ impl<M: Message> SpawnedActor<M> {
         A: Send + 'static,
         R: Send + 'static,
     {
-        self.actor.ask_with_timeout(variant, payload, clock, timeout)
-    }
-
-    /// Sends `message` and waits for `rx` within one deadline.
-    ///
-    /// This method supports [`ask_t!`](macro@crate::ask_t) and is not public API.
-    #[doc(hidden)]
-    pub fn ask_message_timeout<R>(
-        &self,
-        message: M,
-        rx: oneshot::Receiver<R>,
-        clock: &Clock,
-        timeout: Duration,
-    ) -> impl Future<Output = Result<R, AskError>> {
-        self.actor.ask_message_timeout(message, rx, clock, timeout)
+        self.actor.ask_with_timeout(request, payload, clock, timeout)
     }
 
     /// Asks the actor to stop after the current message, as [`ActorRef::stop`] does.

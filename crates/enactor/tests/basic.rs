@@ -158,6 +158,18 @@ async fn handle_futures_can_move_between_threads(cx: arty::task::Context) {
     pong.stop().await.unwrap();
 }
 
+#[arty::test]
+async fn ask_takes_a_closure_that_captures_data(cx: arty::task::Context) {
+    let pong = ActorRuntime::new(&cx).builder().spawn(PongActor { count: 0 });
+    let (ack, acked) = oneshot::channel();
+    let reset = Reset { ack };
+
+    let echoed = pong.ask(move |reply| Message::RoundTrip(reset, reply)).await.unwrap();
+
+    echoed.ack.send(()).unwrap();
+    acked.await.unwrap();
+}
+
 fn future_size<A: 'static, F>(_: impl FnOnce(&'static A) -> F) -> usize {
     size_of::<F>()
 }
