@@ -52,7 +52,7 @@ impl FilterPopup {
             includes: spec.includes().to_owned(),
             excludes: spec.excludes().to_owned(),
             show_unknown: spec.show_unknown(),
-            runtime_stack: spec.runtime_stack,
+            runtime_stack: spec.runtime_stack().clone(),
             selected: 0,
             error: None,
         }
@@ -66,7 +66,7 @@ impl FilterPopup {
                 if self.selected == 2 {
                     self.show_unknown = !self.show_unknown;
                 } else {
-                    self.runtime_stack = match self.runtime_stack {
+                    self.runtime_stack = match &self.runtime_stack {
                         RuntimeStackMode::Event => RuntimeStackMode::Spawn,
                         RuntimeStackMode::Spawn => RuntimeStackMode::Event,
                     };
@@ -93,7 +93,7 @@ impl FilterPopup {
     }
 
     fn parse(&self) -> Result<FilterSpec, super::filter::FilterParseError> {
-        FilterSpec::parse(&self.includes, &self.excludes, self.show_unknown, self.runtime_stack)
+        FilterSpec::parse(&self.includes, &self.excludes, self.show_unknown, self.runtime_stack.clone())
     }
 }
 
@@ -367,7 +367,7 @@ impl App {
             ("Unknown stacks", if popup.show_unknown { "show" } else { "hide" }.into()),
             (
                 "Runtime stack",
-                match popup.runtime_stack {
+                match &popup.runtime_stack {
                     RuntimeStackMode::Event => "event stack (left/right to change)",
                     RuntimeStackMode::Spawn => "spawn provenance (left/right to change)",
                 }

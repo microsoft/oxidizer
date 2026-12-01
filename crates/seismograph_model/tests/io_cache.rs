@@ -1,0 +1,265 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Public I/O and cache domain contracts.
+
+#![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
+
+use seismograph::recorder::event::{
+    Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
+};
+use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
+use seismograph::recorder::thread::ThreadId;
+use seismograph::snapshot::DecodedSnapshot;
+use seismograph_model::Model;
+use seismograph_model::cache::{ExactRatio, Outcome, TierKey, TierRole};
+use seismograph_model::io::OperationKind;
+
+fn io_event(kind: EventKind, operation: u64, resource: u64, timestamp: u64, bytes: u64) -> Event {
+    Event {
+        thread_id: ThreadId::new(u64::MAX),
+        sequence: EventSequence::new(operation),
+        timestamp: EventTimestamp::from_ticks(timestamp),
+        kind,
+        payload: EventPayload::Io(IoEvent {
+            operation_id: IoOperationId::from_raw(operation).unwrap(),
+            resource_id: IoResourceId::from_raw(resource).unwrap(),
+            buffer_id: BufferId::from_raw(u64::MAX),
+            requested_bytes: bytes,
+            completed_bytes: bytes,
+            buffer_len: u64::MAX,
+            buffer_span_count: u32::MAX,
+            resource_kind: IoResourceKind::File,
+            outcome: IoOutcome::Pending,
+        }),
+        call_stack: vec![Address::new(operation)],
+    }
+}
+
+fn io_payload(event: &mut Event) -> &mut IoEvent {
+    let EventPayload::Io(payload) = &mut event.payload else {
+        panic!("I/O fixture")
+    };
+    payload
+}
+
+fn cache_event(tier: u64, fallback: Option<u64>, kind: EventKind) -> Event {
+    Event {
+        thread_id: ThreadId::new(7),
+        sequence: EventSequence::new(tier),
+        timestamp: EventTimestamp::from_ticks(tier),
+        kind,
+        payload: fallback.map_or_else(
+            || EventPayload::Object(ObjectId::new(tier)),
+            |value| {
+                EventPayload::Numeric(NumericEvent {
+                    object_id: ObjectId::new(tier),
+                    value,
+                })
+            },
+        ),
+        call_stack: vec![Address::new(tier)],
+    }
+}
+
+#[test]
+fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() {
+    use EventKind::{IoReadFinished as RF, IoReadStarted as RS, IoWriteFinished as WF, IoWriteStarted as WS};
+
+    let mut events = vec![
+        io_event(RS, u64::MAX, 1, u64::MAX, u64::MAX - 3),
+        io_event(RF, u64::MAX, 2, 0, u64::MAX - 3),
+        io_event(WS, u64::MAX, u64::MAX, 10, 2),
+        io_event(WF, u64::MAX, u64::MAX, 5, 2),
+        io_event(RF, 2, 1, u64::MAX, 1),
+        io_event(RS, 3, 1, 0, 1),
+        io_event(RS, 4, 1, 3, 1),
+        io_event(RS, 4, 1, 7, 1),
+        io_event(RF, 4, 1, 11, 1),
+        io_event(RF, 4, 1, 13, 1),
+        io_event(WF, 5, 1, u64::MAX, 1),
+        io_event(WS, 5, 1, 0, 1),
+    ];
+    let final_payload = io_payload(&mut events[3]);
+    final_payload.buffer_id = None;
+    final_payload.resource_kind = IoResourceKind::NamedPipe;
+    final_payload.outcome = IoOutcome::Canceled;
+    io_payload(&mut events[1]).outcome = IoOutcome::Error;
+    io_payload(&mut events[4]).outcome = IoOutcome::Error;
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            total_events: u64::try_from(events.len()).unwrap(),
+            events,
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    insta::assert_debug_snapshot!(
+        "io_domain",
+        (
+            model.io().summary(),
+            model
+                .io()
+                .resources()
+                .iter()
+                .map(|resource| (
+                    resource.id().get(),
+                    resource.kind(),
+                    resource.summary(),
+                    resource
+                        .operations()
+                        .iter()
+                        .map(|operation| (
+                            operation.id().get(),
+                            operation.kind(),
+                            operation.resource_id().get(),
+                            operation.outcome(),
+                            operation.buffer_id().map(BufferId::get),
+                            operation.started_at().map(EventTimestamp::ticks),
+                            operation.finished_at().map(EventTimestamp::ticks),
+                            operation.summary(),
+                        ))
+                        .collect::<Vec<_>>(),
+                ))
+                .collect::<Vec<_>>(),
+        )
+    );
+    assert_eq!(model.capture().events().len(), 12);
+    assert_eq!(
+        (
+            model.io().summary().resources(),
+            model.io().summary().operations(),
+            model.io().summary().events(),
+            model.io().summary().requested_bytes(),
+            model.io().summary().completed_bytes(),
+        ),
+        (3, 5, 12, u64::MAX, u64::MAX)
+    );
+    let operation = model.io().operation(IoOperationId::from_raw(u64::MAX).unwrap()).unwrap();
+    assert_eq!(operation.kind(), &OperationKind::Write);
+    assert_eq!(operation.resource_id(), IoResourceId::from_raw(u64::MAX).unwrap());
+    assert_eq!(operation.resource_kind(), IoResourceKind::NamedPipe);
+    assert_eq!(operation.buffer_id(), None);
+    assert_eq!(operation.started_at(), Some(EventTimestamp::from_ticks(10)));
+    assert_eq!(operation.finished_at(), Some(EventTimestamp::from_ticks(5)));
+    assert_eq!(operation.summary().duration_ticks(), Some(0));
+    let owner = model.io().get(IoResourceId::from_raw(u64::MAX).unwrap()).unwrap();
+    assert!(std::ptr::eq(operation, &owner.operations()[0]));
+
+    let finish_only = model.io().operation(IoOperationId::from_raw(2).unwrap()).unwrap();
+    assert_eq!(finish_only.summary().duration_ticks(), None);
+    let start_only = model.io().operation(IoOperationId::from_raw(3).unwrap()).unwrap();
+    assert_eq!(start_only.summary().duration_ticks(), None);
+    let repeated = model.io().operation(IoOperationId::from_raw(4).unwrap()).unwrap();
+    assert_eq!(repeated.started_at(), Some(EventTimestamp::from_ticks(7)));
+    assert_eq!(repeated.finished_at(), Some(EventTimestamp::from_ticks(13)));
+    assert_eq!(repeated.summary().duration_ticks(), Some(6));
+}
+
+#[test]
+fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
+    let mut events = [
+        EventKind::CacheHit,
+        EventKind::CacheMiss,
+        EventKind::CacheExpired,
+        EventKind::CacheGetError,
+        EventKind::CacheInserted,
+        EventKind::CacheInsertRejected,
+        EventKind::CacheInsertError,
+        EventKind::CacheInvalidated,
+        EventKind::CacheInvalidateError,
+        EventKind::CacheCleared,
+        EventKind::CacheClearError,
+        EventKind::CacheRefreshHit,
+        EventKind::CacheRefreshMiss,
+        EventKind::CacheRefreshError,
+        EventKind::CacheEvicted,
+        EventKind::CacheComputeSucceeded,
+        EventKind::CacheComputeFailed,
+        EventKind::CacheComputeReturnedNone,
+        EventKind::CachePromotionAccepted,
+        EventKind::CachePromotionRejected,
+        EventKind::CachePromotionFailed,
+        EventKind::CacheRefreshSuppressed,
+    ]
+    .map(|kind| cache_event(u64::MAX, None, kind))
+    .to_vec();
+    events.extend([
+        cache_event(u64::MAX, Some(0), EventKind::CacheHit),
+        cache_event(u64::MAX, Some(2), EventKind::CacheRefreshHit),
+        cache_event(1, None, EventKind::CacheInserted),
+        cache_event(u64::MAX - 1, Some(u64::MAX), EventKind::CacheMiss),
+    ]);
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events,
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    insta::assert_debug_snapshot!(
+        "cache_domain",
+        (
+            model.cache().summary(),
+            model
+                .cache()
+                .tiers()
+                .iter()
+                .map(|tier| (
+                    tier.key(),
+                    tier.summary(),
+                    tier.outcomes()
+                        .iter()
+                        .map(|outcome| (outcome.outcome(), outcome.events()))
+                        .collect::<Vec<_>>(),
+                ))
+                .collect::<Vec<_>>(),
+        )
+    );
+    assert_eq!(model.cache().summary().tiers(), 4);
+    let primary = model
+        .cache()
+        .get(&TierKey::new(ObjectId::new(u64::MAX), TierRole::Primary))
+        .unwrap();
+    assert_eq!(
+        (
+            primary.summary().events(),
+            primary.summary().hits(),
+            primary.summary().misses(),
+            primary.summary().errors(),
+            primary.summary().lookups(),
+            primary.summary().non_lookup_events(),
+        ),
+        (23, 3, 4, 7, 14, 9)
+    );
+    assert_eq!(primary.summary().hit_ratio().unwrap(), ExactRatio::new(3, 14).unwrap());
+    assert_eq!(primary.operations().len(), 23);
+    assert_eq!(primary.outcomes().len(), 22);
+    assert_eq!(
+        primary
+            .outcomes()
+            .iter()
+            .find(|outcome| outcome.outcome() == &Outcome::Hit)
+            .unwrap()
+            .events(),
+        2
+    );
+    assert_eq!(Outcome::Hit.event_kind(), EventKind::CacheHit);
+
+    let fallback = model
+        .cache()
+        .get(&TierKey::new(ObjectId::new(u64::MAX), TierRole::Fallback))
+        .unwrap();
+    assert_eq!((fallback.summary().events(), fallback.summary().hits()), (1, 1));
+    let non_lookup = model.cache().get(&TierKey::new(ObjectId::new(1), TierRole::Primary)).unwrap();
+    assert_eq!((non_lookup.summary().lookups(), non_lookup.summary().non_lookup_events()), (0, 1));
+    assert_eq!(non_lookup.summary().hit_ratio(), None);
+
+    let wide = ExactRatio::new(u64::MAX - 1, u64::MAX).unwrap();
+    assert!(wide.is_at_least_percent(99));
+    assert_eq!(wide.percent(), 99);
+}

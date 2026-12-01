@@ -4,8 +4,6 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::thread;
-#[cfg(test)]
-use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -18,9 +16,7 @@ use super::client::{
     Discovery, capture_snapshot, capture_snapshot_and_stop, clear_event_buffers, discover, handshake, recorder_activity, save_snapshot,
     set_recording,
 };
-use super::data::{
-    AllocationSort, AllocationStackFilter, CapturedSnapshot, MemoryTier, MemoryTierData, PrimitiveSort, RuntimeWorkerSummary,
-};
+use super::data::{AllocationSort, AllocationStackFilter, CapturedSnapshot, MemoryTier, MemoryTierData, PrimitiveSort};
 use super::live_activity::{LiveActivity, RecorderUpdate};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -449,6 +445,15 @@ fn advance_selection(selected: usize, item_count: usize) -> usize {
     selected.saturating_add(1).min(item_count.saturating_sub(1))
 }
 
+pub(super) fn cycle<T: Copy + Eq>(current: T, values: &[T], forward: bool) -> T {
+    let index = values
+        .iter()
+        .position(|value| *value == current)
+        .expect("the active sort column belongs to its table");
+    let offset = if forward { 1 } else { values.len().saturating_sub(1) };
+    values[(index + offset) % values.len()]
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct AllocationViewState {
     pub(super) events: bool,
@@ -601,17 +606,17 @@ impl HeapViewState {
 
     pub(super) fn backend(self, snapshot: Option<&CapturedSnapshot>) -> AllocatorBackend {
         match snapshot {
-            Some(snapshot) if snapshot.native.is_none() && snapshot.mimalloc.is_some() => AllocatorBackend::Mimalloc,
-            Some(snapshot) if snapshot.mimalloc.is_none() => AllocatorBackend::Snmalloc,
+            Some(snapshot) if snapshot.native_heaps().is_none() && snapshot.mimalloc_heaps().is_some() => AllocatorBackend::Mimalloc,
+            Some(snapshot) if snapshot.mimalloc_heaps().is_none() => AllocatorBackend::Snmalloc,
             _ => self.backend,
         }
     }
 
     fn refresh_native(&mut self, snapshot: &CapturedSnapshot) {
         let mut native = self.native;
-        native.reconcile(snapshot.native.as_deref());
+        native.reconcile(snapshot.native_heaps());
         let mut mimalloc = self.mimalloc;
-        if let Some((_, state)) = snapshot.mimalloc.as_deref().and_then(crate::mimalloc_view::parts) {
+        if let Some(state) = snapshot.mimalloc_heaps() {
             mimalloc.reconcile(state);
         } else {
             // Both expressions dispatch to the same concrete Default implementation.
@@ -1265,6 +1270,7 @@ pub(super) struct App {
 pub(super) struct TaskSearchPopup {
     pub(super) task_id: String,
     pub(super) error: Option<String>,
+    pub(super) allocation_address: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1450,6 +1456,24 @@ impl App {
     }
 
     fn open_task_search(&mut self) {
+        if matches!(
+            self.screen,
+            Screen::Connected {
+                tab: MonitorTab::Allocations,
+                snapshot: Some(_),
+                ..
+            } | Screen::Offline {
+                tab: MonitorTab::Allocations,
+                snapshot: Some(_),
+                ..
+            }
+        ) {
+            self.task_search_popup = Some(TaskSearchPopup {
+                allocation_address: true,
+                ..Default::default()
+            });
+            return;
+        }
         let available = matches!(
             self.screen,
             Screen::Connected {
@@ -1469,7 +1493,6 @@ impl App {
         }
     }
 
-    // #[gamma::skip(all, reason = "This private popup editor coordinates text, validation, errors, and navigation; focused interaction tests cover its user-visible contract")]
     fn handle_task_search_key(&mut self, code: KeyCode) {
         match code {
             KeyCode::Esc => {
@@ -1481,13 +1504,51 @@ impl App {
                     popup.error = None;
                 }
             }
-            KeyCode::Char(digit) if digit.is_ascii_digit() => {
+            KeyCode::Char(digit)
+                if digit.is_ascii_digit()
+                    || self
+                        .task_search_popup
+                        .as_ref()
+                        .is_some_and(|popup| popup.allocation_address && (digit.is_ascii_hexdigit() || digit == 'x' || digit == 'X')) =>
+            {
                 if let Some(popup) = &mut self.task_search_popup {
                     popup.task_id.push(digit);
                     popup.error = None;
                 }
             }
             KeyCode::Enter => {
+                if self.task_search_popup.as_ref().is_some_and(|popup| popup.allocation_address) {
+                    let popup = self.task_search_popup.as_ref().expect("the address-search mode was checked above");
+                    let text = popup.task_id.trim();
+                    let result = text
+                        .strip_prefix("0x")
+                        .or_else(|| text.strip_prefix("0X"))
+                        .map_or_else(|| text.parse::<u64>(), |hex| u64::from_str_radix(hex, 16))
+                        .map_err(|error| format!("Enter a decimal address or a hexadecimal address with 0x: {error}"))
+                        .and_then(|address| match &self.screen {
+                            Screen::Connected {
+                                snapshot: Some(snapshot), ..
+                            }
+                            | Screen::Offline {
+                                snapshot: Some(snapshot), ..
+                            } => super::allocation_ui::find_address(snapshot, address),
+                            _ => Err("No allocation snapshot is loaded.".into()),
+                        });
+                    match result {
+                        Ok(selected) => {
+                            self.allocation_view.events = true;
+                            self.allocation_view.selected = selected;
+                            self.allocation_view.stack_scroll = 0;
+                            self.task_search_popup = None;
+                        }
+                        Err(error) => {
+                            if let Some(popup) = &mut self.task_search_popup {
+                                popup.error = Some(error);
+                            }
+                        }
+                    }
+                    return;
+                }
                 let task_id = self.task_search_popup.as_ref().and_then(|popup| popup.task_id.parse::<u64>().ok());
                 let Some(task_id) = task_id else {
                     if let Some(popup) = &mut self.task_search_popup {
@@ -1501,7 +1562,7 @@ impl App {
                     }
                     | Screen::Offline {
                         snapshot: Some(snapshot), ..
-                    } => runtime_view_for_task_id(&snapshot.runtime, self.runtime_view, task_id),
+                    } => super::runtime_model_ui::find_task(snapshot, self.runtime_view, task_id),
                     Screen::Browse | Screen::Connected { snapshot: None, .. } | Screen::Offline { snapshot: None, .. } => {
                         Err("No runtime snapshot is loaded.".into())
                     }
@@ -1534,7 +1595,6 @@ impl App {
         clippy::too_many_lines,
         reason = "the top-level key dispatcher enforces modal precedence before routing each monitor tab"
     )]
-    // #[gamma::skip(all, reason = "This private modal key dispatcher coordinates many dependent views; exhaustive mutation assertions would mirror its routing implementation")]
     pub(super) fn handle_key_with_modifiers(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
         if self.handle_help_key(code) || self.native_back(code) {
             return false;
@@ -1895,7 +1955,6 @@ impl App {
         self.clear_in_progress = false;
     }
 
-    // #[gamma::skip(all, reason = "This private helper resets every filtered monitor view; the complete reset contract is tested without asserting each assignment")]
     pub(super) fn reset_filtered_views(&mut self) {
         self.heap_view.reset();
         self.allocation_view.reset_position();
@@ -2139,22 +2198,13 @@ fn activity_rate(previous_total: u64, current_total: u64, elapsed: Duration) -> 
 }
 
 fn handle_allocation_key(code: KeyCode, view: &mut AllocationViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    let total = snapshot.map_or(0, |snapshot| super::allocation_ui::total(snapshot, view.events));
+    if matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End) {
+        super::grid::navigate(code, &mut view.selected, total);
+        view.stack_scroll = 0;
+        return true;
+    }
     match code {
-        KeyCode::Up => {
-            view.selected = view.selected.saturating_sub(1);
-            view.stack_scroll = 0;
-        }
-        KeyCode::Down => {
-            let hotspot_count = snapshot.and_then(|capture| capture.allocations.as_ref()).map_or(0, |allocations| {
-                if view.events {
-                    allocations.records.len()
-                } else {
-                    allocations.hotspots.len()
-                }
-            });
-            view.selected = advance_selection(view.selected, hotspot_count);
-            view.stack_scroll = 0;
-        }
         KeyCode::PageUp => view.stack_scroll = view.stack_scroll.saturating_sub(1),
         KeyCode::PageDown => view.stack_scroll = view.stack_scroll.saturating_add(1),
         KeyCode::Char('[') => {
@@ -2188,7 +2238,8 @@ fn tier_with_kind(tiers: &[MemoryTierData], kind: MemoryTier) -> Option<&MemoryT
 
 fn handle_heap_key(code: KeyCode, view: &mut HeapViewState, snapshot: Option<&CapturedSnapshot>, scroll_limit: usize) -> bool {
     view.backend = view.backend(snapshot);
-    if code == KeyCode::Char('b') && snapshot.is_some_and(|capture| capture.native.is_some() && capture.mimalloc.is_some()) {
+    if code == KeyCode::Char('b') && snapshot.is_some_and(|capture| capture.native_heaps().is_some() && capture.mimalloc_heaps().is_some())
+    {
         view.backend = match view.backend {
             AllocatorBackend::Snmalloc => AllocatorBackend::Mimalloc,
             AllocatorBackend::Mimalloc => AllocatorBackend::Snmalloc,
@@ -2196,19 +2247,17 @@ fn handle_heap_key(code: KeyCode, view: &mut HeapViewState, snapshot: Option<&Ca
         return true;
     }
     if view.backend == AllocatorBackend::Mimalloc
-        && let Some((_, state)) = snapshot
-            .and_then(|capture| capture.mimalloc.as_deref())
-            .and_then(crate::mimalloc_view::parts)
+        && let Some(state) = snapshot.and_then(CapturedSnapshot::mimalloc_heaps)
     {
         view.mimalloc.scroll = view.mimalloc.scroll.min(scroll_limit);
         return view.mimalloc.key(code, Some(state));
     }
     view.native.scroll = view.native.scroll.min(scroll_limit);
-    if let Some(native) = snapshot.and_then(|capture| capture.native.as_deref()) {
+    if let Some(native) = snapshot.and_then(CapturedSnapshot::native_heaps) {
         return view.native.key(code, Some(native));
     }
     let native_handled = view.native.key(code, None);
-    let memory = snapshot.and_then(|snapshot| snapshot.memory.as_ref());
+    let memory = snapshot.and_then(CapturedSnapshot::memory);
     let tier = memory.and_then(|memory| tier_with_kind(&memory.tiers, view.tier));
     let bucket = tier.and_then(|tier| tier.buckets.get(view.bucket_selected));
     match code {
@@ -2262,13 +2311,24 @@ fn handle_heap_key(code: KeyCode, view: &mut HeapViewState, snapshot: Option<&Ca
 }
 
 fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let primitives = snapshot.map(|snapshot| &snapshot.primitives);
-    let group = primitives.and_then(|primitives| primitives.groups.get(view.primitive_selected));
-    let operations = group.map(|group| group.sorted_operations(view.sort, view.descending));
-    let operation = operations
-        .as_ref()
-        .and_then(|operations| operations.get(view.operation_selected))
-        .copied();
+    let total = snapshot.map_or(0, |snapshot| super::primitive_ui::total(snapshot, *view));
+    if matches!(code, KeyCode::Home | KeyCode::End) {
+        match view.focus {
+            PrimitiveFocus::Types => {
+                super::grid::navigate(code, &mut view.primitive_selected, total);
+                view.reset_operations();
+            }
+            PrimitiveFocus::Operations => {
+                super::grid::navigate(code, &mut view.operation_selected, total);
+                view.reset_hotspots();
+            }
+            PrimitiveFocus::Hotspots => {
+                super::grid::navigate(code, &mut view.hotspot_selected, total);
+                view.stack_scroll = 0;
+            }
+        }
+        return true;
+    }
     match code {
         KeyCode::Up => match view.focus {
             PrimitiveFocus::Types => {
@@ -2286,18 +2346,15 @@ fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: 
         },
         KeyCode::Down => match view.focus {
             PrimitiveFocus::Types => {
-                let count = primitives.map_or(0, |primitives| primitives.groups.len());
-                view.primitive_selected = advance_selection(view.primitive_selected, count);
+                view.primitive_selected = advance_selection(view.primitive_selected, total);
                 view.reset_operations();
             }
             PrimitiveFocus::Operations => {
-                let count = operations.as_ref().map_or(0, Vec::len);
-                view.operation_selected = advance_selection(view.operation_selected, count);
+                view.operation_selected = advance_selection(view.operation_selected, total);
                 view.reset_hotspots();
             }
             PrimitiveFocus::Hotspots => {
-                let count = operation.map_or(0, |operation| operation.hotspots.len());
-                view.hotspot_selected = advance_selection(view.hotspot_selected, count);
+                view.hotspot_selected = advance_selection(view.hotspot_selected, total);
                 view.stack_scroll = 0;
             }
         },
@@ -2316,18 +2373,52 @@ fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: 
         }
         KeyCode::PageUp => view.stack_scroll = view.stack_scroll.saturating_sub(1),
         KeyCode::PageDown => view.stack_scroll = view.stack_scroll.saturating_add(1),
-        KeyCode::Char('[') => {
-            view.sort = view.sort.previous();
-            view.reset_operations();
+        KeyCode::Char('[' | ']') => {
+            let forward = code == KeyCode::Char(']');
+            match view.focus {
+                PrimitiveFocus::Types => {
+                    view.type_sort = cycle(
+                        view.type_sort,
+                        &[
+                            PrimitiveTypeSort::Type,
+                            PrimitiveTypeSort::Events,
+                            PrimitiveTypeSort::Objects,
+                            PrimitiveTypeSort::Contentions,
+                        ],
+                        forward,
+                    );
+                    view.primitive_selected = 0;
+                    view.reset_operations();
+                }
+                PrimitiveFocus::Operations => {
+                    view.sort = if forward { view.sort.next() } else { view.sort.previous() };
+                    view.reset_operations();
+                }
+                PrimitiveFocus::Hotspots => {
+                    view.hotspot_sort = cycle(
+                        view.hotspot_sort,
+                        &[PrimitiveHotspotSort::Events, PrimitiveHotspotSort::Location],
+                        forward,
+                    );
+                    view.reset_hotspots();
+                }
+            }
         }
-        KeyCode::Char(']') => {
-            view.sort = view.sort.next();
-            view.reset_operations();
-        }
-        KeyCode::Char('r') => {
-            view.descending = !view.descending;
-            view.reset_operations();
-        }
+        KeyCode::Char('r') => match view.focus {
+            PrimitiveFocus::Types => {
+                view.type_descending = !view.type_descending;
+                view.primitive_selected = 0;
+                view.reset_operations();
+            }
+            PrimitiveFocus::Operations => {
+                view.descending = !view.descending;
+                view.reset_operations();
+            }
+            PrimitiveFocus::Hotspots => {
+                view.hotspot_descending = !view.hotspot_descending;
+                view.reset_hotspots();
+            }
+        },
         KeyCode::Char('f') => {
             view.stack_filter = view.stack_filter.toggle();
             view.stack_scroll = 0;
@@ -2337,67 +2428,9 @@ fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: 
     true
 }
 
-// #[gamma::skip(all, reason = "This private thread-view key router updates many dependent selections; exhaustive mutation assertions would mirror field assignments")]
 fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let threads = snapshot.map(|snapshot| &snapshot.threads);
-    let sorted_threads = threads.map(|threads| super::ui::sorted_threads(threads, *view));
-    let thread = sorted_threads
-        .as_ref()
-        .and_then(|threads| threads.get(view.thread_selected.min(threads.len().saturating_sub(1))))
-        .copied();
-    let operations = thread.map(|thread| super::ui::sorted_thread_operations(thread, *view));
-    let operation = operations
-        .as_ref()
-        .and_then(|operations| operations.get(view.operation_selected.min(operations.len().saturating_sub(1))))
-        .copied();
-    let participants = operation.map(|operation| super::ui::sorted_thread_participants(operation, *view));
-    let participant = participants
-        .as_ref()
-        .and_then(|participants| participants.get(view.participant_selected.min(participants.len().saturating_sub(1))))
-        .copied();
-    let objects = participant.map(|participant| super::ui::sorted_thread_objects(participant, *view));
+    let count = snapshot.map_or(0, |snapshot| super::thread_ui::total(snapshot, view.focus));
     match code {
-        KeyCode::Up => match view.focus {
-            ThreadFocus::Threads => {
-                view.thread_selected = view.thread_selected.saturating_sub(1);
-                view.reset_operation();
-            }
-
-            ThreadFocus::Operations => {
-                view.operation_selected = view.operation_selected.saturating_sub(1);
-                view.reset_participant();
-            }
-            ThreadFocus::Participants => {
-                view.participant_selected = view.participant_selected.saturating_sub(1);
-                view.reset_object();
-            }
-            ThreadFocus::Objects => {
-                view.object_selected = view.object_selected.saturating_sub(1);
-                view.stack_scroll = 0;
-            }
-        },
-        KeyCode::Down => match view.focus {
-            ThreadFocus::Threads => {
-                let count = sorted_threads.as_ref().map_or(0, Vec::len);
-                view.thread_selected = advance_selection(view.thread_selected, count);
-                view.reset_operation();
-            }
-            ThreadFocus::Operations => {
-                let count = operations.as_ref().map_or(0, Vec::len);
-                view.operation_selected = advance_selection(view.operation_selected, count);
-                view.reset_participant();
-            }
-            ThreadFocus::Participants => {
-                let count = participants.as_ref().map_or(0, Vec::len);
-                view.participant_selected = advance_selection(view.participant_selected, count);
-                view.reset_object();
-            }
-            ThreadFocus::Objects => {
-                let count = objects.as_ref().map_or(0, Vec::len);
-                view.object_selected = advance_selection(view.object_selected, count);
-                view.stack_scroll = 0;
-            }
-        },
         KeyCode::Enter => {
             view.focus = match view.focus {
                 ThreadFocus::Threads => ThreadFocus::Operations,
@@ -2415,9 +2448,99 @@ fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option
         }
         KeyCode::PageUp => view.stack_scroll = view.stack_scroll.saturating_sub(1),
         KeyCode::PageDown => view.stack_scroll = view.stack_scroll.saturating_add(1),
+        KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+            let selected = match view.focus {
+                ThreadFocus::Threads => &mut view.thread_selected,
+                ThreadFocus::Operations => &mut view.operation_selected,
+                ThreadFocus::Participants => &mut view.participant_selected,
+                ThreadFocus::Objects => &mut view.object_selected,
+            };
+            super::grid::navigate(code, selected, count);
+            match view.focus {
+                ThreadFocus::Threads => view.reset_operation(),
+                ThreadFocus::Operations => view.reset_participant(),
+                ThreadFocus::Participants => view.reset_object(),
+                ThreadFocus::Objects => view.stack_scroll = 0,
+            }
+        }
         KeyCode::Char('f') => {
             view.stack_filter = view.stack_filter.toggle();
             view.stack_scroll = 0;
+        }
+        KeyCode::Char('[' | ']') => {
+            let forward = code == KeyCode::Char(']');
+            match view.focus {
+                ThreadFocus::Threads => {
+                    view.thread_sort = cycle(
+                        view.thread_sort,
+                        &[
+                            ThreadListSort::Id,
+                            ThreadListSort::Name,
+                            ThreadListSort::Retained,
+                            ThreadListSort::Overwritten,
+                        ],
+                        forward,
+                    );
+                    view.thread_selected = 0;
+                    view.reset_operation();
+                }
+                ThreadFocus::Operations => {
+                    view.operation_sort = cycle(
+                        view.operation_sort,
+                        &[
+                            ThreadOperationSort::Operation,
+                            ThreadOperationSort::Events,
+                            ThreadOperationSort::Objects,
+                            ThreadOperationSort::Threads,
+                        ],
+                        forward,
+                    );
+                    view.reset_operation();
+                }
+                ThreadFocus::Participants => {
+                    view.participant_sort = cycle(
+                        view.participant_sort,
+                        &[
+                            ThreadParticipantSort::Id,
+                            ThreadParticipantSort::Name,
+                            ThreadParticipantSort::Objects,
+                            ThreadParticipantSort::Events,
+                        ],
+                        forward,
+                    );
+                    view.reset_participant();
+                }
+                ThreadFocus::Objects => {
+                    view.object_sort = cycle(
+                        view.object_sort,
+                        &[
+                            ThreadObjectSort::Object,
+                            ThreadObjectSort::Own,
+                            ThreadObjectSort::Related,
+                            ThreadObjectSort::Total,
+                        ],
+                        forward,
+                    );
+                    view.reset_object();
+                }
+            }
+        }
+        KeyCode::Char('r') => {
+            match view.focus {
+                ThreadFocus::Threads => view.thread_descending = !view.thread_descending,
+                ThreadFocus::Operations => view.operation_descending = !view.operation_descending,
+                ThreadFocus::Participants => view.participant_descending = !view.participant_descending,
+                ThreadFocus::Objects => view.object_descending = !view.object_descending,
+            }
+            match view.focus {
+                ThreadFocus::Threads => {
+                    view.thread_selected = 0;
+                    view.reset_operation();
+                }
+                ThreadFocus::Operations => view.reset_operation(),
+                ThreadFocus::Participants => view.reset_participant(),
+                ThreadFocus::Objects => view.reset_object(),
+            }
         }
         _ => return false,
     }
@@ -2428,47 +2551,23 @@ fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option
     clippy::too_many_lines,
     reason = "one key dispatcher keeps dependent runtime selections and drilldown resets atomic"
 )]
-// #[gamma::skip(all, reason = "This private runtime key router coordinates workers, task types, tasks, details, and sorting; exhaustive mutation assertions would mirror navigation internals")]
 fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let runtime = snapshot.map(|snapshot| &snapshot.runtime);
-    let runtime_id = runtime.and_then(|runtime| runtime.selected_runtime(view.runtime_selected).map(|runtime| runtime.runtime_id));
-    let count = runtime.map_or(0, |runtime| match view.section {
-        RuntimeSectionFocus::Workers => runtime
-            .workers
-            .iter()
-            .filter(|worker| Some(worker.runtime_id) == runtime_id)
-            .filter(|worker| worker.worker_id.is_some())
-            .filter(|worker| match view.focus {
-                RuntimeWorkersFocus::Asynchronous => worker.role != "Blocking" && worker.blocking.executions == 0,
-                RuntimeWorkersFocus::Blocking => worker.role == "Blocking" || worker.blocking.executions != 0,
-            })
-            .count(),
-        RuntimeSectionFocus::TaskTypes => match view.focus {
-            RuntimeWorkersFocus::Asynchronous => runtime
-                .asynchronous_groups
-                .iter()
-                .filter(|group| Some(group.runtime_id) == runtime_id)
-                .filter(|group| group.worker_id == selected_runtime_worker_id(runtime, view))
-                .count(),
-            RuntimeWorkersFocus::Blocking => runtime
-                .blocking_groups
-                .iter()
-                .filter(|group| Some(group.runtime_id) == runtime_id)
-                .filter(|group| group.worker_id == selected_runtime_worker_id(runtime, view))
-                .count(),
-        },
-        RuntimeSectionFocus::GroupTasks => selected_runtime_group(runtime, view)
-            .map(|(runtime_id, worker_id, descriptor, kind)| runtime.tasks_for_group(runtime_id, worker_id, descriptor, kind).len())
-            .unwrap_or_default(),
-    });
+    let runtime_count = snapshot.map_or(0, super::runtime_model_ui::runtime_count);
+    let count = snapshot.map_or(0, |snapshot| super::runtime_model_ui::total(snapshot, *view, view.section));
     match code {
-        KeyCode::Char('[') if runtime.is_some_and(|runtime| runtime.runtimes.len() > 1) => {
+        KeyCode::Char('[') if runtime_count > 1 => {
             view.runtime_selected = view.runtime_selected.saturating_sub(1);
             reset_runtime_selections(view);
         }
-        KeyCode::Char(']') if runtime.is_some_and(|runtime| runtime.runtimes.len() > 1) => {
-            view.runtime_selected = advance_selection(view.runtime_selected, runtime.map_or(0, |runtime| runtime.runtimes.len()));
+        KeyCode::Char(']') if runtime_count > 1 => {
+            view.runtime_selected = advance_selection(view.runtime_selected, runtime_count);
             reset_runtime_selections(view);
+        }
+        KeyCode::Char('{' | '}') => {
+            cycle_runtime_sort(view, code == KeyCode::Char('}'));
+        }
+        KeyCode::Char('r') => {
+            toggle_runtime_sort_direction(view);
         }
         KeyCode::Char('a') => {
             view.focus = RuntimeWorkersFocus::Asynchronous;
@@ -2578,7 +2677,6 @@ fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Opti
     true
 }
 
-// #[gamma::skip(all, reason = "This private helper resets a coupled navigation state; the complete reset contract is tested without asserting every assignment mutant")]
 fn reset_runtime_selections(view: &mut RuntimeViewState) {
     view.section = RuntimeSectionFocus::Workers;
     view.asynchronous_selected = 0;
@@ -2593,7 +2691,6 @@ fn reset_runtime_selections(view: &mut RuntimeViewState) {
     view.events.reset();
 }
 
-// #[gamma::skip(all, reason = "This private helper resets coupled group and detail state; exhaustive mutation assertions would mirror its assignments")]
 fn reset_runtime_group_selection(view: &mut RuntimeViewState) {
     view.asynchronous_task_selected = 0;
     view.blocking_task_selected = 0;
@@ -2615,359 +2712,99 @@ fn runtime_selection(view: &mut RuntimeViewState) -> &mut usize {
     }
 }
 
-// #[gamma::skip(all, reason = "This private selection projection combines runtime, worker, type, and kind lookups; focused tests cover the selected visible group")]
-pub(super) fn selected_runtime_group(
-    runtime: &super::data::RuntimeMonitorSnapshot,
-    view: &RuntimeViewState,
-) -> Option<(u64, Option<u64>, Option<u64>, super::runtime::RuntimeTaskKind)> {
-    let runtime_id = runtime.selected_runtime(view.runtime_selected)?.runtime_id;
-    let worker_id = selected_runtime_worker_id(runtime, view);
-    match view.focus {
-        RuntimeWorkersFocus::Asynchronous => {
-            let mut groups = runtime
-                .asynchronous_groups
-                .iter()
-                .filter(|group| group.runtime_id == runtime_id)
-                .filter(|group| group.worker_id == worker_id)
-                .collect::<Vec<_>>();
-            sort_runtime_async_groups(&mut groups, *view);
-            let group = groups.get(view.asynchronous_task_selected.min(groups.len().saturating_sub(1)))?;
-            Some((
-                runtime_id,
-                worker_id,
-                group.type_descriptor_id,
-                super::runtime::RuntimeTaskKind::Asynchronous,
-            ))
-        }
-        RuntimeWorkersFocus::Blocking => {
-            let mut groups = runtime
-                .blocking_groups
-                .iter()
-                .filter(|group| group.runtime_id == runtime_id)
-                .filter(|group| group.worker_id == worker_id)
-                .collect::<Vec<_>>();
-            sort_runtime_blocking_groups(&mut groups, *view);
-            let group = groups.get(view.blocking_task_selected.min(groups.len().saturating_sub(1)))?;
-            Some((
-                runtime_id,
-                worker_id,
-                group.type_descriptor_id,
-                super::runtime::RuntimeTaskKind::Blocking,
-            ))
-        }
-    }
-}
-
-// #[gamma::skip(all, reason = "This private sort-direction helper is covered through visible task-type ordering")]
-fn directed_task_type(ordering: std::cmp::Ordering, view: RuntimeViewState) -> std::cmp::Ordering {
-    if view.task_type_sort_descending {
-        ordering.reverse()
-    } else {
-        ordering
-    }
-}
-
-// #[gamma::skip(all, reason = "This private optional sort-key helper is covered through visible task-type ordering")]
-fn compare_optional_task_type<T: Ord>(left: Option<T>, right: Option<T>, view: RuntimeViewState) -> std::cmp::Ordering {
-    match (left, right) {
-        (Some(left), Some(right)) => directed_task_type(left.cmp(&right), view),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    }
-}
-
-pub(super) fn sort_runtime_async_groups(groups: &mut [&super::runtime::AsynchronousTaskGroupSummary], view: RuntimeViewState) {
-    groups.sort_by(|left, right| {
-        let ordering = match view.task_type_sort {
-            RuntimeTaskTypeSort::SpawnedAt => compare_optional_task_type(left.spawned_at.as_deref(), right.spawned_at.as_deref(), view),
-            RuntimeTaskTypeSort::BodySize => compare_optional_task_type(left.body_size_bytes, right.body_size_bytes, view),
-            RuntimeTaskTypeSort::Total => directed_task_type(left.outcomes.tasks.cmp(&right.outcomes.tasks), view),
-            RuntimeTaskTypeSort::Live => directed_task_type(left.outcomes.active.cmp(&right.outcomes.active), view),
-            RuntimeTaskTypeSort::PollsOrRuns => directed_task_type(left.polls.cmp(&right.polls), view),
-            RuntimeTaskTypeSort::AverageReadyOrQueue => {
-                compare_optional_task_type(left.ready_time.mean_nanos(), right.ready_time.mean_nanos(), view)
-            }
-            RuntimeTaskTypeSort::MaximumReadyOrQueue => {
-                compare_optional_task_type(left.ready_time.max_nanos, right.ready_time.max_nanos, view)
-            }
-            RuntimeTaskTypeSort::AverageDuration => {
-                compare_optional_task_type(left.poll_time.mean_nanos(), right.poll_time.mean_nanos(), view)
-            }
-            RuntimeTaskTypeSort::MaximumDuration => compare_optional_task_type(left.poll_time.max_nanos, right.poll_time.max_nanos, view),
-        };
-        ordering.then_with(|| left.type_descriptor_id.cmp(&right.type_descriptor_id))
-    });
-}
-
-pub(super) fn sort_runtime_blocking_groups(groups: &mut [&super::runtime::BlockingTaskGroupSummary], view: RuntimeViewState) {
-    groups.sort_by(|left, right| {
-        let ordering = match view.task_type_sort {
-            RuntimeTaskTypeSort::SpawnedAt => compare_optional_task_type(left.spawned_at.as_deref(), right.spawned_at.as_deref(), view),
-            RuntimeTaskTypeSort::BodySize => compare_optional_task_type(left.body_size_bytes, right.body_size_bytes, view),
-            RuntimeTaskTypeSort::Total => directed_task_type(left.outcomes.tasks.cmp(&right.outcomes.tasks), view),
-            RuntimeTaskTypeSort::Live => directed_task_type(left.outcomes.active.cmp(&right.outcomes.active), view),
-            RuntimeTaskTypeSort::PollsOrRuns => directed_task_type(left.executions.cmp(&right.executions), view),
-            RuntimeTaskTypeSort::AverageReadyOrQueue => {
-                compare_optional_task_type(left.queue_time.mean_nanos(), right.queue_time.mean_nanos(), view)
-            }
-            RuntimeTaskTypeSort::MaximumReadyOrQueue => {
-                compare_optional_task_type(left.queue_time.max_nanos, right.queue_time.max_nanos, view)
-            }
-            RuntimeTaskTypeSort::AverageDuration => {
-                compare_optional_task_type(left.execution_time.mean_nanos(), right.execution_time.mean_nanos(), view)
-            }
-            RuntimeTaskTypeSort::MaximumDuration => {
-                compare_optional_task_type(left.execution_time.max_nanos, right.execution_time.max_nanos, view)
-            }
-        };
-        ordering.then_with(|| left.type_descriptor_id.cmp(&right.type_descriptor_id))
-    });
-}
-
-fn runtime_worker_ordering(ordering: std::cmp::Ordering, descending: bool) -> std::cmp::Ordering {
-    if descending { ordering.reverse() } else { ordering }
-}
-
-fn compare_optional_worker<T: Ord>(left: Option<T>, right: Option<T>, descending: bool) -> std::cmp::Ordering {
-    match (left, right) {
-        (Some(left), Some(right)) => runtime_worker_ordering(left.cmp(&right), descending),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    }
-}
-
-// #[gamma::skip(all, reason = "This private multi-column worker comparator is covered through visible ordering tests; exhaustive mutation assertions would mirror each comparison arm")]
-pub(super) fn compare_runtime_workers(
-    left: &RuntimeWorkerSummary,
-    right: &RuntimeWorkerSummary,
-    sort: RuntimeWorkerSort,
-    descending: bool,
-) -> std::cmp::Ordering {
-    let ordering = match sort {
-        RuntimeWorkerSort::WorkerId => runtime_worker_ordering(left.worker_id.cmp(&right.worker_id), descending),
-        RuntimeWorkerSort::State => runtime_worker_ordering(left.state.cmp(&right.state), descending),
-        RuntimeWorkerSort::Types => runtime_worker_ordering(left.task_types.cmp(&right.task_types), descending),
-        RuntimeWorkerSort::Tasks => runtime_worker_ordering(left.observed_tasks.cmp(&right.observed_tasks), descending),
-        RuntimeWorkerSort::Polls => runtime_worker_ordering(left.metrics.poll_count.cmp(&right.metrics.poll_count), descending),
-        RuntimeWorkerSort::Parks => runtime_worker_ordering(left.park_events.cmp(&right.park_events), descending),
-        RuntimeWorkerSort::Unparks => runtime_worker_ordering(left.unpark_events.cmp(&right.unpark_events), descending),
-        RuntimeWorkerSort::MedianPoll => {
-            compare_optional_worker(left.metrics.median_poll_nanos, right.metrics.median_poll_nanos, descending)
-        }
-        RuntimeWorkerSort::MaxPoll => compare_optional_worker(left.metrics.max_poll_nanos, right.metrics.max_poll_nanos, descending),
-        RuntimeWorkerSort::AverageScheduling => {
-            compare_optional_worker(left.scheduling_time.mean_nanos(), right.scheduling_time.mean_nanos(), descending)
-        }
-        RuntimeWorkerSort::MaximumScheduling => {
-            compare_optional_worker(left.scheduling_time.max_nanos, right.scheduling_time.max_nanos, descending)
-        }
-        RuntimeWorkerSort::Runs => runtime_worker_ordering(left.blocking.executions.cmp(&right.blocking.executions), descending),
-        RuntimeWorkerSort::Succeeded => runtime_worker_ordering(left.blocking.succeeded.cmp(&right.blocking.succeeded), descending),
-        RuntimeWorkerSort::Canceled => runtime_worker_ordering(left.blocking.canceled.cmp(&right.blocking.canceled), descending),
-        RuntimeWorkerSort::Panicked => runtime_worker_ordering(left.blocking.panicked.cmp(&right.blocking.panicked), descending),
-        RuntimeWorkerSort::AverageQueue => compare_optional_worker(
-            left.blocking.queue_time.mean_nanos(),
-            right.blocking.queue_time.mean_nanos(),
-            descending,
-        ),
-        RuntimeWorkerSort::MaximumQueue => {
-            compare_optional_worker(left.blocking.queue_time.max_nanos, right.blocking.queue_time.max_nanos, descending)
-        }
-        RuntimeWorkerSort::AverageExecution => compare_optional_worker(
-            left.blocking.execution_time.mean_nanos(),
-            right.blocking.execution_time.mean_nanos(),
-            descending,
-        ),
-        RuntimeWorkerSort::MaximumExecution => compare_optional_worker(
-            left.blocking.execution_time.max_nanos,
-            right.blocking.execution_time.max_nanos,
-            descending,
-        ),
-    };
-    ordering.then_with(|| left.worker_id.cmp(&right.worker_id))
-}
-
-// #[gamma::skip(all, reason = "This private selection projection is covered through worker navigation and task search")]
-pub(super) fn selected_runtime_worker_id(runtime: &super::data::RuntimeMonitorSnapshot, view: &RuntimeViewState) -> Option<u64> {
-    let runtime_id = runtime.selected_runtime(view.runtime_selected)?.runtime_id;
-    sorted_runtime_workers(runtime, *view, runtime_id, view.focus)
-        .get(match view.focus {
-            RuntimeWorkersFocus::Asynchronous => view.asynchronous_selected,
-            RuntimeWorkersFocus::Blocking => view.blocking_selected,
-        })
-        .and_then(|worker| worker.worker_id)
-}
-
-// #[gamma::skip(all, reason = "This private worker filter and sorter is covered through visible category and ordering tests")]
-fn sorted_runtime_workers(
-    runtime: &super::data::RuntimeMonitorSnapshot,
-    view: RuntimeViewState,
-    runtime_id: u64,
-    focus: RuntimeWorkersFocus,
-) -> Vec<&super::runtime::RuntimeWorkerSummary> {
-    let mut workers = runtime
-        .workers
-        .iter()
-        .filter(|worker| worker.runtime_id == runtime_id)
-        .filter(|worker| worker.worker_id.is_some())
-        .filter(|worker| match focus {
-            RuntimeWorkersFocus::Asynchronous => worker.role != "Blocking" && worker.blocking.executions == 0,
-            RuntimeWorkersFocus::Blocking => worker.role == "Blocking" || worker.blocking.executions != 0,
-        })
-        .collect::<Vec<_>>();
-    let (sort, descending) = match focus {
-        RuntimeWorkersFocus::Asynchronous => (view.asynchronous_worker_sort, view.asynchronous_worker_descending),
-        RuntimeWorkersFocus::Blocking => (view.blocking_worker_sort, view.blocking_worker_descending),
-    };
-    workers.sort_unstable_by(|left, right| compare_runtime_workers(left, right, sort, descending));
-    workers
-}
-
-// #[gamma::skip(all, reason = "This private task-search projection coordinates retained runtime, worker, group, task, and detail state; focused tests cover success and each error class")]
-fn runtime_view_for_task_id(
-    runtime: &super::data::RuntimeMonitorSnapshot,
-    mut view: RuntimeViewState,
-    task_id: u64,
-) -> Result<RuntimeViewState, String> {
-    let task = runtime
-        .workers
-        .iter()
-        .flat_map(|worker| &worker.tasks)
-        .find(|task| {
-            task.task_id == task_id
-                && matches!(
-                    task.kind,
-                    super::runtime::RuntimeTaskKind::Asynchronous | super::runtime::RuntimeTaskKind::Blocking
-                )
-        })
-        .ok_or_else(|| {
-            if runtime
-                .workers
-                .iter()
-                .flat_map(|worker| &worker.tasks)
-                .any(|task| task.task_id == task_id)
-            {
-                format!("Task #{task_id} has no retained async or blocking category.")
+fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
+    match view.section {
+        RuntimeSectionFocus::Workers => {
+            let current = if view.focus == RuntimeWorkersFocus::Asynchronous {
+                &mut view.asynchronous_worker_sort
             } else {
-                format!("Task #{task_id} is not retained in this snapshot.")
-            }
-        })?;
-    let runtime_index = runtime
-        .runtimes
-        .iter()
-        .position(|candidate| candidate.runtime_id == task.runtime_id)
-        .ok_or_else(|| format!("Runtime #{} for task #{task_id} is not retained.", task.runtime_id))?;
-    let focus = match task.kind {
-        super::runtime::RuntimeTaskKind::Asynchronous => RuntimeWorkersFocus::Asynchronous,
-        super::runtime::RuntimeTaskKind::Blocking => RuntimeWorkersFocus::Blocking,
-        super::runtime::RuntimeTaskKind::Unknown => unreachable!("filtered above"),
-    };
-    let worker_id = task
-        .worker_ids
-        .first()
-        .copied()
-        .ok_or_else(|| format!("Task #{task_id} has no retained execution worker."))?;
-    let worker_index = sorted_runtime_workers(runtime, view, task.runtime_id, focus)
-        .iter()
-        .position(|worker| worker.worker_id == Some(worker_id))
-        .ok_or_else(|| format!("Worker #{worker_id} for task #{task_id} is not retained."))?;
-
-    view.runtime_selected = runtime_index;
-    view.focus = focus;
-    match focus {
-        RuntimeWorkersFocus::Asynchronous => view.asynchronous_selected = worker_index,
-        RuntimeWorkersFocus::Blocking => view.blocking_selected = worker_index,
-    }
-    let group_index = match focus {
-        RuntimeWorkersFocus::Asynchronous => {
-            let mut groups = runtime
-                .asynchronous_groups
-                .iter()
-                .filter(|group| group.runtime_id == task.runtime_id && group.worker_id == Some(worker_id))
-                .collect::<Vec<_>>();
-            sort_runtime_async_groups(&mut groups, view);
-            groups.iter().position(|group| group.type_descriptor_id == task.type_descriptor_id)
+                &mut view.blocking_worker_sort
+            };
+            *current = cycle(
+                *current,
+                &[
+                    RuntimeWorkerSort::WorkerId,
+                    RuntimeWorkerSort::State,
+                    RuntimeWorkerSort::Types,
+                    RuntimeWorkerSort::Tasks,
+                    RuntimeWorkerSort::Polls,
+                    RuntimeWorkerSort::Parks,
+                    RuntimeWorkerSort::Unparks,
+                    RuntimeWorkerSort::MedianPoll,
+                    RuntimeWorkerSort::MaxPoll,
+                    RuntimeWorkerSort::AverageScheduling,
+                    RuntimeWorkerSort::MaximumScheduling,
+                    RuntimeWorkerSort::Runs,
+                    RuntimeWorkerSort::Succeeded,
+                    RuntimeWorkerSort::Canceled,
+                    RuntimeWorkerSort::Panicked,
+                    RuntimeWorkerSort::AverageQueue,
+                    RuntimeWorkerSort::MaximumQueue,
+                    RuntimeWorkerSort::AverageExecution,
+                    RuntimeWorkerSort::MaximumExecution,
+                ],
+                forward,
+            );
         }
-        RuntimeWorkersFocus::Blocking => {
-            let mut groups = runtime
-                .blocking_groups
-                .iter()
-                .filter(|group| group.runtime_id == task.runtime_id && group.worker_id == Some(worker_id))
-                .collect::<Vec<_>>();
-            sort_runtime_blocking_groups(&mut groups, view);
-            groups.iter().position(|group| group.type_descriptor_id == task.type_descriptor_id)
+        RuntimeSectionFocus::TaskTypes => {
+            view.task_type_sort = cycle(
+                view.task_type_sort,
+                &[
+                    RuntimeTaskTypeSort::SpawnedAt,
+                    RuntimeTaskTypeSort::BodySize,
+                    RuntimeTaskTypeSort::Total,
+                    RuntimeTaskTypeSort::Live,
+                    RuntimeTaskTypeSort::PollsOrRuns,
+                    RuntimeTaskTypeSort::AverageReadyOrQueue,
+                    RuntimeTaskTypeSort::MaximumReadyOrQueue,
+                    RuntimeTaskTypeSort::AverageDuration,
+                    RuntimeTaskTypeSort::MaximumDuration,
+                ],
+                forward,
+            );
+        }
+        RuntimeSectionFocus::GroupTasks => {
+            view.task_sort = cycle(
+                view.task_sort,
+                &[
+                    RuntimeTaskRowSort::Task,
+                    RuntimeTaskRowSort::State,
+                    RuntimeTaskRowSort::Spawn,
+                    RuntimeTaskRowSort::Operations,
+                    RuntimeTaskRowSort::Polls,
+                    RuntimeTaskRowSort::MaximumPoll,
+                    RuntimeTaskRowSort::Queue,
+                    RuntimeTaskRowSort::Execution,
+                ],
+                forward,
+            );
         }
     }
-    .ok_or_else(|| format!("Task type for task #{task_id} is not retained."))?;
-    match focus {
-        RuntimeWorkersFocus::Asynchronous => view.asynchronous_task_selected = group_index,
-        RuntimeWorkersFocus::Blocking => view.blocking_task_selected = group_index,
-    }
-    let mut tasks = runtime.tasks_for_group(task.runtime_id, Some(worker_id), task.type_descriptor_id, task.kind);
-    sort_runtime_tasks(&mut tasks, view);
-    view.task_selected = tasks
-        .iter()
-        .position(|task| task.task_id == task_id)
-        .ok_or_else(|| format!("Task #{task_id} is not in its retained task group."))?;
-    view.selected_poll = None;
-    view.section = RuntimeSectionFocus::GroupTasks;
-    view.group_selected_explicitly = true;
-    view.task_selected_explicitly = true;
-    view.detail_mode = RuntimeDetailMode::Task;
+    *runtime_selection(view) = 0;
     view.activity_scroll = 0;
-    view.events.reset();
-    Ok(view)
+    view.selected_poll = None;
 }
 
-// #[gamma::skip(all, reason = "This private selected-row projection is covered through visible task navigation")]
-pub(super) fn selected_runtime_task<'a>(
-    runtime: &'a super::data::RuntimeMonitorSnapshot,
-    view: &RuntimeViewState,
-) -> Option<&'a super::data::RuntimeTaskSummary> {
-    if !view.task_selected_explicitly {
-        return None;
+fn toggle_runtime_sort_direction(view: &mut RuntimeViewState) {
+    match view.section {
+        RuntimeSectionFocus::Workers if view.focus == RuntimeWorkersFocus::Asynchronous => {
+            view.asynchronous_worker_descending = !view.asynchronous_worker_descending;
+        }
+        RuntimeSectionFocus::Workers => {
+            view.blocking_worker_descending = !view.blocking_worker_descending;
+        }
+        RuntimeSectionFocus::TaskTypes => {
+            view.task_type_sort_descending = !view.task_type_sort_descending;
+        }
+        RuntimeSectionFocus::GroupTasks => {
+            view.task_sort_descending = !view.task_sort_descending;
+        }
     }
-    let (runtime_id, worker_id, descriptor, kind) = selected_runtime_group(runtime, view)?;
-    let mut tasks = runtime.tasks_for_group(runtime_id, worker_id, descriptor, kind);
-    sort_runtime_tasks(&mut tasks, *view);
-    tasks.get(view.task_selected.min(tasks.len().saturating_sub(1))).copied()
+    *runtime_selection(view) = 0;
+    view.activity_scroll = 0;
+    view.selected_poll = None;
 }
 
-// #[gamma::skip(all, reason = "This private multi-column sorter has focused visible-order tests; exhaustive mutation assertions would mirror each comparison arm")]
-pub(super) fn sort_runtime_tasks(tasks: &mut Vec<&super::data::RuntimeTaskSummary>, view: RuntimeViewState) {
-    let directed = |ordering: std::cmp::Ordering| {
-        if view.task_sort_descending { ordering.reverse() } else { ordering }
-    };
-    let optional = |left: Option<u64>, right: Option<u64>| match (left, right) {
-        (Some(left), Some(right)) => directed(left.cmp(&right)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    };
-    let spawn = |task: &super::data::RuntimeTaskSummary| match (task.origin_worker_id, task.worker_ids.first().copied()) {
-        (None, _) => (0, 0, 0),
-        (Some(origin), Some(worker)) if origin == worker => (1, worker, 0),
-        (Some(origin), None) => (2, origin, 0),
-        (Some(origin), Some(worker)) => (2, origin, worker),
-    };
-    tasks.sort_by(|left, right| {
-        let ordering = match view.task_sort {
-            RuntimeTaskRowSort::Task => directed(left.task_id.cmp(&right.task_id)),
-            RuntimeTaskRowSort::State => directed(left.state.cmp(&right.state)),
-            RuntimeTaskRowSort::Spawn => directed(spawn(left).cmp(&spawn(right))),
-            RuntimeTaskRowSort::Operations => directed(left.operations.cmp(&right.operations)),
-            RuntimeTaskRowSort::Polls => directed(left.metrics.poll_count.cmp(&right.metrics.poll_count)),
-            RuntimeTaskRowSort::MaximumPoll => optional(left.metrics.max_poll_nanos, right.metrics.max_poll_nanos),
-            RuntimeTaskRowSort::Queue => optional(left.blocking.queue_duration_nanos, right.blocking.queue_duration_nanos),
-            RuntimeTaskRowSort::Execution => optional(left.blocking.execution_duration_nanos, right.blocking.execution_duration_nanos),
-        };
-        ordering.then_with(|| left.task_id.cmp(&right.task_id))
-    });
-}
-
-// #[gamma::skip(all, reason = "This private poll-order projection is covered through keyboard navigation and rendered order tests")]
 pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, view: RuntimeViewState) -> Vec<usize> {
     let mut polls = task.metrics.poll_executions.iter().enumerate().collect::<Vec<_>>();
     polls.sort_unstable_by(|(left_order, left), (right_order, right)| {
@@ -2991,7 +2828,6 @@ pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, vi
     polls.into_iter().map(|(order, _)| order).collect()
 }
 
-// #[gamma::skip(all, reason = "This private task-detail key router coordinates group, task, poll, event, and scroll state; exhaustive mutation assertions would mirror navigation internals")]
 fn handle_runtime_task_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
     if code == KeyCode::Char('g') && view.group_selected_explicitly {
         view.detail_mode = RuntimeDetailMode::Group;
@@ -3001,21 +2837,22 @@ fn handle_runtime_task_key(code: KeyCode, view: &mut RuntimeViewState, snapshot:
         view.activity_scroll = 0;
         return true;
     }
-    let task = snapshot.and_then(|snapshot| selected_runtime_task(&snapshot.runtime, view));
-    if view.detail_mode == RuntimeDetailMode::Group && !view.group_selected_explicitly {
-        return false;
-    }
     if view.detail_mode == RuntimeDetailMode::Events {
-        let events = snapshot.and_then(|snapshot| task.and_then(|task| snapshot.task_events.tasks.get(&(task.runtime_id, task.task_id))));
         if code == KeyCode::Backspace && view.events.focus == TaskEventsFocus::Operations {
             view.detail_mode = RuntimeDetailMode::Task;
             return true;
         }
-        let poll = task.and_then(|task| {
-            let selected = view.selected_poll(task.runtime_id, task.task_id)?;
-            task.metrics.poll_executions.get(selected).and_then(|poll| poll.identity)
-        });
-        return handle_task_events_key(code, &mut view.events, events, poll);
+        return snapshot.is_some_and(|snapshot| super::task_events_model_ui::handle_key(code, &mut view.events, snapshot));
+    }
+    // Group scrolling does not need task details or formatted event histories.
+    let task = if view.detail_mode == RuntimeDetailMode::Group && code != KeyCode::Char('e') {
+        None
+    } else {
+        snapshot.and_then(|snapshot| super::runtime_model_ui::detail_task(snapshot, *view))
+    };
+    let task = task.as_ref().map(|detail| &detail.task);
+    if view.detail_mode == RuntimeDetailMode::Group && !view.group_selected_explicitly {
+        return false;
     }
     if view.detail_mode == RuntimeDetailMode::Polls
         && let Some(task) = task
@@ -3043,7 +2880,6 @@ fn handle_runtime_task_key(code: KeyCode, view: &mut RuntimeViewState, snapshot:
     true
 }
 
-// #[gamma::skip(all, reason = "This private poll key router is covered through visible sorted navigation; exhaustive mutation assertions would mirror index arithmetic")]
 fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &super::data::RuntimeTaskSummary) -> bool {
     if code == KeyCode::Backspace {
         view.selected_poll = None;
@@ -3054,12 +2890,31 @@ fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &supe
     if orders.is_empty() {
         return false;
     }
+    if matches!(code, KeyCode::Char('[' | ']')) {
+        view.poll_sort = cycle(
+            view.poll_sort,
+            &[TaskPollSort::Order, TaskPollSort::Duration, TaskPollSort::SchedulingDelay],
+            code == KeyCode::Char(']'),
+        );
+        view.poll_descending = false;
+        view.selected_poll = None;
+        view.events.reset();
+        return true;
+    }
+    if code == KeyCode::Char('r') {
+        view.poll_descending = !view.poll_descending;
+        view.selected_poll = None;
+        view.events.reset();
+        return true;
+    }
     let selected = view
         .selected_poll(task.runtime_id, task.task_id)
         .and_then(|selected| orders.iter().position(|order| *order == selected));
     let position = match code {
         KeyCode::Up => selected.unwrap_or(0).saturating_sub(1),
         KeyCode::Down => selected.map_or(0, |selected| advance_selection(selected, orders.len())),
+        KeyCode::PageUp => selected.unwrap_or(0).saturating_sub(super::grid::PAGE_SIZE),
+        KeyCode::PageDown => selected.unwrap_or(0).saturating_add(super::grid::PAGE_SIZE).min(orders.len() - 1),
         KeyCode::Home => 0,
         KeyCode::End => orders.len() - 1,
         _ => return false,
@@ -3069,93 +2924,19 @@ fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &supe
     true
 }
 
-// #[gamma::skip(all, reason = "This private event key router updates focus, selection, filtering, and scrolling together; exhaustive mutation assertions would mirror its state machine")]
-fn handle_task_events_key(
-    code: KeyCode,
-    view: &mut TaskEventsViewState,
-    task: Option<&super::task_events::TaskEventSummary>,
-    poll: Option<super::runtime_timeline::PollIdentity>,
-) -> bool {
-    let operations = task.map(|task| super::ui::task_events_ui::sorted_operations(task, *view, poll));
-    let operation = operations
-        .as_ref()
-        .and_then(|operations| operations.get(view.operation_selected.min(operations.len().saturating_sub(1))))
-        .copied();
-    match code {
-        KeyCode::Up | KeyCode::Down => {
-            let next = |selected, count| {
-                if code == KeyCode::Up {
-                    usize::saturating_sub(selected, 1)
-                } else {
-                    advance_selection(selected, count)
-                }
-            };
-            match view.focus {
-                TaskEventsFocus::Operations => {
-                    view.operation_selected = next(view.operation_selected, operations.as_ref().map_or(0, Vec::len));
-                    view.event_selected = 0;
-                    view.stack_scroll = 0;
-                    view.stack_horizontal_scroll = 0;
-                }
-                TaskEventsFocus::Occurrences => {
-                    let count = operation.map_or(0, |operation| {
-                        super::ui::task_events_ui::sorted_occurrences(operation, *view, poll).len()
-                    });
-                    view.event_selected = next(view.event_selected, count);
-                    view.stack_scroll = 0;
-                    view.stack_horizontal_scroll = 0;
-                }
-            }
-        }
-        KeyCode::Enter => view.focus = TaskEventsFocus::Occurrences,
-        KeyCode::Backspace => {
-            view.focus = match view.focus {
-                TaskEventsFocus::Operations => return false,
-                TaskEventsFocus::Occurrences => TaskEventsFocus::Operations,
-            };
-        }
-        KeyCode::PageUp => view.stack_scroll = view.stack_scroll.saturating_sub(5),
-        KeyCode::PageDown => view.stack_scroll = view.stack_scroll.saturating_add(5),
-        KeyCode::Left => view.stack_horizontal_scroll = view.stack_horizontal_scroll.saturating_sub(8),
-        KeyCode::Right => view.stack_horizontal_scroll = view.stack_horizontal_scroll.saturating_add(8),
-        KeyCode::Char('f') => {
-            view.stack_filter = view.stack_filter.toggle();
-            view.stack_scroll = 0;
-            view.stack_horizontal_scroll = 0;
-        }
-        _ => return false,
-    }
-    true
-}
-
-// #[gamma::skip(all, reason = "This private I/O navigation handler coordinates resource and operation selection; focused interaction tests cover the visible state")]
 fn handle_io_key(code: KeyCode, view: &mut IoViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let io = snapshot.map(|snapshot| &snapshot.io);
-    let resources = io.map(|io| super::ui::sorted_io_resources(io, *view));
-    let resource = resources
-        .as_ref()
-        .and_then(|resources| resources.get(view.resource_selected.min(resources.len().saturating_sub(1))))
-        .copied();
-    let operations = resource.map(|resource| super::ui::sorted_io_operations(resource, *view));
+    let selected = match view.focus {
+        IoFocus::Resources => &mut view.resource_selected,
+        IoFocus::Operations => &mut view.operation_selected,
+    };
+    let count = snapshot.map_or(0, |snapshot| super::io_ui::total(snapshot, view.focus));
+    if super::grid::navigate(code, selected, count) {
+        if view.focus == IoFocus::Resources {
+            view.operation_selected = 0;
+        }
+        return true;
+    }
     match code {
-        KeyCode::Up => match view.focus {
-            IoFocus::Resources => {
-                view.resource_selected = view.resource_selected.saturating_sub(1);
-                view.operation_selected = 0;
-            }
-            IoFocus::Operations => view.operation_selected = view.operation_selected.saturating_sub(1),
-        },
-        KeyCode::Down => match view.focus {
-            IoFocus::Resources => {
-                let count = resources.as_ref().map_or(0, Vec::len);
-                view.resource_selected = advance_selection(view.resource_selected, count);
-                view.operation_selected = 0;
-            }
-            IoFocus::Operations => {
-                let count = operations.as_ref().map_or(0, Vec::len);
-                view.operation_selected = advance_selection(view.operation_selected, count);
-            }
-        },
         KeyCode::Enter => view.focus = IoFocus::Operations,
         KeyCode::Backspace => {
             if view.focus == IoFocus::Resources {
@@ -3163,39 +2944,73 @@ fn handle_io_key(code: KeyCode, view: &mut IoViewState, snapshot: Option<&Captur
             }
             view.focus = IoFocus::Resources;
         }
+        KeyCode::Char('[' | ']') => {
+            let forward = code == KeyCode::Char(']');
+            match view.focus {
+                IoFocus::Resources => {
+                    view.resource_sort = cycle(
+                        view.resource_sort,
+                        &[
+                            IoResourceSort::Resource,
+                            IoResourceSort::Kind,
+                            IoResourceSort::Reads,
+                            IoResourceSort::Writes,
+                            IoResourceSort::Requested,
+                            IoResourceSort::Completed,
+                            IoResourceSort::Errors,
+                        ],
+                        forward,
+                    );
+                    view.resource_selected = 0;
+                    view.operation_selected = 0;
+                }
+                IoFocus::Operations => {
+                    view.operation_sort = cycle(
+                        view.operation_sort,
+                        &[
+                            IoOperationSort::Operation,
+                            IoOperationSort::Type,
+                            IoOperationSort::Outcome,
+                            IoOperationSort::Thread,
+                            IoOperationSort::Requested,
+                            IoOperationSort::Completed,
+                            IoOperationSort::Duration,
+                        ],
+                        forward,
+                    );
+                    view.operation_selected = 0;
+                }
+            }
+        }
+        KeyCode::Char('r') => match view.focus {
+            IoFocus::Resources => {
+                view.resource_descending = !view.resource_descending;
+                view.resource_selected = 0;
+                view.operation_selected = 0;
+            }
+            IoFocus::Operations => {
+                view.operation_descending = !view.operation_descending;
+                view.operation_selected = 0;
+            }
+        },
         _ => return false,
     }
     true
 }
 
-// #[gamma::skip(all, reason = "This private cache navigation handler coordinates tier and operation selection; focused interaction tests cover the visible state")]
 fn handle_cache_key(code: KeyCode, view: &mut CacheViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let cache = snapshot.map(|snapshot| &snapshot.cache);
-    let tiers = cache.map(|cache| super::ui::sorted_cache_tiers(cache, *view));
-    let tier = tiers
-        .as_ref()
-        .and_then(|tiers| tiers.get(view.tier_selected.min(tiers.len().saturating_sub(1))))
-        .copied();
-    let operations = tier.map(|tier| super::ui::sorted_cache_operations(tier, *view));
+    let selected = match view.focus {
+        CacheFocus::Tiers => &mut view.tier_selected,
+        CacheFocus::Operations => &mut view.operation_selected,
+    };
+    let count = snapshot.map_or(0, |snapshot| super::cache_ui::total(snapshot, view.focus));
+    if super::grid::navigate(code, selected, count) {
+        if view.focus == CacheFocus::Tiers {
+            view.operation_selected = 0;
+        }
+        return true;
+    }
     match code {
-        KeyCode::Up => match view.focus {
-            CacheFocus::Tiers => {
-                view.tier_selected = view.tier_selected.saturating_sub(1);
-                view.operation_selected = 0;
-            }
-            CacheFocus::Operations => view.operation_selected = view.operation_selected.saturating_sub(1),
-        },
-        KeyCode::Down => match view.focus {
-            CacheFocus::Tiers => {
-                let count = tiers.as_ref().map_or(0, Vec::len);
-                view.tier_selected = advance_selection(view.tier_selected, count);
-                view.operation_selected = 0;
-            }
-            CacheFocus::Operations => {
-                let count = operations.as_ref().map_or(0, Vec::len);
-                view.operation_selected = advance_selection(view.operation_selected, count);
-            }
-        },
         KeyCode::Enter => view.focus = CacheFocus::Operations,
         KeyCode::Backspace => {
             if view.focus == CacheFocus::Tiers {
@@ -3203,19 +3018,58 @@ fn handle_cache_key(code: KeyCode, view: &mut CacheViewState, snapshot: Option<&
             }
             view.focus = CacheFocus::Tiers;
         }
+        KeyCode::Char('[' | ']') => {
+            let forward = code == KeyCode::Char(']');
+            match view.focus {
+                CacheFocus::Tiers => {
+                    view.tier_sort = cycle(
+                        view.tier_sort,
+                        &[
+                            CacheTierSort::Identity,
+                            CacheTierSort::Role,
+                            CacheTierSort::Events,
+                            CacheTierSort::Hits,
+                            CacheTierSort::Misses,
+                            CacheTierSort::Errors,
+                            CacheTierSort::HitRate,
+                        ],
+                        forward,
+                    );
+                    view.tier_selected = 0;
+                    view.operation_selected = 0;
+                }
+                CacheFocus::Operations => {
+                    view.operation_sort = cycle(
+                        view.operation_sort,
+                        &[CacheOperationSort::Outcome, CacheOperationSort::Events],
+                        forward,
+                    );
+                    view.operation_selected = 0;
+                }
+            }
+        }
+        KeyCode::Char('r') => match view.focus {
+            CacheFocus::Tiers => {
+                view.tier_descending = !view.tier_descending;
+                view.tier_selected = 0;
+                view.operation_selected = 0;
+            }
+            CacheFocus::Operations => {
+                view.operation_descending = !view.operation_descending;
+                view.operation_selected = 0;
+            }
+        },
         _ => return false,
     }
     true
 }
 
-// #[gamma::skip(all, reason = "This private hotspot key router coordinates sorting and selection; focused interaction tests cover the visible state")]
 fn handle_hotspot_key(code: KeyCode, view: &mut HotspotViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let count = snapshot.map_or(0, |snapshot| snapshot.hotspots().findings.len());
+    let count = snapshot.map_or(0, |snapshot| snapshot.hotspots().map_or(0, |report| report.findings.len()));
+    if super::grid::navigate(code, &mut view.selected, count) {
+        return true;
+    }
     match code {
-        KeyCode::Up => view.selected = view.selected.saturating_sub(1),
-        KeyCode::Down => view.selected = advance_selection(view.selected, count),
-        KeyCode::Home => view.selected = 0,
-        KeyCode::End => view.selected = count.saturating_sub(1),
         KeyCode::Char('[') => {
             view.sort = view.sort.previous();
             view.selected = 0;
@@ -3297,10 +3151,8 @@ pub(super) fn format_sampling_percentage(sampling_one_in: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::data::{
-        CacheMonitorSnapshot, CacheOperationSummary, CacheTierSummary, IoMonitorSnapshot, IoOperationKind, IoOperationSummary,
-        IoResourceSummary, PrimitiveSnapshot, RuntimeMonitorSnapshot, ThreadSnapshot,
-    };
+    use std::time::SystemTime;
+
     use super::*;
 
     #[test]
@@ -3510,7 +3362,6 @@ mod tests {
                 ..Events::default()
             },
         };
-        let runtime = super::super::data::RuntimeSnapshot::from_events(&decoded, &[], None);
         let mut source = crate::allocator_view::Snapshot::event_only();
         source.callers = Some(Callers::from_fields(CallersFields {
             session_id: 1,
@@ -3541,44 +3392,106 @@ mod tests {
                 })
                 .collect(),
         }));
-        let capture = CapturedSnapshot {
-            native: None,
-            mimalloc: None,
-            memory: None,
-            allocations: Some(super::super::data::AllocationSnapshot::from_snapshot(&source)),
-            heap_error: None,
-            primitives: runtime.primitives,
-            runtime: runtime.runtime,
-            io: runtime.io,
-            cache: runtime.cache,
-            hotspots: std::sync::OnceLock::new(),
-            threads: runtime.threads,
-            task_events: runtime.task_events,
-            captured_at: None,
-            captured_instant: None,
-            filter_index: None,
-            filter_summary: super::super::filter_index::FilterSummary::default(),
-        };
+        let index = std::sync::Arc::new(super::super::filter_index::FilterIndex::new(
+            decoded,
+            Some(source.clone()),
+            None,
+            Vec::new(),
+            std::collections::HashSet::new(),
+        ));
+        let capture = *index.capture();
         (source, capture)
+    }
+
+    fn recorded_navigation_capture(source: &crate::allocator_view::Snapshot) -> Box<CapturedSnapshot> {
+        super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
+            events: seismograph::recorder::event::Events {
+                events: source
+                    .callers
+                    .as_ref()
+                    .unwrap()
+                    .events
+                    .iter()
+                    .map(|event| {
+                        use seismograph::recorder::{alloc, event as raw, thread};
+                        raw::Event {
+                            thread_id: thread::ThreadId::new(event.thread_log_id),
+                            sequence: raw::EventSequence::new(event.sequence),
+                            timestamp: raw::EventTimestamp::from_ticks(event.sequence),
+                            kind: if event.kind == seismograph_rallocator::callers::EventKind::Allocated {
+                                raw::EventKind::Allocation
+                            } else {
+                                raw::EventKind::Deallocation
+                            },
+                            payload: raw::EventPayload::Allocation(alloc::Allocation {
+                                allocation_id: alloc::AllocationId::new(event.allocation_id),
+                                event_thread_id: alloc::EventThreadId::new(event.event_thread_id),
+                                heap_id: alloc::HeapId::new(event.heap_id),
+                                heap_kind: alloc::HeapKind::General,
+                                freed_after_heap_release: false,
+                                address: raw::Address::new(event.address),
+                                size: event.size,
+                                alignment: event.align,
+                            }),
+                            call_stack: event.call_stack.iter().copied().map(raw::Address::new).collect(),
+                        }
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
     }
 
     #[test]
     fn gamma_survivor_populated_navigation_counts_rows_and_clears_dependent_state() {
-        let (_, capture) = populated_navigation_fixture();
+        let (source, capture) = populated_navigation_fixture();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 60)).unwrap();
+        terminal
+            .draw(|frame| {
+                super::super::primitive_ui::draw(
+                    frame,
+                    &super::super::mouse::MouseRows::default(),
+                    [
+                        ratatui::layout::Rect::new(0, 0, 180, 9),
+                        ratatui::layout::Rect::new(0, 9, 180, 10),
+                        ratatui::layout::Rect::new(0, 19, 80, 41),
+                        ratatui::layout::Rect::new(80, 19, 100, 41),
+                    ],
+                    Some(&capture),
+                    None,
+                    PrimitiveViewState::new(),
+                );
+            })
+            .unwrap();
         assert_eq!(
             (
-                capture.allocations.as_ref().unwrap().records.len(),
-                capture.allocations.as_ref().unwrap().hotspots.len()
+                capture.allocations().unwrap().records.len(),
+                capture.allocations().unwrap().hotspots.len()
             ),
             (4, 2)
         );
+        let allocation_capture = recorded_navigation_capture(&source);
         for (events, expected) in [(false, 1), (true, 2)] {
             let mut view = AllocationViewState {
                 events,
                 ..AllocationViewState::new()
             };
-            assert!(handle_allocation_key(KeyCode::Down, &mut view, Some(&capture)));
-            assert!(handle_allocation_key(KeyCode::Down, &mut view, Some(&capture)));
+            terminal
+                .draw(|frame| {
+                    super::super::allocation_ui::draw(
+                        frame,
+                        &super::super::mouse::MouseRows::default(),
+                        [frame.area(), ratatui::layout::Rect::default()],
+                        Some(&allocation_capture),
+                        None,
+                        view,
+                    );
+                })
+                .unwrap();
+            assert!(handle_allocation_key(KeyCode::Down, &mut view, Some(&allocation_capture)));
+            assert!(handle_allocation_key(KeyCode::Down, &mut view, Some(&allocation_capture)));
             assert_eq!(view.selected, expected);
         }
         let mut primitive = PrimitiveViewState {
@@ -3607,10 +3520,8 @@ mod tests {
 
     #[test]
     fn gamma_survivor_populated_thread_and_heap_navigation_counts_and_resets() {
-        use std::sync::Arc;
-
-        let (source, mut capture) = populated_navigation_fixture();
-        let operation_index = capture.threads.threads[0]
+        let (_source, capture) = populated_navigation_fixture();
+        let operation_index = capture.threads().threads[0]
             .operations
             .iter()
             .position(|operation| operation.events > 0)
@@ -3623,6 +3534,19 @@ mod tests {
             stack_scroll: 5,
             ..ThreadViewState::new()
         };
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 60)).unwrap();
+        terminal
+            .draw(|frame| {
+                super::super::thread_ui::draw(
+                    frame,
+                    &super::super::mouse::MouseRows::default(),
+                    [frame.area(); 5],
+                    Some(&capture),
+                    None,
+                    thread,
+                );
+            })
+            .unwrap();
         assert!(handle_thread_key(KeyCode::Down, &mut thread, Some(&capture)));
         assert_eq!(
             (thread.participant_selected, thread.object_selected, thread.stack_scroll),
@@ -3645,100 +3569,23 @@ mod tests {
                 ThreadFocus::Operations => {
                     assert_eq!(
                         thread.operation_selected,
-                        capture.threads.threads[0].operations.len().saturating_sub(1).min(1)
+                        capture.threads().threads[0].operations.len().saturating_sub(1).min(1)
                     );
                 }
                 _ => unreachable!(),
             }
         }
-        capture.native = Some(Arc::new(crate::native_view::fixture::snapshot()));
+        let native = crate::mimalloc_view::fixture::source(&crate::native_view::fixture::snapshot().into());
+        let capture = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
+            sources: vec![native],
+            ..Default::default()
+        })
+        .unwrap();
         let mut heap = HeapViewState::new();
         assert!(handle_heap_key(KeyCode::Down, &mut heap, Some(&capture), usize::MAX));
         assert_eq!(heap.native.root, 1);
-        heap.bucket_selected = 3;
-        heap.hotspot_selected = 4;
-        heap.stack_scroll = 5;
-        capture.native = None;
-        assert!(handle_heap_key(KeyCode::Char(']'), &mut heap, Some(&capture), usize::MAX));
-        assert_eq!(
-            (heap.tier, heap.bucket_selected, heap.hotspot_selected, heap.stack_scroll),
-            (MemoryTier::Medium, 0, 0, 0)
-        );
-        capture.memory = Some(super::super::data::MemorySnapshot::from_snapshot(&source));
         assert!(handle_heap_key(KeyCode::Down, &mut heap, Some(&capture), usize::MAX));
-        assert_eq!(heap.bucket_selected, 1);
-    }
-
-    #[test]
-    fn gamma_survivor_task_occurrence_navigation_clamps_to_the_actual_last_operation() {
-        use seismograph::recorder::event::{Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
-        use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
-        use seismograph::recorder::thread::{ThreadId, ThreadLog};
-        use seismograph::recorder::{Policies, Policy};
-        let kinds = [
-            EventKind::TaskPollStarted,
-            EventKind::ArcClone,
-            EventKind::ArcClone,
-            EventKind::ArcClone,
-            EventKind::ArcDeref,
-            EventKind::MutexAccess,
-            EventKind::MutexRelease,
-            EventKind::MutexRelease,
-            EventKind::MutexRelease,
-            EventKind::TaskPollFinished,
-        ];
-        let events = Events {
-            clock: EventClock::ProcessMonotonic,
-            total_events: 10,
-            recording: Policies {
-                runtime_tasks: Policy::all(true),
-                general_events: Policy::all(true),
-                arc_dereferences: Policy::all(true),
-                ..Policies::default()
-            },
-            threads: vec![ThreadLog {
-                thread_id: ThreadId::new(1),
-                total_events: 10,
-                ..ThreadLog::default()
-            }],
-            events: kinds
-                .into_iter()
-                .enumerate()
-                .map(|(index, kind)| {
-                    let sequence = u64::try_from(index + 1).unwrap();
-                    Event {
-                        thread_id: ThreadId::new(1),
-                        sequence: EventSequence::new(sequence),
-                        timestamp: EventTimestamp::from_ticks(sequence * 10),
-                        kind,
-                        payload: if matches!(kind, EventKind::TaskPollStarted | EventKind::TaskPollFinished) {
-                            EventPayload::Runtime(RuntimeEvent {
-                                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                                worker_id: WorkerId::from_raw(1),
-                                type_id: None,
-                                subject_id: 1,
-                                related_id: 0,
-                                value_0: if kind == EventKind::TaskPollFinished { 90 } else { 0 },
-                                value_1: 0,
-                            })
-                        } else {
-                            EventPayload::Object(ObjectId::new(42))
-                        },
-                        call_stack: Vec::new(),
-                    }
-                })
-                .collect(),
-            ..Events::default()
-        };
-        let snapshot = super::super::task_events::TaskEventsSnapshot::from_events(&events, &[], None);
-        let task = &snapshot.tasks[&(1, 1)];
-        assert_eq!(
-            task.operations
-                .iter()
-                .map(|operation| operation.occurrences().len())
-                .collect::<Vec<_>>(),
-            [3, 1, 1, 3]
-        );
+        assert_eq!(heap.native.root, 2);
     }
 
     fn descriptor(id: u8) -> MonitorDescriptor {
@@ -3760,31 +3607,10 @@ mod tests {
     }
 
     fn empty_capture() -> Box<CapturedSnapshot> {
-        Box::new(CapturedSnapshot {
-            native: None,
-            mimalloc: None,
-            memory: None,
-            allocations: None,
-            heap_error: None,
-            primitives: PrimitiveSnapshot {
-                total_events: 0,
-                lost_events: 0,
-                groups: Vec::new(),
-            },
-            runtime: RuntimeMonitorSnapshot::default(),
-            task_events: super::super::task_events::TaskEventsSnapshot::default(),
-            io: IoMonitorSnapshot::default(),
-            cache: CacheMonitorSnapshot::default(),
-            hotspots: std::sync::OnceLock::new(),
-            threads: ThreadSnapshot {
-                threads: Vec::new(),
-                hidden_internal_threads: 0,
-            },
-            captured_at: Some(SystemTime::UNIX_EPOCH),
-            captured_instant: Some(Instant::now()),
-            filter_index: None,
-            filter_summary: super::super::filter_index::FilterSummary::default(),
-        })
+        let mut capture = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot::default()).unwrap();
+        capture.captured_at = Some(SystemTime::UNIX_EPOCH);
+        capture.captured_instant = Some(Instant::now());
+        capture
     }
 
     fn connected_app(tab: MonitorTab) -> App {
@@ -3938,14 +3764,10 @@ mod tests {
         runtime.runtime_selected = 2;
         runtime.focus = RuntimeWorkersFocus::Blocking;
         runtime.section = RuntimeSectionFocus::GroupTasks;
-        runtime.asynchronous_selected = 6;
         runtime.blocking_selected = 2;
-        runtime.asynchronous_task_selected = 7;
         runtime.blocking_task_selected = 3;
-        runtime.group_selected_explicitly = true;
         runtime.task_selected = 3;
         runtime.task_selected_explicitly = true;
-        runtime.selected_poll = Some((1, 2, 3));
         runtime.activity_scroll = 4;
         runtime.reset();
         let mut io = IoViewState {
@@ -4484,384 +4306,53 @@ mod tests {
     }
 
     #[test]
-    fn runtime_group_shortcut_requires_selection_and_resets_details() {
-        let mut view = RuntimeViewState {
-            focus: RuntimeWorkersFocus::Blocking,
-            group_selected_explicitly: true,
-            detail_mode: RuntimeDetailMode::Task,
-            group_histogram: GroupHistogram::Primary,
-            activity_scroll: 9,
-            ..RuntimeViewState::new()
-        };
-
-        assert!(handle_runtime_task_key(KeyCode::Char('g'), &mut view, None));
-        assert_eq!(
-            (view.detail_mode, view.group_histogram, view.activity_scroll),
-            (RuntimeDetailMode::Group, GroupHistogram::Secondary, 0)
-        );
-
-        view.focus = RuntimeWorkersFocus::Asynchronous;
-        view.detail_mode = RuntimeDetailMode::Task;
-        view.activity_scroll = 4;
-        assert!(handle_runtime_task_key(KeyCode::Char('g'), &mut view, None));
-        assert_eq!(
-            (view.detail_mode, view.group_histogram, view.activity_scroll),
-            (RuntimeDetailMode::Group, GroupHistogram::Secondary, 0)
-        );
-
-        view.group_selected_explicitly = false;
-        assert!(!handle_runtime_task_key(KeyCode::Char('g'), &mut view, None));
-    }
-
-    #[test]
-    fn runtime_poll_keyboard_navigation_follows_visible_sort_order() {
-        let task = super::super::runtime::RuntimeTaskSummary {
-            runtime_id: 1,
-            task_id: 7,
-            kind: super::super::runtime::RuntimeTaskKind::Asynchronous,
-            worker_ids: vec![1],
-            metrics: super::super::runtime_timeline::ExecutionMetrics {
-                poll_executions: vec![
-                    super::super::runtime_timeline::PollExecution {
-                        interval: super::super::runtime_timeline::Interval { start: 0, end: 8 },
-                        scheduling_delay_nanos: Some(5),
-                        identity: None,
-                    },
-                    super::super::runtime_timeline::PollExecution {
-                        interval: super::super::runtime_timeline::Interval { start: 10, end: 11 },
-                        scheduling_delay_nanos: Some(1),
-                        identity: None,
-                    },
-                    super::super::runtime_timeline::PollExecution {
-                        interval: super::super::runtime_timeline::Interval { start: 20, end: 24 },
-                        scheduling_delay_nanos: None,
-                        identity: None,
-                    },
-                ],
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut capture = empty_capture();
-        capture.runtime = super::super::runtime::RuntimeMonitorSnapshot {
-            runtimes: vec![super::super::runtime::RuntimeSummary {
-                runtime_id: 1,
-                name: "test".into(),
-            }],
-            workers: vec![super::super::runtime::RuntimeWorkerSummary {
-                runtime_id: 1,
-                worker_id: Some(1),
-                role: "Core".into(),
-                tasks: vec![task],
-                ..Default::default()
-            }],
-            asynchronous_groups: vec![super::super::runtime::AsynchronousTaskGroupSummary {
-                runtime_id: 1,
-                worker_id: Some(1),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let mut view = RuntimeViewState {
-            section: RuntimeSectionFocus::GroupTasks,
-            group_selected_explicitly: true,
-            task_selected_explicitly: true,
-            detail_mode: RuntimeDetailMode::Polls,
-            poll_sort: TaskPollSort::Duration,
-            events: TaskEventsViewState {
-                focus: TaskEventsFocus::Occurrences,
-                operation_selected: 3,
-                event_selected: 4,
-                stack_scroll: 5,
-                stack_horizontal_scroll: 6,
-                ..TaskEventsViewState::new()
-            },
-            ..RuntimeViewState::new()
-        };
-
-        assert!(handle_runtime_task_key(KeyCode::Home, &mut view, Some(&capture)));
-        assert_eq!(view.selected_poll, Some((1, 7, 1)));
-        assert_eq!(
-            (
-                view.events.focus,
-                view.events.operation_selected,
-                view.events.event_selected,
-                view.events.stack_scroll,
-                view.events.stack_horizontal_scroll,
-            ),
-            (TaskEventsFocus::Operations, 0, 0, 0, 0)
-        );
-        assert!(handle_runtime_task_key(KeyCode::Down, &mut view, Some(&capture)));
-        assert_eq!(view.selected_poll, Some((1, 7, 2)));
-        assert!(handle_runtime_task_key(KeyCode::End, &mut view, Some(&capture)));
-        assert_eq!(view.selected_poll, Some((1, 7, 0)));
-        assert!(handle_runtime_task_key(KeyCode::Backspace, &mut view, Some(&capture)));
-        assert_eq!((view.detail_mode, view.selected_poll), (RuntimeDetailMode::Task, None));
-
-        let empty = super::super::runtime::RuntimeTaskSummary {
-            runtime_id: 1,
-            task_id: 8,
-            ..Default::default()
-        };
-        view.detail_mode = RuntimeDetailMode::Polls;
-        assert!(!handle_task_polls_key(KeyCode::Down, &mut view, &empty));
-    }
-
-    #[test]
-    fn runtime_group_selection_uses_the_same_sorted_order_as_the_table() {
-        let runtime = super::super::runtime::RuntimeMonitorSnapshot {
-            runtimes: vec![super::super::runtime::RuntimeSummary {
-                runtime_id: 1,
-                name: "test".into(),
-            }],
-            workers: vec![super::super::runtime::RuntimeWorkerSummary {
-                runtime_id: 1,
-                worker_id: Some(2),
-                role: "Core".into(),
-                tasks: vec![super::super::runtime::RuntimeTaskSummary {
-                    runtime_id: 1,
-                    task_id: 250,
-                    type_descriptor_id: Some(250),
-                    worker_ids: vec![2],
-                    kind: super::super::runtime::RuntimeTaskKind::Asynchronous,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-            asynchronous_groups: vec![
-                super::super::runtime::AsynchronousTaskGroupSummary {
-                    runtime_id: 1,
-                    worker_id: Some(2),
-                    type_descriptor_id: Some(1),
-                    outcomes: super::super::runtime::TaskOutcomeSummary {
-                        tasks: 1,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                super::super::runtime::AsynchronousTaskGroupSummary {
-                    runtime_id: 1,
-                    worker_id: Some(2),
-                    type_descriptor_id: Some(250),
-                    outcomes: super::super::runtime::TaskOutcomeSummary {
-                        tasks: 250,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-        let view = RuntimeViewState {
-            task_type_sort: RuntimeTaskTypeSort::Total,
-            task_type_sort_descending: true,
-            ..RuntimeViewState::new()
-        };
-
-        assert_eq!(
-            selected_runtime_group(&runtime, &view),
-            Some((1, Some(2), Some(250), super::super::runtime::RuntimeTaskKind::Asynchronous))
-        );
-        let searched = runtime_view_for_task_id(&runtime, view, 250).unwrap();
-        assert_eq!(
-            (
-                searched.section,
-                searched.asynchronous_task_selected,
-                searched.task_selected,
-                searched.detail_mode,
-                selected_runtime_task(&runtime, &searched).map(|task| task.task_id),
-            ),
-            (RuntimeSectionFocus::GroupTasks, 0, 0, RuntimeDetailMode::Task, Some(250),)
-        );
-    }
-
-    #[test]
-    fn task_search_uses_the_visible_worker_sort_order() {
-        let task = super::super::runtime::RuntimeTaskSummary {
-            runtime_id: 1,
-            task_id: 7,
-            type_descriptor_id: Some(42),
-            worker_ids: vec![1],
-            kind: super::super::runtime::RuntimeTaskKind::Asynchronous,
-            ..Default::default()
-        };
-        let worker = |worker_id, polls, tasks| super::super::runtime::RuntimeWorkerSummary {
-            runtime_id: 1,
-            worker_id: Some(worker_id),
-            role: "Core".into(),
-            metrics: super::super::runtime_timeline::ExecutionMetrics {
-                poll_count: polls,
-                ..Default::default()
-            },
-            tasks,
-            ..Default::default()
-        };
-        let runtime = super::super::runtime::RuntimeMonitorSnapshot {
-            runtimes: vec![super::super::runtime::RuntimeSummary {
-                runtime_id: 1,
-                name: "test".into(),
-            }],
-            workers: vec![worker(1, 1, vec![task]), worker(2, 10, Vec::new())],
-            asynchronous_groups: vec![super::super::runtime::AsynchronousTaskGroupSummary {
-                runtime_id: 1,
-                worker_id: Some(1),
-                type_descriptor_id: Some(42),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let view = RuntimeViewState {
-            asynchronous_worker_sort: RuntimeWorkerSort::Polls,
-            asynchronous_worker_descending: true,
-            ..RuntimeViewState::new()
-        };
-
-        let searched = runtime_view_for_task_id(&runtime, view, 7).unwrap();
-
-        assert_eq!(searched.asynchronous_selected, 1);
-        assert_eq!(selected_runtime_worker_id(&runtime, &searched), Some(1));
-        assert_eq!(selected_runtime_task(&runtime, &searched).map(|task| task.task_id), Some(7));
-    }
-
-    #[test]
-    fn task_search_rejects_unknown_categories_and_missing_runtimes() {
-        let unknown = super::super::runtime::RuntimeTaskSummary {
-            runtime_id: 1,
-            task_id: 7,
-            kind: super::super::runtime::RuntimeTaskKind::Unknown,
-            worker_ids: vec![1],
-            ..Default::default()
-        };
-        let other = super::super::runtime::RuntimeTaskSummary {
-            runtime_id: 1,
-            task_id: 8,
-            kind: super::super::runtime::RuntimeTaskKind::Blocking,
-            worker_ids: vec![1],
-            ..Default::default()
-        };
-        let runtime = super::super::runtime::RuntimeMonitorSnapshot {
-            workers: vec![super::super::runtime::RuntimeWorkerSummary {
-                runtime_id: 1,
-                worker_id: Some(1),
-                tasks: vec![unknown, other],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        assert_eq!(
-            runtime_view_for_task_id(&runtime, RuntimeViewState::new(), 7),
-            Err("Task #7 has no retained async or blocking category.".into())
-        );
-
-        let missing_runtime = super::super::runtime::RuntimeMonitorSnapshot {
-            workers: vec![super::super::runtime::RuntimeWorkerSummary {
-                runtime_id: 9,
-                worker_id: Some(1),
-                tasks: vec![super::super::runtime::RuntimeTaskSummary {
-                    runtime_id: 9,
-                    task_id: 7,
-                    kind: super::super::runtime::RuntimeTaskKind::Asynchronous,
-                    worker_ids: vec![1],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        assert_eq!(
-            runtime_view_for_task_id(&missing_runtime, RuntimeViewState::new(), 7),
-            Err("Runtime #9 for task #7 is not retained.".into())
-        );
-    }
-
-    #[test]
-    fn task_search_popup_consumes_keys_without_quitting() {
-        let mut app = App::new();
-        app.task_search_popup = Some(TaskSearchPopup::default());
-
-        assert!(!app.handle_key(KeyCode::Char('7')));
-        assert_eq!(app.task_search_popup.as_ref().map(|popup| popup.task_id.as_str()), Some("7"));
-    }
-
-    #[test]
-    fn selected_poll_requires_the_same_runtime_and_task() {
-        let view = RuntimeViewState {
-            selected_poll: Some((7, 11, 3)),
-            ..RuntimeViewState::new()
-        };
-
-        assert_eq!(view.selected_poll(7, 11), Some(3));
-        assert_eq!(view.selected_poll(8, 11), None);
-        assert_eq!(view.selected_poll(7, 12), None);
-    }
-
-    #[test]
-    fn task_search_popup_validates_edits_and_closes() {
-        let mut unavailable = App::new();
-        unavailable.open_task_search();
-        assert_eq!(
-            unavailable.status,
-            "Task ID search is available in Runtime Task after a snapshot is loaded."
-        );
-        assert!(unavailable.task_search_popup.is_none());
-
-        let mut app = connected_app(MonitorTab::RuntimeTask);
-        app.open_task_search();
-        app.handle_task_search_key(KeyCode::Enter);
-        assert_eq!(
-            app.task_search_popup.as_ref().and_then(|popup| popup.error.as_deref()),
-            Some("Enter a valid numeric task ID.")
-        );
-        app.handle_task_search_key(KeyCode::Char('x'));
-        assert_eq!(app.task_search_popup.as_ref().map(|popup| popup.task_id.as_str()), Some(""));
-        app.handle_task_search_key(KeyCode::Char('7'));
-        assert_eq!(
-            app.task_search_popup
-                .as_ref()
-                .map(|popup| (popup.task_id.as_str(), popup.error.as_deref())),
-            Some(("7", None))
-        );
-        app.handle_task_search_key(KeyCode::Backspace);
-        assert_eq!(app.task_search_popup.as_ref().map(|popup| popup.task_id.as_str()), Some(""));
-        app.handle_task_search_key(KeyCode::Esc);
-        assert!(app.task_search_popup.is_none());
-    }
-
-    #[test]
     fn io_keyboard_navigation_uses_the_visible_resource_order() {
-        let operation = |operation_id| IoOperationSummary {
-            operation_id,
-            kind: IoOperationKind::Read,
-            thread_id: 1,
-            buffer_id: None,
-            requested_bytes: 1,
-            completed_bytes: 1,
-            buffer_len: 1,
-            buffer_span_count: 1,
-            resource_kind: seismograph::recorder::io::IoResourceKind::File,
-            outcome: seismograph::recorder::io::IoOutcome::Success,
-            duration_nanos: Some(1),
-            timestamp: operation_id,
-        };
-        let resource = |resource_id, completed_bytes, operations| IoResourceSummary {
-            resource_id,
-            kind: seismograph::recorder::io::IoResourceKind::File,
-            events: u64::try_from(operations).unwrap(),
-            reads: u64::try_from(operations).unwrap(),
-            writes: 0,
-            completed: u64::try_from(operations).unwrap(),
-            errors: 0,
-            canceled: 0,
-            requested_bytes: completed_bytes,
-            completed_bytes,
-            operations: (0..operations)
-                .map(|index| operation(resource_id * 10 + u64::try_from(index).unwrap()))
-                .collect(),
-        };
-        let mut capture = empty_capture();
-        capture.io = IoMonitorSnapshot {
-            resources: vec![resource(1, 1, 1), resource(2, 10, 3)],
-            ..Default::default()
+        use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
+        use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
+        use seismograph::recorder::thread::ThreadId;
+
+        let index = std::sync::Arc::new(super::super::filter_index::FilterIndex::new(
+            seismograph::snapshot::DecodedSnapshot {
+                events: Events {
+                    events: [(1, 1, 1), (2, 2, 10), (3, 2, 10), (4, 2, 10)]
+                        .map(|(operation, resource, bytes)| Event {
+                            thread_id: ThreadId::new(1),
+                            sequence: EventSequence::new(operation),
+                            timestamp: EventTimestamp::from_ticks(operation),
+                            kind: EventKind::IoReadFinished,
+                            payload: EventPayload::Io(IoEvent {
+                                operation_id: IoOperationId::from_raw(operation).unwrap(),
+                                resource_id: IoResourceId::from_raw(resource).unwrap(),
+                                buffer_id: None,
+                                requested_bytes: bytes,
+                                completed_bytes: bytes,
+                                buffer_len: bytes,
+                                buffer_span_count: 1,
+                                resource_kind: IoResourceKind::File,
+                                outcome: IoOutcome::Success,
+                            }),
+                            call_stack: vec![],
+                        })
+                        .into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            None,
+            None,
+            vec![],
+            std::collections::HashSet::default(),
+        ));
+        let mut app = App::offline("io-fixture.seismograph".into());
+        app.finish_offline_load(index.capture());
+        app.handle_key(KeyCode::Char('8'));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 40)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let Screen::Offline {
+            snapshot: Some(capture), ..
+        } = &app.screen
+        else {
+            panic!("offline fixture");
         };
         let mut view = IoViewState {
             focus: IoFocus::Operations,
@@ -4870,130 +4361,12 @@ mod tests {
             ..IoViewState::new()
         };
 
-        assert!(handle_io_key(KeyCode::Down, &mut view, Some(&capture)));
-        assert!(handle_io_key(KeyCode::Down, &mut view, Some(&capture)));
+        assert!(handle_io_key(KeyCode::Down, &mut view, Some(capture)));
+        assert!(handle_io_key(KeyCode::Down, &mut view, Some(capture)));
 
         assert_eq!(view.operation_selected, 2);
     }
 
-    #[test]
-    fn task_event_keyboard_navigation_uses_the_visible_operation_order() {
-        use seismograph::recorder::event::{Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
-        use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
-        use seismograph::recorder::thread::{ThreadId, ThreadLog};
-        use seismograph::recorder::{Policies, Policy};
-
-        let event = |sequence, kind, payload| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence * 10),
-            kind,
-            payload,
-            call_stack: Vec::new(),
-        };
-        let task_event = |sequence, kind, duration| {
-            event(
-                sequence,
-                kind,
-                EventPayload::Runtime(RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: WorkerId::from_raw(1),
-                    type_id: None,
-                    subject_id: 1,
-                    related_id: 0,
-                    value_0: duration,
-                    value_1: 0,
-                }),
-            )
-        };
-        let snapshot = super::super::task_events::TaskEventsSnapshot::from_events(
-            &Events {
-                clock: EventClock::ProcessMonotonic,
-                total_events: 6,
-                recording: Policies {
-                    runtime_tasks: Policy::all(true),
-                    general_events: Policy::all(true),
-                    arc_dereferences: Policy::all(true),
-                    ..Policies::default()
-                },
-                threads: vec![ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 6,
-                    ..ThreadLog::default()
-                }],
-                events: vec![
-                    task_event(1, EventKind::TaskPollStarted, 0),
-                    event(2, EventKind::ArcClone, EventPayload::Object(ObjectId::new(8))),
-                    event(3, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(7))),
-                    event(4, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(7))),
-                    event(5, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(7))),
-                    task_event(6, EventKind::TaskPollFinished, 50),
-                ],
-                ..Events::default()
-            },
-            &[],
-            None,
-        );
-        let task = &snapshot.tasks[&(1, 1)];
-        let mut view = TaskEventsViewState {
-            focus: TaskEventsFocus::Occurrences,
-            operation_sort: TaskEventOperationSort::Events,
-            operation_descending: true,
-            ..TaskEventsViewState::new()
-        };
-
-        assert!(handle_task_events_key(KeyCode::Down, &mut view, Some(task), None));
-        assert!(handle_task_events_key(KeyCode::Down, &mut view, Some(task), None));
-
-        assert_eq!(view.event_selected, 2);
-    }
-
-    #[test]
-    fn changing_sorted_async_worker_refreshes_and_clamps_the_task_type() {
-        let worker = |worker_id, polls| super::super::runtime::RuntimeWorkerSummary {
-            runtime_id: 1,
-            worker_id: Some(worker_id),
-            role: "Core".into(),
-            metrics: super::super::runtime_timeline::ExecutionMetrics {
-                poll_count: polls,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let group = |worker_id, descriptor| super::super::runtime::AsynchronousTaskGroupSummary {
-            runtime_id: 1,
-            worker_id: Some(worker_id),
-            type_descriptor_id: Some(descriptor),
-            ..Default::default()
-        };
-        let runtime = super::super::runtime::RuntimeMonitorSnapshot {
-            runtimes: vec![super::super::runtime::RuntimeSummary {
-                runtime_id: 1,
-                name: "test".into(),
-            }],
-            workers: vec![worker(1, 1), worker(2, 10)],
-            asynchronous_groups: vec![group(1, 10), group(1, 11), group(2, 20)],
-            ..Default::default()
-        };
-        let mut view = RuntimeViewState {
-            asynchronous_worker_sort: RuntimeWorkerSort::Polls,
-            asynchronous_worker_descending: true,
-            asynchronous_task_selected: 1,
-            ..RuntimeViewState::new()
-        };
-
-        assert_eq!(
-            selected_runtime_group(&runtime, &view),
-            Some((1, Some(2), Some(20), super::super::runtime::RuntimeTaskKind::Asynchronous))
-        );
-        view.asynchronous_selected = 1;
-        assert_eq!(
-            selected_runtime_group(&runtime, &view),
-            Some((1, Some(1), Some(11), super::super::runtime::RuntimeTaskKind::Asynchronous))
-        );
-    }
-
-    #[cfg_attr(miri, ignore)]
     #[test]
     fn browser_and_connected_keys_update_screen_state() {
         let mut app = App::new();
@@ -5076,7 +4449,7 @@ mod tests {
             (
                 app.heap_view.tier,
                 app.allocation_view.sort,
-                app.primitive_view.sort,
+                app.primitive_view.type_sort,
                 app.thread_view.stack_filter,
                 app.runtime_view.focus,
                 app.io_view.focus,
@@ -5092,7 +4465,7 @@ mod tests {
                 (
                     MemoryTier::Medium,
                     AllocationSort::Allocations,
-                    PrimitiveSort::Events,
+                    PrimitiveTypeSort::Contentions,
                     AllocationStackFilter::Application,
                     RuntimeWorkersFocus::Asynchronous,
                     IoFocus::Resources,
@@ -5103,7 +4476,7 @@ mod tests {
                 (
                     MemoryTier::Small,
                     AllocationSort::AllocatedBytes,
-                    PrimitiveSort::Events,
+                    PrimitiveTypeSort::Contentions,
                     AllocationStackFilter::Application,
                     RuntimeWorkersFocus::Asynchronous,
                     IoFocus::Resources,
@@ -5114,7 +4487,7 @@ mod tests {
                 (
                     MemoryTier::Small,
                     AllocationSort::Allocations,
-                    PrimitiveSort::Objects,
+                    PrimitiveTypeSort::Type,
                     AllocationStackFilter::Application,
                     RuntimeWorkersFocus::Asynchronous,
                     IoFocus::Resources,
@@ -5125,7 +4498,7 @@ mod tests {
                 (
                     MemoryTier::Small,
                     AllocationSort::Allocations,
-                    PrimitiveSort::Events,
+                    PrimitiveTypeSort::Contentions,
                     AllocationStackFilter::All,
                     RuntimeWorkersFocus::Asynchronous,
                     IoFocus::Resources,
@@ -5136,7 +4509,7 @@ mod tests {
                 (
                     MemoryTier::Small,
                     AllocationSort::Allocations,
-                    PrimitiveSort::Events,
+                    PrimitiveTypeSort::Contentions,
                     AllocationStackFilter::Application,
                     RuntimeWorkersFocus::Blocking,
                     IoFocus::Resources,
@@ -5147,7 +4520,7 @@ mod tests {
                 (
                     MemoryTier::Small,
                     AllocationSort::Allocations,
-                    PrimitiveSort::Events,
+                    PrimitiveTypeSort::Contentions,
                     AllocationStackFilter::Application,
                     RuntimeWorkersFocus::Asynchronous,
                     IoFocus::Operations,
@@ -5158,7 +4531,7 @@ mod tests {
                 (
                     MemoryTier::Small,
                     AllocationSort::Allocations,
-                    PrimitiveSort::Events,
+                    PrimitiveTypeSort::Contentions,
                     AllocationStackFilter::Application,
                     RuntimeWorkersFocus::Asynchronous,
                     IoFocus::Resources,
@@ -5169,7 +4542,7 @@ mod tests {
                 (
                     MemoryTier::Small,
                     AllocationSort::Allocations,
-                    PrimitiveSort::Events,
+                    PrimitiveTypeSort::Contentions,
                     AllocationStackFilter::Application,
                     RuntimeWorkersFocus::Asynchronous,
                     IoFocus::Resources,
@@ -5289,18 +4662,25 @@ mod tests {
     #[test]
     fn allocation_keys_cover_navigation_sorting_and_scroll() {
         let mut view = AllocationViewState::new();
+        let (source, _) = populated_navigation_fixture();
+        let capture = recorded_navigation_capture(&source);
+        let total = super::super::allocation_ui::total(&capture, view.events);
+        assert!(total > 0);
         view.selected = 2;
         view.stack_scroll = 2;
         for key in [
             KeyCode::Up,
             KeyCode::Down,
+            KeyCode::End,
+            KeyCode::Home,
             KeyCode::PageUp,
             KeyCode::PageDown,
             KeyCode::Char('['),
             KeyCode::Char('r'),
         ] {
-            assert!(handle_allocation_key(key, &mut view, None));
+            assert!(handle_allocation_key(key, &mut view, Some(&capture)));
         }
+        assert_eq!(view.selected, 0);
         assert!(!handle_allocation_key(KeyCode::Char('x'), &mut view, None));
         assert!(!view.descending);
     }
@@ -5590,6 +4970,79 @@ mod tests {
     }
 
     #[test]
+    fn live_capture_prepares_a_queryable_model_and_preserves_capture_time_and_saved_bytes() {
+        use seismograph_protocol::message::{Request, Response};
+        use seismograph_protocol::monitor::MonitorEndpoint;
+        use seismograph_protocol::transport::Listener;
+        use seismograph_protocol::{read_request, write_response};
+
+        let payload = crate::mimalloc_view::fixture::snapshot();
+        let source = crate::mimalloc_view::fixture::source(&payload);
+        let bytes = crate::mimalloc_view::fixture::container(std::slice::from_ref(&source));
+        let (io, control) = MonitorIo::new_mocked();
+        control.advance_time(Duration::from_secs(3));
+        let captured_at = io.system_time();
+        let captured_instant = io.instant();
+        let directory = seismograph_protocol::discovery::Directory::current(&io).unwrap();
+        let owner = io.current_owner().unwrap();
+        let process_id = io.process_id();
+        let instance_id = io.instance_id().unwrap();
+        let descriptor = MonitorDescriptor {
+            name: "model".into(),
+            instance: None,
+            process_id,
+            instance_id,
+            endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, process_id, instance_id),
+            owner,
+        };
+        let listener = Listener::bind(&io, &descriptor).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (sender, _receiver) = unbounded();
+
+        let outcome = thread::scope(|scope| {
+            let worker = scope.spawn(|| capture_connected_snapshot(&io, &descriptor, CaptureMode::Continue, &sender));
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok(stream) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(!worker.is_finished(), "capture returned before requesting the snapshot");
+                        thread::yield_now();
+                    }
+                    Err(error) => panic!("scripted accept failed: {error}"),
+                }
+            };
+            assert_eq!(read_request(&mut stream).unwrap(), (1, Request::Hello));
+            write_response(
+                &mut stream,
+                1,
+                &Response::Hello {
+                    instance_id,
+                    recording: RecordingConfiguration::default(),
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                read_request(&mut stream).unwrap(),
+                (2, Request::CaptureSnapshot(SnapshotOptions::default())),
+            );
+            write_response(&mut stream, 2, &Response::Snapshot(bytes.clone())).unwrap();
+            worker.join().unwrap().unwrap()
+        });
+
+        assert_eq!(
+            (outcome.snapshot.captured_at, outcome.snapshot.captured_instant),
+            (Some(captured_at), Some(captured_instant)),
+        );
+        assert_eq!(outcome.snapshot.mimalloc.as_deref(), Some(&payload));
+        assert!(outcome.snapshot.heap_error.is_none());
+        assert_eq!(outcome.snapshot.model_view().capture().sources()[0].data, source.data);
+        assert_eq!(
+            control.file_bytes(&std::path::Path::new(".").join(format!("model-{process_id}-3000000000.seismograph"))),
+            Some(bytes),
+        );
+    }
+
+    #[test]
     fn successful_snapshot_capture_resets_views_and_installs_snapshot() {
         let mut app = connected_app(MonitorTab::Info);
         app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
@@ -5633,59 +5086,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_refresh_retains_mimalloc_heap_identity_class_and_historical_state() {
-        use super::super::mimalloc_ui::Depth;
-        use crate::mimalloc_view::{fixture, parts};
-        let mut app = connected_app(MonitorTab::Heaps);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        let mut payload = fixture::snapshot();
-        let (_, state) = parts(&payload).unwrap();
-        app.heap_view.backend = AllocatorBackend::Mimalloc;
-        for key in [KeyCode::Down, KeyCode::Enter, KeyCode::End, KeyCode::Enter] {
-            app.heap_view.mimalloc.key(key, Some(state));
-        }
-        app.heap_view.mimalloc.scroll = 7;
-        let seismograph_rallocator::snapshot::BackendState::Mimalloc(state) = &mut payload.backend else {
-            unreachable!();
-        };
-        state.owners[0].active = false;
-        state.owners.insert(
-            0,
-            seismograph_rallocator::mimalloc::Owner {
-                id: 99,
-                active: true,
-                ..Default::default()
-            },
-        );
-        let container = fixture::container(&[fixture::source(&payload)]);
-        let capture = super::super::snapshot::prepare(seismograph::snapshot::decode(&container).unwrap()).unwrap();
-
-        app.finish_snapshot_capture(Ok(CaptureOutcome {
-            snapshot: capture,
-            status: "refreshed".into(),
-        }));
-
-        assert_eq!(
-            (
-                app.heap_view.backend,
-                app.heap_view.mimalloc.root,
-                app.heap_view.mimalloc.selected_owner,
-                app.heap_view.mimalloc.class,
-                app.heap_view.mimalloc.depth,
-                app.heap_view.mimalloc.scroll,
-            ),
-            (AllocatorBackend::Mimalloc, 2, Some(11), 73, Depth::Detail, 7),
-        );
-        let Screen::Connected {
-            snapshot: Some(capture), ..
-        } = &app.screen
-        else {
-            unreachable!();
-        };
-        assert_eq!(capture.mimalloc.as_deref(), Some(&payload));
-    }
-
-    #[test]
     fn refreshing_without_mimalloc_discards_its_previous_drilldown() {
         let mut view = HeapViewState::new();
         view.backend = AllocatorBackend::Mimalloc;
@@ -5703,10 +5103,16 @@ mod tests {
 
     #[test]
     fn backend_keys_switch_only_when_both_allocator_sources_are_available() {
-        let mut capture = empty_capture();
-        let native = std::sync::Arc::new(crate::native_view::fixture::snapshot());
-        capture.native = Some(std::sync::Arc::clone(&native));
-        capture.mimalloc = Some(std::sync::Arc::new(crate::mimalloc_view::fixture::snapshot()));
+        let native = crate::mimalloc_view::fixture::source(&crate::native_view::fixture::snapshot().into());
+        let mimalloc = crate::mimalloc_view::fixture::source(&crate::mimalloc_view::fixture::snapshot());
+        let capture_with = |sources| {
+            super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
+                sources,
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let capture = capture_with(vec![native.clone(), mimalloc.clone()]);
         let mut view = HeapViewState::new();
 
         assert!(!handle_heap_key(KeyCode::Null, &mut view, Some(&capture), 100));
@@ -5718,55 +5124,15 @@ mod tests {
         assert!(handle_heap_key(KeyCode::Char('b'), &mut view, Some(&capture), 100));
         assert_eq!(view.backend, AllocatorBackend::Snmalloc);
 
-        capture.native = None;
+        let capture = capture_with(vec![mimalloc]);
         assert!(!handle_heap_key(KeyCode::Null, &mut view, Some(&capture), 100));
         assert_eq!(view.backend, AllocatorBackend::Mimalloc);
         assert!(!handle_heap_key(KeyCode::Char('b'), &mut view, Some(&capture), 100));
         assert_eq!(view.backend, AllocatorBackend::Mimalloc);
 
-        capture.native = Some(native);
-        capture.mimalloc = None;
+        let capture = capture_with(vec![native]);
         assert!(!handle_heap_key(KeyCode::Char('b'), &mut view, Some(&capture), 100));
         assert_eq!(view.backend, AllocatorBackend::Snmalloc);
-    }
-
-    #[test]
-    fn snapshot_refresh_retains_selected_native_endpoint_and_drilldown() {
-        use super::super::native_ui::Depth;
-        let mut app = connected_app(MonitorTab::Heaps);
-        app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-        let mut native = crate::native_view::fixture::snapshot();
-        for key in [
-            KeyCode::Down,
-            KeyCode::Down,
-            KeyCode::Enter,
-            KeyCode::Enter,
-            KeyCode::End,
-            KeyCode::Enter,
-        ] {
-            app.heap_view.native.key(key, Some(&native));
-        }
-        let selected = app.heap_view.native.selected_owner;
-        let new_owner = seismograph_rallocator::native::Owner {
-            id: 0x00ab_cdef,
-            ..native.owners[1]
-        };
-        native.owners.insert(0, new_owner);
-        let mut captured = empty_capture();
-        captured.native = Some(std::sync::Arc::new(native));
-        app.finish_snapshot_capture(Ok(CaptureOutcome {
-            snapshot: captured,
-            status: "refreshed".into(),
-        }));
-        assert_eq!(
-            (
-                app.heap_view.native.root,
-                app.heap_view.native.selected_owner,
-                app.heap_view.native.depth,
-                app.heap_view.native.class
-            ),
-            (3, selected, Depth::Class, 43)
-        );
     }
 
     #[test]
@@ -6377,7 +5743,7 @@ mod tests {
         }
         assert!(!handle_primitive_key(KeyCode::Backspace, &mut view, None));
         assert!(!handle_primitive_key(KeyCode::Char('x'), &mut view, None));
-        assert!(!view.descending);
+        assert!(!view.hotspot_descending);
     }
 
     #[test]
@@ -6486,86 +5852,6 @@ mod tests {
         assert_eq!((io, cache), (IoViewState::new(), CacheViewState::new()));
         assert!(!handle_io_key(KeyCode::Backspace, &mut io, None));
         assert!(!handle_cache_key(KeyCode::Backspace, &mut cache, None));
-
-        let mut capture = empty_capture();
-        let operations = vec![
-            CacheOperationSummary {
-                kind: seismograph::recorder::event::EventKind::CacheHit,
-                events: 1,
-            },
-            CacheOperationSummary {
-                kind: seismograph::recorder::event::EventKind::CacheMiss,
-                events: 1,
-            },
-        ];
-        capture.cache = CacheMonitorSnapshot {
-            tiers: vec![
-                CacheTierSummary {
-                    tier_id: 1,
-                    fallback: false,
-                    events: 2,
-                    hits: 1,
-                    misses: 1,
-                    errors: 0,
-                    operations: operations.clone(),
-                },
-                CacheTierSummary {
-                    tier_id: 2,
-                    fallback: false,
-                    events: 2,
-                    hits: 1,
-                    misses: 1,
-                    errors: 0,
-                    operations,
-                },
-            ],
-            ..CacheMonitorSnapshot::default()
-        };
-        cache = CacheViewState {
-            focus: CacheFocus::Operations,
-            tier_selected: usize::MAX,
-            ..CacheViewState::new()
-        };
-        assert!(handle_cache_key(KeyCode::Down, &mut cache, Some(&capture)));
-        assert_eq!(cache.operation_selected, 1);
-    }
-
-    #[test]
-    fn hotspot_keys_use_the_current_finding_count_and_sort_cycle() {
-        let mut capture = empty_capture();
-        capture.cache = CacheMonitorSnapshot {
-            tiers: vec![
-                CacheTierSummary {
-                    tier_id: 1,
-                    fallback: false,
-                    events: 1,
-                    hits: 0,
-                    misses: 0,
-                    errors: 1,
-                    operations: Vec::new(),
-                },
-                CacheTierSummary {
-                    tier_id: 2,
-                    fallback: false,
-                    events: 1,
-                    hits: 0,
-                    misses: 0,
-                    errors: 1,
-                    operations: Vec::new(),
-                },
-            ],
-            ..CacheMonitorSnapshot::default()
-        };
-        let mut view = HotspotViewState::new();
-
-        assert!(handle_hotspot_key(KeyCode::Down, &mut view, Some(&capture)));
-        assert_eq!(view.selected, 1);
-        assert!(handle_hotspot_key(KeyCode::End, &mut view, Some(&capture)));
-        assert_eq!(view.selected, 1);
-        assert!(handle_hotspot_key(KeyCode::Char('['), &mut view, Some(&capture)));
-        assert_eq!((view.sort, view.selected), (HotspotSort::Location, 0));
-        assert!(handle_hotspot_key(KeyCode::Home, &mut view, Some(&capture)));
-        assert_eq!(view.selected, 0);
     }
 
     fn recorder_update_with_total(total_events: u64) -> RecorderUpdate {
@@ -6652,7 +5938,7 @@ mod tests {
         for (id, expected) in [
             (seismograph_rallocator::source::ID, Some("invalid rallocator snapshot")),
             (seismograph_rallocator::source::MIMALLOC_ID, Some("invalid rallocator snapshot")),
-            (seismograph_runtime::snapshot::source::ID, Some("invalid runtime snapshot")),
+            (seismograph_runtime::snapshot::source::ID, Some("invalid runtime source payload")),
             (seismograph::snapshot::SourceId::new(999), None),
         ] {
             let decoded = seismograph::snapshot::DecodedSnapshot {
@@ -6726,8 +6012,10 @@ mod tests {
             MonitorTab::Primitives,
             MonitorTab::Threads,
             MonitorTab::Runtime,
+            MonitorTab::RuntimeTask,
             MonitorTab::Io,
             MonitorTab::Cache,
+            MonitorTab::Hotspots,
         ] {
             let mut live = connected_app(tab);
             let mut offline = App::offline(PathBuf::from("capture.seismograph"));
@@ -6762,5 +6050,83 @@ mod tests {
                 assert_eq!(state(&live), state(&offline), "{tab:?} {key:?}");
             }
         }
+    }
+
+    #[test]
+    fn keyboard_sorting_routes_to_each_focused_typed_grid() {
+        let mut primitive = PrimitiveViewState::new();
+        assert!(handle_primitive_key(KeyCode::Char(']'), &mut primitive, None));
+        assert_eq!(primitive.type_sort, PrimitiveTypeSort::Type);
+        primitive.focus = PrimitiveFocus::Operations;
+        assert!(handle_primitive_key(KeyCode::Char(']'), &mut primitive, None));
+        assert_eq!(primitive.sort, PrimitiveSort::Objects);
+        primitive.focus = PrimitiveFocus::Hotspots;
+        assert!(handle_primitive_key(KeyCode::Char('r'), &mut primitive, None));
+        assert!(!primitive.hotspot_descending);
+
+        let mut threads = ThreadViewState::new();
+        for focus in [
+            ThreadFocus::Threads,
+            ThreadFocus::Operations,
+            ThreadFocus::Participants,
+            ThreadFocus::Objects,
+        ] {
+            threads.focus = focus;
+            assert!(handle_thread_key(KeyCode::Char(']'), &mut threads, None));
+            assert!(handle_thread_key(KeyCode::Char('r'), &mut threads, None));
+        }
+
+        let mut runtime = RuntimeViewState::new();
+        for section in [
+            RuntimeSectionFocus::Workers,
+            RuntimeSectionFocus::TaskTypes,
+            RuntimeSectionFocus::GroupTasks,
+        ] {
+            runtime.section = section;
+            assert!(handle_runtime_key(KeyCode::Char('}'), &mut runtime, None));
+            assert!(handle_runtime_key(KeyCode::Char('r'), &mut runtime, None));
+        }
+
+        let mut io = IoViewState::new();
+        assert!(handle_io_key(KeyCode::Char(']'), &mut io, None));
+        assert!(handle_io_key(KeyCode::Char('r'), &mut io, None));
+        io.focus = IoFocus::Operations;
+        assert!(handle_io_key(KeyCode::Char(']'), &mut io, None));
+        assert!(handle_io_key(KeyCode::Char('r'), &mut io, None));
+
+        let mut cache = CacheViewState::new();
+        assert!(handle_cache_key(KeyCode::Char(']'), &mut cache, None));
+        assert!(handle_cache_key(KeyCode::Char('r'), &mut cache, None));
+        cache.focus = CacheFocus::Operations;
+        assert!(handle_cache_key(KeyCode::Char(']'), &mut cache, None));
+        assert!(handle_cache_key(KeyCode::Char('r'), &mut cache, None));
+
+        let mut hotspots = HotspotViewState::new();
+        assert!(handle_hotspot_key(KeyCode::Char(']'), &mut hotspots, None));
+        assert!(handle_hotspot_key(KeyCode::Char('r'), &mut hotspots, None));
+
+        let capture = empty_capture();
+        let mut events = TaskEventsViewState::new();
+        assert!(super::super::task_events_model_ui::handle_key(
+            KeyCode::Char(']'),
+            &mut events,
+            &capture
+        ));
+        assert!(super::super::task_events_model_ui::handle_key(
+            KeyCode::Char('r'),
+            &mut events,
+            &capture
+        ));
+        events.focus = TaskEventsFocus::Occurrences;
+        assert!(super::super::task_events_model_ui::handle_key(
+            KeyCode::Char(']'),
+            &mut events,
+            &capture
+        ));
+        assert!(super::super::task_events_model_ui::handle_key(
+            KeyCode::Char('r'),
+            &mut events,
+            &capture
+        ));
     }
 }

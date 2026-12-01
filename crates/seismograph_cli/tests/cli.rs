@@ -3,6 +3,8 @@
 
 //! Integration tests for the command-line interface.
 
+#![cfg(feature = "monitor")]
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;

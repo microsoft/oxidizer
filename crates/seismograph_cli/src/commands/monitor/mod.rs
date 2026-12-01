@@ -1,31 +1,38 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+mod allocation_ui;
 mod app;
 #[cfg(test)]
 mod backend_tests;
+mod cache_ui;
 mod client;
 mod data;
 mod filter;
 mod filter_index;
 mod filter_ui;
 mod formatting;
+mod grid;
 mod help;
 mod help_content;
-mod hotspot_analysis;
+mod io_ui;
 mod live_activity;
 mod mimalloc_ui;
 mod mouse;
 mod native_ui;
 mod offline;
 mod panels;
+mod primitive_ui;
 #[cfg(test)]
 mod profile;
 mod runtime;
+mod runtime_model_ui;
 mod runtime_timeline;
 mod snapshot;
 mod table_ui;
 mod task_events;
+mod task_events_model_ui;
+mod thread_ui;
 mod ui;
 
 use std::io::{IsTerminal, Write};

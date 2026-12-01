@@ -1,0 +1,561 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Public allocation, primitive, and thread relationship contracts.
+
+#![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
+
+use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
+use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
+use seismograph::recorder::thread::{ThreadId, ThreadLog};
+use seismograph::snapshot::{DecodedSnapshot, Symbol};
+use seismograph_model::Model;
+use seismograph_model::hotspot::{Analyzer, Category, FindingKind};
+use seismograph_model::operations::{Family as FamilyKind, Operation};
+use seismograph_model::threads::ObjectIdentity;
+
+fn event(thread: u64, sequence: u64, timestamp: u64, kind: EventKind, payload: EventPayload, stack: &[u64]) -> Event {
+    Event {
+        thread_id: ThreadId::new(thread),
+        sequence: EventSequence::new(sequence),
+        timestamp: EventTimestamp::from_ticks(timestamp),
+        kind,
+        payload,
+        call_stack: stack.iter().copied().map(Address::new).collect(),
+    }
+}
+
+fn allocation(id: u64, actor: u64, address: u64, size: u64) -> EventPayload {
+    EventPayload::Allocation(Allocation {
+        allocation_id: AllocationId::new(id),
+        event_thread_id: EventThreadId::new(actor),
+        heap_id: HeapId::new(u64::MAX),
+        heap_kind: HeapKind::General,
+        freed_after_heap_release: false,
+        address: Address::new(address),
+        size,
+        alignment: 64,
+    })
+}
+
+fn resize(id: u64, old_address: u64, new_address: u64, old_size: u64, new_size: u64) -> EventPayload {
+    EventPayload::Reallocation(Reallocation {
+        allocation_id: AllocationId::new(id),
+        heap_id: HeapId::new(u64::MAX),
+        heap_kind: HeapKind::General,
+        old_address: Address::new(old_address),
+        new_address: Address::new(new_address),
+        old_size,
+        new_size,
+        alignment: 64,
+    })
+}
+
+#[test]
+fn allocations_preserve_full_lifetimes_source_order_aliases_and_saturation() {
+    let snapshot = DecodedSnapshot {
+        events: Events {
+            threads: vec![
+                ThreadLog {
+                    thread_id: ThreadId::new(7),
+                    total_events: 10,
+                    lost_events: 1,
+                    name: "owner".into(),
+                },
+                ThreadLog {
+                    thread_id: ThreadId::new(8),
+                    total_events: 2,
+                    lost_events: 0,
+                    name: "resizer".into(),
+                },
+            ],
+            events: vec![
+                event(
+                    7,
+                    1,
+                    10,
+                    EventKind::Allocation,
+                    allocation(u64::MAX, u64::MAX - 1, u64::MAX, u64::MAX),
+                    &[10, 20, 10],
+                ),
+                // Source order differs from chronological lifetime order.
+                event(9, 1, 40, EventKind::Deallocation, allocation(0x300, 0, 0x300, u64::MAX), &[]),
+                event(
+                    8,
+                    1,
+                    20,
+                    EventKind::Reallocation,
+                    resize(u64::MAX, u64::MAX, 0x200, u64::MAX, 4096),
+                    &[30],
+                ),
+                event(
+                    8,
+                    2,
+                    30,
+                    EventKind::Reallocation,
+                    resize(0x200, 0x200, 0x300, 4096, 8192),
+                    &[30, 30],
+                ),
+                event(7, 2, 50, EventKind::Allocation, allocation(5, 0, 5, 16), &[11]),
+                event(10, 1, 60, EventKind::Reallocation, resize(99, 99, 100, 4, 32), &[]),
+                event(11, 1, 70, EventKind::Deallocation, allocation(100, 0, 100, 32), &[]),
+                event(12, 1, 80, EventKind::Allocation, allocation(200, 0, 200, 1), &[]),
+            ],
+            ..Events::default()
+        },
+        symbols: vec![
+            Symbol {
+                address: Address::new(10),
+                name: Some("std::alloc::alloc".into()),
+                filename: None,
+                line: None,
+                column: None,
+            },
+            Symbol {
+                address: Address::new(11),
+                name: Some("app::allocate".into()),
+                filename: Some("app.rs".into()),
+                line: Some(12),
+                column: None,
+            },
+            Symbol {
+                address: Address::new(20),
+                name: Some("app::allocate".into()),
+                filename: Some("app.rs".into()),
+                line: Some(12),
+                column: None,
+            },
+        ],
+        ..DecodedSnapshot::default()
+    };
+
+    let model = Model::from_snapshot(snapshot).unwrap();
+    let allocations = model.allocations();
+    assert_eq!(
+        (
+            allocations.summary().records(),
+            allocations.summary().allocations(),
+            allocations.summary().reallocations(),
+            allocations.summary().deallocations(),
+            allocations.summary().allocated_bytes(),
+        ),
+        (8, 3, 3, 2, u64::MAX)
+    );
+    assert_eq!(allocations.summary().live_bytes(), 17);
+    let records = allocations.records().collect::<Vec<_>>();
+    assert_eq!(
+        records.iter().map(|record| record.event_id().get()).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5, 6, 7]
+    );
+    assert_eq!(
+        records[..4].iter().map(|record| record.lifetime_id().get()).collect::<Vec<_>>(),
+        [1, 1, 1, 1]
+    );
+    assert_eq!(records[0].actor_thread_id(), ThreadId::new(u64::MAX - 1));
+    assert_eq!(records[0].actor_name(), Some("owner"));
+    assert_eq!(records[0].address(), Address::new(u64::MAX));
+    assert_eq!(records[0].final_size(), 8192);
+    assert!(records[0].deallocated());
+    assert_eq!(records[2].previous_address(), Some(Address::new(u64::MAX)));
+    assert_eq!(records[3].previous_address(), Some(Address::new(0x200)));
+    assert_eq!(records[4].final_size(), 16);
+    assert!(!records[4].deallocated());
+    assert!(!records[5].allocation_recorded());
+    assert!(records[5].deallocated());
+    assert_eq!(records[5].lifetime_id(), records[6].lifetime_id());
+    assert_eq!(
+        allocations
+            .lifetime(&records[0].lifetime_id())
+            .unwrap()
+            .records()
+            .map(|record| record.event_id().get())
+            .collect::<Vec<_>>(),
+        [0, 1, 2, 3]
+    );
+    assert!(allocations.hotspots().iter().any(|hotspot| hotspot.stack_id().is_none()));
+    assert_eq!(allocations.hotspots().iter().filter_map(|hotspot| hotspot.stack_id()).count(), 2);
+    assert_eq!(
+        allocations
+            .hotspots()
+            .iter()
+            .map(seismograph_model::allocations::Hotspot::live_allocations)
+            .sum::<u64>(),
+        2
+    );
+}
+
+#[test]
+fn primitives_classify_poison_by_selected_object_and_keep_raw_stack_groups() {
+    let mut events = Operation::ALL
+        .into_iter()
+        .filter(|operation| !operation.is_allocation() && !operation.is_lock_poison())
+        .enumerate()
+        .map(|(index, operation)| {
+            event(
+                1 + (index % 2) as u64,
+                index as u64,
+                index as u64,
+                operation.event_kind(),
+                EventPayload::Object(ObjectId::new(10 + index as u64)),
+                if index % 2 == 0 { &[1][..] } else { &[2][..] },
+            )
+        })
+        .collect::<Vec<_>>();
+    events.extend([
+        event(1, 100, 100, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(500)), &[3]),
+        event(
+            2,
+            101,
+            101,
+            EventKind::RwLockReadAccess,
+            EventPayload::Object(ObjectId::new(500)),
+            &[4],
+        ),
+        event(3, 102, 102, EventKind::LockPoisoned, EventPayload::Object(ObjectId::new(500)), &[]),
+        event(
+            4,
+            103,
+            103,
+            EventKind::LockPoisonObserved,
+            EventPayload::Object(ObjectId::new(999)),
+            &[],
+        ),
+    ]);
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events,
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    let primitives = model.primitives();
+    let kinds = primitives.families().iter().map(|family| family.kind()).collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            FamilyKind::Arc,
+            FamilyKind::Mutex,
+            FamilyKind::RwLock,
+            FamilyKind::Barrier,
+            FamilyKind::Condvar,
+            FamilyKind::Notify,
+            FamilyKind::Once,
+            FamilyKind::Channel,
+            FamilyKind::UnknownLock,
+        ]
+    );
+    assert!(
+        primitives
+            .family(FamilyKind::Arc)
+            .unwrap()
+            .operations()
+            .iter()
+            .any(|group| group.operation() == Operation::ArcDeref)
+    );
+    for family in [FamilyKind::Mutex, FamilyKind::RwLock] {
+        let poison = primitives
+            .family(family)
+            .unwrap()
+            .operations()
+            .iter()
+            .find(|group| group.operation() == Operation::LockPoisoned)
+            .unwrap();
+        assert_eq!(poison.summary().events(), 1);
+        assert_eq!(poison.summary().objects(), 1);
+        assert_eq!(poison.hotspots()[0].stack_id(), None);
+    }
+    let standalone = primitives
+        .family(FamilyKind::UnknownLock)
+        .unwrap()
+        .operations()
+        .iter()
+        .find(|group| group.operation() == Operation::LockPoisonObserved)
+        .unwrap();
+    assert_eq!((standalone.summary().events(), standalone.summary().threads()), (1, 1));
+}
+
+#[test]
+fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
+    let events = vec![
+        event(1, 1, 1, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(77)), &[1]),
+        event(1, 2, 2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(77)), &[1]),
+        event(2, 1, 3, EventKind::MutexContention, EventPayload::Object(ObjectId::new(77)), &[2]),
+        event(2, 2, 4, EventKind::MutexContention, EventPayload::Object(ObjectId::new(77)), &[2]),
+        event(1, 3, 5, EventKind::Allocation, allocation(10, 0, 10, 64), &[3]),
+        event(2, 3, 6, EventKind::Reallocation, resize(10, 10, 20, 64, 128), &[4]),
+        event(3, 1, 7, EventKind::Deallocation, allocation(20, 0, 20, 128), &[5]),
+        event(
+            1,
+            4,
+            8,
+            EventKind::TaskReady,
+            EventPayload::Runtime(RuntimeEvent {
+                runtime_id: RuntimeId::from_raw(1).unwrap(),
+                worker_id: None,
+                type_id: None,
+                subject_id: 1,
+                related_id: 0,
+                value_0: 0,
+                value_1: 0,
+            }),
+            &[],
+        ),
+        event(
+            1,
+            5,
+            9,
+            EventKind::IoReadFinished,
+            EventPayload::Io(IoEvent {
+                operation_id: IoOperationId::from_raw(1).unwrap(),
+                resource_id: IoResourceId::from_raw(1).unwrap(),
+                buffer_id: None,
+                requested_bytes: 1,
+                completed_bytes: 1,
+                buffer_len: 1,
+                buffer_span_count: 1,
+                resource_kind: IoResourceKind::File,
+                outcome: IoOutcome::Success,
+            }),
+            &[],
+        ),
+        event(88, 1, 8, EventKind::CacheHit, EventPayload::Object(ObjectId::new(1)), &[]),
+    ];
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            threads: vec![
+                ThreadLog {
+                    thread_id: ThreadId::new(1),
+                    total_events: 5,
+                    lost_events: 0,
+                    name: "seismograph-monitor-worker".into(),
+                },
+                ThreadLog {
+                    thread_id: ThreadId::new(99),
+                    total_events: 0,
+                    lost_events: 0,
+                    name: "metadata only".into(),
+                },
+            ],
+            events,
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    let threads = model.threads();
+    assert_eq!(
+        (
+            threads.summary().threads,
+            threads.summary().metadata_threads,
+            threads.summary().event_threads
+        ),
+        (5, 2, 4)
+    );
+    assert!(threads.get(ThreadId::new(99)).unwrap().operations().is_empty());
+    assert_eq!(threads.get(ThreadId::new(88)).unwrap().events().len(), 1);
+    let owner = threads.get(ThreadId::new(1)).unwrap();
+    assert_eq!(owner.name(), Some("seismograph-monitor-worker"));
+    assert_eq!(owner.summary().events.retained, 5);
+    let mutex = owner
+        .operations()
+        .iter()
+        .find(|operation| operation.operation() == Operation::MutexAccess)
+        .unwrap();
+    assert_eq!(
+        (mutex.summary().events(), mutex.summary().objects(), mutex.summary().participants(),),
+        (2, 1, 2)
+    );
+    let peer = mutex
+        .participants()
+        .iter()
+        .find(|participant| participant.thread_id() == ThreadId::new(2))
+        .unwrap();
+    assert_eq!((peer.summary().objects(), peer.summary().events()), (1, 2));
+    let object = &peer.objects()[0];
+    assert_eq!((object.own_events(), object.related_events(), object.total_events()), (2, 2, 4));
+    assert_eq!((object.own_stacks()[0].events(), object.related_stacks()[0].events()), (2, 2));
+    assert!(matches!(object.identity(), ObjectIdentity::Address(id) if *id == ObjectId::new(77)));
+
+    let allocation = owner
+        .operations()
+        .iter()
+        .find(|operation| operation.operation() == Operation::Allocation)
+        .unwrap();
+    assert_eq!(allocation.summary().participants(), 2);
+    assert!(
+        allocation
+            .participants()
+            .iter()
+            .all(|participant| { matches!(participant.objects()[0].identity(), ObjectIdentity::Allocation(_)) })
+    );
+}
+
+#[test]
+fn thread_relationships_preserve_family_order_stack_multiplicity_and_standalone_poison() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            threads: vec![
+                ThreadLog {
+                    thread_id: ThreadId::new(5),
+                    total_events: 1,
+                    lost_events: 0,
+                    name: "seismograph-monitor-worker".into(),
+                },
+                ThreadLog {
+                    thread_id: ThreadId::new(99),
+                    total_events: 0,
+                    lost_events: 0,
+                    name: "metadata only".into(),
+                },
+            ],
+            events: vec![
+                event(2, 1, 1, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(10)), &[5]),
+                event(1, 1, 2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(10)), &[5]),
+                event(1, 2, 3, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(10)), &[5]),
+                event(3, 1, 4, EventKind::MutexContention, EventPayload::Object(ObjectId::new(10)), &[]),
+                event(4, 1, 5, EventKind::RwLockReadAccess, EventPayload::Object(ObjectId::new(10)), &[6]),
+                event(
+                    5,
+                    1,
+                    6,
+                    EventKind::LockPoisonObserved,
+                    EventPayload::Object(ObjectId::new(10)),
+                    &[7],
+                ),
+                event(6, 1, 7, EventKind::LockPoisonObserved, EventPayload::Object(ObjectId::new(99)), &[]),
+                event(1, 3, 8, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(11)), &[8]),
+                event(7, 1, 9, EventKind::MutexRelease, EventPayload::Object(ObjectId::new(11)), &[9]),
+            ],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    let mutex = model
+        .threads()
+        .get(ThreadId::new(1))
+        .unwrap()
+        .operations()
+        .iter()
+        .find(|operation| operation.operation() == Operation::MutexAccess)
+        .unwrap();
+    assert_eq!(
+        (mutex.summary().events(), mutex.summary().objects(), mutex.summary().participants()),
+        (3, 2, 5)
+    );
+    assert_eq!(
+        mutex
+            .participants()
+            .iter()
+            .map(|participant| participant.thread_id().get())
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 5, 7]
+    );
+    let owner = &mutex.participants()[0];
+    assert!(owner.is_self());
+    assert_eq!(
+        owner
+            .objects()
+            .iter()
+            .map(|object| match object.identity() {
+                ObjectIdentity::Address(id) => id.get(),
+                ObjectIdentity::Allocation(_) => unreachable!(),
+            })
+            .collect::<Vec<_>>(),
+        [10, 11]
+    );
+    let same_stack = &mutex.participants()[1].objects()[0];
+    assert_eq!(same_stack.own_stacks()[0].events(), 2);
+    assert_eq!(same_stack.related_stacks()[0].events(), 1);
+    assert_eq!(same_stack.own_stacks()[0].stack_id(), same_stack.related_stacks()[0].stack_id());
+    let no_stack = &mutex.participants()[2].objects()[0];
+    assert_eq!(no_stack.related_stacks()[0].stack_id(), None);
+    assert_eq!(mutex.participants()[3].name(), Some("seismograph-monitor-worker"));
+
+    let poison = model
+        .threads()
+        .get(ThreadId::new(5))
+        .unwrap()
+        .operations()
+        .iter()
+        .find(|operation| operation.operation() == Operation::LockPoisonObserved)
+        .unwrap();
+    assert_eq!(
+        poison
+            .participants()
+            .iter()
+            .map(|participant| participant.thread_id().get())
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5]
+    );
+
+    let standalone = model
+        .threads()
+        .get(ThreadId::new(6))
+        .unwrap()
+        .operations()
+        .iter()
+        .find(|operation| operation.operation() == Operation::LockPoisonObserved)
+        .unwrap();
+    assert_eq!(standalone.summary().participants(), 1);
+    assert!(standalone.participants()[0].is_self());
+    assert_eq!(standalone.participants()[0].objects()[0].related_stacks()[0].stack_id(), None);
+    assert!(model.threads().get(ThreadId::new(99)).unwrap().operations().is_empty());
+}
+
+#[test]
+fn standard_hotspots_use_model_allocation_groups_and_allocation_frame_policy() {
+    let events = (0..1_000)
+        .map(|index| {
+            event(
+                1,
+                index,
+                index,
+                EventKind::Allocation,
+                allocation(index + 1, 0, index + 1, 9 * 1024),
+                &[10, 11],
+            )
+        })
+        .collect();
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events,
+            ..Events::default()
+        },
+        symbols: vec![
+            Symbol {
+                address: Address::new(10),
+                name: Some("seismograph_rallocator::record".into()),
+                filename: None,
+                line: None,
+                column: None,
+            },
+            Symbol {
+                address: Address::new(11),
+                name: Some("app::allocate".into()),
+                filename: Some("worker.rs".into()),
+                line: Some(44),
+                column: None,
+            },
+        ],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    let report = Analyzer::default().analyze(&model);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::Allocation)
+        .unwrap();
+    assert_eq!(finding.category, Category::Allocation);
+    assert_eq!(finding.title, "High allocation churn");
+    assert_eq!(finding.location, "app::allocate (worker.rs:44)");
+    assert_eq!(finding.evidence, "1,000 allocations, 8.78 MiB total, 9.00 KiB maximum");
+}

@@ -5249,10 +5249,11 @@ dependencies = [
  "performables",
  "ratatui",
  "seismograph",
+ "seismograph_model",
  "seismograph_protocol",
  "seismograph_rallocator",
  "seismograph_runtime",
- "tempfile",
+ "serde_json",
 ]
 
 [[package]]
@@ -5260,6 +5261,17 @@ name = "seismograph_io"
 version = "0.6.0"
 dependencies = [
  "seismograph",
+]
+
+[[package]]
+name = "seismograph_model"
+version = "0.1.0"
+dependencies = [
+ "foldhash 0.2.0",
+ "insta",
+ "seismograph",
+ "seismograph_rallocator",
+ "seismograph_runtime",
 ]
 
 [[package]]

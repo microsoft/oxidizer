@@ -11,6 +11,7 @@ use super::app::{
     AllocatorBackend, App, CacheFocus, HeapFocus, IoFocus, MonitorTab, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus,
     RuntimeTaskRowSort, RuntimeTaskTypeSort, RuntimeWorkersFocus, Screen, TaskEventsFocus, TaskPollSort, ThreadFocus,
 };
+use super::data::CapturedSnapshot;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ListTarget {
@@ -361,16 +362,12 @@ impl App {
             ListTarget::HeapBuckets | ListTarget::NativeSubsystems | ListTarget::NativeClasses | ListTarget::NativeMemory
         ) {
             if self.heap_view.backend(snapshot) == AllocatorBackend::Mimalloc
-                && let Some((_, state)) = snapshot
-                    .and_then(|capture| capture.mimalloc.as_deref())
-                    .and_then(crate::mimalloc_view::parts)
+                && let Some(state) = snapshot.and_then(CapturedSnapshot::mimalloc_heaps)
             {
                 self.heap_view.mimalloc.click(target, index, state);
             } else {
                 self.heap_view.native.click(target, index);
-                self.heap_view
-                    .native
-                    .reconcile(snapshot.and_then(|snapshot| snapshot.native.as_deref()));
+                self.heap_view.native.reconcile(snapshot.and_then(CapturedSnapshot::native_heaps));
             }
             return;
         }

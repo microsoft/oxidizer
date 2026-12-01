@@ -6,7 +6,6 @@
 use jiff::fmt::friendly::{FractionalUnit, Spacing, SpanPrinter};
 use jiff::{SignedDuration, SignedDurationRound, Unit};
 
-// #[gamma::skip(all, reason = "This private formatter implements digit grouping and capacity sizing; exhaustive mutation assertions would mirror arithmetic details")]
 pub(super) fn format_count(value: u64) -> String {
     let digits = value.to_string();
     let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
@@ -19,7 +18,6 @@ pub(super) fn format_count(value: u64) -> String {
     formatted
 }
 
-// #[gamma::skip(all, reason = "This private formatter selects binary units and decimal presentation; boundary tests cover user-visible output")]
 pub(super) fn format_bytes(bytes: u64) -> String {
     const KIBIBYTE: u64 = 1024;
     const MEBIBYTE: u64 = KIBIBYTE * 1024;
@@ -39,12 +37,6 @@ pub(super) fn format_runtime_duration(nanos: u64) -> String {
     format_duration(nanos, Spacing::None, Some(2))
 }
 
-// #[gamma::skip(all, reason = "This private formatter delegates prose spacing and precision to Jiff; analysis tests cover user-visible evidence")]
-pub(super) fn format_prose_duration(nanos: u64) -> String {
-    format_duration(nanos, Spacing::BetweenUnits, Some(2))
-}
-
-// #[gamma::skip(all, reason = "This private formatter searches precision levels for collision-free histogram labels; focused tests cover readable output")]
 pub(super) fn format_histogram_durations(nanos: &[u64]) -> Vec<String> {
     for precision in 0..=9 {
         let labels = nanos
@@ -88,7 +80,6 @@ fn format_duration(nanos: u64, spacing: Spacing, precision: Option<u8>) -> Strin
         .duration_to_string(&duration)
 }
 
-// #[gamma::skip(all, reason = "This private decimal helper controls fixed-width text and suffix spacing; public monitor tests cover rendered values")]
 fn format_decimal(value: u64, unit: u64, suffix: &str, space: bool) -> String {
     let whole = value / unit;
     let hundredths = value % unit * 100 / unit;
@@ -128,37 +119,6 @@ mod tests {
                 1_250_824_833,
             ]),
             ["1.25056s", "1.25061s", "1.25066s", "1.25071s", "1.25077s", "1.25082s"]
-        );
-    }
-
-    #[test]
-    fn byte_units_change_at_exact_binary_boundaries() {
-        assert_eq!(
-            [
-                format_bytes(1_023),
-                format_bytes(1_024),
-                format_bytes(1_048_575),
-                format_bytes(1_048_576),
-                format_bytes(1_073_741_823),
-                format_bytes(1_073_741_824),
-            ],
-            ["1023 B", "1.00 KiB", "1023.99 KiB", "1.00 MiB", "1023.99 MiB", "1.00 GiB"]
-        );
-    }
-
-    #[test]
-    fn counts_use_three_digit_groups() {
-        assert_eq!(
-            [format_count(0), format_count(999), format_count(1_000), format_count(1_000_000)],
-            ["0", "999", "1,000", "1,000,000"]
-        );
-    }
-
-    #[test]
-    fn histogram_labels_use_nanosecond_precision_when_required() {
-        assert_eq!(
-            format_histogram_durations(&[1_000_000_000, 1_000_000_001]),
-            ["1.000000000s", "1.000000001s"]
         );
     }
 

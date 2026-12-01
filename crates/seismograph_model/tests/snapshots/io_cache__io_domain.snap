@@ -1,0 +1,161 @@
+---
+source: crates/seismograph_model/tests/io_cache.rs
+expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource|\n(resource.id().get(), resource.kind(), resource.summary(),\nresource.operations().iter().map(|operation|\n(operation.id().get(), operation.kind(), operation.resource_id().get(),\noperation.outcome(), operation.buffer_id().map(BufferId::get),\noperation.started_at().map(EventTimestamp::ticks),\noperation.finished_at().map(EventTimestamp::ticks),\noperation.summary(),)).collect::<Vec<_>>(),)).collect::<Vec<_>>(),)"
+---
+(
+    Summary {
+        resources: 3,
+        operations: 5,
+        events: 12,
+        reads: 4,
+        writes: 2,
+        requested_bytes: 18446744073709551615,
+        completed_bytes: 18446744073709551615,
+        errors: 3,
+        failures: 2,
+    },
+    [
+        (
+            1,
+            File,
+            ResourceSummary {
+                events: 9,
+                operations: 4,
+                reads: 4,
+                writes: 1,
+                requested_bytes: 18446744073709551615,
+                completed_bytes: 4,
+                errors: 1,
+                failures: 1,
+            },
+            [
+                (
+                    2,
+                    Read,
+                    1,
+                    Error,
+                    Some(
+                        18446744073709551615,
+                    ),
+                    None,
+                    Some(
+                        18446744073709551615,
+                    ),
+                    OperationSummary {
+                        events: 1,
+                        duration_ticks: None,
+                    },
+                ),
+                (
+                    3,
+                    Read,
+                    1,
+                    Pending,
+                    Some(
+                        18446744073709551615,
+                    ),
+                    Some(
+                        0,
+                    ),
+                    None,
+                    OperationSummary {
+                        events: 1,
+                        duration_ticks: None,
+                    },
+                ),
+                (
+                    4,
+                    Read,
+                    1,
+                    Pending,
+                    Some(
+                        18446744073709551615,
+                    ),
+                    Some(
+                        7,
+                    ),
+                    Some(
+                        13,
+                    ),
+                    OperationSummary {
+                        events: 4,
+                        duration_ticks: Some(
+                            6,
+                        ),
+                    },
+                ),
+                (
+                    5,
+                    Write,
+                    1,
+                    Pending,
+                    Some(
+                        18446744073709551615,
+                    ),
+                    Some(
+                        0,
+                    ),
+                    Some(
+                        18446744073709551615,
+                    ),
+                    OperationSummary {
+                        events: 2,
+                        duration_ticks: Some(
+                            18446744073709551615,
+                        ),
+                    },
+                ),
+            ],
+        ),
+        (
+            2,
+            File,
+            ResourceSummary {
+                events: 1,
+                operations: 0,
+                reads: 0,
+                writes: 0,
+                requested_bytes: 0,
+                completed_bytes: 18446744073709551612,
+                errors: 1,
+                failures: 1,
+            },
+            [],
+        ),
+        (
+            18446744073709551615,
+            NamedPipe,
+            ResourceSummary {
+                events: 2,
+                operations: 1,
+                reads: 0,
+                writes: 1,
+                requested_bytes: 2,
+                completed_bytes: 2,
+                errors: 1,
+                failures: 0,
+            },
+            [
+                (
+                    18446744073709551615,
+                    Write,
+                    18446744073709551615,
+                    Canceled,
+                    None,
+                    Some(
+                        10,
+                    ),
+                    Some(
+                        5,
+                    ),
+                    OperationSummary {
+                        events: 4,
+                        duration_ticks: Some(
+                            0,
+                        ),
+                    },
+                ),
+            ],
+        ),
+    ],
+)

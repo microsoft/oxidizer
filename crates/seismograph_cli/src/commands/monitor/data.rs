@@ -2,118 +2,146 @@
 // Licensed under the MIT License.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, OnceLock};
+#[cfg(test)]
+use std::sync::LazyLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
+#[cfg(test)]
 use seismograph::recorder::event::{Event, EventKind};
+#[cfg(test)]
+pub(super) use seismograph_model::operations::Family as PrimitiveKind;
+#[cfg(test)]
+pub(super) use seismograph_model::operations::Operation;
 
-pub(super) use super::runtime::{
-    AsynchronousTaskGroupSummary, BlockingTaskGroupSummary, RuntimeMonitorSnapshot, RuntimeTaskSummary, RuntimeWorkerSummary,
-    runtime_task_id,
-};
+pub(super) use super::runtime::RuntimeTaskSummary;
 
 pub(super) struct CapturedSnapshot {
+    pub(super) view: seismograph_model::View,
+    #[cfg(test)]
     pub(super) native: Option<Arc<seismograph_rallocator::native::Snapshot>>,
+    #[cfg(test)]
     pub(super) mimalloc: Option<Arc<seismograph_rallocator::snapshot::Snapshot>>,
-    pub(super) memory: Option<MemorySnapshot>,
-    pub(super) allocations: Option<AllocationSnapshot>,
+    pub(super) memory: OnceLock<Option<MemorySnapshot>>,
+    #[cfg(test)]
+    pub(super) allocations: OnceLock<Option<AllocationSnapshot>>,
     pub(super) heap_error: Option<String>,
-    pub(super) primitives: PrimitiveSnapshot,
-    pub(super) runtime: RuntimeMonitorSnapshot,
-    pub(super) io: IoMonitorSnapshot,
-    pub(super) cache: CacheMonitorSnapshot,
-    pub(super) hotspots: OnceLock<super::hotspot_analysis::Report>,
-    pub(super) threads: ThreadSnapshot,
-    pub(super) task_events: super::task_events::TaskEventsSnapshot,
+    #[cfg(test)]
+    pub(super) primitives: OnceLock<PrimitiveSnapshot>,
+    #[cfg(test)]
+    pub(super) io: OnceLock<IoMonitorSnapshot>,
+    #[cfg(test)]
+    pub(super) cache: OnceLock<CacheMonitorSnapshot>,
+    pub(super) hotspots: OnceLock<Result<seismograph_model::hotspot::Report, String>>,
+    #[cfg(test)]
+    pub(super) threads: OnceLock<ThreadSnapshot>,
+    pub(super) selection: Option<super::filter_index::Selection>,
+    pub(super) metadata: CaptureMetadata,
     pub(super) captured_at: Option<SystemTime>,
     pub(super) captured_instant: Option<Instant>,
     pub(super) filter_index: Option<Arc<super::filter_index::FilterIndex>>,
     pub(super) filter_summary: super::filter_index::FilterSummary,
+    pub(super) ui: UiQueries,
+}
+
+#[derive(Default)]
+pub(super) struct UiQueries {
+    pub(super) allocations: Mutex<super::allocation_ui::Queries>,
+    pub(super) cache: Mutex<super::cache_ui::Queries>,
+    pub(super) io: Mutex<super::io_ui::Queries>,
+    pub(super) primitives: Mutex<super::primitive_ui::Queries>,
+    pub(super) threads: Mutex<super::thread_ui::Queries>,
+    pub(super) runtime: Mutex<super::runtime_model_ui::Queries>,
+    pub(super) task_history: Mutex<super::task_events_model_ui::Queries>,
+}
+
+#[derive(Default)]
+pub(super) struct CaptureMetadata {
+    pub(super) allocation_counters: Option<AllocationCounters>,
+}
+
+pub(super) struct AllocationCounters {
+    pub(super) thread_count: u64,
+    pub(super) total_events: u64,
+    pub(super) retained_events: u64,
+    pub(super) lost_events: u64,
 }
 
 impl CapturedSnapshot {
-    pub(super) fn hotspots(&self) -> &super::hotspot_analysis::Report {
-        self.hotspots.get_or_init(|| {
-            super::hotspot_analysis::analyze(self.allocations.as_ref(), &self.primitives, &self.runtime, &self.io, &self.cache)
-        })
+    fn index(&self) -> &super::filter_index::FilterIndex {
+        self.filter_index
+            .as_deref()
+            .expect("prepared captures own replay input; standalone fixtures must initialize the analyses they use")
     }
-}
 
-pub(super) struct RuntimeSnapshot {
-    pub(super) primitives: PrimitiveSnapshot,
-    pub(super) runtime: RuntimeMonitorSnapshot,
-    pub(super) io: IoMonitorSnapshot,
-    pub(super) cache: CacheMonitorSnapshot,
-    pub(super) threads: ThreadSnapshot,
-    pub(super) task_events: super::task_events::TaskEventsSnapshot,
-}
+    pub(super) const fn model_view(&self) -> &seismograph_model::View {
+        &self.view
+    }
 
-impl RuntimeSnapshot {
+    pub(super) fn native_heaps(&self) -> Option<&seismograph_model::heaps::NativeHeapModel> {
+        self.view.heaps().native()
+    }
+
+    pub(super) fn mimalloc_heaps(&self) -> Option<&seismograph_model::heaps::MimallocModel> {
+        self.view.heaps().mimalloc()
+    }
+
+    pub(super) fn source_total_events(&self) -> u64 {
+        self.view.capture().total_events()
+    }
+
+    pub(super) fn source_lost_events(&self) -> u64 {
+        self.view.capture().lost_events()
+    }
+
+    pub(super) fn visible_thread_count(&self) -> usize {
+        let hidden = self
+            .view
+            .capture()
+            .thread_logs()
+            .iter()
+            .filter(|thread| thread.name.starts_with("seismograph-monitor"))
+            .map(|thread| thread.thread_id)
+            .collect::<HashSet<_>>();
+        self.view
+            .threads()
+            .threads()
+            .iter()
+            .filter(|thread| !hidden.contains(&thread.id()))
+            .count()
+    }
+
+    pub(super) fn memory(&self) -> Option<&MemorySnapshot> {
+        self.memory.get_or_init(|| self.index().memory(self.selection.as_ref())).as_ref()
+    }
+
     #[cfg(test)]
-    pub(super) fn from_events(
-        decoded: &seismograph::snapshot::DecodedSnapshot,
-        addresses: &[seismograph_rallocator::callers::AddressLookup],
-        runtime_source: Option<&seismograph_runtime::snapshot::Snapshot>,
-    ) -> Self {
-        let identities = crate::allocation_identities::for_capture(&decoded.events);
-        Self::from_events_with_progress(decoded, addresses, runtime_source, identities.as_ref(), &mut |_| {})
+    pub(super) fn allocations(&self) -> Option<&AllocationSnapshot> {
+        self.allocations
+            .get_or_init(|| self.index().allocations(self.selection.as_ref()))
+            .as_ref()
     }
 
-    pub(super) fn from_events_with_progress(
-        decoded: &seismograph::snapshot::DecodedSnapshot,
-        addresses: &[seismograph_rallocator::callers::AddressLookup],
-        runtime_source: Option<&seismograph_runtime::snapshot::Snapshot>,
-        identities: Option<&crate::allocation_identities::Identities>,
-        progress: &mut impl FnMut(super::snapshot::Phase),
-    ) -> Self {
-        let task_events =
-            super::task_events::TaskEventsSnapshot::from_events_with_identities(&decoded.events, addresses, runtime_source, identities);
-        Self::from_events_with_attribution(decoded, addresses, runtime_source, task_events, identities, progress)
+    #[cfg(test)]
+    pub(super) fn primitives(&self) -> &PrimitiveSnapshot {
+        self.primitives.get_or_init(|| self.index().primitives(self.selection.as_ref()))
     }
 
-    // #[gamma::skip(all, reason = "This private snapshot projection combines retained events, attribution, and source metadata; focused snapshot tests cover the resulting model")]
-    pub(super) fn from_events_with_attribution(
-        decoded: &seismograph::snapshot::DecodedSnapshot,
-        addresses: &[seismograph_rallocator::callers::AddressLookup],
-        runtime_source: Option<&seismograph_runtime::snapshot::Snapshot>,
-        task_events: super::task_events::TaskEventsSnapshot,
-        identities: Option<&crate::allocation_identities::Identities>,
-        progress: &mut impl FnMut(super::snapshot::Phase),
-    ) -> Self {
-        use super::snapshot::Phase;
-        progress(Phase::Primitives);
-        let primitives = PrimitiveSnapshot::from_events(
-            decoded.events.total_events,
-            decoded.events.lost_events,
-            &decoded.events.events,
-            addresses,
-        );
-        progress(Phase::Runtime);
-        let mut runtime = RuntimeMonitorSnapshot::from_events(&decoded.events, runtime_source, addresses);
-        for task in runtime.workers.iter_mut().flat_map(|worker| &mut worker.tasks) {
-            task.operations = task_events
-                .tasks
-                .get(&(task.runtime_id, task.task_id))
-                .map_or(0, |events| events.inferred_events);
-        }
-        progress(Phase::Io);
-        let io = IoMonitorSnapshot::from_events(&decoded.events);
-        progress(Phase::Cache);
-        let cache = CacheMonitorSnapshot::from_events(&decoded.events);
-        progress(Phase::Threads);
-        let threads = ThreadSnapshot::from_events_with_identities(&decoded.events, addresses, identities);
-        Self {
-            primitives,
-            runtime,
-            io,
-            cache,
-            threads,
-            task_events,
-        }
+    #[cfg(test)]
+    pub(super) fn threads(&self) -> &ThreadSnapshot {
+        self.threads.get_or_init(|| self.index().threads(self.selection.as_ref()))
+    }
+
+    pub(super) fn hotspots(&self) -> Result<&seismograph_model::hotspot::Report, &str> {
+        self.hotspots
+            .get_or_init(|| Ok(seismograph_model::hotspot::Analyzer::default().analyze_view(self.model_view())))
+            .as_ref()
+            .map_err(String::as_str)
     }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct IoMonitorSnapshot {
     pub(super) total_events: u64,
     pub(super) retained_events: u64,
@@ -121,12 +149,13 @@ pub(super) struct IoMonitorSnapshot {
     pub(super) resources: Vec<IoResourceSummary>,
 }
 
+#[cfg(test)]
 impl IoMonitorSnapshot {
     #[expect(
         clippy::too_many_lines,
         reason = "I/O start and finish events are paired in one ordered pass so partial retained operations remain explicit"
     )]
-    fn from_events(events: &seismograph::recorder::event::Events) -> Self {
+    pub(super) fn from_events(events: &seismograph::recorder::event::Events) -> Self {
         use seismograph::recorder::io::IoOutcome;
 
         #[derive(Default)]
@@ -277,6 +306,7 @@ impl IoMonitorSnapshot {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct IoResourceSummary {
     pub(super) resource_id: u64,
     pub(super) kind: seismograph::recorder::io::IoResourceKind,
@@ -292,6 +322,7 @@ pub(super) struct IoResourceSummary {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct IoOperationSummary {
     pub(super) operation_id: u64,
     pub(super) kind: IoOperationKind,
@@ -308,11 +339,13 @@ pub(super) struct IoOperationSummary {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) enum IoOperationKind {
     Read,
     Write,
 }
 
+#[cfg(test)]
 impl IoOperationKind {
     pub(super) const fn label(self) -> &'static str {
         match self {
@@ -322,7 +355,8 @@ impl IoOperationKind {
     }
 }
 
-const CACHE_EVENT_KINDS: [seismograph::recorder::event::EventKind; 22] = {
+#[cfg(test)]
+pub(super) const CACHE_EVENT_KINDS: [seismograph::recorder::event::EventKind; 22] = {
     [
         EventKind::CacheHit,
         EventKind::CacheMiss,
@@ -350,6 +384,7 @@ const CACHE_EVENT_KINDS: [seismograph::recorder::event::EventKind; 22] = {
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct CacheMonitorSnapshot {
     pub(super) total_events: u64,
     pub(super) retained_events: u64,
@@ -357,8 +392,9 @@ pub(super) struct CacheMonitorSnapshot {
     pub(super) tiers: Vec<CacheTierSummary>,
 }
 
+#[cfg(test)]
 impl CacheMonitorSnapshot {
-    fn from_events(events: &seismograph::recorder::event::Events) -> Self {
+    pub(super) fn from_events(events: &seismograph::recorder::event::Events) -> Self {
         #[derive(Default)]
         struct TierBuilder {
             counts: [u64; CACHE_EVENT_KINDS.len()],
@@ -425,6 +461,7 @@ impl CacheMonitorSnapshot {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct CacheTierSummary {
     pub(super) tier_id: u64,
     pub(super) fallback: bool,
@@ -436,11 +473,13 @@ pub(super) struct CacheTierSummary {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct CacheOperationSummary {
     pub(super) kind: seismograph::recorder::event::EventKind,
     pub(super) events: u64,
 }
 
+#[cfg(test)]
 pub(super) const fn cache_event_label(kind: seismograph::recorder::event::EventKind) -> &'static str {
     match kind {
         EventKind::CacheHit => "Hit",
@@ -470,7 +509,9 @@ pub(super) const fn cache_event_label(kind: seismograph::recorder::event::EventK
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct AllocationSnapshot {
+    #[cfg(test)]
     pub(super) records: Vec<AllocationRecord>,
     pub(super) thread_count: u64,
     pub(super) total_events: u64,
@@ -479,6 +520,7 @@ pub(super) struct AllocationSnapshot {
     pub(super) hotspots: Vec<AllocationHotspot>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct AllocationRecord {
     operation: &'static str,
@@ -497,6 +539,7 @@ pub(super) struct AllocationRecord {
     complete_stack: Arc<[String]>,
 }
 
+#[cfg(test)]
 impl AllocationRecord {
     pub(super) fn label(&self) -> String {
         let storage = self.resize.map_or_else(
@@ -563,6 +606,7 @@ pub(super) struct AllocationHotspot {
     complete_stack: Vec<String>,
 }
 
+#[cfg(test)]
 impl AllocationHotspot {
     pub(super) fn stack(&self, filter: AllocationStackFilter) -> &[String] {
         match filter {
@@ -592,14 +636,16 @@ impl AllocationStackFilter {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct PrimitiveSnapshot {
     pub(super) total_events: u64,
     pub(super) lost_events: u64,
     pub(super) groups: Vec<PrimitiveGroup>,
 }
 
+#[cfg(test)]
 impl PrimitiveSnapshot {
-    fn from_events(
+    pub(super) fn from_events(
         total_events: u64,
         lost_events: u64,
         events: &[seismograph::recorder::event::Event],
@@ -607,7 +653,7 @@ impl PrimitiveSnapshot {
     ) -> Self {
         let lookups = addresses.iter().map(|lookup| (lookup.address, lookup)).collect::<HashMap<_, _>>();
         let mut events_by_kind = HashMap::<EventKind, Vec<&Event>>::new();
-        for kind in PrimitiveKind::ALL {
+        for kind in PrimitiveKind::PRIMITIVES {
             for operation in kind.operations() {
                 events_by_kind.entry(operation.event_kind()).or_default();
             }
@@ -617,7 +663,7 @@ impl PrimitiveSnapshot {
                 selected.push(event);
             }
         }
-        let mut groups = PrimitiveKind::ALL
+        let mut groups = PrimitiveKind::PRIMITIVES
             .into_iter()
             .map(|kind| PrimitiveGroup::from_events(kind, &events_by_kind, &lookups))
             .filter(|group| group.events != 0)
@@ -638,6 +684,7 @@ impl PrimitiveSnapshot {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct PrimitiveGroup {
     pub(super) kind: PrimitiveKind,
     pub(super) events: u64,
@@ -646,6 +693,7 @@ pub(super) struct PrimitiveGroup {
     pub(super) operations: Vec<PrimitiveOperation>,
 }
 
+#[cfg(test)]
 impl PrimitiveGroup {
     fn from_events(
         kind: PrimitiveKind,
@@ -678,6 +726,7 @@ impl PrimitiveGroup {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn sorted_operations(&self, sort: PrimitiveSort, descending: bool) -> Vec<&PrimitiveOperation> {
         let mut operations = self.operations.iter().filter(|operation| operation.events != 0).collect::<Vec<_>>();
         operations.sort_unstable_by(|left, right| {
@@ -696,17 +745,19 @@ impl PrimitiveGroup {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct PrimitiveOperation {
-    pub(super) kind: PrimitiveOperationKind,
+    pub(super) kind: Operation,
     pub(super) events: u64,
     pub(super) objects: u64,
     pub(super) threads: u64,
     pub(super) hotspots: Vec<PrimitiveHotspot>,
 }
 
+#[cfg(test)]
 impl PrimitiveOperation {
     fn from_events(
-        kind: PrimitiveOperationKind,
+        kind: Operation,
         events: &[&seismograph::recorder::event::Event],
         lookups: &HashMap<u64, &seismograph_rallocator::callers::AddressLookup>,
         object_ids: &HashSet<u64>,
@@ -751,12 +802,14 @@ impl PrimitiveOperation {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct PrimitiveHotspot {
     pub(super) count: u64,
     application_stack: Vec<String>,
     complete_stack: Vec<String>,
 }
 
+#[cfg(test)]
 impl PrimitiveHotspot {
     pub(super) fn stack(&self, filter: AllocationStackFilter) -> &[String] {
         match filter {
@@ -767,232 +820,6 @@ impl PrimitiveHotspot {
 
     pub(super) fn location(&self, filter: AllocationStackFilter) -> &str {
         self.stack(filter).first().map_or("Backtraces disabled", String::as_str)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum PrimitiveKind {
-    Arc,
-    Mutex,
-    RwLock,
-    Barrier,
-    Condvar,
-    Notify,
-    Once,
-    Channel,
-}
-
-impl PrimitiveKind {
-    const ALL: [Self; 8] = [
-        Self::Arc,
-        Self::Mutex,
-        Self::RwLock,
-        Self::Barrier,
-        Self::Condvar,
-        Self::Notify,
-        Self::Once,
-        Self::Channel,
-    ];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::Arc => "Arc",
-            Self::Mutex => "Mutex",
-            Self::RwLock => "RwLock",
-            Self::Barrier => "Barrier",
-            Self::Condvar => "Condvar",
-            Self::Notify => "Notify",
-            Self::Once => "OnceLock / LazyLock",
-            Self::Channel => "Channel",
-        }
-    }
-
-    const fn operations(self) -> &'static [PrimitiveOperationKind] {
-        match self {
-            Self::Arc => &PrimitiveOperationKind::ARC,
-            Self::Mutex => &PrimitiveOperationKind::MUTEX,
-            Self::RwLock => &PrimitiveOperationKind::RW_LOCK,
-            Self::Barrier => &PrimitiveOperationKind::BARRIER,
-            Self::Condvar => &PrimitiveOperationKind::CONDVAR,
-            Self::Notify => &PrimitiveOperationKind::NOTIFY,
-            Self::Once => &PrimitiveOperationKind::ONCE,
-            Self::Channel => &PrimitiveOperationKind::CHANNEL,
-        }
-    }
-
-    #[cfg(test)]
-    fn identifies(self, kind: seismograph::recorder::event::EventKind) -> bool {
-        self.operations()
-            .iter()
-            .filter(|operation| !operation.is_lock_poison())
-            .any(|operation| operation.event_kind() == kind)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum PrimitiveOperationKind {
-    ArcCreate,
-    ArcClone,
-    ArcDeref,
-    ArcDrop,
-    ArcRelocate,
-    MutexAccess,
-    MutexContention,
-    MutexRelease,
-    RwLockReadAccess,
-    RwLockReadContention,
-    RwLockReadRelease,
-    RwLockWriteAccess,
-    RwLockWriteContention,
-    RwLockWriteRelease,
-    BarrierAccess,
-    BarrierContention,
-    BarrierRelease,
-    CondvarAccess,
-    CondvarContention,
-    CondvarNotify,
-    NotifyAccess,
-    NotifyContention,
-    NotifySignal,
-    OnceAccess,
-    OnceContention,
-    OnceInitialize,
-    ChannelSend,
-    ChannelSendContention,
-    ChannelReceive,
-    ChannelReceiveContention,
-    ChannelClose,
-    ChannelHighWatermark,
-    LockPoisoned,
-    LockPoisonObserved,
-    LockPoisonCleared,
-}
-
-impl PrimitiveOperationKind {
-    const ARC: [Self; 5] = [Self::ArcCreate, Self::ArcClone, Self::ArcDeref, Self::ArcDrop, Self::ArcRelocate];
-    const MUTEX: [Self; 6] = [
-        Self::MutexAccess,
-        Self::MutexContention,
-        Self::MutexRelease,
-        Self::LockPoisoned,
-        Self::LockPoisonObserved,
-        Self::LockPoisonCleared,
-    ];
-    const RW_LOCK: [Self; 9] = [
-        Self::RwLockReadAccess,
-        Self::RwLockReadContention,
-        Self::RwLockReadRelease,
-        Self::RwLockWriteAccess,
-        Self::RwLockWriteContention,
-        Self::RwLockWriteRelease,
-        Self::LockPoisoned,
-        Self::LockPoisonObserved,
-        Self::LockPoisonCleared,
-    ];
-    const BARRIER: [Self; 3] = [Self::BarrierAccess, Self::BarrierContention, Self::BarrierRelease];
-    const CONDVAR: [Self; 3] = [Self::CondvarAccess, Self::CondvarContention, Self::CondvarNotify];
-    const NOTIFY: [Self; 3] = [Self::NotifyAccess, Self::NotifyContention, Self::NotifySignal];
-    const ONCE: [Self; 3] = [Self::OnceAccess, Self::OnceContention, Self::OnceInitialize];
-    const CHANNEL: [Self; 6] = [
-        Self::ChannelSend,
-        Self::ChannelSendContention,
-        Self::ChannelReceive,
-        Self::ChannelReceiveContention,
-        Self::ChannelClose,
-        Self::ChannelHighWatermark,
-    ];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::ArcCreate => "Create",
-            Self::ArcClone => "Clone",
-            Self::ArcDeref => "Deref",
-            Self::ArcDrop => "Final drop",
-            Self::ArcRelocate => "Relocate",
-            Self::MutexAccess => "Acquisition",
-            Self::MutexContention | Self::OnceContention => "Contention",
-            Self::MutexRelease => "Release",
-            Self::RwLockReadAccess => "Read acquisition",
-            Self::RwLockReadContention => "Read contention",
-            Self::RwLockReadRelease => "Read release",
-            Self::RwLockWriteAccess => "Write acquisition",
-            Self::RwLockWriteContention => "Write contention",
-            Self::RwLockWriteRelease => "Write release",
-            Self::BarrierAccess | Self::CondvarAccess | Self::NotifyAccess => "Completed wait",
-            Self::BarrierContention | Self::CondvarContention => "Blocked wait",
-            Self::NotifyContention => "No immediate permit",
-            Self::BarrierRelease => "Generation release",
-            Self::CondvarNotify | Self::NotifySignal => "Notification",
-            Self::OnceAccess => "Access",
-            Self::OnceInitialize => "Initialization",
-            Self::ChannelSend => "Send",
-            Self::ChannelReceive => "Receive",
-            Self::ChannelSendContention => "Send contention",
-            Self::ChannelReceiveContention => "Receive wait (empty)",
-            Self::ChannelClose => "Close",
-            Self::ChannelHighWatermark => "High watermark",
-            Self::LockPoisoned => "Poisoned",
-            Self::LockPoisonObserved => "Poison observed",
-            Self::LockPoisonCleared => "Poison cleared",
-        }
-    }
-
-    const fn event_kind(self) -> seismograph::recorder::event::EventKind {
-        match self {
-            Self::ArcCreate => EventKind::ArcCreate,
-            Self::ArcClone => EventKind::ArcClone,
-            Self::ArcDeref => EventKind::ArcDeref,
-            Self::ArcDrop => EventKind::ArcDrop,
-            Self::ArcRelocate => EventKind::ArcRelocate,
-            Self::MutexAccess => EventKind::MutexAccess,
-            Self::MutexContention => EventKind::MutexContention,
-            Self::MutexRelease => EventKind::MutexRelease,
-            Self::RwLockReadAccess => EventKind::RwLockReadAccess,
-            Self::RwLockReadContention => EventKind::RwLockReadContention,
-            Self::RwLockReadRelease => EventKind::RwLockReadRelease,
-            Self::RwLockWriteAccess => EventKind::RwLockWriteAccess,
-            Self::RwLockWriteContention => EventKind::RwLockWriteContention,
-            Self::RwLockWriteRelease => EventKind::RwLockWriteRelease,
-            Self::BarrierAccess => EventKind::BarrierAccess,
-            Self::BarrierContention => EventKind::BarrierContention,
-            Self::BarrierRelease => EventKind::BarrierRelease,
-            Self::CondvarAccess => EventKind::CondvarAccess,
-            Self::CondvarContention => EventKind::CondvarContention,
-            Self::CondvarNotify => EventKind::CondvarNotify,
-            Self::NotifyAccess => EventKind::NotifyAccess,
-            Self::NotifyContention => EventKind::NotifyContention,
-            Self::NotifySignal => EventKind::NotifySignal,
-            Self::OnceAccess => EventKind::OnceAccess,
-            Self::OnceContention => EventKind::OnceContention,
-            Self::OnceInitialize => EventKind::OnceInitialize,
-            Self::ChannelSend => EventKind::ChannelSend,
-            Self::ChannelSendContention => EventKind::ChannelSendContention,
-            Self::ChannelReceive => EventKind::ChannelReceive,
-            Self::ChannelReceiveContention => EventKind::ChannelReceiveContention,
-            Self::ChannelClose => EventKind::ChannelClose,
-            Self::ChannelHighWatermark => EventKind::ChannelHighWatermark,
-            Self::LockPoisoned => EventKind::LockPoisoned,
-            Self::LockPoisonObserved => EventKind::LockPoisonObserved,
-            Self::LockPoisonCleared => EventKind::LockPoisonCleared,
-        }
-    }
-
-    const fn is_lock_poison(self) -> bool {
-        matches!(self, Self::LockPoisoned | Self::LockPoisonObserved | Self::LockPoisonCleared)
-    }
-
-    pub(super) const fn is_contention(self) -> bool {
-        matches!(
-            self,
-            Self::MutexContention
-                | Self::RwLockReadContention
-                | Self::RwLockWriteContention
-                | Self::BarrierContention
-                | Self::CondvarContention
-                | Self::NotifyContention
-                | Self::OnceContention
-                | Self::ChannelSendContention
-        )
     }
 }
 
@@ -1025,11 +852,13 @@ impl PrimitiveSort {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct ThreadSnapshot {
     pub(super) threads: Vec<ThreadSummary>,
     pub(super) hidden_internal_threads: usize,
 }
 
+#[cfg(test)]
 impl ThreadSnapshot {
     #[cfg(test)]
     fn from_events(decoded: &seismograph::recorder::event::Events, addresses: &[seismograph_rallocator::callers::AddressLookup]) -> Self {
@@ -1037,14 +866,13 @@ impl ThreadSnapshot {
         Self::from_events_with_identities(decoded, addresses, identities.as_ref())
     }
 
-    // #[gamma::skip(all, reason = "This private snapshot projection combines retained events with task identities; focused snapshot tests cover the resulting model")]
-    fn from_events_with_identities(
+    pub(super) fn from_events_with_identities(
         decoded: &seismograph::recorder::event::Events,
         addresses: &[seismograph_rallocator::callers::AddressLookup],
         identities: Option<&crate::allocation_identities::Identities>,
     ) -> Self {
         static OPERATIONS: LazyLock<HashMap<EventKind, usize>> = LazyLock::new(|| {
-            ThreadOperationKind::ALL
+            Operation::ALL
                 .into_iter()
                 .enumerate()
                 .map(|(index, kind)| (kind.event_kind(), index))
@@ -1190,7 +1018,7 @@ impl ThreadSnapshot {
             .map(|(thread_id, metadata)| {
                 let events = events_by_thread.get(&thread_id).map_or(&[][..], Vec::as_slice);
                 let retained_events = u64::try_from(events.len()).unwrap_or(u64::MAX);
-                let operations = ThreadOperationKind::ALL
+                let operations = Operation::ALL
                     .into_iter()
                     .map(|kind| ThreadOperation::from_events(kind, events, &events_by_object, &decoded.threads, &mut stacks))
                     .filter(|operation| operation.events != 0)
@@ -1219,6 +1047,7 @@ impl ThreadSnapshot {
     }
 }
 
+#[cfg(test)]
 fn empty_thread_summary(thread_id: u64) -> ThreadSummary {
     ThreadSummary {
         thread_id,
@@ -1226,7 +1055,7 @@ fn empty_thread_summary(thread_id: u64) -> ThreadSummary {
         total_events: 0,
         retained_events: 0,
         lost_events: 0,
-        operations: ThreadOperationKind::ALL
+        operations: Operation::ALL
             .into_iter()
             .map(|kind| ThreadOperation {
                 kind,
@@ -1238,11 +1067,13 @@ fn empty_thread_summary(thread_id: u64) -> ThreadSummary {
     }
 }
 
+#[cfg(test)]
 struct ThreadObjectEvent<'a> {
     object_id: u64,
     event: &'a seismograph::recorder::event::Event,
 }
 
+#[cfg(test)]
 fn accumulate_thread_objects<'a>(
     objects: &[ThreadObjectEvent<'a>],
     threads: &mut HashMap<u64, ThreadSummary>,
@@ -1258,7 +1089,7 @@ fn accumulate_thread_objects<'a>(
             let operation = *operations_by_kind
                 .get(&first.event.kind)
                 .expect("the index includes every operation used to collect objects");
-            let kind = ThreadOperationKind::ALL[operation];
+            let kind = Operation::ALL[operation];
             threads
                 .get_mut(&thread_id)
                 .unwrap_or_else(|| unreachable!("all event threads were indexed"))
@@ -1300,6 +1131,7 @@ fn accumulate_thread_objects<'a>(
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct ThreadSummary {
     pub(super) thread_id: u64,
     pub(super) name: String,
@@ -1310,17 +1142,19 @@ pub(super) struct ThreadSummary {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct ThreadOperation {
-    pub(super) kind: ThreadOperationKind,
+    pub(super) kind: Operation,
     pub(super) events: u64,
     pub(super) objects: u64,
     pub(super) participants: Vec<ThreadParticipant>,
 }
 
+#[cfg(test)]
 impl ThreadOperation {
     #[cfg(test)]
     fn from_events<'a>(
-        kind: ThreadOperationKind,
+        kind: Operation,
         events: &[&'a seismograph::recorder::event::Event],
         events_by_object: &HashMap<u64, Vec<&'a seismograph::recorder::event::Event>>,
         thread_logs: &[seismograph::recorder::thread::ThreadLog],
@@ -1394,6 +1228,7 @@ impl ThreadOperation {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct ThreadParticipant {
     pub(super) thread_id: u64,
     pub(super) name: String,
@@ -1402,6 +1237,7 @@ pub(super) struct ThreadParticipant {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct ThreadObject {
     pub(super) object_id: u64,
     pub(super) selected_events: u64,
@@ -1410,10 +1246,11 @@ pub(super) struct ThreadObject {
     related_stacks: ThreadStackSet,
 }
 
+#[cfg(test)]
 impl ThreadObject {
     #[cfg(test)]
     fn from_events<'a>(
-        kind: ThreadOperationKind,
+        kind: Operation,
         object_id: u64,
         selected_events: &[&'a seismograph::recorder::event::Event],
         related_events: &[&'a seismograph::recorder::event::Event],
@@ -1442,24 +1279,28 @@ impl ThreadObject {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(super) struct ThreadStack {
     pub(super) count: u64,
     frames: Arc<ThreadFrames>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 struct ThreadFrames {
     application: Vec<String>,
     complete: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 enum ThreadStackSet {
     Empty,
     One(ThreadStack),
     Many(Vec<ThreadStack>),
 }
 
+#[cfg(test)]
 impl ThreadStackSet {
     fn first(&self) -> Option<&ThreadStack> {
         match self {
@@ -1470,6 +1311,7 @@ impl ThreadStackSet {
     }
 }
 
+#[cfg(test)]
 impl From<Vec<ThreadStack>> for ThreadStackSet {
     fn from(mut stacks: Vec<ThreadStack>) -> Self {
         match stacks.len() {
@@ -1480,6 +1322,7 @@ impl From<Vec<ThreadStack>> for ThreadStackSet {
     }
 }
 
+#[cfg(test)]
 impl ThreadStack {
     pub(super) fn stack(&self, filter: AllocationStackFilter) -> &[String] {
         match filter {
@@ -1490,12 +1333,14 @@ impl ThreadStack {
 }
 
 /// Resolves each distinct stack once, even when millions of objects share it.
+#[cfg(test)]
 struct ThreadStacks<'a> {
     lookups: HashMap<u64, &'a seismograph_rallocator::callers::AddressLookup>,
     allocation: HashMap<&'a [seismograph::recorder::event::Address], ThreadStack>,
     primitive: HashMap<&'a [seismograph::recorder::event::Address], ThreadStack>,
 }
 
+#[cfg(test)]
 impl<'a> ThreadStacks<'a> {
     fn new(addresses: &'a [seismograph_rallocator::callers::AddressLookup]) -> Self {
         Self {
@@ -1505,7 +1350,7 @@ impl<'a> ThreadStacks<'a> {
         }
     }
 
-    fn get(&mut self, addresses: &'a [seismograph::recorder::event::Address], kind: ThreadOperationKind, count: u64) -> ThreadStack {
+    fn get(&mut self, addresses: &'a [seismograph::recorder::event::Address], kind: Operation, count: u64) -> ThreadStack {
         let cache = if kind.is_allocation() {
             &mut self.allocation
         } else {
@@ -1532,9 +1377,10 @@ impl<'a> ThreadStacks<'a> {
     }
 }
 
+#[cfg(test)]
 fn thread_stacks<'a>(
     events: impl Iterator<Item = &'a seismograph::recorder::event::Event>,
-    kind: ThreadOperationKind,
+    kind: Operation,
     cache: &mut ThreadStacks<'a>,
 ) -> ThreadStackSet {
     let mut events = events;
@@ -1563,320 +1409,6 @@ fn thread_stacks<'a>(
         .collect::<Vec<_>>();
     stacks.sort_unstable_by_key(|stack| std::cmp::Reverse(stack.count));
     stacks.into()
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum ThreadOperationKind {
-    Allocation,
-    Reallocation,
-    Deallocation,
-    ArcCreate,
-    ArcClone,
-    ArcDeref,
-    ArcDrop,
-    ArcRelocate,
-    MutexAccess,
-    MutexContention,
-    MutexRelease,
-    RwLockReadAccess,
-    RwLockReadContention,
-    RwLockReadRelease,
-    RwLockWriteAccess,
-    RwLockWriteContention,
-    RwLockWriteRelease,
-    BarrierAccess,
-    BarrierContention,
-    BarrierRelease,
-    CondvarAccess,
-    CondvarContention,
-    CondvarNotify,
-    NotifyAccess,
-    NotifyContention,
-    NotifySignal,
-    OnceAccess,
-    OnceContention,
-    OnceInitialize,
-    ChannelSend,
-    ChannelSendContention,
-    ChannelReceive,
-    ChannelReceiveContention,
-    ChannelClose,
-    ChannelHighWatermark,
-    LockPoisoned,
-    LockPoisonObserved,
-    LockPoisonCleared,
-}
-
-impl ThreadOperationKind {
-    pub(super) const ALL: [Self; 38] = [
-        Self::Allocation,
-        Self::Reallocation,
-        Self::Deallocation,
-        Self::ArcCreate,
-        Self::ArcClone,
-        Self::ArcDeref,
-        Self::ArcDrop,
-        Self::ArcRelocate,
-        Self::MutexAccess,
-        Self::MutexContention,
-        Self::MutexRelease,
-        Self::RwLockReadAccess,
-        Self::RwLockReadContention,
-        Self::RwLockReadRelease,
-        Self::RwLockWriteAccess,
-        Self::RwLockWriteContention,
-        Self::RwLockWriteRelease,
-        Self::BarrierAccess,
-        Self::BarrierContention,
-        Self::BarrierRelease,
-        Self::CondvarAccess,
-        Self::CondvarContention,
-        Self::CondvarNotify,
-        Self::NotifyAccess,
-        Self::NotifyContention,
-        Self::NotifySignal,
-        Self::OnceAccess,
-        Self::OnceContention,
-        Self::OnceInitialize,
-        Self::ChannelSend,
-        Self::ChannelSendContention,
-        Self::ChannelReceive,
-        Self::ChannelReceiveContention,
-        Self::ChannelClose,
-        Self::ChannelHighWatermark,
-        Self::LockPoisoned,
-        Self::LockPoisonObserved,
-        Self::LockPoisonCleared,
-    ];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::Allocation => "Allocation",
-            Self::Reallocation => "Allocation resize",
-            Self::Deallocation => "Deallocation",
-            Self::ArcCreate => "Arc create",
-            Self::ArcClone => "Arc clone",
-            Self::ArcDeref => "Arc deref",
-            Self::ArcDrop => "Arc final drop",
-            Self::ArcRelocate => "Arc relocation",
-            Self::MutexAccess => "Mutex acquisition",
-            Self::MutexContention => "Mutex contention",
-            Self::MutexRelease => "Mutex release",
-            Self::RwLockReadAccess => "RwLock read acquisition",
-            Self::RwLockReadContention => "RwLock read contention",
-            Self::RwLockReadRelease => "RwLock read release",
-            Self::RwLockWriteAccess => "RwLock write acquisition",
-            Self::RwLockWriteContention => "RwLock write contention",
-            Self::RwLockWriteRelease => "RwLock write release",
-            Self::BarrierAccess => "Barrier completed wait",
-            Self::BarrierContention => "Barrier blocked wait",
-            Self::BarrierRelease => "Barrier generation release",
-            Self::CondvarAccess => "Condvar completed wait",
-            Self::CondvarContention => "Condvar blocked wait",
-            Self::CondvarNotify => "Condvar notification",
-            Self::NotifyAccess => "Notify completed wait",
-            Self::NotifyContention => "Notify no immediate permit",
-            Self::NotifySignal => "Notify notification",
-            Self::OnceAccess => "Once value access",
-            Self::OnceContention => "Once initialization contention",
-            Self::OnceInitialize => "Once initialization",
-            Self::ChannelSend => "Channel send",
-            Self::ChannelSendContention => "Channel send contention",
-            Self::ChannelReceive => "Channel receive",
-            Self::ChannelReceiveContention => "Channel receive wait (empty)",
-            Self::ChannelClose => "Channel close",
-            Self::ChannelHighWatermark => "Channel high watermark",
-            Self::LockPoisoned => "Lock poisoned",
-            Self::LockPoisonObserved => "Lock poison observed",
-            Self::LockPoisonCleared => "Lock poison cleared",
-        }
-    }
-
-    pub(super) const fn relationship_label(self) -> &'static str {
-        match self {
-            Self::Allocation => "Threads that resized or deallocated these allocations",
-            Self::Reallocation => "Threads observed on these allocation lifetimes",
-            Self::Deallocation => "Threads that created or resized these allocations",
-            Self::ArcCreate | Self::ArcClone | Self::ArcDeref | Self::ArcDrop | Self::ArcRelocate => {
-                "Threads (including self) observed on the same Arc objects"
-            }
-            Self::MutexAccess | Self::MutexContention | Self::MutexRelease => "Threads (including self) observed on the same Mutex objects",
-            Self::RwLockReadAccess
-            | Self::RwLockReadContention
-            | Self::RwLockReadRelease
-            | Self::RwLockWriteAccess
-            | Self::RwLockWriteContention
-            | Self::RwLockWriteRelease => "Threads (including self) observed on the same RwLock objects",
-            Self::BarrierAccess | Self::BarrierContention | Self::BarrierRelease => {
-                "Threads (including self) observed on the same Barrier objects"
-            }
-            Self::CondvarAccess | Self::CondvarContention | Self::CondvarNotify => {
-                "Threads (including self) observed on the same Condvar objects"
-            }
-            Self::NotifyAccess | Self::NotifyContention | Self::NotifySignal => {
-                "Threads (including self) observed on the same Notify objects"
-            }
-            Self::OnceAccess | Self::OnceContention | Self::OnceInitialize => {
-                "Threads (including self) observed on the same once-initialized objects"
-            }
-            Self::ChannelSend
-            | Self::ChannelSendContention
-            | Self::ChannelReceive
-            | Self::ChannelReceiveContention
-            | Self::ChannelClose
-            | Self::ChannelHighWatermark => "Threads (including self) observed on the same Channel objects",
-            Self::LockPoisoned | Self::LockPoisonObserved | Self::LockPoisonCleared => {
-                "Threads (including self) observed on the same Mutex or RwLock objects"
-            }
-        }
-    }
-
-    pub(super) const fn is_contention(self) -> bool {
-        matches!(
-            self,
-            Self::MutexContention
-                | Self::RwLockReadContention
-                | Self::RwLockWriteContention
-                | Self::BarrierContention
-                | Self::CondvarContention
-                | Self::NotifyContention
-                | Self::OnceContention
-                | Self::ChannelSendContention
-        )
-    }
-
-    pub(super) const fn is_allocation(self) -> bool {
-        matches!(self, Self::Allocation | Self::Reallocation | Self::Deallocation)
-    }
-
-    pub(super) const fn event_kind(self) -> seismograph::recorder::event::EventKind {
-        match self {
-            Self::Allocation => EventKind::Allocation,
-            Self::Reallocation => EventKind::Reallocation,
-            Self::Deallocation => EventKind::Deallocation,
-            Self::ArcCreate => EventKind::ArcCreate,
-            Self::ArcClone => EventKind::ArcClone,
-            Self::ArcDeref => EventKind::ArcDeref,
-            Self::ArcDrop => EventKind::ArcDrop,
-            Self::ArcRelocate => EventKind::ArcRelocate,
-            Self::MutexAccess => EventKind::MutexAccess,
-            Self::MutexContention => EventKind::MutexContention,
-            Self::MutexRelease => EventKind::MutexRelease,
-            Self::RwLockReadAccess => EventKind::RwLockReadAccess,
-            Self::RwLockReadContention => EventKind::RwLockReadContention,
-            Self::RwLockReadRelease => EventKind::RwLockReadRelease,
-            Self::RwLockWriteAccess => EventKind::RwLockWriteAccess,
-            Self::RwLockWriteContention => EventKind::RwLockWriteContention,
-            Self::RwLockWriteRelease => EventKind::RwLockWriteRelease,
-            Self::BarrierAccess => EventKind::BarrierAccess,
-            Self::BarrierContention => EventKind::BarrierContention,
-            Self::BarrierRelease => EventKind::BarrierRelease,
-            Self::CondvarAccess => EventKind::CondvarAccess,
-            Self::CondvarContention => EventKind::CondvarContention,
-            Self::CondvarNotify => EventKind::CondvarNotify,
-            Self::NotifyAccess => EventKind::NotifyAccess,
-            Self::NotifyContention => EventKind::NotifyContention,
-            Self::NotifySignal => EventKind::NotifySignal,
-            Self::OnceAccess => EventKind::OnceAccess,
-            Self::OnceContention => EventKind::OnceContention,
-            Self::OnceInitialize => EventKind::OnceInitialize,
-            Self::ChannelSend => EventKind::ChannelSend,
-            Self::ChannelSendContention => EventKind::ChannelSendContention,
-            Self::ChannelReceive => EventKind::ChannelReceive,
-            Self::ChannelReceiveContention => EventKind::ChannelReceiveContention,
-            Self::ChannelClose => EventKind::ChannelClose,
-            Self::ChannelHighWatermark => EventKind::ChannelHighWatermark,
-            Self::LockPoisoned => EventKind::LockPoisoned,
-            Self::LockPoisonObserved => EventKind::LockPoisonObserved,
-            Self::LockPoisonCleared => EventKind::LockPoisonCleared,
-        }
-    }
-
-    const fn is_related(self, kind: seismograph::recorder::event::EventKind) -> bool {
-        match self {
-            Self::Allocation => matches!(kind, EventKind::Reallocation | EventKind::Deallocation),
-            Self::Reallocation => matches!(kind, EventKind::Allocation | EventKind::Reallocation | EventKind::Deallocation),
-            Self::Deallocation => matches!(kind, EventKind::Allocation | EventKind::Reallocation),
-            Self::ArcCreate | Self::ArcClone | Self::ArcDeref | Self::ArcDrop | Self::ArcRelocate => matches!(
-                kind,
-                EventKind::ArcCreate | EventKind::ArcClone | EventKind::ArcDeref | EventKind::ArcDrop | EventKind::ArcRelocate
-            ),
-            Self::MutexAccess | Self::MutexContention | Self::MutexRelease => {
-                matches!(
-                    kind,
-                    EventKind::MutexAccess
-                        | EventKind::MutexContention
-                        | EventKind::MutexRelease
-                        | EventKind::LockPoisoned
-                        | EventKind::LockPoisonObserved
-                        | EventKind::LockPoisonCleared
-                )
-            }
-            Self::RwLockReadAccess
-            | Self::RwLockReadContention
-            | Self::RwLockReadRelease
-            | Self::RwLockWriteAccess
-            | Self::RwLockWriteContention
-            | Self::RwLockWriteRelease => matches!(
-                kind,
-                EventKind::RwLockReadAccess
-                    | EventKind::RwLockReadContention
-                    | EventKind::RwLockReadRelease
-                    | EventKind::RwLockWriteAccess
-                    | EventKind::RwLockWriteContention
-                    | EventKind::RwLockWriteRelease
-                    | EventKind::LockPoisoned
-                    | EventKind::LockPoisonObserved
-                    | EventKind::LockPoisonCleared
-            ),
-            Self::BarrierAccess | Self::BarrierContention | Self::BarrierRelease => matches!(
-                kind,
-                EventKind::BarrierAccess | EventKind::BarrierContention | EventKind::BarrierRelease
-            ),
-            Self::CondvarAccess | Self::CondvarContention | Self::CondvarNotify => matches!(
-                kind,
-                EventKind::CondvarAccess | EventKind::CondvarContention | EventKind::CondvarNotify
-            ),
-            Self::NotifyAccess | Self::NotifyContention | Self::NotifySignal => {
-                matches!(
-                    kind,
-                    EventKind::NotifyAccess | EventKind::NotifyContention | EventKind::NotifySignal
-                )
-            }
-            Self::OnceAccess | Self::OnceContention | Self::OnceInitialize => {
-                matches!(kind, EventKind::OnceAccess | EventKind::OnceContention | EventKind::OnceInitialize)
-            }
-            Self::ChannelSend
-            | Self::ChannelSendContention
-            | Self::ChannelReceive
-            | Self::ChannelReceiveContention
-            | Self::ChannelClose
-            | Self::ChannelHighWatermark => matches!(
-                kind,
-                EventKind::ChannelSend
-                    | EventKind::ChannelSendContention
-                    | EventKind::ChannelReceive
-                    | EventKind::ChannelReceiveContention
-                    | EventKind::ChannelClose
-                    | EventKind::ChannelHighWatermark
-            ),
-            Self::LockPoisoned | Self::LockPoisonObserved | Self::LockPoisonCleared => matches!(
-                kind,
-                EventKind::MutexAccess
-                    | EventKind::MutexContention
-                    | EventKind::MutexRelease
-                    | EventKind::RwLockReadAccess
-                    | EventKind::RwLockReadContention
-                    | EventKind::RwLockReadRelease
-                    | EventKind::RwLockWriteAccess
-                    | EventKind::RwLockWriteContention
-                    | EventKind::RwLockWriteRelease
-                    | EventKind::LockPoisoned
-                    | EventKind::LockPoisonObserved
-                    | EventKind::LockPoisonCleared
-            ),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2034,6 +1566,7 @@ impl MemorySnapshot {
         Self::from_snapshot_with_deallocated(snapshot, &deallocated_allocations(snapshot))
     }
 
+    #[cfg(test)]
     pub(super) fn from_snapshot_with_deallocated(snapshot: &crate::allocator_view::Snapshot, deallocated: &HashSet<(u64, u64)>) -> Self {
         Self::from_snapshot_with_events(
             snapshot,
@@ -2190,7 +1723,6 @@ fn memory_tiers(
         .collect()
 }
 
-// #[gamma::skip(all, reason = "This private retained-memory projection reconciles allocation, resize, free, tier, and identity state; exhaustive mutation assertions would mirror bookkeeping")]
 fn retained_memory_totals<'a>(
     snapshot: &crate::allocator_view::Snapshot,
     size_classes: &[MemorySizeClass],
@@ -2336,6 +1868,7 @@ pub(super) fn deallocated_allocations(snapshot: &crate::allocator_view::Snapshot
         .collect()
 }
 
+#[cfg(test)]
 fn allocation_records(
     events: &[seismograph_rallocator::callers::Event],
     callers: &seismograph_rallocator::callers::Callers,
@@ -2396,12 +1929,14 @@ fn allocation_records(
         .collect()
 }
 
+#[cfg(test)]
 impl AllocationSnapshot {
     #[cfg(test)]
     pub(super) fn from_snapshot(snapshot: &crate::allocator_view::Snapshot) -> Self {
         Self::from_snapshot_with_deallocated(snapshot, &deallocated_allocations(snapshot))
     }
 
+    #[cfg(test)]
     pub(super) fn from_snapshot_with_deallocated(snapshot: &crate::allocator_view::Snapshot, deallocated: &HashSet<(u64, u64)>) -> Self {
         Self::from_snapshot_with_events(
             snapshot,
@@ -2410,6 +1945,7 @@ impl AllocationSnapshot {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn from_snapshot_with_events(
         snapshot: &crate::allocator_view::Snapshot,
         deallocated: &HashSet<(u64, u64)>,
@@ -2428,6 +1964,7 @@ impl AllocationSnapshot {
 
         let Some(callers) = &snapshot.callers else {
             return Self {
+                #[cfg(test)]
                 records: Vec::new(),
                 thread_count: 0,
                 total_events: 0,
@@ -2452,6 +1989,7 @@ impl AllocationSnapshot {
             .iter()
             .map(|lookup| (lookup.address, lookup))
             .collect::<HashMap<_, _>>();
+        #[cfg(test)]
         let records = allocation_records(events, callers, deallocated, &lookups);
         let mut hotspots = totals
             .into_iter()
@@ -2477,6 +2015,7 @@ impl AllocationSnapshot {
                 .then_with(|| right.live_bytes.cmp(&left.live_bytes))
         });
         Self {
+            #[cfg(test)]
             records,
             thread_count: u64::try_from(callers.threads.len()).unwrap_or(u64::MAX),
             total_events: callers.total_events,
@@ -2486,6 +2025,7 @@ impl AllocationSnapshot {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn sorted_hotspots(&self, sort: AllocationSort, descending: bool) -> Vec<&AllocationHotspot> {
         let mut hotspots = self.hotspots.iter().collect::<Vec<_>>();
         hotspots.sort_unstable_by(|left, right| {
@@ -2505,6 +2045,7 @@ impl AllocationSnapshot {
     }
 }
 
+#[cfg(test)]
 fn average_bytes(hotspot: &AllocationHotspot) -> u64 {
     hotspot.allocated_bytes.checked_div(hotspot.allocations).unwrap_or_default()
 }
@@ -2547,7 +2088,7 @@ pub(super) fn primitive_stack(
     }
 }
 
-fn is_internal_primitive_frame(lookup: Option<&seismograph_rallocator::callers::AddressLookup>) -> bool {
+pub(super) fn is_internal_primitive_frame(lookup: Option<&seismograph_rallocator::callers::AddressLookup>) -> bool {
     let Some(lookup) = lookup else {
         return false;
     };
@@ -2572,7 +2113,7 @@ fn is_internal_primitive_frame(lookup: Option<&seismograph_rallocator::callers::
     })
 }
 
-fn is_internal_allocation_frame(lookup: Option<&seismograph_rallocator::callers::AddressLookup>) -> bool {
+pub(super) fn is_internal_allocation_frame(lookup: Option<&seismograph_rallocator::callers::AddressLookup>) -> bool {
     let Some(lookup) = lookup else {
         return false;
     };
@@ -2598,7 +2139,7 @@ fn is_internal_allocation_frame(lookup: Option<&seismograph_rallocator::callers:
     })
 }
 
-fn format_hotspot_frame(address: u64, lookup: Option<&seismograph_rallocator::callers::AddressLookup>) -> String {
+pub(super) fn format_hotspot_frame(address: u64, lookup: Option<&seismograph_rallocator::callers::AddressLookup>) -> String {
     let Some(lookup) = lookup else {
         return format!("0x{address:016x}");
     };
@@ -2621,14 +2162,13 @@ mod tests {
         EventTimestamp, Events, NumericEvent, ObjectId,
     };
     use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-    use seismograph::recorder::runtime::{RuntimeEvent as RuntimeEventPayload, RuntimeId, TypeDescriptorId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent as RuntimeEventPayload, RuntimeId};
     use seismograph::recorder::thread::{ThreadId, ThreadLog};
     use seismograph_rallocator::callers::{
         AddressLookup, AddressLookupFields, Callers, CallersFields, Event, EventFields, EventKind, HeapKind,
     };
 
-    use super::super::runtime::{DurationSummary, TaskOutcomeSummary};
-    use super::super::runtime_timeline::{ExecutionMetrics, Interval, median_nanos};
+    use super::super::runtime_timeline::median_nanos;
     use super::*;
 
     #[test]
@@ -3072,7 +2612,7 @@ mod tests {
     #[test]
     fn model_enum_navigation_and_labels_cover_every_variant() {
         assert_eq!(
-            PrimitiveKind::ALL.map(|kind| (kind.label(), kind.operations().len())),
+            PrimitiveKind::PRIMITIVES.map(|kind| (kind.label(), kind.operations().len())),
             [
                 ("Arc", 5),
                 ("Mutex", 6),
@@ -3168,45 +2708,45 @@ mod tests {
     #[test]
     fn primitive_operation_metadata_covers_every_variant() {
         let operations = [
-            PrimitiveOperationKind::ArcCreate,
-            PrimitiveOperationKind::ArcClone,
-            PrimitiveOperationKind::ArcDeref,
-            PrimitiveOperationKind::ArcDrop,
-            PrimitiveOperationKind::ArcRelocate,
-            PrimitiveOperationKind::MutexAccess,
-            PrimitiveOperationKind::MutexContention,
-            PrimitiveOperationKind::MutexRelease,
-            PrimitiveOperationKind::RwLockReadAccess,
-            PrimitiveOperationKind::RwLockReadContention,
-            PrimitiveOperationKind::RwLockReadRelease,
-            PrimitiveOperationKind::RwLockWriteAccess,
-            PrimitiveOperationKind::RwLockWriteContention,
-            PrimitiveOperationKind::RwLockWriteRelease,
-            PrimitiveOperationKind::BarrierAccess,
-            PrimitiveOperationKind::BarrierContention,
-            PrimitiveOperationKind::BarrierRelease,
-            PrimitiveOperationKind::CondvarAccess,
-            PrimitiveOperationKind::CondvarContention,
-            PrimitiveOperationKind::CondvarNotify,
-            PrimitiveOperationKind::NotifyAccess,
-            PrimitiveOperationKind::NotifyContention,
-            PrimitiveOperationKind::NotifySignal,
-            PrimitiveOperationKind::OnceAccess,
-            PrimitiveOperationKind::OnceContention,
-            PrimitiveOperationKind::OnceInitialize,
-            PrimitiveOperationKind::ChannelSend,
-            PrimitiveOperationKind::ChannelSendContention,
-            PrimitiveOperationKind::ChannelReceive,
-            PrimitiveOperationKind::ChannelReceiveContention,
-            PrimitiveOperationKind::ChannelClose,
-            PrimitiveOperationKind::ChannelHighWatermark,
-            PrimitiveOperationKind::LockPoisoned,
-            PrimitiveOperationKind::LockPoisonObserved,
-            PrimitiveOperationKind::LockPoisonCleared,
+            Operation::ArcCreate,
+            Operation::ArcClone,
+            Operation::ArcDeref,
+            Operation::ArcDrop,
+            Operation::ArcRelocate,
+            Operation::MutexAccess,
+            Operation::MutexContention,
+            Operation::MutexRelease,
+            Operation::RwLockReadAccess,
+            Operation::RwLockReadContention,
+            Operation::RwLockReadRelease,
+            Operation::RwLockWriteAccess,
+            Operation::RwLockWriteContention,
+            Operation::RwLockWriteRelease,
+            Operation::BarrierAccess,
+            Operation::BarrierContention,
+            Operation::BarrierRelease,
+            Operation::CondvarAccess,
+            Operation::CondvarContention,
+            Operation::CondvarNotify,
+            Operation::NotifyAccess,
+            Operation::NotifyContention,
+            Operation::NotifySignal,
+            Operation::OnceAccess,
+            Operation::OnceContention,
+            Operation::OnceInitialize,
+            Operation::ChannelSend,
+            Operation::ChannelSendContention,
+            Operation::ChannelReceive,
+            Operation::ChannelReceiveContention,
+            Operation::ChannelClose,
+            Operation::ChannelHighWatermark,
+            Operation::LockPoisoned,
+            Operation::LockPoisonObserved,
+            Operation::LockPoisonCleared,
         ];
 
         assert_eq!(
-            operations.map(PrimitiveOperationKind::label),
+            operations.map(Operation::primitive_caption),
             [
                 "Create",
                 "Clone",
@@ -3247,14 +2787,14 @@ mod tests {
         );
         assert_eq!(
             (
-                PrimitiveOperationKind::MutexContention.is_contention(),
-                PrimitiveOperationKind::ArcClone.is_contention(),
-                PrimitiveOperationKind::LockPoisoned.is_lock_poison(),
-                PrimitiveOperationKind::ArcClone.is_lock_poison(),
+                Operation::MutexContention.is_contention(),
+                Operation::ArcClone.is_contention(),
+                Operation::LockPoisoned.is_lock_poison(),
+                Operation::ArcClone.is_lock_poison(),
             ),
             (true, false, true, false)
         );
-        for kind in PrimitiveKind::ALL {
+        for kind in PrimitiveKind::PRIMITIVES {
             for operation in operations {
                 let _ = kind.identifies(operation.event_kind());
             }
@@ -3263,31 +2803,31 @@ mod tests {
 
     #[test]
     fn thread_operation_metadata_covers_every_variant() {
-        for kind in ThreadOperationKind::ALL {
+        for kind in Operation::ALL {
             assert!(!kind.label().is_empty());
             assert!(!kind.relationship_label().is_empty());
-            for related in ThreadOperationKind::ALL {
+            for related in Operation::ALL {
                 let _ = kind.is_related(related.event_kind());
             }
         }
-        assert_eq!(ThreadOperationKind::Allocation.label(), "Allocation");
-        assert_eq!(ThreadOperationKind::ChannelHighWatermark.label(), "Channel high watermark");
+        assert_eq!(Operation::Allocation.label(), "Allocation");
+        assert_eq!(Operation::ChannelHighWatermark.label(), "Channel high watermark");
         assert_eq!(
-            ThreadOperationKind::Allocation.relationship_label(),
+            Operation::Allocation.relationship_label(),
             "Threads that resized or deallocated these allocations"
         );
         assert_eq!(
-            ThreadOperationKind::MutexAccess.relationship_label(),
+            Operation::MutexAccess.relationship_label(),
             "Threads (including self) observed on the same Mutex objects"
         );
         assert_eq!(
             (
-                ThreadOperationKind::MutexContention.is_contention(),
-                ThreadOperationKind::ArcClone.is_contention(),
-                ThreadOperationKind::Allocation.is_allocation(),
-                ThreadOperationKind::ArcClone.is_allocation(),
-                ThreadOperationKind::ArcClone.is_related(RuntimeEventKind::ArcDeref),
-                ThreadOperationKind::ArcClone.is_related(RuntimeEventKind::MutexAccess),
+                Operation::MutexContention.is_contention(),
+                Operation::ArcClone.is_contention(),
+                Operation::Allocation.is_allocation(),
+                Operation::ArcClone.is_allocation(),
+                Operation::ArcClone.is_related(RuntimeEventKind::ArcDeref),
+                Operation::ArcClone.is_related(RuntimeEventKind::MutexAccess),
             ),
             (true, false, true, false, true, false)
         );
@@ -3315,7 +2855,7 @@ mod tests {
         ];
 
         assert_eq!(
-            thread_stacks(events.iter(), ThreadOperationKind::ArcClone, &mut ThreadStacks::new(&[])),
+            thread_stacks(events.iter(), Operation::ArcClone, &mut ThreadStacks::new(&[])),
             ThreadStackSet::One(ThreadStack {
                 count: 2,
                 frames: Arc::new(ThreadFrames {
@@ -3328,7 +2868,7 @@ mod tests {
 
     #[test]
     fn empty_thread_events_have_no_representative_stack() {
-        let stacks = thread_stacks(std::iter::empty(), ThreadOperationKind::ArcClone, &mut ThreadStacks::new(&[]));
+        let stacks = thread_stacks(std::iter::empty(), Operation::ArcClone, &mut ThreadStacks::new(&[]));
         assert_eq!((stacks.first(), &stacks), (None, &ThreadStackSet::Empty));
     }
 
@@ -3447,7 +2987,7 @@ mod tests {
         let mut events = Vec::new();
         for object in 1..=16 {
             for thread in 1..=4 {
-                for (index, kind) in ThreadOperationKind::ALL.into_iter().enumerate() {
+                for (index, kind) in Operation::ALL.into_iter().enumerate() {
                     for repetition in 0..=(index % 3) {
                         events.push(RuntimeEvent {
                             thread_id: ThreadId::new(thread),
@@ -3523,7 +3063,7 @@ mod tests {
             let operation = thread
                 .operations
                 .iter()
-                .find(|operation| operation.kind == ThreadOperationKind::ArcClone)
+                .find(|operation| operation.kind == Operation::ArcClone)
                 .unwrap();
             let objects = &operation.participants[0].objects;
             assert_eq!(
@@ -3606,307 +3146,6 @@ mod tests {
     }
 
     #[test]
-    fn runtime_tasks_resolve_spawn_locations_from_the_runtime_source() {
-        let runtime_id = RuntimeId::from_raw(1).unwrap();
-        let descriptor = TypeDescriptorId::from_raw(42).unwrap();
-        let events = Events {
-            events: vec![RuntimeEvent {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(1),
-                timestamp: EventTimestamp::from_ticks(1),
-                kind: RuntimeEventKind::TaskSpawned,
-                payload: EventPayload::Runtime(RuntimeEventPayload {
-                    runtime_id,
-                    worker_id: None,
-                    type_id: Some(descriptor),
-                    subject_id: 10,
-                    related_id: 0,
-                    value_0: 1,
-                    value_1: 0,
-                }),
-                call_stack: Vec::new(),
-            }],
-            ..Events::default()
-        };
-        let source = seismograph_runtime::snapshot::Snapshot {
-            runtimes: vec![seismograph_runtime::snapshot::Runtime {
-                id: runtime_id,
-                name: "runtime".into(),
-                configured_workers: 0,
-                lifecycle_backtraces: seismograph::recorder::event::BacktraceCapture::Never,
-                state: seismograph_runtime::snapshot::RuntimeState::Running,
-                created_at: EventTimestamp::from_ticks(1),
-                retired_at: None,
-                workers: Vec::new(),
-                task_locations: vec![seismograph_runtime::snapshot::TaskLocation {
-                    type_descriptor: descriptor,
-                    file: "src/main.rs".into(),
-                    line: 12,
-                    column: 34,
-                }],
-            }],
-            task_locations: Vec::new(),
-        };
-
-        let snapshot = RuntimeMonitorSnapshot::from_events(&events, Some(&source), &[]);
-        let task = snapshot
-            .workers
-            .iter()
-            .flat_map(|worker| &worker.tasks)
-            .find(|task| task.task_id == 10)
-            .unwrap();
-
-        assert_eq!(task.spawned_at.as_deref(), Some("src/main.rs:12:34"));
-    }
-
-    #[test]
-    fn runtime_tasks_resolve_spawn_locations_from_the_process_catalog() {
-        let runtime_id = RuntimeId::from_raw(1).unwrap();
-        let descriptor = TypeDescriptorId::from_raw(42).unwrap();
-        let events = Events {
-            events: vec![RuntimeEvent {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(1),
-                timestamp: EventTimestamp::from_ticks(1),
-                kind: RuntimeEventKind::TaskSpawned,
-                payload: EventPayload::Runtime(RuntimeEventPayload {
-                    runtime_id,
-                    worker_id: None,
-                    type_id: Some(descriptor),
-                    subject_id: 10,
-                    related_id: 0,
-                    value_0: 1,
-                    value_1: 0,
-                }),
-                call_stack: Vec::new(),
-            }],
-            ..Events::default()
-        };
-        let source = seismograph_runtime::snapshot::Snapshot {
-            runtimes: Vec::new(),
-            task_locations: vec![seismograph_runtime::snapshot::TaskLocation {
-                type_descriptor: descriptor,
-                file: "src/stopped.rs".into(),
-                line: 12,
-                column: 34,
-            }],
-        };
-
-        let snapshot = RuntimeMonitorSnapshot::from_events(&events, Some(&source), &[]);
-        let task = snapshot
-            .workers
-            .iter()
-            .flat_map(|worker| &worker.tasks)
-            .find(|task| task.task_id == 10)
-            .unwrap();
-
-        assert_eq!(task.spawned_at.as_deref(), Some("src/stopped.rs:12:34"));
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one source fixture verifies worker, task, and aggregate projection together"
-    )]
-    fn runtime_source_preserves_worker_task_and_outcome_details() {
-        let runtime_id = RuntimeId::from_raw(7).unwrap();
-        let descriptor = TypeDescriptorId::from_raw(42).unwrap();
-        let worker_id = WorkerId::from_raw(3).unwrap();
-        let event = |sequence, timestamp, kind, task_id, related_id, worker: Option<u64>, value_0, value_1, stack: Vec<u64>| RuntimeEvent {
-            thread_id: ThreadId::new(worker.unwrap_or(9)),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id,
-                worker_id: worker.and_then(WorkerId::from_raw),
-                type_id: Some(descriptor),
-                subject_id: task_id,
-                related_id,
-                value_0,
-                value_1,
-            }),
-            call_stack: stack.into_iter().map(RuntimeAddress::new).collect(),
-        };
-        let events = Events {
-            threads: vec![ThreadLog {
-                thread_id: ThreadId::new(9),
-                name: "blocking-thread".into(),
-                ..ThreadLog::default()
-            }],
-            events: vec![
-                event(1, 10, RuntimeEventKind::BlockingTaskSpawned, 20, 5, Some(9), 0, 0, vec![0x1000]),
-                event(2, 20, RuntimeEventKind::BlockingTaskStarted, 20, 0, Some(3), 10, 64, Vec::new()),
-                event(3, 50, RuntimeEventKind::BlockingTaskCanceled, 20, 0, Some(3), 30, 0, Vec::new()),
-                event(4, 60, RuntimeEventKind::BlockingTaskSpawned, 21, 0, Some(9), 0, 0, Vec::new()),
-                event(5, 70, RuntimeEventKind::BlockingTaskStarted, 21, 0, Some(3), 10, 64, Vec::new()),
-                event(6, 90, RuntimeEventKind::BlockingTaskPanicked, 21, 0, Some(3), 20, 0, Vec::new()),
-            ],
-            ..Events::default()
-        };
-        let source = seismograph_runtime::snapshot::Snapshot {
-            runtimes: vec![seismograph_runtime::snapshot::Runtime {
-                id: runtime_id,
-                name: "named runtime".into(),
-                configured_workers: 1,
-                lifecycle_backtraces: seismograph::recorder::event::BacktraceCapture::Never,
-                state: seismograph_runtime::snapshot::RuntimeState::Running,
-                created_at: EventTimestamp::from_ticks(1),
-                retired_at: None,
-                workers: vec![seismograph_runtime::snapshot::Worker {
-                    id: worker_id,
-                    role: seismograph_runtime::WorkerRole::Blocking,
-                    state: seismograph_runtime::snapshot::WorkerState::Parked,
-                    processor_index: Some(2),
-                    thread_id: Some(ThreadId::new(9)),
-                }],
-                task_locations: vec![seismograph_runtime::snapshot::TaskLocation {
-                    type_descriptor: descriptor,
-                    file: "src/blocking.rs".into(),
-                    line: 4,
-                    column: 2,
-                }],
-            }],
-            task_locations: Vec::new(),
-        };
-        let addresses = [AddressLookup::from_fields(AddressLookupFields {
-            address: 0x1000,
-            symbol: Some("app::blocking".into()),
-            filename: Some("src/blocking.rs".into()),
-            line: Some(4),
-            column: Some(2),
-        })];
-
-        let snapshot = RuntimeMonitorSnapshot::from_events(&events, Some(&source), &addresses);
-        let worker = snapshot.workers.iter().find(|worker| worker.worker_id == Some(3)).unwrap();
-        let task = worker.tasks.iter().find(|task| task.task_id == 20).unwrap();
-        let group = snapshot.blocking_groups.iter().find(|group| group.worker_id == Some(3)).unwrap();
-
-        assert_eq!(
-            (
-                worker.runtime_id,
-                worker.runtime_name.as_str(),
-                worker.role.as_str(),
-                worker.state.as_str(),
-                worker.thread_id,
-                worker.thread_name.as_str(),
-                worker.blocking.executions,
-                worker.blocking.canceled,
-                worker.blocking.panicked,
-            ),
-            (7, "named runtime", "Blocking", "Parked", Some(9), "blocking-thread", 2, 1, 1)
-        );
-        assert_eq!(
-            (
-                task.task_id,
-                task.runtime_id,
-                task.parent_id,
-                task.origin_worker_id,
-                task.type_descriptor_id,
-                task.future_size_bytes,
-                task.state.as_str(),
-            ),
-            (20, 7, Some(5), Some(9), Some(42), Some(64), "Canceled")
-        );
-        assert_eq!(
-            (
-                task.worker_ids.as_slice(),
-                task.kind,
-                task.blocking.started,
-                task.blocking.queue_duration_nanos,
-                task.blocking.execution_duration_nanos,
-                task.spawned_at.as_deref(),
-            ),
-            (
-                &[3][..],
-                super::super::runtime::RuntimeTaskKind::Blocking,
-                true,
-                Some(10),
-                Some(30),
-                Some("src/blocking.rs:4:2"),
-            )
-        );
-        assert!(task.spawn_stack.iter().any(|frame| frame.contains("app::blocking")));
-        assert_eq!(
-            (
-                group.outcomes.tasks,
-                group.outcomes.canceled,
-                group.outcomes.panicked,
-                group.outcomes.workers,
-                group.executions,
-                group.body_size_bytes,
-            ),
-            (2, 1, 1, 1, 2, Some(64))
-        );
-    }
-
-    #[test]
-    fn late_task_events_retain_the_descriptor_without_the_enqueue_event() {
-        let runtime_id = RuntimeId::from_raw(1).unwrap();
-        let descriptor = TypeDescriptorId::from_raw(42).unwrap();
-        let events = Events {
-            events: vec![
-                RuntimeEvent {
-                    thread_id: ThreadId::new(1),
-                    sequence: EventSequence::new(1),
-                    timestamp: EventTimestamp::from_ticks(10),
-                    kind: RuntimeEventKind::TaskPollStarted,
-                    payload: EventPayload::Runtime(RuntimeEventPayload {
-                        runtime_id,
-                        worker_id: Some(WorkerId::from_raw(2).unwrap()),
-                        type_id: Some(descriptor),
-                        subject_id: 10,
-                        related_id: 0,
-                        value_0: 0,
-                        value_1: 0,
-                    }),
-                    call_stack: Vec::new(),
-                },
-                RuntimeEvent {
-                    thread_id: ThreadId::new(1),
-                    sequence: EventSequence::new(2),
-                    timestamp: EventTimestamp::from_ticks(20),
-                    kind: RuntimeEventKind::TaskPollFinished,
-                    payload: EventPayload::Runtime(RuntimeEventPayload {
-                        runtime_id,
-                        worker_id: Some(WorkerId::from_raw(2).unwrap()),
-                        type_id: Some(descriptor),
-                        subject_id: 10,
-                        related_id: 0,
-                        value_0: 10,
-                        value_1: 0,
-                    }),
-                    call_stack: Vec::new(),
-                },
-            ],
-            ..Events::default()
-        };
-        let source = seismograph_runtime::snapshot::Snapshot {
-            runtimes: Vec::new(),
-            task_locations: vec![seismograph_runtime::snapshot::TaskLocation {
-                type_descriptor: descriptor,
-                file: "src/retained.rs".into(),
-                line: 12,
-                column: 34,
-            }],
-        };
-
-        let snapshot = RuntimeMonitorSnapshot::from_events(&events, Some(&source), &[]);
-        let task = &snapshot.workers[0].tasks[0];
-        assert_eq!(
-            (task.type_descriptor_id, task.spawned_at.as_deref()),
-            (Some(42), Some("src/retained.rs:12:34"))
-        );
-        assert_eq!(
-            (
-                snapshot.asynchronous_groups[0].type_descriptor_id,
-                snapshot.asynchronous_groups[0].spawned_at.as_deref(),
-            ),
-            (Some(42), Some("src/retained.rs:12:34"))
-        );
-    }
-
-    #[test]
     fn sorting_helpers_cover_every_column_and_direction() {
         let operations = PrimitiveGroup {
             kind: PrimitiveKind::Arc,
@@ -3915,7 +3154,7 @@ mod tests {
             contentions: 0,
             operations: vec![
                 PrimitiveOperation {
-                    kind: PrimitiveOperationKind::ArcClone,
+                    kind: Operation::ArcClone,
                     events: 1,
                     objects: 2,
                     threads: 3,
@@ -3926,7 +3165,7 @@ mod tests {
                     }],
                 },
                 PrimitiveOperation {
-                    kind: PrimitiveOperationKind::ArcDeref,
+                    kind: Operation::ArcDeref,
                     events: 2,
                     objects: 3,
                     threads: 4,
@@ -3951,8 +3190,8 @@ mod tests {
             PrimitiveSort::Threads,
             PrimitiveSort::Hotspots,
         ] {
-            assert_eq!(operations.sorted_operations(sort, false)[0].kind, PrimitiveOperationKind::ArcClone);
-            assert_eq!(operations.sorted_operations(sort, true)[0].kind, PrimitiveOperationKind::ArcDeref);
+            assert_eq!(operations.sorted_operations(sort, false)[0].kind, Operation::ArcClone);
+            assert_eq!(operations.sorted_operations(sort, true)[0].kind, Operation::ArcDeref);
         }
 
         let hotspot = |allocations, allocated_bytes, live_allocations, live_bytes| AllocationHotspot {
@@ -4039,22 +3278,9 @@ mod tests {
     }
 
     #[test]
-    fn retained_memory_totals_and_task_ids_handle_missing_inputs() {
+    fn retained_memory_totals_handle_missing_inputs() {
         let snapshot = crate::allocator_view::Snapshot::new();
         assert!(retained_memory_totals(&snapshot, &[], &HashSet::new(), &[]).is_empty());
-        assert_eq!(
-            (
-                runtime_task_id(RuntimeEventKind::TaskSpawned, 1),
-                runtime_task_id(RuntimeEventKind::TaskPollFinished, 2),
-                runtime_task_id(RuntimeEventKind::TaskReady, 8),
-                runtime_task_id(RuntimeEventKind::TransferStarted, 0),
-                runtime_task_id(RuntimeEventKind::InstanceRelocated, 0),
-                runtime_task_id(RuntimeEventKind::TransferFinished, 0),
-                runtime_task_id(RuntimeEventKind::ArcClone, 6),
-                runtime_task_id(RuntimeEventKind::TaskCanceled, 0),
-            ),
-            (Some(1), Some(2), Some(8), None, None, None, None, None)
-        );
     }
 
     #[test]
@@ -4085,120 +3311,6 @@ mod tests {
                 median_nanos(&mut [u64::MAX, 0]),
             ],
             [Some(u64::MAX), Some(u64::MAX), Some(u64::MAX - 1), Some(u64::MAX / 2)]
-        );
-    }
-
-    #[test]
-    fn runtime_execution_metrics_handle_absent_zero_and_populated_samples() {
-        let mut empty = ExecutionMetrics::default();
-        let mut zero = ExecutionMetrics {
-            poll_samples: vec![0],
-            ..ExecutionMetrics::default()
-        };
-        let mut populated = ExecutionMetrics {
-            poll_samples: vec![3, 100, 5],
-            ..ExecutionMetrics::default()
-        };
-        for metrics in [&mut empty, &mut zero, &mut populated] {
-            metrics.finish(None);
-        }
-        assert_eq!(
-            [empty, zero, populated].map(|metrics| (metrics.poll_count, metrics.median_poll_nanos, metrics.max_poll_nanos)),
-            [(0, None, None), (1, Some(0), Some(0)), (3, Some(5), Some(100))]
-        );
-    }
-
-    #[test]
-    fn workerless_lifecycle_events_remain_visible_without_a_runtime_source() {
-        let events = [RuntimeEventKind::TaskSpawned, RuntimeEventKind::TaskCanceled]
-            .into_iter()
-            .enumerate()
-            .map(|(index, kind)| RuntimeEvent {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(u64::try_from(index).unwrap()),
-                timestamp: EventTimestamp::from_ticks(u64::try_from(index).unwrap() + 1),
-                kind,
-                payload: EventPayload::Runtime(RuntimeEventPayload {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: None,
-                    type_id: TypeDescriptorId::from_raw(42),
-                    subject_id: 10,
-                    related_id: 0,
-                    value_0: 0,
-                    value_1: 0,
-                }),
-                call_stack: Vec::new(),
-            })
-            .collect();
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events,
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-        let group = &snapshot.workers[0];
-        assert_eq!(
-            (
-                snapshot.runtime_events,
-                snapshot.source_present,
-                group.runtime_id,
-                group.worker_id,
-                group
-                    .tasks
-                    .iter()
-                    .map(|task| (task.task_id, task.state.as_str(), task.activity.state.as_str()))
-                    .collect::<Vec<_>>(),
-            ),
-            (2, false, 1, None, vec![(10, "Canceled", "Canceled")])
-        );
-        assert_eq!(
-            (
-                snapshot.asynchronous_groups[0].worker_id,
-                snapshot.asynchronous_groups[0].outcomes.tasks,
-                snapshot.asynchronous_groups[0].outcomes.workers,
-            ),
-            (None, 1, 0)
-        );
-    }
-
-    #[test]
-    fn retained_spawn_metadata_does_not_infer_current_activity() {
-        let event = RuntimeEvent {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(1),
-            timestamp: EventTimestamp::from_ticks(1),
-            kind: RuntimeEventKind::TaskSpawned,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
-                type_id: TypeDescriptorId::from_raw(42),
-                subject_id: 1,
-                related_id: 0,
-                value_0: 0,
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
-        };
-
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events: vec![event],
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-        let task = &snapshot.workers[0].tasks[0];
-        assert_eq!(
-            (
-                task.task_id,
-                task.state.as_str(),
-                task.activity.state.as_str(),
-                task.metrics.poll_count
-            ),
-            (1, "Ready", "Ready", 0)
         );
     }
 
@@ -4251,81 +3363,6 @@ mod tests {
         );
 
         assert_eq!(memory_bucket(1, 2, total, &HashMap::new()).hotspots[0].allocated_bytes, 20);
-    }
-
-    #[test]
-    fn runtime_monitor_applies_lifecycle_and_transfer_events() {
-        let event = |sequence, kind, subject_id, related_id| RuntimeEvent {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: Some(WorkerId::from_raw(1).unwrap()),
-                type_id: runtime_task_id(kind, subject_id).and_then(|_| TypeDescriptorId::from_raw(subject_id.saturating_mul(10))),
-                subject_id,
-                related_id,
-                value_0: 0,
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
-        };
-        let events = vec![
-            event(1, RuntimeEventKind::TaskSpawned, 1, 0),
-            event(2, RuntimeEventKind::TaskEnqueued, 1, 0),
-            event(3, RuntimeEventKind::TaskMaterialized, 1, 0),
-            event(4, RuntimeEventKind::TransferStarted, 0, 1),
-            event(5, RuntimeEventKind::InstanceRelocated, 0, 1),
-            event(6, RuntimeEventKind::TransferFinished, 0, 1),
-            event(7, RuntimeEventKind::TaskCanceled, 1, 0),
-            event(8, RuntimeEventKind::BlockingTaskSpawned, 2, 0),
-            event(9, RuntimeEventKind::BlockingTaskPanicked, 2, 0),
-            event(10, RuntimeEventKind::BlockingTaskSpawned, 3, 0),
-            event(11, RuntimeEventKind::BlockingTaskCompleted, 3, 0),
-            event(12, RuntimeEventKind::RuntimeCreated, 0, 0),
-            RuntimeEvent {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(13),
-                timestamp: EventTimestamp::from_ticks(13),
-                kind: RuntimeEventKind::ArcClone,
-                payload: EventPayload::Object(ObjectId::new(9)),
-                call_stack: Vec::new(),
-            },
-        ];
-
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                clock: EventClock::Unspecified,
-                total_events: 13,
-                lost_events: 0,
-                recording: Policies::default(),
-                threads: Vec::new(),
-                events,
-            },
-            None,
-            &[],
-        );
-        let tasks = &snapshot.workers[0].tasks;
-
-        assert_eq!(
-            tasks
-                .iter()
-                .map(|task| {
-                    (
-                        task.task_id,
-                        task.state.as_str(),
-                        task.worker_ids.as_slice(),
-                        task.metrics.poll_count,
-                    )
-                })
-                .collect::<Vec<_>>(),
-            vec![
-                (1, "Canceled", &[1][..], 0),
-                (2, "Panicked", &[1][..], 0),
-                (3, "Completed", &[1][..], 0)
-            ]
-        );
     }
 
     #[test]
@@ -4829,14 +3866,14 @@ mod tests {
                 contentions: 0,
                 operations: vec![
                     PrimitiveOperation {
-                        kind: PrimitiveOperationKind::ArcCreate,
+                        kind: Operation::ArcCreate,
                         events: 0,
                         objects: 0,
                         threads: 0,
                         hotspots: Vec::new(),
                     },
                     PrimitiveOperation {
-                        kind: PrimitiveOperationKind::ArcClone,
+                        kind: Operation::ArcClone,
                         events: 1,
                         objects: 1,
                         threads: 1,
@@ -4847,7 +3884,7 @@ mod tests {
                         }],
                     },
                     PrimitiveOperation {
-                        kind: PrimitiveOperationKind::ArcDeref,
+                        kind: Operation::ArcDeref,
                         events: 2,
                         objects: 1,
                         threads: 2,
@@ -4861,14 +3898,14 @@ mod tests {
                         }],
                     },
                     PrimitiveOperation {
-                        kind: PrimitiveOperationKind::ArcDrop,
+                        kind: Operation::ArcDrop,
                         events: 0,
                         objects: 0,
                         threads: 0,
                         hotspots: Vec::new(),
                     },
                     PrimitiveOperation {
-                        kind: PrimitiveOperationKind::ArcRelocate,
+                        kind: Operation::ArcRelocate,
                         events: 0,
                         objects: 0,
                         threads: 0,
@@ -4930,7 +3967,7 @@ mod tests {
                 .iter()
                 .map(|operation| operation.kind)
                 .collect::<Vec<_>>(),
-            [PrimitiveOperationKind::MutexContention]
+            [Operation::MutexContention]
         );
     }
 
@@ -4952,14 +3989,14 @@ mod tests {
         let receive = channel
             .operations
             .iter()
-            .find(|operation| operation.kind == PrimitiveOperationKind::ChannelReceiveContention)
+            .find(|operation| operation.kind == Operation::ChannelReceiveContention)
             .unwrap();
         assert_eq!(
             (channel.events, channel.contentions, receive.events, receive.kind.is_contention()),
             (2, 1, 1, false)
         );
-        assert!(!ThreadOperationKind::ChannelReceiveContention.is_contention());
-        assert!(ThreadOperationKind::ChannelSendContention.is_contention());
+        assert!(!Operation::ChannelReceiveContention.is_contention());
+        assert!(Operation::ChannelSendContention.is_contention());
     }
 
     #[test]
@@ -5006,7 +4043,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(prepared.threads, snapshot);
+        assert_eq!(*prepared.threads(), snapshot);
         let interactions = snapshot.threads[0]
             .operations
             .iter()
@@ -5026,10 +4063,10 @@ mod tests {
         assert_eq!(
             interactions,
             [
-                (ThreadOperationKind::Allocation, 1, 10, 1, 1),
-                (ThreadOperationKind::Deallocation, 1, 10, 1, 1),
-                (ThreadOperationKind::ChannelSend, 1, 20, 1, 2),
-                (ThreadOperationKind::ChannelReceive, 1, 20, 1, 2),
+                (Operation::Allocation, 1, 10, 1, 1),
+                (Operation::Deallocation, 1, 10, 1, 1),
+                (Operation::ChannelSend, 1, 20, 1, 2),
+                (Operation::ChannelReceive, 1, 20, 1, 2),
             ]
         );
     }
@@ -5057,22 +4094,22 @@ mod tests {
         let mutex_poisoned = mutex
             .operations
             .iter()
-            .find(|operation| operation.kind == PrimitiveOperationKind::LockPoisoned)
+            .find(|operation| operation.kind == Operation::LockPoisoned)
             .unwrap();
         let mutex_observed = mutex
             .operations
             .iter()
-            .find(|operation| operation.kind == PrimitiveOperationKind::LockPoisonObserved)
+            .find(|operation| operation.kind == Operation::LockPoisonObserved)
             .unwrap();
         let rw_poisoned = rw_lock
             .operations
             .iter()
-            .find(|operation| operation.kind == PrimitiveOperationKind::LockPoisoned)
+            .find(|operation| operation.kind == Operation::LockPoisoned)
             .unwrap();
         let rw_observed = rw_lock
             .operations
             .iter()
-            .find(|operation| operation.kind == PrimitiveOperationKind::LockPoisonObserved)
+            .find(|operation| operation.kind == Operation::LockPoisonObserved)
             .unwrap();
 
         assert_eq!(
@@ -5086,63 +4123,6 @@ mod tests {
             ),
             (1, 1, 0, 1, 0, 1)
         );
-    }
-
-    #[test]
-    fn runtime_snapshot_keeps_events_without_allocator_addresses() {
-        let decoded = seismograph::snapshot::DecodedSnapshot {
-            symbols: Vec::new(),
-            capture_duration_nanos: 0,
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                total_events: 1,
-                lost_events: 0,
-                recording: Policies::default(),
-                threads: vec![ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 1,
-                    lost_events: 0,
-                    name: "worker".into(),
-                }],
-                events: vec![RuntimeEvent {
-                    thread_id: ThreadId::new(1),
-                    sequence: EventSequence::new(1),
-                    timestamp: EventTimestamp::from_ticks(1),
-                    kind: RuntimeEventKind::ArcDeref,
-                    payload: EventPayload::Object(ObjectId::new(7)),
-                    call_stack: vec![RuntimeAddress::new(0x1000)],
-                }],
-            },
-            sources: Vec::new(),
-        };
-
-        let runtime = RuntimeSnapshot::from_events(&decoded, &[], None);
-
-        assert_eq!(
-            (
-                runtime
-                    .primitives
-                    .groups
-                    .iter()
-                    .flat_map(|group| &group.operations)
-                    .map(|operation| operation.events)
-                    .sum::<u64>(),
-                runtime.threads.threads.len(),
-            ),
-            (1, 1)
-        );
-    }
-
-    fn unrelated_runtime_payload() -> EventPayload {
-        EventPayload::Runtime(RuntimeEventPayload {
-            runtime_id: RuntimeId::from_raw(1).unwrap(),
-            worker_id: None,
-            type_id: None,
-            subject_id: 0,
-            related_id: 0,
-            value_0: 0,
-            value_1: 0,
-        })
     }
 
     #[test]
@@ -5194,7 +4174,20 @@ mod tests {
                 event(7, 70, RuntimeEventKind::CacheGetError, cache(10, false)),
                 event(8, 80, RuntimeEventKind::CacheRefreshHit, cache(20, true)),
                 event(9, 90, RuntimeEventKind::MutexAccess, io(3, 1, 1, 0, IoOutcome::Pending)),
-                event(10, 100, RuntimeEventKind::CacheHit, unrelated_runtime_payload()),
+                event(
+                    10,
+                    100,
+                    RuntimeEventKind::CacheHit,
+                    EventPayload::Runtime(RuntimeEventPayload {
+                        runtime_id: RuntimeId::from_raw(1).unwrap(),
+                        worker_id: None,
+                        type_id: None,
+                        subject_id: 0,
+                        related_id: 0,
+                        value_0: 0,
+                        value_1: 0,
+                    }),
+                ),
             ],
         };
 
@@ -5236,761 +4229,6 @@ mod tests {
                 1,
                 vec![(10, false, 3, 1, 1, 1), (20, true, 1, 1, 0, 0)],
             )
-        );
-    }
-
-    #[test]
-    fn runtime_monitor_retains_only_coherent_ready_samples_across_workers() {
-        let events = [(10, 1, 0), (10, 1, 100), (10, 2, 0), (10, 2, 2), (11, 1, 0), (12, 1, 0)]
-            .into_iter()
-            .enumerate()
-            .map(|(index, (task_id, worker_id, nanos))| RuntimeEvent {
-                thread_id: ThreadId::new(worker_id),
-                sequence: EventSequence::new(u64::try_from(index).unwrap()),
-                timestamp: EventTimestamp::from_ticks(u64::try_from(index).unwrap()),
-                kind: RuntimeEventKind::TaskPollStarted,
-                payload: EventPayload::Runtime(RuntimeEventPayload {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(worker_id).unwrap()),
-                    type_id: TypeDescriptorId::from_raw(42),
-                    subject_id: task_id,
-                    related_id: 0,
-                    value_0: nanos,
-                    value_1: 0,
-                }),
-                call_stack: Vec::new(),
-            })
-            .collect();
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                clock: EventClock::Unspecified,
-                total_events: 6,
-                lost_events: 0,
-                recording: Policies::default(),
-                threads: Vec::new(),
-                events,
-            },
-            None,
-            &[],
-        );
-
-        assert_eq!(
-            snapshot
-                .workers
-                .iter()
-                .map(|worker| {
-                    (
-                        worker.worker_id,
-                        worker
-                            .tasks
-                            .iter()
-                            .map(|task| {
-                                (
-                                    task.task_id,
-                                    task.metrics.ready_samples.to_vec(),
-                                    task.metrics.poll_count,
-                                    task.state.as_str(),
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .collect::<Vec<_>>(),
-            vec![
-                (
-                    Some(1),
-                    vec![
-                        (10, vec![100, 2], 0, "Running"),
-                        (11, vec![], 0, "Running"),
-                        (12, vec![], 0, "Running")
-                    ]
-                ),
-                (Some(2), vec![(10, vec![100, 2], 0, "Running")]),
-            ]
-        );
-    }
-
-    #[test]
-    fn runtime_ready_metrics_include_initial_activation_and_stay_with_the_execution_worker() {
-        let events = [
-            (10, 10, RuntimeEventKind::TaskEnqueued, None, 0, 0),
-            (20, 10, RuntimeEventKind::TaskMaterialized, Some(1), 10, 9),
-            (21, 10, RuntimeEventKind::TaskPollStarted, Some(1), 0, 0),
-            (30, 10, RuntimeEventKind::TaskPollStarted, Some(2), 5, 0),
-            (40, 10, RuntimeEventKind::TaskPollStarted, Some(2), 30, 0),
-            (50, 11, RuntimeEventKind::TaskEnqueued, None, 0, 0),
-            (50, 11, RuntimeEventKind::TaskMaterialized, Some(1), 0, 9),
-            (51, 11, RuntimeEventKind::TaskPollStarted, Some(1), 0, 0),
-            (60, 12, RuntimeEventKind::TaskPollStarted, Some(2), 0, 0),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(sequence, (timestamp, task_id, kind, worker, value_0, value_1))| RuntimeEvent {
-            thread_id: ThreadId::new(worker.unwrap_or(1)),
-            sequence: EventSequence::new(u64::try_from(sequence).unwrap()),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: worker.and_then(WorkerId::from_raw),
-                type_id: TypeDescriptorId::from_raw(42),
-                subject_id: task_id,
-                related_id: 0,
-                value_0,
-                value_1,
-            }),
-            call_stack: Vec::new(),
-        })
-        .collect();
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events,
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-        assert_eq!(
-            snapshot
-                .workers
-                .iter()
-                .map(|worker| (
-                    worker.worker_id,
-                    worker.scheduling_time.samples,
-                    worker.scheduling_time.mean_nanos(),
-                    worker.scheduling_time.max_nanos,
-                    worker.ready_time.samples,
-                    worker.ready_time.mean_nanos(),
-                    worker.ready_time.max_nanos,
-                ))
-                .collect::<Vec<_>>(),
-            [
-                (Some(1), 2, Some(5), Some(10), 2, Some(5), Some(10)),
-                (Some(2), 2, Some(17), Some(30), 2, Some(17), Some(30))
-            ]
-        );
-        let group = snapshot
-            .asynchronous_groups
-            .iter()
-            .find(|group| group.worker_id == Some(1))
-            .unwrap();
-        assert_eq!(group.ready_samples, [10, 0]);
-        assert_eq!(group.ready_time.mean_nanos(), Some(5));
-        assert_eq!(group.ready_time.max_nanos, Some(10));
-        let worker = &snapshot.workers[1];
-        let migrated = worker.tasks.iter().find(|task| task.task_id == 10).unwrap();
-        assert_eq!(migrated.metrics.ready_samples.as_ref(), [10, 5, 30]);
-        let unknown = worker.tasks.iter().find(|task| task.task_id == 12).unwrap();
-        assert!(unknown.metrics.ready_samples.is_empty());
-    }
-
-    #[test]
-    fn runtime_workers_count_retained_park_and_unpark_events() {
-        let events = [
-            RuntimeEventKind::WorkerStarted,
-            RuntimeEventKind::WorkerParked,
-            RuntimeEventKind::WorkerUnparked,
-            RuntimeEventKind::WorkerParked,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(sequence, kind)| RuntimeEvent {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(u64::try_from(sequence).unwrap()),
-            timestamp: EventTimestamp::from_ticks(u64::try_from(sequence).unwrap()),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: Some(WorkerId::from_raw(2).unwrap()),
-                type_id: None,
-                subject_id: 0,
-                related_id: 0,
-                value_0: u64::from(kind == RuntimeEventKind::WorkerStarted) * 2,
-                value_1: u64::from(u32::MAX),
-            }),
-            call_stack: Vec::new(),
-        })
-        .collect();
-
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events,
-                threads: vec![ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    name: "runtime-main".into(),
-                    ..ThreadLog::default()
-                }],
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-        assert_eq!(
-            (
-                snapshot.workers[0].worker_id,
-                snapshot.workers[0].thread_name.as_str(),
-                snapshot.workers[0].park_events,
-                snapshot.workers[0].unpark_events,
-            ),
-            (Some(2), "runtime-main", 2, 1)
-        );
-    }
-
-    #[test]
-    fn runtime_monitor_poll_statistics_use_only_retained_finished_polls() {
-        let events = [
-            (10, 1, RuntimeEventKind::TaskPollStarted),
-            (10, 2, RuntimeEventKind::TaskPollStarted),
-            (10, 10, RuntimeEventKind::TaskPollFinished),
-            (10, 11, RuntimeEventKind::TaskPollStarted),
-            (10, 11, RuntimeEventKind::TaskPollFinished),
-            (10, 13, RuntimeEventKind::TaskPollStarted),
-            (10, 13, RuntimeEventKind::TaskPollFinished),
-            (10, 113, RuntimeEventKind::TaskPollStarted),
-            (10, 114, RuntimeEventKind::TaskPollStarted),
-            (11, 120, RuntimeEventKind::TaskPollStarted),
-            (12, 200, RuntimeEventKind::TaskPollFinished),
-            (12, 200, RuntimeEventKind::TaskPollStarted),
-            (13, 0, RuntimeEventKind::TaskPollFinished),
-            (13, u64::MAX, RuntimeEventKind::TaskPollStarted),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (task_id, timestamp, kind))| RuntimeEvent {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(u64::try_from(index).unwrap()),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: Some(WorkerId::from_raw(1).unwrap()),
-                type_id: TypeDescriptorId::from_raw(42),
-                subject_id: task_id,
-                related_id: 0,
-                value_0: if kind == RuntimeEventKind::TaskPollFinished && task_id == 10 {
-                    timestamp - 8
-                } else {
-                    0
-                },
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
-        })
-        .collect();
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                clock: EventClock::Unspecified,
-                total_events: 14,
-                lost_events: 0,
-                recording: Policies::default(),
-                threads: Vec::new(),
-                events,
-            },
-            None,
-            &[],
-        );
-
-        assert_eq!(
-            snapshot.workers[0]
-                .tasks
-                .iter()
-                .map(|task| (
-                    task.task_id,
-                    task.metrics.median_poll_nanos,
-                    task.metrics.poll_count,
-                    task.metrics.max_poll_nanos,
-                ))
-                .collect::<Vec<_>>(),
-            vec![
-                (10, Some(3), 3, Some(5)),
-                (11, None, 0, None),
-                (12, Some(0), 1, Some(0)),
-                (13, Some(0), 1, Some(0)),
-            ]
-        );
-    }
-
-    #[test]
-    fn runtime_monitor_summarizes_worker_and_task_retained_execution() {
-        let event = |sequence, timestamp, kind, subject_id, value_0, value_1| RuntimeEvent {
-            thread_id: ThreadId::new(7),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: (kind != RuntimeEventKind::TaskSpawned).then(|| WorkerId::from_raw(2).unwrap()),
-                type_id: TypeDescriptorId::from_raw(42),
-                subject_id,
-                related_id: 0,
-                value_0,
-                value_1,
-            }),
-            call_stack: Vec::new(),
-        };
-        let events = vec![
-            event(1, 50, RuntimeEventKind::TaskSpawned, 10, 1, 0),
-            event(2, 100, RuntimeEventKind::TaskPollStarted, 10, 30, 0),
-            event(3, 300, RuntimeEventKind::TaskPollFinished, 10, 200, 0),
-            event(4, 500, RuntimeEventKind::TaskPollStarted, 10, 80, 0),
-            event(5, 900, RuntimeEventKind::TaskPollFinished, 10, 400, 0),
-        ];
-
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                clock: EventClock::Unspecified,
-                total_events: 5,
-                lost_events: 0,
-                recording: Policies::default(),
-                threads: Vec::new(),
-                events,
-            },
-            None,
-            &[],
-        );
-        let worker = snapshot.workers.iter().find(|worker| worker.worker_id == Some(2)).unwrap();
-        let task = &worker.tasks[0];
-
-        assert_eq!(
-            (
-                snapshot.total_events,
-                snapshot.retained_events,
-                snapshot.lost_events,
-                task.state.as_str(),
-            ),
-            (5, 5, 0, "Waiting")
-        );
-        assert_eq!(
-            (
-                worker.worker_id,
-                worker.metrics.poll_count,
-                worker.metrics.median_poll_nanos,
-                worker.metrics.max_poll_nanos,
-                worker.observed_tasks,
-                task.task_id,
-                task.type_descriptor_id,
-                task.metrics.poll_count,
-                task.metrics.median_poll_nanos,
-                task.metrics.max_poll_nanos,
-            ),
-            (Some(2), 2, Some(300), Some(400), 1, 10, Some(42), 2, Some(300), Some(400))
-        );
-        assert_eq!(
-            (
-                task.metrics.polls.as_slice(),
-                task.metrics.ready_samples.as_ref(),
-                task.activity.running_for,
-                task.activity.ready_for,
-            ),
-            (
-                &[Interval { start: 100, end: 300 }, Interval { start: 500, end: 900 }][..],
-                &[30, 80][..],
-                None,
-                None
-            )
-        );
-    }
-
-    fn expected_blocking_task_groups() -> Vec<BlockingTaskGroupSummary> {
-        vec![
-            BlockingTaskGroupSummary {
-                runtime_id: 1,
-                worker_id: Some(4),
-                type_descriptor_id: Some(77),
-                spawned_at: None,
-                body_size_bytes: Some(16),
-                outcomes: TaskOutcomeSummary {
-                    tasks: 2,
-                    completed: 1,
-                    canceled: 1,
-                    workers: 1,
-                    ..TaskOutcomeSummary::default()
-                },
-                executions: 2,
-                queue_time: DurationSummary {
-                    samples: 2,
-                    total_nanos: 180,
-                    max_nanos: Some(100),
-                },
-                execution_time: DurationSummary {
-                    samples: 2,
-                    total_nanos: 250,
-                    max_nanos: Some(200),
-                },
-                queue_samples: vec![80, 100],
-                execution_samples: vec![200, 50],
-            },
-            BlockingTaskGroupSummary {
-                runtime_id: 1,
-                worker_id: None,
-                type_descriptor_id: Some(88),
-                outcomes: TaskOutcomeSummary {
-                    tasks: 1,
-                    active: 1,
-                    ..TaskOutcomeSummary::default()
-                },
-                ..BlockingTaskGroupSummary::default()
-            },
-        ]
-    }
-
-    #[test]
-    fn runtime_monitor_groups_async_and_blocking_tasks_by_descriptor() {
-        let event = |sequence, timestamp, kind, worker_id: Option<u64>, task_id, value_0, value_1| {
-            let type_id = match task_id {
-                10 | 11 => 42,
-                20 | 21 => 77,
-                30 => 88,
-                _ => 0,
-            };
-            RuntimeEvent {
-                thread_id: ThreadId::new(worker_id.unwrap_or(1)),
-                sequence: EventSequence::new(sequence),
-                timestamp: EventTimestamp::from_ticks(timestamp),
-                kind,
-                payload: EventPayload::Runtime(RuntimeEventPayload {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: worker_id.and_then(WorkerId::from_raw),
-                    type_id: TypeDescriptorId::from_raw(type_id),
-                    subject_id: task_id,
-                    related_id: 0,
-                    value_0,
-                    value_1,
-                }),
-                call_stack: Vec::new(),
-            }
-        };
-        let events = vec![
-            event(1, 1, RuntimeEventKind::WorkerStarted, Some(4), 4, 2, u64::from(u32::MAX)),
-            event(2, 10, RuntimeEventKind::TaskSpawned, None, 10, 8, 0),
-            event(3, 20, RuntimeEventKind::TaskPollStarted, Some(2), 10, 0, 0),
-            event(4, 50, RuntimeEventKind::TaskPollFinished, Some(2), 10, 30, 0),
-            event(5, 50, RuntimeEventKind::TaskCompleted, Some(2), 10, 0, 0),
-            event(6, 60, RuntimeEventKind::TaskSpawned, None, 11, 8, 0),
-            event(7, 70, RuntimeEventKind::TaskPollStarted, Some(3), 11, 0, 0),
-            event(8, 120, RuntimeEventKind::TaskPollFinished, Some(3), 11, 50, 0),
-            event(9, 120, RuntimeEventKind::TaskCanceled, Some(3), 11, 0, 0),
-            event(10, 130, RuntimeEventKind::BlockingTaskEnqueued, None, 20, 2, 0),
-            event(11, 210, RuntimeEventKind::BlockingTaskStarted, Some(4), 20, 80, 16),
-            event(12, 410, RuntimeEventKind::BlockingTaskCompleted, Some(4), 20, 200, 0),
-            event(13, 420, RuntimeEventKind::BlockingTaskEnqueued, None, 21, 3, 0),
-            event(14, 520, RuntimeEventKind::BlockingTaskStarted, Some(4), 21, 100, 16),
-            event(15, 570, RuntimeEventKind::BlockingTaskCanceled, Some(4), 21, 50, 0),
-            event(16, 580, RuntimeEventKind::BlockingTaskEnqueued, None, 30, 4, 0),
-        ];
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events,
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-
-        assert_eq!(snapshot.asynchronous_groups.len(), 2);
-        assert_eq!(
-            snapshot
-                .asynchronous_groups
-                .iter()
-                .map(|group| {
-                    (
-                        group.runtime_id,
-                        group.worker_id,
-                        group.type_descriptor_id,
-                        group.body_size_bytes,
-                        group.outcomes.tasks,
-                        group.polls,
-                        group.poll_time.total_nanos,
-                    )
-                })
-                .collect::<Vec<_>>(),
-            [(1, Some(2), Some(42), Some(8), 1, 1, 30), (1, Some(3), Some(42), Some(8), 1, 1, 50),]
-        );
-        assert_eq!(snapshot.blocking_groups, expected_blocking_task_groups());
-        assert_eq!(snapshot.unclassified_tasks, 0);
-    }
-
-    #[test]
-    fn migrated_tasks_keep_worker_local_group_metrics() {
-        let event = |sequence, timestamp, kind, worker_id: Option<u64>, value_0| RuntimeEvent {
-            thread_id: ThreadId::new(worker_id.unwrap_or(1)),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: worker_id.and_then(WorkerId::from_raw),
-                type_id: TypeDescriptorId::from_raw(42),
-                subject_id: 10,
-                related_id: 0,
-                value_0,
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
-        };
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events: vec![
-                    event(1, 1, RuntimeEventKind::TaskSpawned, None, 8),
-                    event(2, 10, RuntimeEventKind::TaskPollStarted, Some(1), 0),
-                    event(3, 30, RuntimeEventKind::TaskPollFinished, Some(1), 20),
-                    event(4, 40, RuntimeEventKind::TaskPollStarted, Some(2), 0),
-                    event(5, 120, RuntimeEventKind::TaskPollFinished, Some(2), 80),
-                ],
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-
-        let worker_one = snapshot.tasks_for_group(1, Some(1), Some(42), super::super::runtime::RuntimeTaskKind::Asynchronous);
-        let worker_two = snapshot.tasks_for_group(1, Some(2), Some(42), super::super::runtime::RuntimeTaskKind::Asynchronous);
-
-        assert_eq!(
-            (
-                worker_one[0].task_id,
-                worker_one[0].metrics.max_poll_nanos,
-                worker_two[0].task_id,
-                worker_two[0].metrics.max_poll_nanos,
-            ),
-            (10, Some(20), 10, Some(80))
-        );
-    }
-
-    #[test]
-    fn runtime_monitor_uses_model_state_for_out_of_order_cross_thread_events() {
-        let event = |sequence, timestamp, kind, value_0, value_1| RuntimeEvent {
-            thread_id: ThreadId::new(sequence),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: Some(WorkerId::from_raw(2).unwrap()),
-                type_id: TypeDescriptorId::from_raw(99),
-                subject_id: 50,
-                related_id: 0,
-                value_0,
-                value_1,
-            }),
-            call_stack: Vec::new(),
-        };
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events: vec![
-                    event(5, 300, RuntimeEventKind::TaskPollFinished, 50, 0),
-                    event(6, 300, RuntimeEventKind::TaskCompleted, 0, 0),
-                    event(2, 100, RuntimeEventKind::TaskPollStarted, 0, 0),
-                    event(4, 250, RuntimeEventKind::TaskPollStarted, 0, 0),
-                    event(3, 200, RuntimeEventKind::TaskPollFinished, 100, 0),
-                    event(1, 10, RuntimeEventKind::TaskSpawned, 1, 0),
-                ],
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-
-        assert_eq!(snapshot.workers[0].tasks[0].state, "Completed");
-        assert_eq!(snapshot.asynchronous_groups[0].polls, 2);
-        assert_eq!(snapshot.asynchronous_groups[0].outcomes.completed, 1);
-    }
-
-    #[test]
-    fn runtime_monitor_reports_ready_to_poll_as_scheduling_delay() {
-        let event = |sequence, timestamp, kind, worker_id: Option<u64>| RuntimeEvent {
-            thread_id: ThreadId::new(worker_id.unwrap_or(3)),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: worker_id.and_then(WorkerId::from_raw),
-                type_id: TypeDescriptorId::from_raw(99),
-                subject_id: 50,
-                related_id: 0,
-                value_0: if sequence == 4 { 40 } else { 0 },
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
-        };
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events: vec![
-                    event(1, 10, RuntimeEventKind::TaskPollStarted, Some(2)),
-                    event(2, 90, RuntimeEventKind::TaskPollFinished, Some(2)),
-                    event(3, 100, RuntimeEventKind::TaskReady, None),
-                    event(4, 140, RuntimeEventKind::TaskPollStarted, Some(2)),
-                    event(5, 150, RuntimeEventKind::TaskPollFinished, Some(2)),
-                ],
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-
-        let worker = snapshot.workers.iter().find(|worker| worker.worker_id == Some(2)).unwrap();
-        assert_eq!(worker.scheduling_time.mean_nanos(), Some(40));
-        assert_eq!(worker.scheduling_samples, [40]);
-        assert_eq!(worker.tasks[0].metrics.ready_samples.as_ref(), &[40]);
-        assert_eq!(worker.tasks[0].metrics.poll_executions[1].scheduling_delay_nanos, Some(40));
-        assert_eq!(snapshot.asynchronous_groups[0].ready_samples, [40]);
-        assert_eq!(
-            worker.tasks[0].metrics.poll_executions[1].identity,
-            Some(super::super::runtime_timeline::PollIdentity {
-                thread_id: 2,
-                finish_sequence: 5,
-            })
-        );
-    }
-
-    #[test]
-    fn started_polls_count_as_observed_and_finished_polls_keep_identity() {
-        let event = |sequence, timestamp, kind, task_id, worker: Option<u64>, value_0| RuntimeEvent {
-            thread_id: ThreadId::new(worker.unwrap_or(1)),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: worker.and_then(WorkerId::from_raw),
-                type_id: TypeDescriptorId::from_raw(42),
-                subject_id: task_id,
-                related_id: 0,
-                value_0,
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
-        };
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events: vec![
-                    event(1, 10, RuntimeEventKind::TaskPollStarted, 10, Some(2), 0),
-                    event(2, 20, RuntimeEventKind::TaskPollFinished, 10, Some(2), 10),
-                    event(3, 30, RuntimeEventKind::TaskPollStarted, 11, Some(2), 0),
-                ],
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-        let worker = snapshot.workers.iter().find(|worker| worker.worker_id == Some(2)).unwrap();
-        let completed_poll = worker.tasks.iter().find(|task| task.task_id == 10).unwrap();
-
-        assert_eq!(worker.observed_tasks, 2);
-        assert_eq!(
-            completed_poll.metrics.poll_executions[0].identity,
-            Some(super::super::runtime_timeline::PollIdentity {
-                thread_id: 2,
-                finish_sequence: 2,
-            })
-        );
-    }
-
-    #[test]
-    fn scheduling_delay_excludes_wake_time_overlapping_the_previous_poll() {
-        let event = |sequence, timestamp, kind| RuntimeEvent {
-            thread_id: ThreadId::new(2),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: (kind != RuntimeEventKind::TaskReady).then(|| WorkerId::from_raw(2).unwrap()),
-                type_id: TypeDescriptorId::from_raw(99),
-                subject_id: 50,
-                related_id: 0,
-                value_0: if kind == RuntimeEventKind::TaskPollFinished {
-                    70
-                } else if sequence == 4 {
-                    20
-                } else {
-                    0
-                },
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
-        };
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events: vec![
-                    event(1, 10, RuntimeEventKind::TaskPollStarted),
-                    event(2, 20, RuntimeEventKind::TaskReady),
-                    event(3, 80, RuntimeEventKind::TaskPollFinished),
-                    event(4, 100, RuntimeEventKind::TaskPollStarted),
-                    event(5, 110, RuntimeEventKind::TaskPollFinished),
-                ],
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-
-        assert_eq!(snapshot.workers[0].scheduling_samples, [20]);
-        assert_eq!(
-            snapshot.workers[0].tasks[0].metrics.poll_executions[1].scheduling_delay_nanos,
-            Some(20)
-        );
-    }
-
-    #[test]
-    fn runtime_poll_metrics_stay_with_the_executing_worker_after_migration() {
-        let events = [
-            (1, 1, 100, RuntimeEventKind::TaskPollFinished, 20),
-            (1, 2, 200, RuntimeEventKind::TaskPollFinished, 80),
-            (1, 99, 210, RuntimeEventKind::TaskReady, 0),
-            (2, 1, 220, RuntimeEventKind::TaskPollFinished, 10),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(sequence, (runtime_id, worker_id, timestamp, kind, duration))| RuntimeEvent {
-            thread_id: ThreadId::new(worker_id),
-            sequence: EventSequence::new(u64::try_from(sequence).unwrap()),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEventPayload {
-                runtime_id: RuntimeId::from_raw(runtime_id).unwrap(),
-                worker_id: Some(WorkerId::from_raw(worker_id).unwrap()),
-                type_id: TypeDescriptorId::from_raw(42),
-                subject_id: 10,
-                related_id: 0,
-                value_0: duration,
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
-        })
-        .collect();
-        let snapshot = RuntimeMonitorSnapshot::from_events(
-            &Events {
-                events,
-                ..Events::default()
-            },
-            None,
-            &[],
-        );
-        assert_eq!(
-            snapshot
-                .workers
-                .iter()
-                .map(|worker| {
-                    let task = &worker.tasks[0];
-                    (
-                        worker.runtime_id,
-                        worker.worker_id,
-                        worker.observed_tasks,
-                        worker.metrics.poll_count,
-                        task.metrics.poll_count,
-                        task.metrics.median_poll_nanos,
-                        task.metrics.max_poll_nanos,
-                        task.worker_ids.clone(),
-                    )
-                })
-                .collect::<Vec<_>>(),
-            [
-                (1, Some(1), 1, 1, 1, Some(20), Some(20), vec![1, 2]),
-                (1, Some(2), 1, 1, 1, Some(80), Some(80), vec![1, 2]),
-                (2, Some(1), 1, 1, 1, Some(10), Some(10), vec![1]),
-            ]
         );
     }
 
@@ -6078,9 +4316,9 @@ mod tests {
                 .find(|participant| participant.thread_id != snapshot.threads[thread].thread_id)
                 .unwrap()
         };
-        let allocation = operation(0, ThreadOperationKind::Allocation);
-        let contention = operation(2, ThreadOperationKind::MutexContention);
-        let arc = operation(0, ThreadOperationKind::ArcClone);
+        let allocation = operation(0, Operation::Allocation);
+        let contention = operation(2, Operation::MutexContention);
+        let arc = operation(0, Operation::ArcClone);
         let allocated_object = allocation.objects.iter().find(|object| object.object_id == 100).unwrap();
 
         assert_eq!(

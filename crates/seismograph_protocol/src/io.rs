@@ -391,11 +391,15 @@ impl MonitorIo {
         match &self.core {
             Core::Native => {
                 let directory = native_registry_directory(owner)?;
+                #[cfg(unix)]
+                let temporary = TemporaryDirectory(directory.temporary);
+                #[cfg(windows)]
+                let temporary = TemporaryDirectory(None);
                 Ok((
                     directory.path,
                     DirectoryGuard::Native {
                         _file: directory.file,
-                        _temporary: TemporaryDirectory(directory.temporary),
+                        _temporary: temporary,
                     },
                 ))
             }
@@ -481,14 +485,22 @@ pub(crate) enum DirectoryGuard {
     Mocked,
 }
 
+#[cfg(unix)]
+type NativeTemporaryDirectory = tempfile::TempDir;
+
+#[cfg(windows)]
 #[derive(Debug)]
-pub(crate) struct TemporaryDirectory<D: DirectoryCleanup = tempfile::TempDir>(Option<D>);
+pub(crate) enum NativeTemporaryDirectory {}
+
+#[derive(Debug)]
+pub(crate) struct TemporaryDirectory<D: DirectoryCleanup = NativeTemporaryDirectory>(Option<D>);
 
 pub(crate) trait DirectoryCleanup {
     fn close(self) -> std_io::Result<()>;
     fn report_failure(error: std_io::Error);
 }
 
+#[cfg(any(unix, test))]
 impl DirectoryCleanup for tempfile::TempDir {
     // #[gamma::skip(fn_value.ok, reason = "native adapter: a valid TempDir and an observable explicit-close failure require filesystem resources; DirectoryCleanup ownership, close ordering, and error reporting are tested with injected directory owners, not claimed as coverage of this OS leaf")]
     fn close(self) -> std_io::Result<()> {
@@ -503,7 +515,17 @@ impl DirectoryCleanup for tempfile::TempDir {
     }
 }
 
+#[cfg(windows)]
+impl DirectoryCleanup for NativeTemporaryDirectory {
+    fn close(self) -> std_io::Result<()> {
+        match self {}
+    }
+
+    fn report_failure(_error: std_io::Error) {}
+}
+
 // #[gamma::skip(fn_value.unit, reason = "native diagnostic sink: this leaf writes to process stderr; injected DirectoryCleanup reporters test failure routing without redirecting process-wide stderr or spawning a process")]
+#[cfg(any(unix, test))]
 fn report_directory_cleanup_failure(error: &std_io::Error) {
     eprintln!("seismograph: failed to remove temporary monitor registry: {error}");
 }

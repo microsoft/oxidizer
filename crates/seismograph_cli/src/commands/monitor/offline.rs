@@ -135,6 +135,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(
+            snapshot.model_view().capture().sources()[0].data,
+            seismograph::snapshot::decode(&bytes).unwrap().sources[0].data,
+        );
+        assert_eq!(
             (
                 snapshot.mimalloc.as_deref(),
                 snapshot.native.as_deref(),
@@ -156,10 +160,11 @@ mod tests {
         let path = write("native file with spaces", &bytes);
         let loader = Loader::start(path.clone(), File::open(&path).unwrap()).unwrap();
         let snapshot = loader.receiver.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(snapshot.model_view().capture().sources()[0].data, data);
         assert_eq!(
             (
-                snapshot.memory.is_some(),
-                snapshot.allocations.is_some(),
+                snapshot.memory().is_some(),
+                snapshot.allocations().is_some(),
                 snapshot.heap_error,
                 snapshot.captured_at,
                 snapshot.captured_instant,
@@ -183,7 +188,7 @@ mod tests {
             (
                 "bad-runtime",
                 native_bytes(seismograph_runtime::snapshot::source::ID, b"invalid"),
-                "invalid runtime snapshot",
+                "invalid runtime source payload",
             ),
         ] {
             let path = write(name, &bytes);
@@ -250,8 +255,8 @@ mod tests {
         assert_eq!(
             (
                 phases,
-                snapshot.memory.is_none(),
-                snapshot.allocations.is_none(),
+                snapshot.memory().is_none(),
+                snapshot.allocations().is_none(),
                 snapshot.heap_error.is_some(),
                 snapshot.captured_at,
                 snapshot.captured_instant,
@@ -261,15 +266,9 @@ mod tests {
                     "Read",
                     "DecodeContainer",
                     "ReleaseInput",
+                    "Model",
                     "AllocationIndex",
-                    "Heaps",
                     "Symbols",
-                    "Allocations",
-                    "Primitives",
-                    "Runtime",
-                    "Io",
-                    "Cache",
-                    "Threads",
                     "IndexStacks",
                     "Ready",
                 ]
@@ -314,10 +313,10 @@ mod tests {
             "Loaded {} in {:.1}s: {} threads, {} total events, {} retained events, {} allocation hotspots",
             path.display(),
             started.elapsed().as_secs_f64(),
-            snapshot.threads.threads.len(),
-            snapshot.primitives.total_events,
-            snapshot.threads.threads.iter().map(|thread| thread.retained_events).sum::<u64>(),
-            snapshot.allocations.as_ref().map_or(0, |allocations| allocations.hotspots.len()),
+            snapshot.threads().threads.len(),
+            snapshot.primitives().total_events,
+            snapshot.threads().threads.iter().map(|thread| thread.retained_events).sum::<u64>(),
+            snapshot.allocations().map_or(0, |allocations| allocations.hotspots.len()),
         );
         let index = snapshot.filter_index.as_ref().unwrap();
         let filter =
@@ -338,13 +337,13 @@ mod tests {
         assert_eq!(
             (
                 restored.filter_summary,
-                restored.primitives.total_events,
-                restored.primitives.lost_events
+                restored.primitives().total_events,
+                restored.primitives().lost_events
             ),
             (
                 snapshot.filter_summary,
-                snapshot.primitives.total_events,
-                snapshot.primitives.lost_events
+                snapshot.primitives().total_events,
+                snapshot.primitives().lost_events
             ),
         );
         drop(restored);

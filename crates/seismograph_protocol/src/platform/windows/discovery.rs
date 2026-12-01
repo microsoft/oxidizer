@@ -137,11 +137,7 @@ fn registry_path(base: &Path) -> PathBuf {
 pub(crate) fn current_directory(owner: &MonitorOwner) -> io::Result<RegistryDirectory> {
     finish_current_directory(
         prepare_current_directory(owner, local_app_data, create_directory, open_directory),
-        |path, file| RegistryDirectory {
-            path,
-            file,
-            temporary: None,
-        },
+        |path, file| RegistryDirectory { path, file },
     )
 }
 

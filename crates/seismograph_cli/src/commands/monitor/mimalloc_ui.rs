@@ -8,8 +8,7 @@ use std::borrow::Cow;
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Paragraph;
-use seismograph_rallocator::mimalloc::{CLASS_COUNT, State};
-use seismograph_rallocator::snapshot::Header;
+use seismograph_model::heaps::{MIMALLOC_CLASS_COUNT, MimallocModel};
 
 use super::help::Context;
 use super::mouse::{ListTarget, MouseRows};
@@ -34,28 +33,28 @@ pub(super) struct Navigation {
 }
 
 impl Navigation {
-    pub(super) fn reconcile(&mut self, state: &State) {
+    pub(super) fn reconcile(&mut self, state: &MimallocModel) {
         if let Some(id) = self.selected_owner {
-            if let Some(index) = state.owners.iter().position(|owner| owner.id == id) {
+            if let Some(index) = state.owners().iter().position(|owner| owner.id() == id) {
                 self.root = index + 1;
             } else {
                 *self = Self::default();
             }
         } else {
-            self.root = self.root.min(state.owners.len());
+            self.root = self.root.min(state.owners().len());
         }
         self.remember_owner(state);
     }
 
-    fn remember_owner(&mut self, state: &State) {
+    fn remember_owner(&mut self, state: &MimallocModel) {
         self.selected_owner = self
             .root
             .checked_sub(1)
-            .and_then(|index| state.owners.get(index))
-            .map(|owner| owner.id);
+            .and_then(|index| state.owners().get(index))
+            .map(seismograph_model::heaps::MimallocOwner::id);
     }
 
-    pub(super) fn key(&mut self, key: KeyCode, state: Option<&State>) -> bool {
+    pub(super) fn key(&mut self, key: KeyCode, state: Option<&MimallocModel>) -> bool {
         if let Some(state) = state {
             self.reconcile(state);
         }
@@ -89,9 +88,9 @@ impl Navigation {
             return true;
         }
         let (selected, count) = if self.depth == Depth::Root {
-            (&mut self.root, state.map_or(1, |state| state.owners.len() + 1))
+            (&mut self.root, state.map_or(1, |state| state.owners().len() + 1))
         } else {
-            (&mut self.class, CLASS_COUNT)
+            (&mut self.class, MIMALLOC_CLASS_COUNT)
         };
         *selected = match key {
             KeyCode::Up => selected.saturating_sub(1),
@@ -112,16 +111,16 @@ impl Navigation {
         true
     }
 
-    pub(super) fn click(&mut self, target: ListTarget, index: usize, state: &State) {
+    pub(super) fn click(&mut self, target: ListTarget, index: usize, state: &MimallocModel) {
         match target {
             ListTarget::HeapBuckets => {
-                self.root = index.min(state.owners.len());
+                self.root = index.min(state.owners().len());
                 self.selected_owner = None;
                 self.depth = Depth::Root;
                 self.class = 0;
             }
             ListTarget::NativeClasses => {
-                self.class = index.min(CLASS_COUNT - 1);
+                self.class = index.min(MIMALLOC_CLASS_COUNT - 1);
                 self.depth = Depth::Classes;
             }
             _ => return,
@@ -153,13 +152,12 @@ pub(super) fn draw(
     terminal: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
     area: Rect,
-    header: &Header,
-    state: &State,
+    state: &MimallocModel,
     mut nav: Navigation,
     unavailable: Option<&str>,
 ) {
     nav.reconcile(state);
-    let summary = mimalloc_view::overview(header, state);
+    let summary = mimalloc_view::overview(state);
     let summary_height = area.height.saturating_sub(5).min(6);
     let [top, body] = Layout::vertical([Constraint::Length(summary_height), Constraint::Min(1)]).areas(area);
     terminal.render_widget(
@@ -177,11 +175,11 @@ pub(super) fn draw(
         terminal,
         mouse,
         owners,
-        (state.owners.len() + 1, |index| {
+        (state.owners().len() + 1, |index| {
             if index == 0 {
                 Cow::Borrowed("Global backend")
             } else {
-                Cow::Owned(mimalloc_view::owner_label(header, &state.owners[index - 1]))
+                Cow::Owned(mimalloc_view::owner_label(&state.owners()[index - 1]))
             }
         }),
         nav.root,
@@ -200,7 +198,7 @@ pub(super) fn draw(
         );
         return;
     }
-    let Some(owner) = nav.root.checked_sub(1).and_then(|index| state.owners.get(index)) else {
+    let Some(owner) = nav.root.checked_sub(1).and_then(|index| state.owners().get(index)) else {
         let mut lines = summary;
         lines.extend(mimalloc_view::global_lines(state));
         detail(
@@ -224,7 +222,7 @@ pub(super) fn draw(
         terminal,
         mouse,
         classes,
-        (CLASS_COUNT, |index| Cow::Owned(mimalloc_view::class_label(owner, index))),
+        (MIMALLOC_CLASS_COUNT, |index| Cow::Owned(mimalloc_view::class_label(owner, index))),
         nav.class,
         ListTarget::NativeClasses,
         frame(" Classes ".into(), nav.depth == Depth::Classes),
@@ -233,8 +231,8 @@ pub(super) fn draw(
         terminal,
         mouse,
         content,
-        format!(" Heap #{} · class {} · F1 ", owner.id, nav.class),
-        &mimalloc_view::class_lines(header, owner, nav.class),
+        format!(" Heap #{} · class {} · F1 ", owner.id(), nav.class),
+        &mimalloc_view::class_lines(state.summary().source(), owner, nav.class),
         nav.scroll,
         nav.depth == Depth::Detail,
     );
