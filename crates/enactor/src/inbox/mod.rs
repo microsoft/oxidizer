@@ -35,6 +35,14 @@ use crate::timer::{TimerStarter, Timers};
 /// handled messages.
 const MESSAGES_PER_YIELD: u8 = 64;
 
+/// The most stop and drain requests that one receive reads.
+///
+/// Handles on other workers can add requests without end. Without a cap, one
+/// receive could keep reading them and hold its worker. The requests after the
+/// cap wait for the next receive. A poll that reaches the cap yields once, as
+/// after [`MESSAGES_PER_YIELD`] messages.
+const REQUESTS_PER_RECEIVE: u8 = 64;
+
 /// Lets the other ready tasks on this worker run once before this task continues.
 async fn yield_now() {
     let mut yielded = false;
@@ -119,8 +127,20 @@ impl<M: Message> Inbox<M> {
     /// a message is ready, a poll creates no future and does not allocate.
     fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<M, RecvError>> {
         loop {
-            // A closed control queue only means that no more requests can come.
-            while let Poll::Ready(Ok(control)) = self.control_rx.poll_recv(cx) {
+            let mut budget = REQUESTS_PER_RECEIVE;
+            // After a stop, no request can change the state.
+            while self.state() != State::Stopped {
+                if budget == 0 {
+                    // More requests can wait. Let other tasks run first.
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                // A closed control queue only means that no more requests can come.
+                let Poll::Ready(Ok(control)) = self.control_rx.poll_recv(cx) else {
+                    // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "The loop then polls the empty control queue forever, because the cap counts only the requests that it reads.")]
+                    break;
+                };
+                budget -= 1;
                 self.transition(control);
             }
             match self.state() {
@@ -149,7 +169,8 @@ impl<M: Message> Inbox<M> {
     ///
     /// Use it to handle a batch of waiting messages after one
     /// [`recv`](Self::recv). It reads only the mailbox. Timer messages come
-    /// from `recv`.
+    /// from `recv`. Each call applies at most 64 queued stop and drain
+    /// requests, and the rest apply on a later call.
     ///
     /// # Errors
     ///
@@ -205,9 +226,10 @@ impl<M: Message> Inbox<M> {
         self.control_rx.try_recv().ok()
     }
 
-    /// Applies queued control requests and returns the current delivery state.
+    /// Applies up to [`REQUESTS_PER_RECEIVE`] queued control requests and
+    /// returns the current delivery state.
     fn advance(&self) -> State {
-        while let Some(control) = self.try_recv_control() {
+        for control in std::iter::from_fn(|| self.try_recv_control()).take(REQUESTS_PER_RECEIVE.into()) {
             self.transition(control);
         }
 
@@ -258,9 +280,100 @@ impl<M: Message> Inbox<M> {
 #[cfg(test)]
 mod tests {
     use std::pin::pin;
-    use std::task::{Context as TaskContext, Poll, Waker};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
     use super::{Channel, Control, Inbox, LoopExit, Signal, TryRecvError, TrySendError};
+
+    /// Counts its wake-ups.
+    #[derive(Default)]
+    struct WakeCount(AtomicUsize);
+
+    impl Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn recv_reads_64_requests_then_yields_before_it_reads_the_rest() {
+        let (message_tx, message_rx) = Channel::<u8>::bounded(1);
+        let (control_tx, control_rx) = Channel::unbounded();
+        let mut inbox = Inbox::new(message_rx, control_rx, None);
+        message_tx.try_send(7).unwrap();
+        for _ in 0..70 {
+            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+        }
+        let wake_count = Arc::new(WakeCount::default());
+        let waker = Waker::from(Arc::clone(&wake_count));
+        let mut cx = TaskContext::from_waker(&waker);
+        let mut recv = pin!(inbox.recv());
+
+        assert!(recv.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
+        assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(Ok(7))));
+    }
+
+    #[test]
+    fn recv_reads_a_stop_that_is_the_64th_request() {
+        let (message_tx, message_rx) = Channel::<u8>::bounded(1);
+        let (control_tx, control_rx) = Channel::unbounded();
+        let mut inbox = Inbox::new(message_rx, control_rx, None);
+        message_tx.try_send(7).unwrap();
+        for _ in 0..63 {
+            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+        }
+        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+        let mut cx = TaskContext::from_waker(Waker::noop());
+
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
+    }
+
+    #[test]
+    fn recv_reads_no_more_requests_after_a_stop() {
+        let (_message_tx, message_rx) = Channel::<u8>::bounded(1);
+        let (control_tx, control_rx) = Channel::unbounded();
+        let mut inbox = Inbox::new(message_rx, control_rx, None);
+        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+        for _ in 0..70 {
+            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+        }
+        let mut cx = TaskContext::from_waker(Waker::noop());
+
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
+    }
+
+    #[test]
+    fn try_recv_applies_at_most_64_requests_per_call() {
+        let (message_tx, message_rx) = Channel::<u8>::bounded(1);
+        let (control_tx, control_rx) = Channel::unbounded();
+        let inbox = Inbox::new(message_rx, control_rx, None);
+        message_tx.try_send(7).unwrap();
+        for _ in 0..64 {
+            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+        }
+        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+
+        // The stop is the 65th request, so the first call does not read it.
+        assert_eq!(inbox.try_recv(), Ok(7));
+        assert_eq!(inbox.try_recv(), Err(TryRecvError::Closed));
+        assert!(matches!(inbox.exit(), LoopExit::Stopped));
+    }
+
+    #[test]
+    fn try_recv_reads_a_stop_that_is_the_64th_request() {
+        let (message_tx, message_rx) = Channel::<u8>::bounded(1);
+        let (control_tx, control_rx) = Channel::unbounded();
+        let inbox = Inbox::new(message_rx, control_rx, None);
+        message_tx.try_send(7).unwrap();
+        for _ in 0..63 {
+            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+        }
+        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+
+        assert_eq!(inbox.try_recv(), Err(TryRecvError::Closed));
+    }
 
     #[test]
     fn recv_observes_stop_while_waiting() {
