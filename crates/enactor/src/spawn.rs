@@ -3,10 +3,8 @@
 
 //! Builder for actor spawn options.
 
-use std::any::Any;
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arty::core::Thread;
@@ -24,69 +22,23 @@ use crate::{
 };
 
 /// Completion of an actor task, shared by every clone of its handle.
-type Completion = Shared<BoxFuture<'static, Outcome>>;
+type Completion = Shared<BoxFuture<'static, ActorExit>>;
 
 /// Converts an Arty join handle into a completion that every waiter can observe.
 fn completion(task: JoinHandle<Unaware<LoopExit>>) -> Completion {
-    task.map(Outcome::from_join).boxed().shared()
+    task.map(exit_of).boxed().shared()
 }
 
-/// How an actor task ended, as seen by every waiter.
-#[derive(Debug, Clone)]
-enum Outcome {
-    /// The actor loop returned.
-    Returned(LoopExit),
-    /// The actor task panicked.
-    Panicked(PanicPayload),
-    /// The runtime canceled or rejected the actor task.
-    Aborted,
-}
-
-impl Outcome {
-    fn from_join(result: Result<Unaware<LoopExit>, JoinError>) -> Self {
-        match result {
-            Ok(exit) => Self::Returned(exit.into_inner()),
-            Err(error) => match error.into_panic() {
-                Some(payload) => Self::Panicked(PanicPayload::new(payload)),
-                // Arty reports a task that shutdown canceled, or that it rejected, without a payload.
-                None => Self::Aborted,
-            },
-        }
-    }
-
-    fn exit(&self) -> ActorExit {
-        match self {
-            Self::Returned(exit) => ActorExit::from(*exit),
-            Self::Panicked(_) => ActorExit::Panicked,
-            Self::Aborted => ActorExit::Aborted,
-        }
-    }
-}
-
-/// The payload of an actor panic, kept for the first waiter that resumes it.
-#[derive(Debug, Clone)]
-struct PanicPayload(Arc<Mutex<Option<Box<dyn Any + Send>>>>);
-
-impl PanicPayload {
-    fn new(payload: Box<dyn Any + Send>) -> Self {
-        Self(Arc::new(Mutex::new(Some(payload))))
-    }
-
-    /// Resumes the actor panic in the first caller. Later callers get a new panic.
-    #[expect(
-        clippy::panic,
-        reason = "wait_for_completion documents that later waiters panic after an actor panic"
-    )]
-    fn resume(&self) -> ! {
-        let payload = self
-            .0
-            .lock()
-            .expect("the lock is held only to take the payload, which cannot panic")
-            .take();
-        match payload {
-            Some(payload) => std::panic::resume_unwind(payload),
-            None => panic!("the actor panicked, and another waiter received the panic payload"),
-        }
+/// Tells how an actor task ended from its join result.
+///
+/// The panic payload is dropped here. Arty already gave it to the
+/// `TaskPanic` hook of the runtime.
+fn exit_of(result: Result<Unaware<LoopExit>, JoinError>) -> ActorExit {
+    match result {
+        Ok(exit) => exit.into_inner().into(),
+        Err(error) if error.is_panic() => ActorExit::Panicked,
+        // Arty reports a task that shutdown canceled, or that it rejected, without a panic.
+        Err(_) => ActorExit::Aborted,
     }
 }
 
@@ -136,8 +88,8 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 ///
 /// job.tell(1).await?;
 /// job.drain().await?;
-/// job.wait_for_completion(cx.clock(), Duration::from_secs(5)).await?;
-/// assert_eq!(job.exit().await, ActorExit::Drained);
+/// let exit = job.wait_for_completion(cx.clock(), Duration::from_secs(5)).await?;
+/// assert_eq!(exit, ActorExit::Drained);
 /// # Ok(())
 /// # }
 /// ```
@@ -324,14 +276,15 @@ impl<M: Message> SpawnedActor<M> {
     /// own can still run.
     ///
     /// `clock` measures the deadline, which starts at the first poll. If the
-    /// actor already ended, the method returns `Ok(())` even with a zero
+    /// actor already ended, the method returns its exit even with a zero
     /// timeout. Clones can wait at the same time with different deadlines. A
     /// wait that times out or that you drop does not affect the actor, and a
     /// later wait can still see the end.
     ///
-    /// The method returns `Ok(())` for every end except a panic, including an
-    /// abort by the runtime. Use [`exit`](Self::exit) to learn how the actor
-    /// ended.
+    /// The method returns how the actor ended, as [`exit`](Self::exit) does.
+    /// It never panics: a handler panic ends the wait with
+    /// [`ActorExit::Panicked`]. The panic payload goes to the `TaskPanic` hook
+    /// of the Arty runtime, not to the waiter.
     ///
     /// # Errors
     ///
@@ -339,23 +292,17 @@ impl<M: Message> SpawnedActor<M> {
     /// `timeout`. Treat the shutdown as incomplete. A later call can still
     /// see the end.
     ///
-    /// # Panics
-    ///
-    /// If a handler panicked, the first waiter panics again with the original
-    /// panic payload. Later waiters panic with a message that says another
-    /// waiter received the payload. [`exit`](Self::exit) never panics.
-    ///
     /// # Examples
     ///
     /// ```
     /// # use std::time::Duration;
-    /// # use enactor::{SpawnedActor, CompletionTimeoutError};
+    /// # use enactor::{ActorExit, CompletionTimeoutError, SpawnedActor};
     /// # use tick::Clock;
     /// // Give the writer 10 seconds to save its queue.
     /// async fn shut_down(
     ///     writer: &SpawnedActor<Vec<u8>>,
     ///     clock: &Clock,
-    /// ) -> Result<(), CompletionTimeoutError> {
+    /// ) -> Result<ActorExit, CompletionTimeoutError> {
     ///     // An error means that the writer already left its message loop.
     ///     let _ = writer.drain().await;
     ///     writer
@@ -363,15 +310,12 @@ impl<M: Message> SpawnedActor<M> {
     ///         .await
     /// }
     /// ```
-    pub async fn wait_for_completion(&self, clock: &Clock, timeout: Duration) -> Result<(), CompletionTimeoutError> {
+    pub async fn wait_for_completion(&self, clock: &Clock, timeout: Duration) -> Result<ActorExit, CompletionTimeoutError> {
         let completion = self.completion.clone();
         let deadline = clock.delay(timeout);
         futures::pin_mut!(completion, deadline);
         match select(completion, deadline).await {
-            Either::Left((outcome, _)) => match outcome {
-                Outcome::Returned(_) | Outcome::Aborted => Ok(()),
-                Outcome::Panicked(payload) => payload.resume(),
-            },
+            Either::Left((exit, _)) => Ok(exit),
             Either::Right(_) => Err(CompletionTimeoutError::new(timeout)),
         }
     }
@@ -379,10 +323,10 @@ impl<M: Message> SpawnedActor<M> {
     /// Waits for the actor to end, and tells how it ended.
     ///
     /// The future has no deadline. It never panics, even after a handler
-    /// panic, which it reports as [`ActorExit::Panicked`]. The panic payload
-    /// stays for [`wait_for_completion`](Self::wait_for_completion). Every
-    /// clone and every later call returns the same value. Waiting does not stop
-    /// the actor.
+    /// panic, which it reports as [`ActorExit::Panicked`]. Every clone and
+    /// every later call returns the same value. Waiting does not stop the
+    /// actor. To wait with a deadline, use
+    /// [`wait_for_completion`](Self::wait_for_completion).
     ///
     /// The future does not borrow the handle, so you can move it into another
     /// task.
@@ -399,7 +343,7 @@ impl<M: Message> SpawnedActor<M> {
     /// }
     /// ```
     pub fn exit(&self) -> impl Future<Output = ActorExit> + Send + 'static {
-        self.completion.clone().map(|outcome| outcome.exit())
+        self.completion.clone()
     }
 }
 

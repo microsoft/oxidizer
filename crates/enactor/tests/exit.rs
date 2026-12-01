@@ -4,7 +4,6 @@
 //! Tests for how an actor reports its exit.
 
 use std::num::NonZeroUsize;
-use std::panic::AssertUnwindSafe;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +14,6 @@ use arty::runtime::Runtime;
 use arty::runtime::policy::WorkersPolicy;
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRuntime, Context};
-use futures::FutureExt;
 use thread_aware::unaware;
 
 use crate::support::within_turns;
@@ -210,38 +208,15 @@ async fn handler_panic_reports_panicked(cx: TaskContext) {
 }
 
 #[arty::test(panic = ignore)]
-async fn exit_leaves_the_panic_payload_for_the_first_completion_waiter(cx: TaskContext) {
+async fn every_completion_waiter_sees_a_handler_panic(cx: TaskContext) {
     let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
     spawned.actor().tell(Command::Panic).await.unwrap();
-    assert_eq!(spawned.exit().await, ActorExit::Panicked);
+    let clone = spawned.clone();
 
-    let payload = AssertUnwindSafe(spawned.wait_for_completion(cx.clock(), COMPLETION_TIMEOUT))
-        .catch_unwind()
-        .await
-        .unwrap_err();
+    let first = spawned.wait_for_completion(cx.clock(), COMPLETION_TIMEOUT).await.unwrap();
+    let second = clone.wait_for_completion(cx.clock(), COMPLETION_TIMEOUT).await.unwrap();
 
-    assert_eq!(payload.downcast_ref::<String>().map(String::as_str), Some(PANIC_MESSAGE));
-}
-
-#[arty::test(panic = ignore)]
-async fn later_completion_waiter_panics_with_a_message(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
-    spawned.actor().tell(Command::Panic).await.unwrap();
-    let first = spawned.clone();
-    AssertUnwindSafe(first.wait_for_completion(cx.clock(), COMPLETION_TIMEOUT))
-        .catch_unwind()
-        .await
-        .unwrap_err();
-
-    let payload = AssertUnwindSafe(spawned.wait_for_completion(cx.clock(), COMPLETION_TIMEOUT))
-        .catch_unwind()
-        .await
-        .unwrap_err();
-
-    assert_eq!(
-        payload.downcast_ref::<&str>(),
-        Some(&"the actor panicked, and another waiter received the panic payload")
-    );
+    assert_eq!((first, second), (ActorExit::Panicked, ActorExit::Panicked));
 }
 
 #[arty::test]

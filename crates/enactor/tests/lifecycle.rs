@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorRuntime, Context, TryTellError};
-use futures::{FutureExt, poll};
+use futures::poll;
 
 /// Upper bound for completion waits that are expected to succeed.
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -267,7 +267,7 @@ async fn completion_observes_stream_actor_self_stop(cx: TaskContext) {
 
 // Keep the runtime running after the actor panic so the waiter can observe it.
 #[arty::test(panic = ignore)]
-async fn completion_propagates_actor_panic(cx: TaskContext) {
+async fn completion_reports_an_actor_panic(cx: TaskContext) {
     let runtime = ActorRuntime::new(&cx);
     let spawned = runtime.builder().spawn(LifecycleActor::default());
     spawned
@@ -276,12 +276,12 @@ async fn completion_propagates_actor_panic(cx: TaskContext) {
         .await
         .expect("panic message is admitted");
 
-    let failure = std::panic::AssertUnwindSafe(spawned.wait_for_completion(cx.clock(), completion_timeout()))
-        .catch_unwind()
+    let exit = spawned
+        .wait_for_completion(cx.clock(), completion_timeout())
         .await
-        .expect_err("actor panic must not report successful completion");
+        .expect("a panicked actor has ended");
 
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"completion test actor failure"));
+    assert_eq!(exit, enactor::ActorExit::Panicked);
 }
 
 #[arty::test]

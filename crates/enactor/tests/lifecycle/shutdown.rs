@@ -66,7 +66,7 @@ async fn completion_waits_for_owned_shutdown_after_stop_drain_and_context_stop(c
         }
         observed.await.unwrap();
         assert!(actor.is_closed());
-        assert!(actor.wait_for_completion(cx.clock(), Duration::ZERO).await.is_err());
+        actor.wait_for_completion(cx.clock(), Duration::ZERO).await.unwrap_err();
 
         release.send(()).unwrap();
         actor.wait_for_completion(cx.clock(), completion_timeout()).await.unwrap();
