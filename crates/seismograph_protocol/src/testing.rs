@@ -26,6 +26,8 @@ use crate::{discovery, platform};
 
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(unix)]
+const FIXTURE_ROOT_MODE: u32 = 0o700;
 
 /// Temporary directory protected like production user entries.
 #[derive(Debug)]
@@ -51,11 +53,14 @@ impl Directory {
         // macOS's per-user TMPDIR can exceed sockaddr_un's pathname limit
         // after appending the registry and monitor identity.
         #[cfg(unix)]
-        let temporary = tempfile::Builder::new()
-            .prefix("sg-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")
-            .unwrap();
+        let temporary = {
+            let permissions = std::fs::Permissions::from_mode(FIXTURE_ROOT_MODE);
+            tempfile::Builder::new()
+                .permissions(permissions.clone())
+                .tempdir_in("/tmp")
+                .and_then(|directory| secure_fixture_root(directory, permissions))
+                .unwrap()
+        };
         #[cfg(windows)]
         let temporary = tempfile::tempdir().unwrap();
         let path = fixture_directory_path(temporary.path());
@@ -93,6 +98,12 @@ impl Directory {
     pub fn descriptor(&self) -> MonitorDescriptor {
         fixture_descriptor(self.path(), &NEXT_INSTANCE, || MonitorOwner::current().unwrap(), std::process::id)
     }
+}
+
+#[cfg(unix)]
+fn secure_fixture_root(directory: tempfile::TempDir, permissions: std::fs::Permissions) -> io::Result<tempfile::TempDir> {
+    // The creation mode is filtered by the process umask.
+    std::fs::set_permissions(directory.path(), permissions).map(|()| directory)
 }
 
 fn fixture_directory_path(root: &Path) -> PathBuf {
@@ -291,6 +302,16 @@ mod gamma_round2_tests {
             Path::new("owned-root").join("monitor")
         );
         assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(2));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "native filesystem permissions are exercised by native tests")]
+    fn secure_fixture_root_restores_owner_write_permission() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let directory = secure_fixture_root(directory, std::fs::Permissions::from_mode(FIXTURE_ROOT_MODE)).unwrap();
+        assert_eq!(directory.path().metadata().unwrap().permissions().mode() & 0o777, 0o700);
     }
 
     #[test]

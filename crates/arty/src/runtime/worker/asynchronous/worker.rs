@@ -1518,11 +1518,14 @@ mod tests {
         let completed = std::rc::Rc::clone(&polled);
         let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
         let tasks = worker.tasks.clone();
+        let diagnostics = runtime.handle();
         crate::task::preparation::SpawnOptions::new(identity, 0, None).register(
             worker_context(&worker).thread(),
             &worker.tasks,
             async move {
                 assert_eq!(tasks.current(), Some(identity));
+                let snapshot = diagnostics.capture_with_timeout(CaptureOptions::default()).unwrap();
+                assert_eq!(snapshot.workers[0].current_task, None);
                 completed.set(true);
             },
             DiscardCompletion,
