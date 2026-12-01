@@ -171,8 +171,7 @@ default. A build that names no format still gets `Compression`, the builders,
 
 ## Design tenets
 
-- Production buffers come from the application's memory provider. Convenience
-  APIs for examples and demos can use the crate-owned global provider.
+- Production buffers come from the application's memory provider.
 - Nothing is flattened or copied that the underlying buffers can express
   directly.
 - What is bounded is what the caller retains.
