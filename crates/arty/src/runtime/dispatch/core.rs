@@ -165,11 +165,6 @@ impl DispatcherCore {
         WorkerIndex(self.next_async_worker_index.fetch_add(1, Ordering::Relaxed) % self.worker_endpoints.len())
     }
 
-    /// Takes the next worker from the rotation that tasks without a destination use.
-    pub(crate) fn next_worker(&self) -> Thread {
-        self.worker_endpoints[usize::from(self.next_worker_index())].thread.clone()
-    }
-
     pub(crate) fn spawn<FF, F>(&self, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,

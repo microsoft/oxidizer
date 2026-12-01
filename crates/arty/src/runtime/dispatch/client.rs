@@ -43,10 +43,6 @@ impl DispatcherClient {
         self.core.workers()
     }
 
-    pub(crate) fn next_worker(&self) -> thread_aware::Thread {
-        self.core.next_worker()
-    }
-
     pub(crate) fn blocking_worker(&self, worker_index: WorkerIndex) -> Arc<Worker> {
         self.core.blocking_worker(worker_index)
     }
