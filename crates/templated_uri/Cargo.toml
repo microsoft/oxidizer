@@ -69,7 +69,6 @@ serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
 static_assertions = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-trybuild = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
 # Callgrind instruction-count benchmarks (Valgrind is Linux-only).
