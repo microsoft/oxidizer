@@ -16,7 +16,7 @@
 //! use bytesbuf::mem::GlobalPool;
 //! use compressors::{Resources, brotli};
 //!
-//! let resources = Resources::builder(GlobalPool::new().into()).build();
+//! let resources = Resources::new(GlobalPool::new());
 //! let compressed = brotli::compress(b"the quick brown fox", &resources)?;
 //!
 //! assert_eq!(
@@ -242,7 +242,7 @@ impl From<WindowSize> for u8 {
 ///         .quality(Quality::new(8).expect("8 is in range"))
 ///         .mode(Mode::Text)
 ///         .window_size(WindowSize::new(20).expect("20 is in range"))
-///         .build(&Resources::builder(GlobalPool::new().into()).build()),
+///         .build(&Resources::new(GlobalPool::new())),
 /// );
 /// # let _ = compressor;
 /// ```

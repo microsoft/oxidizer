@@ -28,7 +28,7 @@ testing_aids::init_tracing!();
 const URL: &str = "https://example.com/resource";
 
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::builder(MEMORY.clone().into()).build());
+static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(MEMORY.clone()));
 
 fn payload() -> String {
     "the quick brown fox jumps over the lazy dog. ".repeat(64)

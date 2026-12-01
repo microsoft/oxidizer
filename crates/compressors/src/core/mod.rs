@@ -150,7 +150,7 @@ pub struct Decompress;
 /// }
 ///
 /// let memory = GlobalPool::new();
-/// let resources = Resources::builder(memory.clone().into()).build();
+/// let resources = Resources::new(memory.clone());
 /// let compressed = compress(
 ///     gzip::Compressor::new(&resources),
 ///     BytesView::copied_from_slice(b"format agnostic", &memory),

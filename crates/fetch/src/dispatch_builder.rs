@@ -65,7 +65,7 @@ mod decompression {
         }
 
         let formats = options.formats.iter().map(|format| format.format()).collect::<Vec<_>>();
-        let layer = Compression::client(Resources::builder(memory.clone()).build()).decompress_responses(&formats);
+        let layer = Compression::client(Resources::new(memory.clone())).decompress_responses(&formats);
         let layer = layer.limits(options.limits());
         Some(layer)
     }

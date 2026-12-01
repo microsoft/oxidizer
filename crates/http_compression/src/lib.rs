@@ -9,7 +9,7 @@
 //! use compressors::Resources;
 //! use compressors::format::Format;
 //! use http_compression::Compression;
-//! let layer = Compression::client(Resources::builder(GlobalPool::new().into()).build())
+//! let layer = Compression::client(Resources::new(GlobalPool::new()))
 //!     .decompress_responses(&[Format::Gzip]);
 //! # let _ = layer;
 //! # }
@@ -71,7 +71,7 @@
 //! use compressors::format::Format;
 //! use compressors::{DecompressorLimits, Resources};
 //! use http_compression::Compression;
-//! let resources = Resources::builder(GlobalPool::new().into()).build();
+//! let resources = Resources::new(GlobalPool::new());
 //! let client = Compression::client(resources.clone())
 //!     .decompress_responses(&[Format::Gzip])
 //!     .limits(

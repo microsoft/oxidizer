@@ -28,7 +28,7 @@ use seatbelt::RecoveryInfo;
 
 const FORMATS: &[Format] = &[Format::Gzip, Format::Brotli, Format::Zstd, Format::Zlib];
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::builder(GlobalPool::new().into()).build());
+static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
 
 struct ChannelBody(UnboundedReceiver<Result<Frame<BytesView>>>);
 

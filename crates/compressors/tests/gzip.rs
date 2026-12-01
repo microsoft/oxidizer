@@ -16,7 +16,7 @@ use compressors::{DecompressorLimits, Resources, gzip};
 const FIXTURE_PLAINTEXT: &[u8] = b"The quick brown fox jumps over the lazy dog.\nPack my box with five dozen liquor jugs.\n";
 const SYSTEM_GZIP: &[u8] = include_bytes!("../src/tests/fixtures/system_gzip.gz");
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::builder(GlobalPool::new().into()).build());
+static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
 
 fn view(bytes: &[u8]) -> BytesView {
     BytesView::copied_from_slice(bytes, RESOURCES.memory())

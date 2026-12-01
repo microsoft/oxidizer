@@ -116,7 +116,7 @@ impl OriginalBody {
 /// # use bytesbuf::mem::GlobalPool;
 /// # use compressors::Resources;
 /// # use http_compression::Compression;
-/// Compression::client(Resources::builder(GlobalPool::new().into()).build()).compress_responses(&[]);
+/// Compression::client(Resources::new(GlobalPool::new())).compress_responses(&[]);
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -138,7 +138,7 @@ pub struct Client {
 /// # use bytesbuf::mem::GlobalPool;
 /// # use compressors::Resources;
 /// # use http_compression::Compression;
-/// Compression::server(Resources::builder(GlobalPool::new().into()).build()).decompress_responses(&[]);
+/// Compression::server(Resources::new(GlobalPool::new())).decompress_responses(&[]);
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -378,7 +378,7 @@ impl CompressionLayer<Server> {
     /// use compressors::format::Format;
     /// use compressors::{Level, Resources};
     /// use http_compression::Compression;
-    /// let layer = Compression::server(Resources::builder(GlobalPool::new().into()).build())
+    /// let layer = Compression::server(Resources::new(GlobalPool::new()))
     ///     .compress_responses(&[Format::Gzip])
     ///     .level(Level::DEFAULT);
     /// # let _ = layer;
@@ -413,7 +413,7 @@ impl CompressionLayer<Server> {
     /// # use bytesbuf::mem::GlobalPool;
     /// # use compressors::{Resources, format::Format};
     /// # use http_compression::{Compression, DEFAULT_COMPRESSIBLE_TYPES};
-    /// let layer = Compression::server(Resources::builder(GlobalPool::new().into()).build())
+    /// let layer = Compression::server(Resources::new(GlobalPool::new()))
     ///     .compress_responses(&[Format::Gzip])
     ///     .compressible_types(DEFAULT_COMPRESSIBLE_TYPES.iter().copied())
     ///     .unwrap();

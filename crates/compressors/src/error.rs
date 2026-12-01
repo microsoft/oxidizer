@@ -72,7 +72,7 @@ fn detect_recovery(source: &(dyn StdError + 'static)) -> RecoveryInfo {
 /// use bytesbuf::mem::GlobalPool;
 /// use compressors::{Resources, gzip};
 ///
-/// let resources = Resources::builder(GlobalPool::new().into()).build();
+/// let resources = Resources::new(GlobalPool::new());
 /// let error = gzip::decompress(b"definitely not gzip", &resources).unwrap_err();
 /// assert!(error.is_corrupt_data());
 /// # }
@@ -352,7 +352,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// use bytesbuf::mem::GlobalPool;
 /// use compressors::{Resources, zstd};
 ///
-/// let resources = Resources::builder(GlobalPool::new().into()).build();
+/// let resources = Resources::new(GlobalPool::new());
 /// let compressor = zstd::Compressor::builder().build(&resources)?;
 /// # let _ = compressor;
 /// # }

@@ -46,7 +46,7 @@ Each format module provides `compress` and `decompress`. The crate-level [`compr
 use bytesbuf::mem::GlobalPool;
 use compressors::{Resources, gzip};
 
-let resources = Resources::builder(GlobalPool::new().into()).build();
+let resources = Resources::new(GlobalPool::new());
 let compressed = gzip::compress(b"hello", &resources)?;
 
 assert_eq!(
@@ -70,7 +70,7 @@ use bytesbuf::mem::GlobalPool;
 use compressors::{CompressionStream, Resources, gzip};
 use futures::{TryStreamExt, stream};
 
-let resources = Resources::builder(GlobalPool::new().into()).build();
+let resources = Resources::new(GlobalPool::new());
 let body = stream::iter(vec![
     Ok::<_, IoError>(BytesView::copied_from_slice(b"a body ", resources.memory())),
     Ok(BytesView::copied_from_slice(
@@ -111,7 +111,7 @@ use compressors::format::{self, Format};
 
 let format = Format::from_content_encoding("gzip").expect("this build supports gzip");
 
-let resources = Resources::builder(GlobalPool::new().into()).build();
+let resources = Resources::new(GlobalPool::new());
 let compressed = format::compress(format, b"runtime selected", &resources)?;
 
 assert_eq!(
@@ -127,7 +127,7 @@ costs about as much as compression. [`Resources`][__link12] recycles this state.
 to each compressor and decompressor.
 
 Recycling is enabled by default. Each API that builds an engine therefore takes `Resources`.
-Set the pool capacity to zero with [`pool_capacity`][__link13] to
+Set the pool capacity to zero with [`with_pool_capacity`][__link13] to
 disable recycling.
 
 ```rust
@@ -135,7 +135,7 @@ use bytesbuf::mem::GlobalPool;
 use compressors::{Level, Resources, gzip};
 
 // Keep one value for the application.
-let resources = Resources::builder(GlobalPool::new().into()).build();
+let resources = Resources::new(GlobalPool::new());
 
 // Build one compressor for each request. Dropping it recycles its engine.
 let compressor = gzip::Compressor::builder()
@@ -195,13 +195,13 @@ See [`documentation`][__link19] for the longer form guides.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/compressors">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbRfYozvuL4ZIbISOmEn5W-3kbZ70qcMSggGgbT6K7RzGe24VhZIKCaGJ5dGVzYnVmZjAuMTUuMIJrY29tcHJlc3NvcnNlMC42LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbVgAQTz8Pow4bTv1BigtOEpYbDQDBiSEoMUsb1ZiCH73NLEphZIKCaGJ5dGVzYnVmZjAuMTUuMIJrY29tcHJlc3NvcnNlMC42LjA
  [__link0]: https://crates.io/crates/bytesbuf/0.15.0
  [__link1]: https://docs.rs/compressors/0.6.0/compressors/?search=Result
  [__link10]: https://docs.rs/compressors/0.6.0/compressors/?search=format
  [__link11]: https://docs.rs/compressors/0.6.0/compressors/?search=CompressorBuilder::build_format
  [__link12]: https://docs.rs/compressors/0.6.0/compressors/?search=Resources
- [__link13]: https://docs.rs/compressors/0.6.0/compressors/?search=ResourcesBuilder::pool_capacity
+ [__link13]: https://docs.rs/compressors/0.6.0/compressors/?search=Resources::with_pool_capacity
  [__link14]: https://docs.rs/compressors/0.6.0/compressors/?search=DecompressorLimits::max_output_len
  [__link15]: https://docs.rs/compressors/0.6.0/compressors/?search=DecompressorLimits
  [__link16]: https://docs.rs/compressors/0.6.0/compressors/documentation/index.html

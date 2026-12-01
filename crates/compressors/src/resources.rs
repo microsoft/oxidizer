@@ -6,7 +6,7 @@
 //! Compression needs a memory provider for output and a pool for reusable engine state.
 //! [`Resources`] stores shared handles to both.
 
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+use bytesbuf::mem::{MemoryShared, OpaqueMemory};
 use thread_aware::{Thread, ThreadAware};
 
 use crate::pool::Pool;
@@ -17,15 +17,13 @@ use crate::pool::Pool;
 /// Keep one value per application or per subsystem with separate memory accounting. Clones share
 /// the same memory provider and engine pool.
 ///
-/// Production services should construct this type with [`builder`][Self::builder] and supply an
-/// application-owned memory provider. [`new`][Self::new] and [`Default::default`] are convenience
-/// APIs for examples and demos.
+/// Applications construct this type with [`new`][Self::new] and supply their memory provider.
 ///
 /// # Recycling
 ///
 /// Building a compressor allocates and initializes engine state. For a small message, this setup
 /// costs about as much as compression. Recycling keeps this state between messages. Recycling is
-/// enabled by default. [`pool_capacity(0)`][ResourcesBuilder::pool_capacity] disables it.
+/// enabled by default. [`with_pool_capacity(0)`][Resources::with_pool_capacity] disables it.
 ///
 /// The public contract does not specify which engines are recycled.
 ///
@@ -44,7 +42,7 @@ use crate::pool::Pool;
 /// use compressors::{Resources, gzip};
 ///
 /// // The application owns the provider and passes it to the library.
-/// let resources = Resources::builder(GlobalPool::new().into()).build();
+/// let resources = Resources::new(GlobalPool::new());
 ///
 /// let compressed = gzip::compress(b"hello", &resources)?;
 /// assert_eq!(
@@ -61,21 +59,34 @@ pub struct Resources {
 }
 
 impl Resources {
-    /// Creates demo resources with a new library-owned memory provider.
+    /// Draws output buffers from `memory` and enables engine-state recycling.
     ///
-    /// Production services should use [`builder`][Self::builder] and pass an application-owned
-    /// provider.
+    /// Clones of the returned resources share their engine pool.
     #[must_use]
-    pub fn new() -> Self {
-        Self::builder(GlobalPool::new().into()).build()
+    pub fn new(memory: impl MemoryShared) -> Self {
+        Self {
+            memory: OpaqueMemory::new(memory),
+            pool: Pool::new(),
+        }
     }
 
-    /// Starts building resources with an application-owned memory provider.
+    /// Sets how many idle engines are kept per interchangeable group, where zero stops recycling.
     ///
-    /// Clones of the resulting resources share their engine pool. Separately built values have
-    /// separate engine pools.
-    pub fn builder(memory: OpaqueMemory) -> ResourcesBuilder {
-        ResourcesBuilder { memory, pool: Pool::new() }
+    /// What counts as a group depends on the engine. The deflate family's compressors are keyed by
+    /// container and level because a reset preserves both. Zstd contexts have no key because any
+    /// idle context can serve any level after reset. Therefore, the ceiling on retained engines is
+    /// this capacity times the number of groups a workload actually reaches, not this capacity
+    /// alone.
+    ///
+    /// The capacity bounds retained idle engines, not active engines. A larger burst builds
+    /// additional engines and drops them after use.
+    #[must_use]
+    pub fn with_pool_capacity(mut self, capacity: usize) -> Self {
+        self.pool = match capacity {
+            0 => Pool::disabled().clone(),
+            capacity => Pool::with_capacity(capacity),
+        };
+        self
     }
 
     /// The memory provider output buffers are drawn from.
@@ -94,55 +105,6 @@ impl Resources {
     )]
     pub(crate) fn pool(&self) -> &Pool {
         &self.pool
-    }
-}
-
-/// Configures [`Resources`] before they are used by compression operations.
-///
-/// The builder retains the required application-owned memory provider and optional engine-pool
-/// settings until [`build`][Self::build] materializes the shared resources.
-#[derive(Clone, Debug)]
-#[must_use]
-pub struct ResourcesBuilder {
-    memory: OpaqueMemory,
-    pool: Pool,
-}
-
-impl ResourcesBuilder {
-    /// Sets how many idle engines are kept per interchangeable group, where zero stops recycling.
-    ///
-    /// What counts as a group depends on the engine. The deflate family's compressors are keyed by
-    /// container and level because a reset preserves both. Zstd contexts have no key because any
-    /// idle context can serve any level after reset. Therefore, the ceiling on retained engines is
-    /// this capacity times the number of groups a workload actually reaches, not this capacity
-    /// alone.
-    ///
-    /// The capacity bounds retained idle engines, not active engines. A larger burst builds
-    /// additional engines and drops them after use.
-    pub fn pool_capacity(mut self, capacity: usize) -> Self {
-        self.pool = match capacity {
-            0 => Pool::disabled().clone(),
-            capacity => Pool::with_capacity(capacity),
-        };
-        self
-    }
-
-    /// Builds the shared compression resources.
-    #[must_use]
-    pub fn build(self) -> Resources {
-        Resources {
-            memory: self.memory,
-            pool: self.pool,
-        }
-    }
-}
-
-/// Creates demo resources with a new library-owned memory provider.
-///
-/// Production services should use [`Resources::builder`] and pass an application-owned provider.
-impl Default for Resources {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -165,14 +127,14 @@ mod tests {
 
     #[test]
     fn recycling_is_on_by_default_and_its_capacity_is_adjustable() {
-        let recycling = Resources::builder(MEMORY.clone().into()).build();
+        let recycling = Resources::new(MEMORY.clone());
         assert!(recycling.pool().capacity() > 0, "recycling must be the default");
 
-        let plain = Resources::builder(MEMORY.clone().into()).pool_capacity(0).build();
+        let plain = Resources::new(MEMORY.clone()).with_pool_capacity(0);
         assert_eq!(plain.pool().capacity(), 0, "a capacity of zero must stop recycling");
 
         assert_eq!(
-            Resources::builder(MEMORY.clone().into()).pool_capacity(4).build().pool().capacity(),
+            Resources::new(MEMORY.clone()).with_pool_capacity(4).pool().capacity(),
             4,
             "the capacity must be honored"
         );
@@ -185,7 +147,7 @@ mod tests {
         use crate::testing::counting_memory;
 
         let (memory, activity) = counting_memory();
-        let mut resources = Resources::builder(OpaqueMemory::new(memory)).pool_capacity(4).build();
+        let mut resources = Resources::new(memory).with_pool_capacity(4);
 
         _ = Relocator::between_threads().relocate(&mut resources);
 

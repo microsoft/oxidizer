@@ -34,7 +34,7 @@ pub(crate) mod sealed {
 /// use bytesbuf::mem::GlobalPool;
 /// use compressors::{Resources, gzip};
 ///
-/// let resources = Resources::builder(GlobalPool::new().into()).build();
+/// let resources = Resources::new(GlobalPool::new());
 ///
 /// // Copy a slice into memory from the resources.
 /// let from_slice = gzip::compress(b"hello", &resources)?;

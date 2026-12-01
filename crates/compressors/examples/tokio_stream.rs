@@ -48,7 +48,7 @@ fn body(clock: Clock, resources: Resources) -> impl Stream<Item = Result<BytesVi
 #[tokio::main]
 async fn main() -> Result<(), compressors::Error> {
     // Arriving chunks and both engines use this provider and its shared engine pool.
-    let resources = Resources::builder(GlobalPool::new().into()).build();
+    let resources = Resources::new(GlobalPool::new());
 
     // Anvil runs this example as an automated test. An auto-advancing clock avoids two seconds of
     // wall time and removes a dependency on runtime scheduling.

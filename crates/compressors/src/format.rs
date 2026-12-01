@@ -33,7 +33,7 @@ use crate::resources::Resources;
 /// // The format arrives as a string, from an HTTP header.
 /// let format = Format::from_content_encoding("gzip").expect("a supported encoding");
 ///
-/// let resources = Resources::builder(GlobalPool::new().into()).build();
+/// let resources = Resources::new(GlobalPool::new());
 /// let compressed = format::compress(format, b"payload", &resources)?;
 ///
 /// assert_eq!(compressed.range(0..2).to_vec(), vec![0x1f, 0x8b]);

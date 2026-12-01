@@ -17,12 +17,12 @@ use recoverable::{Recovery as _, RecoveryInfo};
 
 static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
-static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::builder(MEMORY.clone().into()).build());
+static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(MEMORY.clone()));
 
 #[cfg(feature = "deflate")]
 #[test]
 fn gamma_round2_raw_decoder_reuse_does_not_add_a_zlib_header_requirement() {
-    let resources = Resources::builder(RESOURCES.memory().clone()).pool_capacity(1).build();
+    let resources = Resources::new(RESOURCES.memory().clone()).with_pool_capacity(1);
     for payload in [b"first".as_slice(), b"SECOND".as_slice(), b"third".as_slice()] {
         let encoded = compressors::format::compress(Format::Deflate, payload, &resources).unwrap();
         let decoded = compressors::format::decompress(Format::Deflate, encoded, &resources).unwrap();
@@ -86,7 +86,7 @@ fn gamma_round2_relocation_preserves_the_optional_source_coordinate() {
         },
         reserve,
     );
-    let mut resources = Resources::builder(bytesbuf::mem::OpaqueMemory::new(memory)).build();
+    let mut resources = Resources::new(bytesbuf::mem::OpaqueMemory::new(memory));
     let _ = Relocator::between_threads().source(true).relocate(&mut resources);
     let _ = Relocator::between_threads().source(false).relocate(&mut resources);
     assert_eq!(*sources.lock().unwrap(), [true, false]);
@@ -214,7 +214,7 @@ fn gamma_survivor_resources_uses_the_supplied_memory() {
         RESERVATIONS.fetch_add(1, Ordering::Relaxed);
         memory.reserve(size)
     }
-    let custom_resources = Resources::builder(bytesbuf::mem::OpaqueMemory::new(CallbackMemory::new(MEMORY.clone(), reserve))).build();
+    let custom_resources = Resources::new(bytesbuf::mem::OpaqueMemory::new(CallbackMemory::new(MEMORY.clone(), reserve)));
     let before = RESERVATIONS.load(Ordering::Relaxed);
     let buffer = custom_resources.memory().reserve(17);
     assert!(buffer.remaining_capacity() >= 17);

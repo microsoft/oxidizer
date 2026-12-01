@@ -17,7 +17,7 @@ fn main() -> Result<(), ohno::AppError> {
     futures::executor::block_on(async {
         let expected = "a mocked gzip response";
         let memory = GlobalPool::new();
-        let resources = Resources::builder(memory.clone().into()).build();
+        let resources = Resources::new(memory.clone());
         let compressed =
             compressors::format::compress(Format::Gzip, BytesView::copied_from_slice(expected.as_bytes(), &memory), &resources)?;
 
