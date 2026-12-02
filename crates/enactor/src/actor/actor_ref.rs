@@ -171,6 +171,12 @@ impl<M: Message> Hash for ActorRef<M> {
     }
 }
 
+impl<M: Message> AsRef<Self> for ActorRef<M> {
+    fn as_ref(&self) -> &Self {
+        self
+    }
+}
+
 impl<M: Message> ActorRef<M> {
     pub(crate) const fn new(id: ActorId, message_tx: Sender<M>, control_tx: Sender<Control>) -> Self {
         Self {

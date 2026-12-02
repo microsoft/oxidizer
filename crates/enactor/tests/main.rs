@@ -12,6 +12,7 @@ mod exit;
 mod lifecycle;
 mod pinning;
 mod receive_loop;
+mod registry;
 mod stream;
 mod supervision;
 mod support;

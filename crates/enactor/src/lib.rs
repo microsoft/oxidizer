@@ -86,6 +86,7 @@
 //! - [`Reply`] sends one answer back to an ask.
 //! - [`Inbox`] is the mailbox that a receive-loop actor reads.
 //! - [`ActorExit`] tells how an actor ended.
+//! - [`Name`] names an actor in the registry of an [`ActorSystem`].
 //!
 //! ## Errors
 //!
@@ -94,6 +95,7 @@
 //!   closed. It gives the message back.
 //! - [`AskError`]: an ask failed. Its methods tell you why.
 //! - [`CompletionTimeoutError`]: the actor did not end before a deadline.
+//! - [`NameTakenError`]: an actor that still takes messages holds the name.
 //! - [`RecvError`] and [`TryRecvError`]: an [`Inbox`] has no message to give.
 //!
 //! # Messages
@@ -159,6 +161,23 @@
 //!
 //! Inside a handler, [`Context::system`] spawns child actors. A child that is
 //! spawned without a thread runs on the worker of its parent.
+//!
+//! # Registry
+//!
+//! An [`ActorSystem`] has a registry that finds actors by [`Name`].
+//! [`ActorSystem::register`] gives an actor a name, and [`ActorSystem::lookup`]
+//! returns its handle. Every clone of a system, every system from
+//! [`ActorSystem::bind`], and [`Context::system`] inside its actors share the
+//! registry, so a handler can find an actor that nobody passed to it. A system
+//! from [`ActorSystem::new`] starts with a registry of its own.
+//!
+//! The message type is part of a name, so a lookup returns a handle of the right
+//! type. The handle sends directly to the actor: messages do not pass through the
+//! registry.
+//!
+//! A name belongs to its actor while the actor takes messages. After a stop or
+//! drain request, or when the actor ends, the name is free again, so a supervisor
+//! can give it to the new actor that it starts.
 //!
 //! # Lifecycle and supervision
 //!
@@ -263,6 +282,7 @@ mod exit;
 mod inbox;
 mod macros;
 mod message;
+mod registry;
 mod reply;
 mod spawn;
 mod system;
@@ -270,12 +290,13 @@ mod timer;
 
 #[doc(inline)]
 pub use actor::{Actor, ActorId, ActorRef, Context, TryTellError};
-pub use error::{AskError, CompletionTimeoutError, TellError};
+pub use error::{AskError, CompletionTimeoutError, NameTakenError, TellError};
 pub use exit::ActorExit;
 pub use inbox::{Inbox, RecvError, TryRecvError};
 #[doc(inline)]
 pub use message::Message;
 #[doc(inline)]
+pub use registry::Name;
 pub use reply::Reply;
 pub use spawn::{ActorBuilder, NoStream, SpawnedActor, WithStream};
 pub use system::ActorSystem;
