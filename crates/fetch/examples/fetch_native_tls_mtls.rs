@@ -76,7 +76,8 @@ async fn main() -> Result<(), ohno::AppError> {
     info!("Loaded the client identity");
 
     // Build a native TLS client with the client identity.
-    let client = HttpClient::builder_tokio(TokioDeps::default())
+    // The sink prints the request events and the connection events.
+    let client = HttpClient::builder_tokio(TokioDeps::new(utils::print_sink()))
         .tls_options(TlsOptions::builder().client_identity(identity).build())
         .build();
 

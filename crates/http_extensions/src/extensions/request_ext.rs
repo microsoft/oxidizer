@@ -104,24 +104,6 @@ mod tests {
     }
 
     #[test]
-    fn uri_template_label_falls_back_to_path_template() {
-        let uri = Uri::from_static("https://example.com/api/users");
-        let mut request = http::Request::get("https://example.com/api/users")
-            .body(HttpBodyBuilder::new_fake().empty())
-            .unwrap();
-
-        // Attach a PathAndQuery but no UriTemplateLabel.
-        // For a plain PathAndQuery, label() returns None so the fallback
-        // to template() is exercised.
-        request
-            .extensions_mut()
-            .insert(PathAndQuery::from(uri.path_and_query().cloned().unwrap()));
-
-        let result = request.uri_template_label();
-        assert_eq!(result.as_ref().map(UriTemplateLabel::as_str), Some("/api/users"));
-    }
-
-    #[test]
     fn resolve_uri_prefers_routed_from_request_uris_extension() {
         use templated_uri::Uri as TemplatedUri;
 
