@@ -12,6 +12,19 @@ use observed::Sink;
 use ohno::Labeled;
 use tick::ClockControl;
 
+#[test]
+fn borrowed_fake_clock_tracks_manual_advances() {
+    let control = ClockControl::new();
+    let clock = control.to_clock();
+    let deps = FakeDeps::from(&clock);
+    let start = deps.clock.instant();
+    let advance = Duration::from_secs(2);
+
+    control.advance(advance);
+
+    assert_eq!(deps.clock.instant().duration_since(start), advance);
+}
+
 #[cfg_attr(miri, ignore)]
 #[tokio::test]
 async fn response_timeout() {

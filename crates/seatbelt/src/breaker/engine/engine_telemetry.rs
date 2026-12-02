@@ -25,19 +25,19 @@ pub(crate) struct EngineTelemetry<T> {
 }
 
 impl<T> EngineTelemetry<T> {
-    #[cfg(any(feature = "metrics", feature = "logs", test))]
     pub(crate) fn new(inner: T, telemetry: TelemetryHelper, breaker_id: crate::TelemetryString, clock: Clock) -> Self {
+        #[cfg(not(any(feature = "metrics", feature = "logs", test)))]
+        let _ = (&telemetry, &breaker_id, &clock);
+
         Self {
             inner,
+            #[cfg(any(feature = "metrics", feature = "logs", test))]
             telemetry,
+            #[cfg(any(feature = "metrics", feature = "logs", test))]
             breaker_id,
+            #[cfg(any(feature = "metrics", feature = "logs", test))]
             clock,
         }
-    }
-
-    #[cfg(not(any(feature = "metrics", feature = "logs", test)))]
-    pub(crate) fn new(inner: T, _telemetry: TelemetryHelper, _breaker_id: crate::TelemetryString, _clock: Clock) -> Self {
-        Self { inner }
     }
 }
 

@@ -157,10 +157,6 @@ impl Operation {
         )
     }
 
-    fn pointer(&self) -> *mut OVERLAPPED {
-        self.overlapped.as_ptr()
-    }
-
     fn event_handle(&self) -> HANDLE {
         #[cfg(not(test))]
         {
@@ -179,10 +175,10 @@ impl Operation {
         Self::cancel_operation_with(
             // SAFETY: handle and OVERLAPPED remain live until completion is drained.
             // #[gamma::skip(call_result.default, reason = "cancel_operation_with deliberately ignores cancellation status and always drains; default_after still executes cancellation")]
-            || unsafe { cancel_native_operation(handle, self.pointer()) },
+            || unsafe { cancel_native_operation(handle, self.overlapped.address()) },
             // SAFETY: the policy requests waiting to drain all kernel access before these resources can be freed.
             // #[gamma::skip(call_result.default, reason = "cancel_operation_with ignores the drain status and transferred count after waiting; default_after still performs the drain")]
-            |transferred, wait| unsafe { query_native_operation(handle, self.pointer(), transferred, wait) },
+            |transferred, wait| unsafe { query_native_operation(handle, self.overlapped.address(), transferred, wait) },
         );
     }
 
@@ -190,7 +186,7 @@ impl Operation {
     fn result(&mut self, handle: HANDLE) -> io::Result<usize> {
         Self::operation_result_with(
             // SAFETY: the completed operation and handle remain live during this query.
-            |transferred, wait| unsafe { query_native_operation(handle, self.pointer(), transferred, wait) },
+            |transferred, wait| unsafe { query_native_operation(handle, self.overlapped.address(), transferred, wait) },
             native_operation_error,
         )
     }
@@ -238,24 +234,24 @@ impl Operation {
 }
 
 // #[gamma::skip(fn_value.minus_one, fn_value.one, fn_value.zero, tag = "timeout", reason = "written by cargo gamma suppress 2026-11-06")]
-unsafe fn cancel_native_operation(handle: HANDLE, overlapped: *mut OVERLAPPED) -> i32 {
+unsafe fn cancel_native_operation(handle: HANDLE, overlapped: ptr::NonNull<OVERLAPPED>) -> i32 {
     #[cfg(test)]
     if let Some(hooks) = TEST_NATIVE_OPERATION.get() {
-        return (hooks.cancel)(handle, overlapped);
+        return (hooks.cancel)(handle, overlapped.as_ptr());
     }
     // SAFETY: The caller keeps the native operation and its handle alive through cancellation.
     // #[gamma::skip(expr.decrement, expr.increment, reason = "native adapter: the kernel BOOL return is not supplied by test hooks; cancellation and subsequent draining are tested through injected operations without pending kernel I/O")]
-    unsafe { CancelIoEx(handle, overlapped) }
+    unsafe { CancelIoEx(handle, overlapped.as_ptr()) }
 }
 
-unsafe fn query_native_operation(handle: HANDLE, overlapped: *mut OVERLAPPED, transferred: &mut u32, wait: i32) -> i32 {
+unsafe fn query_native_operation(handle: HANDLE, overlapped: ptr::NonNull<OVERLAPPED>, transferred: &mut u32, wait: i32) -> i32 {
     #[cfg(test)]
     if let Some(hooks) = TEST_NATIVE_OPERATION.get() {
-        return (hooks.query)(handle, overlapped, transferred, wait);
+        return (hooks.query)(handle, overlapped.as_ptr(), transferred, wait);
     }
     // SAFETY: The caller retains the operation and handle; transferred is writable throughout this synchronous query.
     // #[gamma::skip(expr.decrement, expr.increment, reason = "native adapter: mutations of the kernel query and its wait flag require live pending overlapped I/O; injected query tests cover exact wait flags, counts, and errors without claiming to exercise this OS leaf")]
-    unsafe { GetOverlappedResult(handle, overlapped, transferred, wait) }
+    unsafe { GetOverlappedResult(handle, overlapped.as_ptr(), transferred, wait) }
 }
 
 fn native_operation_error() -> io::Error {
@@ -439,7 +435,7 @@ fn create_native_accept(descriptor: &MonitorDescriptor, first: bool) -> io::Resu
         },
         Operation::new,
         // SAFETY: OVERLAPPED has a stable address and outlives any pending accept.
-        |handle, operation| unsafe { ConnectNamedPipe(handle.as_raw_handle(), operation.pointer()) },
+        |handle, operation| unsafe { ConnectNamedPipe(handle.as_raw_handle(), operation.overlapped.address().as_ptr()) },
         io::Error::last_os_error,
     )
 }
@@ -710,7 +706,7 @@ impl Connection {
             timeout,
             Operation::new,
             TransferCallbacks {
-                start: |operation: &mut Operation| start(handle.as_raw_handle(), operation.pointer()),
+                start: |operation: &mut Operation| start(handle.as_raw_handle(), operation.overlapped.address().as_ptr()),
                 result: |operation: &mut Operation| operation.result(handle.as_raw_handle()),
                 error: io::Error::last_os_error,
                 pending: || {
@@ -957,6 +953,14 @@ fn disconnected(error: &io::Error) -> bool {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    #[test]
+    #[cfg_attr(miri, ignore = "native operation resources are exercised by native and careful tests")]
+    fn new_operation_starts_with_an_unsignaled_event() {
+        let operation = Operation::new().unwrap();
+        // SAFETY: the operation owns the event throughout the nonblocking poll.
+        assert_eq!(unsafe { WaitForSingleObject(operation.event_handle(), 0) }, WAIT_TIMEOUT);
+    }
+
     #[test]
     fn nov6_actual_accept_and_listener_preserve_creation_errors_and_first_instance_without_native_handles() {
         struct Restore(Option<NativeAcceptFactory>);

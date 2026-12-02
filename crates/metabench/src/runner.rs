@@ -8,12 +8,16 @@ use std::fmt::Write as _;
 use std::io::{self, Write as _};
 #[cfg(test)]
 use std::io::{Read as _, Seek as _};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use command_group::{CommandGroup, GroupChild};
+#[cfg(all(test, target_os = "linux"))]
+use nix::fcntl::{OFlag, open};
 #[cfg(target_os = "linux")]
 use nix::sys::stat::Mode as FileMode;
 #[cfg(target_os = "linux")]
@@ -106,7 +110,24 @@ struct TestChildSources {
     sleep: fn(Duration),
     discovery: fn(&str, &Path) -> io::Result<PathBuf>,
     create_directory: fn(&Path) -> io::Result<()>,
+    #[cfg(target_os = "linux")]
+    perf_fifos: PerfFifoOps,
 }
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct PerfFifoOps {
+    directory: fn() -> io::Result<tempfile::TempDir>,
+    create: fn(&Path, FileMode) -> io::Result<()>,
+    open: fn(&fs::OpenOptions, &Path) -> io::Result<fs::File>,
+}
+
+#[cfg(target_os = "linux")]
+const NATIVE_PERF_FIFOS: PerfFifoOps = PerfFifoOps {
+    directory: || tempfile::Builder::new().prefix("metabench-perf-").tempdir(),
+    create: |path, mode| mkfifo(path, mode).map_err(io::Error::from),
+    open: |options, path| options.open(path),
+};
 
 #[cfg(test)]
 thread_local! {
@@ -1257,21 +1278,22 @@ fn select_native_probe_targets(targets: Vec<ProbeTarget>, arguments: &[OsString]
 }
 
 fn run_perf(executable: &Path, arguments: &Arguments, artifacts: &ArtifactDirectory) -> Result<Vec<crate::report::NativeResult>, Error> {
-    require_perf_support(cfg!(target_os = "linux"))?;
-    collect_discovered_targets(
-        || discover_native_probe_targets(executable, artifacts, arguments),
-        |targets| {
-            run_counter_targets(
-                Mode::Perf,
-                executable,
-                arguments,
-                artifacts,
-                targets,
-                launch_counter_worker,
-                parse_counter_artifact,
-            )
-        },
-    )
+    require_perf_support(cfg!(target_os = "linux")).and_then(|()| {
+        collect_discovered_targets(
+            || discover_native_probe_targets(executable, artifacts, arguments),
+            |targets| {
+                run_counter_targets(
+                    Mode::Perf,
+                    executable,
+                    arguments,
+                    artifacts,
+                    targets,
+                    launch_counter_worker,
+                    parse_counter_artifact,
+                )
+            },
+        )
+    })
 }
 
 fn require_perf_support(supported: bool) -> Result<(), Error> {
@@ -1436,47 +1458,29 @@ fn launch_perf_worker_native(
     timeout: Option<Duration>,
 ) -> Result<ExitStatus, Error> {
     validate_perf_arguments(perf_arguments)?;
-    let fifo_directory = tempfile::Builder::new()
-        .prefix("metabench-perf-")
-        .tempdir()
-        .map_err(Error::PerfControl)?;
+    #[cfg(test)]
+    let fifo_ops = TEST_CHILD_SOURCES.get().map_or(NATIVE_PERF_FIFOS, |sources| sources.perf_fifos);
+    #[cfg(not(test))]
+    let fifo_ops = NATIVE_PERF_FIFOS;
+    let fifo_directory = (fifo_ops.directory)().map_err(Error::PerfControl)?;
     let control = fifo_directory.path().join("control");
     let acknowledgement = fifo_directory.path().join("ack");
-    let control_text = control
-        .to_str()
-        .ok_or_else(|| Error::PerfControl(io::Error::new(io::ErrorKind::InvalidInput, "perf control FIFO path is not UTF-8")))?;
-    let acknowledgement_text = acknowledgement.to_str().ok_or_else(|| {
-        Error::PerfControl(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "perf acknowledgement FIFO path is not UTF-8",
-        ))
-    })?;
-    if control_text.contains(',') || acknowledgement_text.contains(',') {
-        return Err(Error::PerfControl(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "perf control FIFO paths cannot contain commas",
-        )));
-    }
-    mkfifo(&control, FileMode::S_IRUSR | FileMode::S_IWUSR).map_err(|error| Error::PerfControl(error.into()))?;
-    mkfifo(&acknowledgement, FileMode::S_IRUSR | FileMode::S_IWUSR).map_err(|error| Error::PerfControl(error.into()))?;
-    let control_guard = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&control)
-        .map_err(Error::PerfControl)?;
-    let acknowledgement_guard = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&acknowledgement)
-        .map_err(Error::PerfControl)?;
+    let control_argument = perf_fifo_argument(&control, &acknowledgement)?;
+    (fifo_ops.create)(&control, FileMode::S_IRUSR | FileMode::S_IWUSR).map_err(Error::PerfControl)?;
+    (fifo_ops.create)(&acknowledgement, FileMode::S_IRUSR | FileMode::S_IWUSR).map_err(Error::PerfControl)?;
+    // Keep both ends open so the worker and perf can connect in either order.
+    // A nonblocking open cannot wait for a peer even if it opens only one end.
+    let mut guard_options = fs::OpenOptions::new();
+    guard_options.read(true).write(true).custom_flags(nix::libc::O_NONBLOCK);
+    let control_guard = (fifo_ops.open)(&guard_options, &control).map_err(Error::PerfControl)?;
+    let acknowledgement_guard = (fifo_ops.open)(&guard_options, &acknowledgement).map_err(Error::PerfControl)?;
     if let Some(parent) = artifact_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| Error::ArtifactIo {
+        worker_create_directory(parent).map_err(|source| Error::ArtifactIo {
             path: parent.to_owned(),
             source,
         })?;
     }
 
-    let control_argument = format!("fifo:{control_text},{acknowledgement_text}");
     let mut command = perf_command(
         executable,
         native_arguments,
@@ -1500,6 +1504,28 @@ fn launch_perf_worker_native(
         Err(error) => Err(Error::ConsumeWorkerToken(error)),
     };
     combine_results(status, cleanup)
+}
+
+#[cfg(target_os = "linux")]
+fn perf_fifo_argument(control: &Path, acknowledgement: &Path) -> Result<String, Error> {
+    let fifo_path = |path, role| {
+        let name = Path::to_str(path).ok_or_else(|| {
+            Error::PerfControl(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("perf {role} FIFO path is not UTF-8"),
+            ))
+        })?;
+        if name.contains(',') {
+            return Err(Error::PerfControl(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "perf control FIFO paths cannot contain commas",
+            )));
+        }
+        Ok(name)
+    };
+    let control = fifo_path(control, "control")?;
+    let acknowledgement = fifo_path(acknowledgement, "acknowledgement")?;
+    Ok(format!("fifo:{control},{acknowledgement}"))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -2251,22 +2277,6 @@ trait WorkerProcess {
     fn wait(&mut self) -> io::Result<ExitStatus>;
 }
 
-impl WorkerProcess for GroupChild {
-    // #[gamma::skip(fn_value.ok, reason = "this adapter polls a native process group; deterministic WorkerProcess tests cover pending, completed and failed polls without launching a process")]
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.try_wait()
-    }
-
-    // #[gamma::skip(fn_value.ok, reason = "native process-group termination cannot be observed without a prohibited live child process; deterministic actual wait policies separately assert one kill and exact reap/error order")]
-    fn kill(&mut self) -> io::Result<()> {
-        self.kill()
-    }
-
-    fn wait(&mut self) -> io::Result<ExitStatus> {
-        self.wait()
-    }
-}
-
 trait Clock {
     type Mark;
 
@@ -2747,6 +2757,8 @@ mod tests {
                     CHILD_TRACE.with_borrow_mut(|trace| trace.directories.push(path.to_owned()));
                     Ok(())
                 },
+                #[cfg(target_os = "linux")]
+                perf_fifos: TEST_PERF_FIFOS,
             }));
             Self(previous_sources, previous_trace)
         }
@@ -2757,6 +2769,28 @@ mod tests {
             TEST_CHILD_SOURCES.set(self.0);
             CHILD_TRACE.set(std::mem::take(&mut self.1));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    const TEST_PERF_FIFOS: PerfFifoOps = PerfFifoOps {
+        directory: || writable_perf_directory((NATIVE_PERF_FIFOS.directory)()?),
+        create: |path, mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            assert_eq!(mode.bits(), 0o600);
+            (NATIVE_PERF_FIFOS.create)(path, mode)?;
+            // The umask can narrow the requested mode before the guard opens the FIFO.
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        },
+        ..NATIVE_PERF_FIFOS
+    };
+
+    #[cfg(target_os = "linux")]
+    fn writable_perf_directory(directory: tempfile::TempDir) -> io::Result<tempfile::TempDir> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+        Ok(directory)
     }
 
     fn in_memory_probe_bytes(path: &Path) -> Vec<u8> {
@@ -4150,7 +4184,13 @@ mod tests {
                     );
                     if mode == Mode::Gungraun && !linux {
                         assert!(!called.get());
-                        assert!(matches!(result, Err(Error::UnsupportedMode { mode: "gungraun", .. })));
+                        assert!(matches!(
+                            result,
+                            Err(Error::UnsupportedMode {
+                                mode: "gungraun",
+                                reason: "Gungraun is supported only on Linux"
+                            })
+                        ));
                     } else {
                         assert!(result.unwrap().success());
                         assert!(called.get());
@@ -4163,6 +4203,38 @@ mod tests {
             assert!(included.is_none()); assert!(!show); assert!(timeout.is_none()); Err(Error::Metadata("launch refused".into()))
         }), Err(Error::Metadata(message)) if message == "launch refused")
         );
+    }
+
+    #[test]
+    fn perf_and_gungraun_use_the_platform_gate_before_starting_a_worker() {
+        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+        let arguments = Arguments::parse_from(["--allocations"].map(OsString::from), None).unwrap();
+        let _scope = ChildScope::new(ChildTrace {
+            failure: Some(ChildFailure::Discovery),
+            ..ChildTrace::default()
+        });
+        let perf = run_perf(Path::new("worker"), &arguments, &artifacts);
+        let gungraun = launch_worker(Mode::Gungraun, Path::new("worker"), &[], None, true, None);
+        if cfg!(target_os = "linux") {
+            assert!(matches!(perf, Err(Error::ArtifactIo { source, .. }) if source.raw_os_error() == Some(8)));
+            assert!(gungraun.unwrap().success());
+        } else {
+            assert!(matches!(
+                perf,
+                Err(Error::UnsupportedMode {
+                    mode: "perf",
+                    reason: "Linux perf is supported only on Linux"
+                })
+            ));
+            assert!(matches!(
+                gungraun,
+                Err(Error::UnsupportedMode {
+                    mode: "gungraun",
+                    reason: "Gungraun is supported only on Linux"
+                })
+            ));
+            CHILD_TRACE.with_borrow(|trace| assert!(trace.commands.is_empty()));
+        }
     }
 
     #[test]
@@ -5390,6 +5462,230 @@ mod tests {
             assert_eq!(env.get(OsStr::new(name)), Some(&Some(value.into())));
         }
         assert_eq!(env.get(OsStr::new("CARGO_CRITERION_PORT")), Some(&None));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore = "native FIFO creation and file permissions are exercised natively")]
+    fn native_perf_launcher_binds_private_fifo_paths_to_the_authorized_worker() {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        fn inspect_spawn(command: &Command) -> Box<dyn WorkerProcess> {
+            let env = command_env(command);
+            let control = Path::new(env[OsStr::new(perf::CONTROL_ENV)].as_ref().unwrap());
+            let acknowledgement = Path::new(env[OsStr::new(perf::ACK_ENV)].as_ref().unwrap());
+            assert_ne!(control, acknowledgement);
+            assert_eq!(control.file_name(), Some(OsStr::new("control")));
+            assert_eq!(acknowledgement.file_name(), Some(OsStr::new("ack")));
+            assert!(
+                control
+                    .parent()
+                    .and_then(Path::file_name)
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("metabench-perf-")
+            );
+            for path in [control, acknowledgement] {
+                let metadata = fs::symlink_metadata(path).unwrap();
+                assert!(metadata.file_type().is_fifo());
+                let reader = open(path, OFlag::O_RDONLY | OFlag::O_NONBLOCK, FileMode::empty()).unwrap();
+                assert_eq!(fs::File::from(reader).read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                let _writer = open(path, OFlag::O_WRONLY | OFlag::O_NONBLOCK, FileMode::empty()).unwrap();
+            }
+            assert_eq!(
+                env[OsStr::new(WORKER_TOKEN_ENV)].as_deref(),
+                Some(OsStr::new("in-memory-worker-token"))
+            );
+
+            let mut arguments = command.get_args();
+            let control_argument = arguments.find(|arg| *arg == "--control").and_then(|_| arguments.next()).unwrap();
+            assert_eq!(
+                control_argument,
+                OsStr::new(&format!("fifo:{},{}", control.display(), acknowledgement.display()))
+            );
+            Box::new(ObservedChild {
+                pending: 0,
+                terminated: false,
+                exit_code: 17,
+            })
+        }
+
+        let _scope = ChildScope::new(ChildTrace::default());
+        let mut sources = TEST_CHILD_SOURCES.get().unwrap();
+        sources.spawn = |command| Ok(inspect_spawn(command));
+        sources.create_directory = |path| fs::create_dir_all(path);
+        TEST_CHILD_SOURCES.set(Some(sources));
+        let root = writable_perf_directory(tempfile::tempdir().unwrap()).unwrap();
+        let artifact = root.path().join("nested").join("perf.json");
+        let status = launch_perf_worker_native(
+            Path::new("worker"),
+            &["case".into()],
+            &[],
+            &artifact,
+            root.path(),
+            true,
+            Some(Duration::from_secs(2)),
+        )
+        .unwrap();
+
+        assert_eq!(status.code(), Some(17));
+        assert!(artifact.parent().unwrap().is_dir());
+        CHILD_TRACE.with_borrow(|trace| {
+            assert_eq!(trace.captures, [(collector_log_path(&artifact, false), true)]);
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn perf_fifo_argument_rejects_unrepresentable_paths() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let valid = Path::new("valid");
+        let invalid = Path::new(OsStr::from_bytes(b"bad-\xff"));
+        let ambiguous = Path::new("comma,inside");
+        for (control, acknowledgement, expected) in [
+            (invalid, valid, "perf control FIFO path is not UTF-8"),
+            (valid, invalid, "perf acknowledgement FIFO path is not UTF-8"),
+            (ambiguous, valid, "perf control FIFO paths cannot contain commas"),
+            (valid, ambiguous, "perf control FIFO paths cannot contain commas"),
+        ] {
+            let Error::PerfControl(error) = perf_fifo_argument(control, acknowledgement).unwrap_err() else {
+                panic!("invalid FIFO paths must be reported as perf control errors");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore = "native FIFO creation is exercised natively")]
+    fn native_perf_launcher_preserves_invalid_arguments_artifact_errors_and_deadlines() {
+        let root = Path::new("perf-artifacts");
+        let artifact = root.join("perf.json");
+        let blocked = root.join("not-a-directory");
+        let _scope = ChildScope::new(ChildTrace {
+            pending: 1,
+            ..ChildTrace::default()
+        });
+        let mut sources = TEST_CHILD_SOURCES.get().unwrap();
+        sources.create_directory = |path| {
+            CHILD_TRACE.with_borrow_mut(|trace| trace.directories.push(path.to_owned()));
+            if path == Path::new("perf-artifacts/not-a-directory") {
+                Err(io::ErrorKind::AlreadyExists.into())
+            } else {
+                assert_eq!(path, Path::new("perf-artifacts"));
+                Ok(())
+            }
+        };
+        TEST_CHILD_SOURCES.set(Some(sources));
+        let launch = |arguments: &[OsString], path: &Path| {
+            launch_perf_worker_native(Path::new("worker"), &[], arguments, path, root, false, Some(Duration::ZERO))
+        };
+        assert!(matches!(
+            launch(&["--output".into()], &artifact),
+            Err(Error::UnsupportedPerfArgument(argument)) if argument == "--output"
+        ));
+        let invalid_output = blocked.join("perf.json");
+        assert!(matches!(
+            launch(&[], &invalid_output),
+            Err(Error::ArtifactIo { path, source }) if path == blocked && source.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert!(matches!(
+            launch(&[], &artifact),
+            Err(Error::WorkerTimedOut {
+                mode: "perf",
+                timeout: Duration::ZERO
+            })
+        ));
+        CHILD_TRACE.with_borrow(|trace| {
+            assert_eq!(trace.commands.len(), 1);
+            assert_eq!(trace.directories, [blocked, root.to_owned()]);
+            assert_eq!(trace.operations, ["try_wait", "kill", "try_wait", "exists"]);
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore = "native FIFO creation is exercised natively")]
+    fn native_perf_launcher_preserves_preflight_failures_without_spawning() {
+        let root = tempfile::tempdir().unwrap();
+        let artifact = root.path().join("perf.json");
+        let launch = || launch_perf_worker_native(Path::new("worker"), &[], &[], &artifact, root.path(), true, None).unwrap_err();
+        let _scope = ChildScope::new(ChildTrace::default());
+        let native = TEST_CHILD_SOURCES.get().unwrap();
+
+        TEST_CHILD_SOURCES.set(Some(TestChildSources {
+            perf_fifos: PerfFifoOps {
+                directory: || Err(io::ErrorKind::StorageFull.into()),
+                ..native.perf_fifos
+            },
+            ..native
+        }));
+        assert!(matches!(launch(), Error::PerfControl(error) if error.kind() == io::ErrorKind::StorageFull));
+
+        TEST_CHILD_SOURCES.set(Some(TestChildSources {
+            perf_fifos: PerfFifoOps {
+                directory: || tempfile::Builder::new().prefix("perf,").tempdir(),
+                ..native.perf_fifos
+            },
+            ..native
+        }));
+        assert!(matches!(launch(), Error::PerfControl(error) if error.kind() == io::ErrorKind::InvalidInput));
+
+        for fail_at in ["control", "ack"] {
+            thread_local! {
+                static FAIL_AT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+            }
+            FAIL_AT.set(fail_at);
+            TEST_CHILD_SOURCES.set(Some(TestChildSources {
+                perf_fifos: PerfFifoOps {
+                    create: |path, mode| {
+                        if path.file_name() == Some(OsStr::new(FAIL_AT.get())) {
+                            return Err(io::ErrorKind::AlreadyExists.into());
+                        }
+                        (TEST_PERF_FIFOS.create)(path, mode)
+                    },
+                    ..native.perf_fifos
+                },
+                ..native
+            }));
+            assert!(matches!(launch(), Error::PerfControl(error) if error.kind() == io::ErrorKind::AlreadyExists));
+
+            TEST_CHILD_SOURCES.set(Some(TestChildSources {
+                perf_fifos: PerfFifoOps {
+                    open: |options, path| {
+                        if path.file_name() == Some(OsStr::new(FAIL_AT.get())) {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        (NATIVE_PERF_FIFOS.open)(options, path)
+                    },
+                    ..native.perf_fifos
+                },
+                ..native
+            }));
+            assert!(matches!(launch(), Error::PerfControl(error) if error.kind() == io::ErrorKind::PermissionDenied));
+        }
+
+        TEST_CHILD_SOURCES.set(Some(TestChildSources {
+            capture: |_, path, _| {
+                Err(Error::ArtifactIo {
+                    path: path.to_owned(),
+                    source: io::ErrorKind::AlreadyExists.into(),
+                })
+            },
+            ..native
+        }));
+        assert!(matches!(launch(), Error::ArtifactIo { path, source } if
+            path == collector_log_path(&artifact, false) && source.kind() == io::ErrorKind::AlreadyExists
+        ));
+
+        TEST_CHILD_SOURCES.set(Some(TestChildSources {
+            token: |_| Err(io::ErrorKind::StorageFull.into()),
+            ..native
+        }));
+        assert!(matches!(launch(), Error::CreateWorkerToken(error) if error.kind() == io::ErrorKind::StorageFull));
+        CHILD_TRACE.with_borrow(|trace| assert!(trace.commands.is_empty()));
     }
 
     #[test]

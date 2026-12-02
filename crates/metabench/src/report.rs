@@ -1089,7 +1089,7 @@ struct TestHostSources {
     output: fn(&mut Command) -> io::Result<std::process::Output>,
     environment: fn(&str) -> Result<String, env::VarError>,
     #[cfg(target_os = "linux")]
-    cpuinfo: &'static str,
+    cpuinfo: fn(&Path) -> io::Result<String>,
 }
 
 #[cfg(test)]
@@ -1110,7 +1110,7 @@ pub(super) fn with_in_memory_metadata<R>(run: impl FnOnce() -> R) -> R {
         output: |_| Err(io::Error::from(io::ErrorKind::NotFound)),
         environment: |_| Ok("in-memory CPU".into()),
         #[cfg(target_os = "linux")]
-        cpuinfo: "model name : in-memory CPU\n",
+        cpuinfo: |_| Ok("model name : in-memory CPU\n".into()),
     })));
     run()
 }
@@ -1125,11 +1125,12 @@ fn metadata_timestamp() -> String {
 
 #[cfg(target_os = "linux")]
 fn host_cpuinfo() -> io::Result<String> {
+    let path = Path::new("/proc/cpuinfo");
     #[cfg(test)]
     if let Some(sources) = TEST_HOST_SOURCES.get() {
-        return Ok(sources.cpuinfo.to_owned());
+        return (sources.cpuinfo)(path);
     }
-    fs::read_to_string("/proc/cpuinfo")
+    fs::read_to_string(path)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1642,7 +1643,10 @@ mod tests {
                     Ok("november fallback CPU".into())
                 },
                 #[cfg(target_os = "linux")]
-                cpuinfo: "model name : november CPU\n",
+                cpuinfo: |path| {
+                    assert_eq!(path, Path::new("/proc/cpuinfo"));
+                    Ok("model name : november CPU\n".into())
+                },
             })))
         }
     }
