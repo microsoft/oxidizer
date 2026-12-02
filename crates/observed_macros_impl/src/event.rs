@@ -1229,17 +1229,24 @@ fn generate_field_descriptor(field: &FieldDef<'_>, has_log: bool) -> TokenStream
             Some(NumericKind::Float) => format_ident!("F64"),
             None => unreachable!("instrument value types are validated before code generation"),
         };
-        let boundaries = decl.boundaries.as_ref().map(|boundaries| quote! { .with_boundaries(#boundaries) });
+        let metric = quote! {
+            ::observed::__private::metric_description(
+                #name,
+                ::observed::metadata::InstrumentKind::#kind,
+                #description,
+                #unit,
+                ::observed::metadata::MetricValueKind::#representation,
+            )
+        };
+        let metric = if let Some(boundaries) = &decl.boundaries {
+            quote! { ::observed::__private::with_boundaries(#metric, #boundaries) }
+        } else {
+            metric
+        };
         quote! {
             ::core::option::Option::Some(::observed::__private::metric_field(
                 #default_key,
-                ::core::option::Option::Some(::observed::__private::metric_description(
-                    #name,
-                    ::observed::metadata::InstrumentKind::#kind,
-                    #description,
-                    #unit,
-                    ::observed::metadata::MetricValueKind::#representation,
-                )#boundaries),
+                ::core::option::Option::Some(#metric),
             ))
         }
     } else if let Some(key) = field.metric_dimension.resolve_key(&default_key) {

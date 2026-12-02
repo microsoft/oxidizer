@@ -562,6 +562,14 @@ pub mod __private {
     }
 
     #[must_use]
+    pub const fn with_boundaries(
+        description: crate::metadata::MetricDescription,
+        boundaries: &'static [f64],
+    ) -> crate::metadata::MetricDescription {
+        description.with_boundaries(boundaries)
+    }
+
+    #[must_use]
     pub const fn log_field(key: &'static str) -> crate::metadata::LogFieldEntry {
         crate::metadata::LogFieldEntry::new(key)
     }

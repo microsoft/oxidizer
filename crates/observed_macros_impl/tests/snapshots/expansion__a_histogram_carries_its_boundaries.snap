@@ -44,14 +44,16 @@ const _: () = {
                         ::observed::__private::metric_field(
                             "duration_secs",
                             ::core::option::Option::Some(
-                                ::observed::__private::metric_description(
+                                ::observed::__private::with_boundaries(
+                                    ::observed::__private::metric_description(
                                         "operation",
                                         ::observed::metadata::InstrumentKind::Histogram,
                                         "",
                                         "s",
                                         ::observed::metadata::MetricValueKind::F64,
-                                    )
-                                    .with_boundaries(BOUNDARIES),
+                                    ),
+                                    BOUNDARIES,
+                                ),
                             ),
                         ),
                     ),

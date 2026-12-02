@@ -105,7 +105,7 @@ impl MetricDescription {
     /// OpenTelemetry requires. In a `const`, such as the one that `#[event]` generates, the build
     /// fails instead.
     #[must_use]
-    pub const fn with_boundaries(mut self, boundaries: &'static [f64]) -> Self {
+    pub(crate) const fn with_boundaries(mut self, boundaries: &'static [f64]) -> Self {
         check_boundaries(boundaries);
         self.boundaries = Some(boundaries);
         self
@@ -234,8 +234,8 @@ mod tests {
     #[test]
     fn metric_description_keeps_the_boundaries_it_is_given() {
         let plain = MetricDescription::new("http.server.duration", InstrumentKind::Histogram, "", "s", MetricValueKind::F64);
-        let without_buckets = plain.with_boundaries(&[]);
-        let bucketed = plain.with_boundaries(&[0.5, 1.0]);
+        let without_buckets = crate::__private::with_boundaries(std::hint::black_box(plain), &[]);
+        let bucketed = crate::__private::with_boundaries(std::hint::black_box(plain), &[0.5, 1.0]);
 
         assert_eq!(
             (plain.boundaries(), without_buckets.boundaries(), bucketed.boundaries()),
