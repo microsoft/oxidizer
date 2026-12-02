@@ -8,6 +8,8 @@ use std::time::Duration;
 use observed_destination_core::{LogFormatConfig, LoggerProviderBuilderExt};
 use observed_destination_file::fakes::FakeFileWriterOpener;
 use observed_destination_file::file_logs;
+#[cfg(feature = "rolling_file")]
+use observed_destination_file::rolling_file_logs;
 use opentelemetry::logs::{AnyValue, LogRecord as _, Logger as _, LoggerProvider as _, Severity};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
@@ -32,8 +34,7 @@ fn force_flush_writes_records_with_resource_configured_after_registration() {
         .with_resource(Resource::builder_empty().with_service_name("example").build())
         .build();
 
-    // Acknowledge resource delivery before emission; channel selection has no priority.
-    provider.force_flush().unwrap();
+    // Emit right after `build()`, which must apply the resource before the first record.
     let logger = provider.logger("test");
     let mut record = logger.create_log_record();
     record.set_severity_number(Severity::Warn);
@@ -118,4 +119,24 @@ fn custom_buffer_sizes_preserve_records_across_flush_and_shutdown() {
         assert!(output.contains(&format!("WARN: {body}\n")));
         assert!(output.ends_with(&format!("ERROR: {body}\n")));
     }
+}
+
+#[cfg(feature = "rolling_file")]
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "OpenTelemetry default resource detection calls current_exe, unsupported in Miri isolation"
+)]
+fn rolling_registration_keeps_existing_contents() {
+    let factory = FakeFileWriterOpener::new("existing contents\n");
+
+    let provider = SdkLoggerProvider::builder()
+        .register(rolling_file_logs("application.log").build().writer_opener(factory.clone()))
+        .unwrap()
+        .build();
+
+    // Like `file-rotate`, which opens the active file in append mode, the fake keeps earlier records.
+    assert_eq!(factory.output(), "existing contents\n");
+
+    provider.shutdown().unwrap();
 }

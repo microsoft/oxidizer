@@ -68,7 +68,7 @@ impl FileWriterOpener {
 /// Memory-backed replacement for the files that destinations open.
 #[cfg(any(test, feature = "test-util"))]
 pub mod fakes {
-    use std::io::{self, Cursor, Error, ErrorKind, Seek, SeekFrom, Write};
+    use std::io::{self, ErrorKind, Write};
     use std::path::{Path, PathBuf};
 
     use performables::arc::Arc;
@@ -84,7 +84,7 @@ pub mod fakes {
     /// regardless of the path. The fake does not rotate or compress output.
     #[derive(Debug, Clone)]
     pub struct FakeFileWriterOpener {
-        contents: Arc<Mutex<Cursor<Vec<u8>>>>,
+        contents: Arc<Mutex<Vec<u8>>>,
         calls: Arc<Mutex<Vec<OpenCall>>>,
         open_error: Option<ErrorKind>,
     }
@@ -94,7 +94,7 @@ pub mod fakes {
         #[must_use]
         pub fn new(contents: &str) -> Self {
             Self {
-                contents: Arc::new(Mutex::new(Cursor::new(contents.as_bytes().to_vec()))),
+                contents: Arc::new(Mutex::new(contents.as_bytes().to_vec())),
                 calls: Arc::new(Mutex::new(Vec::new())),
                 open_error: None,
             }
@@ -114,7 +114,7 @@ pub mod fakes {
         /// Invalid UTF-8 sequences become `U+FFFD`.
         #[must_use]
         pub fn output(&self) -> String {
-            String::from_utf8_lossy(self.contents.lock().get_ref()).into_owned()
+            String::from_utf8_lossy(&self.contents.lock()).into_owned()
         }
 
         /// Returns the open attempts, oldest first.
@@ -150,14 +150,10 @@ pub mod fakes {
 
         fn open_writer(&self, overwrite: bool) -> io::Result<Box<dyn Write + Send>> {
             if let Some(error) = self.open_error {
-                return Err(Error::new(error, "injected file open failure"));
+                return Err(error.into());
             }
-            let mut contents = self.contents.lock();
             if overwrite {
-                contents.get_mut().clear();
-                contents.set_position(0);
-            } else {
-                contents.seek(SeekFrom::End(0))?;
+                self.contents.lock().clear();
             }
             Ok(Box::new(MemoryWriter(Arc::clone(&self.contents))))
         }
@@ -190,8 +186,8 @@ pub mod fakes {
         },
     }
 
-    /// Writes directly to the opener's shared stream; flush has no filesystem effect.
-    struct MemoryWriter(Arc<Mutex<Cursor<Vec<u8>>>>);
+    /// Appends every write to the shared output of the opener. Flushing has no effect.
+    struct MemoryWriter(Arc<Mutex<Vec<u8>>>);
 
     impl Write for MemoryWriter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -199,7 +195,7 @@ pub mod fakes {
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            self.0.lock().flush()
+            Ok(())
         }
     }
 }

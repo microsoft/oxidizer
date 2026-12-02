@@ -181,6 +181,11 @@ described in this section. All record formatting and byte buffering happen insid
 `Worker` uses its `ResourceHeader` to write the current resource attributes
 before its first record or loss warning. A `SetResource` control message replaces
 the resource and enables a new header before the next record or warning.
+`BackgroundLogProcessor::set_resource` sends this message and then waits for a
+flush acknowledgment, as `force_flush` does. Control messages keep their order,
+so the acknowledgment shows that `Worker` applied the resource. The SDK calls
+`set_resource` from `LoggerProviderBuilder::build`, before any record exists, so
+the first record uses the configured resource.
 `Worker` uses the current resource when it processes a queued record.
 
 `Worker::write_log_result` calls `print_log_record` to convert each record to

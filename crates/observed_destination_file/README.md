@@ -26,11 +26,12 @@ The `test-util` feature adds the `fakes` module. Its fake writer replaces
 the native file system in tests, through the `writer_opener` method of each
 destination.
 
-Internally, log records are forwarded to a background thread through a
-bounded [`performables`][__link1] channel, avoiding
-mutex contention on the hot (emit) path. When the channel is full, the newest
-records are dropped rather than blocking the caller, and drops are periodically
-reported in the destination output.
+Internally, log records pass through a bounded
+[`performables`][__link1] channel to a background thread.
+That thread formats records and writes them to the file. Sending can wait for
+an internal mutex, but does not wait for queue capacity. When the channel is
+full, the newest records are dropped. The worker periodically reports drops
+in the destination output.
 
 ## Behavior and quirks
 
@@ -104,7 +105,7 @@ for ownership, failure policy, and testing boundaries.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_destination_file">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbsS6VDC9C8AIbeABVz_oKj1AbaRSuwMjUnbob6usYcLaM6rBhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbNOEphcA5pb0bX4L0mH4z2xgb__zoqB90Zxgb51PiS4zABRdhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
  [__link0]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=file_logs
  [__link1]: https://docs.rs/performables/
  [__link2]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=file_logs

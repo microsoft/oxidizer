@@ -103,6 +103,11 @@ impl LogProcessor for BackgroundLogProcessor {
 
     fn set_resource(&mut self, resource: &Resource) {
         let _ = self.inner.send_control(ControlMessage::SetResource(resource.clone()));
+        // The SDK calls this from `LoggerProviderBuilder::build`, before any record
+        // exists. Control messages keep their order, so the flush acknowledgment
+        // shows that the worker applied the resource before the first record.
+        // Later flush and shutdown calls report a stopped or stalled worker.
+        let _ = self.force_flush();
     }
 }
 
