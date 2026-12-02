@@ -615,8 +615,10 @@ mod gamma_round2 {
     }
 
     #[test]
-    fn gamma_round2_toolchain_root_accepts_absent_parent() {
-        assert!(super::toolchain_root(std::path::Path::new("")).is_none());
+    fn toolchain_root_rejects_paths_with_too_few_ancestors() {
+        for path in ["", "cl.exe", "x64/cl.exe", "Hostx64/x64/cl.exe"] {
+            assert!(super::toolchain_root(std::path::Path::new(path)).is_none());
+        }
     }
 }
 

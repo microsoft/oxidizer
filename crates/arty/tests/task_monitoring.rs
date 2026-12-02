@@ -1,0 +1,449 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Public async and blocking task monitoring contracts.
+
+#![cfg(feature = "rt")]
+#![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
+
+use std::collections::{BTreeMap, HashSet};
+use std::pin::Pin;
+use std::sync::{Mutex, mpsc};
+use std::task::{Context, Poll};
+
+use arty::runtime::Runtime;
+use arty::runtime::hook::TaskPanic;
+use arty::runtime::policy::{BlockingPoolPolicy, MonitorPolicy, WorkersPolicy};
+use arty::task::{JoinError, JoinHandle};
+use seismograph::recorder::event::{Event, EventKind};
+use seismograph::recorder::runtime::{RuntimeId, TaskId};
+use seismograph_runtime::WorkerRole;
+use testing_aids::TEST_TIMEOUT;
+
+static RECORDING: Mutex<()> = Mutex::new(());
+
+trait JoinHandleExt {
+    type Output;
+
+    fn join(self) -> Result<Self::Output, JoinError>;
+}
+
+impl<R> JoinHandleExt for JoinHandle<R>
+where
+    R: Send + 'static,
+{
+    type Output = R;
+
+    fn join(self) -> Result<Self::Output, JoinError> {
+        futures::executor::block_on(self)
+    }
+}
+
+struct RecordingGuard;
+
+impl RecordingGuard {
+    fn start() -> Self {
+        seismograph::recorder(seismograph::recorder::Configuration {
+            runtime_tasks: seismograph::recorder::Policy::all(false),
+            ..seismograph::recorder::Configuration::default()
+        });
+        seismograph::recorder::clear_buffers().unwrap();
+        Self
+    }
+}
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        seismograph::recorder(seismograph::recorder::Configuration::default());
+        seismograph::recorder::clear_buffers().unwrap();
+    }
+}
+
+struct RuntimeCapture {
+    events: Vec<Event>,
+    workers: BTreeMap<u64, WorkerRole>,
+}
+
+struct RuntimeRegistration {
+    id: RuntimeId,
+    workers: BTreeMap<u64, WorkerRole>,
+}
+
+fn runtime_registration(name: &str) -> RuntimeRegistration {
+    let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
+    let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
+    let source = decoded
+        .sources
+        .iter()
+        .find(|source| source.id == seismograph_runtime::snapshot::source::ID)
+        .expect("Arty registers the runtime source");
+    let source = seismograph_runtime::snapshot::decode(&source.data).unwrap();
+    let runtime = source
+        .runtimes
+        .iter()
+        .find(|runtime| runtime.name == name)
+        .expect("the named Arty runtime is active");
+    let workers = runtime.workers.iter().map(|worker| (worker.id.get(), worker.role)).collect();
+    RuntimeRegistration { id: runtime.id, workers }
+}
+
+fn capture_events(runtime_id: RuntimeId) -> Vec<Event> {
+    let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::default()).unwrap();
+    let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
+    let mut events = decoded
+        .events
+        .events
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.runtime_id == runtime_id))
+        .collect::<Vec<_>>();
+    events.sort_unstable_by_key(|event| (event.timestamp, event.thread_id, event.sequence));
+    events
+}
+
+fn capture_runtime(name: &str) -> RuntimeCapture {
+    let registration = runtime_registration(name);
+    RuntimeCapture {
+        events: capture_events(registration.id),
+        workers: registration.workers,
+    }
+}
+
+fn task_events(events: &[Event]) -> BTreeMap<TaskId, Vec<&Event>> {
+    let mut tasks = BTreeMap::<TaskId, Vec<&Event>>::new();
+    for event in events {
+        if !matches!(
+            event.kind,
+            EventKind::TaskEnqueued
+                | EventKind::TaskMaterialized
+                | EventKind::TaskPollStarted
+                | EventKind::TaskPollFinished
+                | EventKind::TaskCompleted
+                | EventKind::TaskCanceled
+                | EventKind::TaskPanicked
+                | EventKind::BlockingTaskEnqueued
+                | EventKind::BlockingTaskStarted
+                | EventKind::BlockingTaskCompleted
+                | EventKind::BlockingTaskCanceled
+                | EventKind::BlockingTaskPanicked
+        ) {
+            continue;
+        }
+        let payload = event.runtime().unwrap();
+        let Some(task) = TaskId::from_raw(payload.subject_id) else {
+            continue;
+        };
+        tasks.entry(task).or_default().push(event);
+    }
+    tasks
+}
+
+fn assert_queue_and_execution_timing(events: &[&Event], workers: &BTreeMap<u64, WorkerRole>, role: WorkerRole) {
+    let (enqueued_kind, started_kind) = match role {
+        WorkerRole::Blocking => (EventKind::BlockingTaskEnqueued, EventKind::BlockingTaskStarted),
+        _ => (EventKind::TaskEnqueued, EventKind::TaskMaterialized),
+    };
+    let enqueued = events
+        .iter()
+        .find(|event| event.kind == enqueued_kind)
+        .expect("recorded tasks retain their queue event");
+    let started = events.iter().find(|event| event.kind == started_kind);
+    if let Some(started) = started {
+        let payload = started.runtime().unwrap();
+        assert_eq!(payload.value_0, started.timestamp.ticks() - enqueued.timestamp.ticks());
+        let worker = payload.worker_id.expect("execution identifies its worker");
+        assert_eq!(workers.get(&worker.get()), Some(&role));
+    }
+}
+
+fn assert_poll_timing(events: &[&Event], workers: &BTreeMap<u64, WorkerRole>) -> HashSet<EventKind> {
+    let mut started = None;
+    let mut outcomes = HashSet::new();
+    for event in events {
+        match event.kind {
+            EventKind::TaskPollStarted => {
+                let payload = event.runtime().unwrap();
+                let worker = payload.worker_id.expect("poll start identifies its worker");
+                assert_eq!(workers.get(&worker.get()), Some(&WorkerRole::Core));
+                started = Some(event.timestamp);
+            }
+            EventKind::TaskPollFinished => {
+                let start = started.take().expect("each poll finish follows a poll start");
+                let payload = event.runtime().unwrap();
+                assert_eq!(payload.value_0, event.timestamp.ticks() - start.ticks());
+                assert_eq!(payload.value_1, 0);
+            }
+            EventKind::TaskCompleted | EventKind::TaskCanceled | EventKind::TaskPanicked => {
+                outcomes.insert(event.kind);
+            }
+            _ => {}
+        }
+    }
+    outcomes
+}
+
+struct PendingProbe(Option<mpsc::Sender<()>>);
+
+impl Future for PendingProbe {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(started) = self.0.take() {
+            started.send(()).unwrap();
+        }
+        Poll::Pending
+    }
+}
+
+struct SizedReady([u8; 17]);
+
+impl Future for SizedReady {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        assert_eq!(self.get_mut().0[0], 1);
+        Poll::Ready(())
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn nested_relocating_tasks_record_body_size_origin_and_parent() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-nested-relocating-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .workers(WorkersPolicy::exactly(1))
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    seismograph::recorder::clear_buffers().unwrap();
+
+    runtime
+        .scheduler()
+        .block_on(async |context| {
+            context.scheduler().spawn_anywhere((), |()| SizedReady([1; 17])).await.unwrap();
+        })
+        .unwrap();
+
+    let spawned = capture_runtime(name)
+        .events
+        .into_iter()
+        .filter(|event| event.kind == EventKind::TaskSpawned)
+        .filter(|event| {
+            event
+                .runtime()
+                .is_some_and(|payload| payload.value_0 == size_of::<SizedReady>() as u64)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(spawned.len(), 1);
+    let payload = spawned[0].runtime().unwrap();
+    assert!(payload.worker_id.is_some(), "a worker-originated task records its origin");
+    assert_ne!(payload.related_id, 0, "a nested task records its parent");
+
+    runtime.stop().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn remote_task_records_enqueue_before_the_destination_consumes_its_submission() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-remote-enqueue-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .workers(WorkersPolicy::exactly(1))
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    let scheduler = runtime.scheduler().block_on(async |context| context.scheduler().clone()).unwrap();
+    seismograph::recorder::clear_buffers().unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let blocker = scheduler.spawn(move |_| {
+        std::future::poll_fn(move |_| {
+            started_tx.send(()).unwrap();
+            release_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+            Poll::Ready(())
+        })
+    });
+    started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    let queued = scheduler.spawn(|_| std::future::ready(42));
+    let queued_after = scheduler.spawn(|_| std::future::ready(43));
+
+    let capture = capture_runtime(name);
+    let waiting = task_events(&capture.events)
+        .values()
+        .filter(|events| {
+            events.iter().any(|event| event.kind == EventKind::TaskEnqueued)
+                && events.iter().all(|event| event.kind != EventKind::TaskMaterialized)
+        })
+        .map(|events| {
+            events
+                .iter()
+                .find(|event| event.kind == EventKind::TaskEnqueued)
+                .unwrap()
+                .runtime()
+                .unwrap()
+                .value_0
+        })
+        .collect::<Vec<_>>();
+
+    release_tx.send(()).unwrap();
+    blocker.join().unwrap();
+    assert_eq!(queued.join().unwrap(), 42);
+    assert_eq!(queued_after.join().unwrap(), 43);
+    assert_eq!(waiting, [0, 1]);
+    runtime.stop().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-async-task-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .workers(WorkersPolicy::exactly(1))
+        .monitor(MonitorPolicy::enabled())
+        .on(TaskPanic::ignore())
+        .build()
+        .unwrap();
+    let control = runtime.scheduler().block_on(async |context| context.control().clone()).unwrap();
+    seismograph::recorder::clear_buffers().unwrap();
+    let registration = runtime_registration(name);
+
+    let completed = runtime
+        .scheduler()
+        .block_on(async |context| context.scheduler().spawn(async |_| 42))
+        .unwrap();
+    assert_eq!(completed.join().unwrap(), 42);
+    let panicked = runtime
+        .scheduler()
+        .block_on(async |context| context.scheduler().spawn(async |_| panic!("recorded async panic")))
+        .unwrap();
+    assert!(panicked.join().unwrap_err().is_panic());
+    let (started_tx, started_rx) = mpsc::channel();
+    let canceled = runtime
+        .scheduler()
+        .block_on(async |context| context.scheduler().spawn(move |_| PendingProbe(Some(started_tx))))
+        .unwrap();
+    started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    control.shutdown();
+    assert!(canceled.join().unwrap_err().is_shutdown());
+
+    let capture = RuntimeCapture {
+        events: capture_events(registration.id),
+        workers: registration.workers,
+    };
+    let tasks = task_events(&capture.events);
+    let mut outcomes = HashSet::new();
+    let mut canceled_tasks = 0;
+    for events in tasks.values() {
+        assert_queue_and_execution_timing(events, &capture.workers, WorkerRole::Core);
+        outcomes.extend(assert_poll_timing(events, &capture.workers));
+        if events.iter().any(|event| event.kind == EventKind::TaskCanceled) {
+            canceled_tasks += 1;
+        }
+        let queued = events.iter().find(|event| event.kind == EventKind::TaskEnqueued).unwrap();
+        assert_eq!(queued.runtime().unwrap().value_0, 0);
+    }
+    assert!(
+        outcomes.contains(&EventKind::TaskCompleted),
+        "a successful terminal task is retained"
+    );
+    assert!(outcomes.contains(&EventKind::TaskPanicked), "a panicked terminal task is retained");
+    assert_eq!(canceled_tasks, 1);
+
+    runtime.stop().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn blocking_tasks_record_queue_execution_timing_depth_and_terminal_outcomes() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-blocking-task-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .workers(WorkersPolicy::exactly(1))
+        .blocking_pool(BlockingPoolPolicy::shared().max(1))
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    let control = runtime.scheduler().block_on(async |context| context.control().clone()).unwrap();
+    seismograph::recorder::clear_buffers().unwrap();
+    let scheduler = runtime.scheduler();
+    let registration = runtime_registration(name);
+
+    let (release_tx, release_rx) = mpsc::channel();
+    let (started_tx, started_rx) = mpsc::channel();
+    let blocker = scheduler.spawn_blocking(move || {
+        started_tx.send(()).unwrap();
+        release_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    });
+    started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    let completed = scheduler.spawn_blocking(|| 42);
+    let panicked = scheduler.spawn_blocking(|| panic!("recorded blocking panic"));
+    release_tx.send(()).unwrap();
+    blocker.join().unwrap();
+    assert_eq!(completed.join().unwrap(), 42);
+    assert!(panicked.join().unwrap_err().is_panic());
+
+    let (release_tx, release_rx) = mpsc::channel();
+    let (started_tx, started_rx) = mpsc::channel();
+    let blocker = scheduler.spawn_blocking(move || {
+        started_tx.send(()).unwrap();
+        release_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    });
+    started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    let canceled = scheduler.spawn_blocking(|| 7);
+    control.shutdown();
+    release_tx.send(()).unwrap();
+    let _ = blocker.join();
+    assert!(canceled.join().unwrap_err().is_shutdown());
+
+    let capture = RuntimeCapture {
+        events: capture_events(registration.id),
+        workers: registration.workers,
+    };
+    let tasks = task_events(&capture.events);
+    let queue_depths = tasks
+        .values()
+        .filter_map(|events| events.iter().find(|event| event.kind == EventKind::BlockingTaskEnqueued))
+        .map(|event| event.runtime().unwrap().value_0)
+        .collect::<Vec<_>>();
+    assert_eq!(queue_depths, [0, 0, 1, 0, 0]);
+
+    let mut completed_tasks = 0;
+    let mut panicked_tasks = 0;
+    let mut canceled_tasks = 0;
+    for events in tasks.values() {
+        assert_queue_and_execution_timing(events, &capture.workers, WorkerRole::Blocking);
+        let started = events.iter().find(|event| event.kind == EventKind::BlockingTaskStarted);
+        let terminal = events.iter().find(|event| {
+            matches!(
+                event.kind,
+                EventKind::BlockingTaskCompleted | EventKind::BlockingTaskPanicked | EventKind::BlockingTaskCanceled
+            )
+        });
+        match terminal.map(|event| event.kind) {
+            Some(EventKind::BlockingTaskCompleted) => completed_tasks += 1,
+            Some(EventKind::BlockingTaskPanicked) => panicked_tasks += 1,
+            Some(EventKind::BlockingTaskCanceled) => {
+                canceled_tasks += 1;
+                assert!(started.is_none(), "a canceled queued task never starts execution");
+            }
+            _ => {}
+        }
+        if let (Some(started), Some(terminal)) = (started, terminal) {
+            let payload = terminal.runtime().unwrap();
+            assert_eq!(payload.value_0, terminal.timestamp.ticks() - started.timestamp.ticks());
+            assert_eq!(payload.worker_id, started.runtime().unwrap().worker_id);
+        }
+    }
+    assert_eq!((completed_tasks, panicked_tasks, canceled_tasks), (3, 1, 1));
+
+    runtime.stop().unwrap();
+}
