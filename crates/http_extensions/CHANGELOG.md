@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.17.0] - 2026-12-02
+
+- Breaking: Update crates that exchange types from `bytesbuf` together. This release uses incompatible dependency versions.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+- Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2`.
+- Update the local requirement for `templated_uri` from `^0.7.2` to `^0.7.3`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
+- Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.16.0] - 2026-11-24
 
 - Breaking: Use body-owned options and the new body-builder signatures.

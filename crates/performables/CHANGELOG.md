@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1] - 2026-12-02
+
+- Make blocking waits and Linux wake dispatch directly testable without changing synchronization behavior.
+- Replace compiler-output fixtures with direct type contracts and extend contention and wake tests.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `metabench` from `^0.3.1` to `^0.3.2` in development dependencies.
+
 ## [0.5.0] - 2026-11-24
 
 - Breaking: Require Seismograph 0.6 for the optional `seismograph` feature. Applications must configure the same recorder version as their instrumented dependencies.

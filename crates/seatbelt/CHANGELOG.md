@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.13.1] - 2026-12-02
+
+- Share feature-gated telemetry construction without changing service behavior and extend retry-budget tests.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
+- Update the local requirement for `observed_destination_core` from `^0.29.3` to `^0.29.4` in development dependencies.
+- Update the local requirement for `observed_destination_stdout` from `^0.2.0` to `^0.2.1` in development dependencies.
+- Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.13.0] - 2026-11-24
 
 - Breaking: Update resilience timing integration to the new Tick contracts.

@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.20.0] - 2026-12-02
+
+- Breaking: Update crates that exchange types from `anyspawn`, `bytesbuf`, and `seismograph` together. This release uses incompatible dependency versions.
+- Update the local requirement for `anyspawn` from `^0.12.0` to `^0.13.0`.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `cachet_memory` from `^0.10.0` to `^0.10.1`.
+- Update the local requirement for `cachet_service` from `^0.6.2` to `^0.6.3`.
+- Update the local requirement for `cachet_tier` from `^0.6.2` to `^0.6.3`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
+- Update the local requirement for `uniflight` from `^0.10.0` to `^0.10.1`.
+
 ## [0.19.0] - 2026-11-24
 
 - Breaking: Update task, serialized-buffer, telemetry, and timing integrations to the new workspace contracts.

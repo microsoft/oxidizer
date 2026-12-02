@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.16.0] - 2026-12-02
+
+- Align the version with the `multitude` package family.
+- Update the local requirement for `multitude_macros_impl` from `=0.15.0` to `=0.16.0`.
+
 ## [0.15.0] - 2026-11-24
 
 - Update the private arena deserialization shim and aligned implementation requirement.

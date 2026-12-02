@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.3] - 2026-12-02
+
+- Make native-TLS connector option tests portable through call recording. Production option forwarding remains unchanged.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+
 ## [0.5.2] - 2026-11-24
 
 - Clarify TLS defaults, backend selection, and setup errors.

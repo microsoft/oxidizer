@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.8.0] - 2026-12-02
+
+- Add private expansion support for argumentless `main` and `test` functions. Existing context-taking forms remain supported.
+
 ## [0.7.0] - 2026-11-24
 
 - Generate new runtime policy and hook calls for Arty entry points.

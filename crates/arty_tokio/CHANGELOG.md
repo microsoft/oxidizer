@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.0] - 2026-12-02
+
+- Breaking: Update crates that exchange types from `arty` together. This release uses incompatible dependency versions.
+- Update the local requirement for `arty` from `^0.7.0` to `^0.8.0`.
+
 ## [0.3.0] - 2026-11-24
 
 - Breaking: Replace async init with Tokio compatibility configuration on runtime builders or controls.

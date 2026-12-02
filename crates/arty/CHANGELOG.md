@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.8.0] - 2026-12-02
+
+- Breaking: Start recording before tasks run when you need complete task views. Monitoring reconstructs tasks only from retained events.
+- Tasks with no event after recording starts no longer appear in the model.
+- Allow `#[arty::main]` and `#[arty::test]` functions without a context argument.
+- Implement `ThreadAware` for `JoinError`.
+- Update the local requirement for `arty_executor` from `=0.7.0` to `=0.8.0`.
+- Update the local requirement for `arty_io_host` from `=0.7.0` to `=0.8.0`.
+- Update the local requirement for `arty_macros` from `=0.7.0` to `=0.8.0`.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.31.1`.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.5.1`.
+- Use published `plurality` `^0.2.4` instead of local `^0.2.5`.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `seismograph_runtime` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
+- Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
+- Use published `plurality` `^0.2.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.7.0] - 2026-11-24
 
 - Breaking: Move runtime policies into runtime::policy and replace panic configuration with hooks.

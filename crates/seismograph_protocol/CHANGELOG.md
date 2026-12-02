@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.1] - 2026-12-02
+
+- Refactor native Unix transport and discovery error paths without changing the wire protocol or public API.
+- Extend Unix fixture tests and restore owner permissions after restrictive process masks.
+
 ## [0.4.0] - 2026-11-24
 
 - Breaking: Use monitor protocol version 9 and reject other versions.

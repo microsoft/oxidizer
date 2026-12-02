@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.0] - 2026-12-02
+
+- Breaking: Update crates that exchange types from `bytesbuf` and `multitude_macros` together. This release uses incompatible dependency versions.
+- Simplify private arena chunk replacement without changing allocation or serialization behavior.
+- Extend allocation, refund, and custom-deserializer tests.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `multitude_macros` from `=0.15.0` to `=0.16.0`.
+
 ## [0.15.0] - 2026-11-24
 
 - Breaking: Update BytesBuf integration to its new defining contracts.
