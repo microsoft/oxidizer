@@ -7,14 +7,14 @@
 //! dispatch through the full `fetch` pipeline.
 
 #![cfg(windows)]
-
 use std::future::Future as _;
+use std::sync::LazyLock;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use bytesbuf::BytesView;
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+use bytesbuf::mem::GlobalPool;
 use fetch::HttpClient;
 use fetch::options::{ConnectionPoolOptions, PoolSelection};
 use fetch_winhttp::{HttpClientWinHttpExt as _, WinHttpDeps, WinHttpTlsConfig};
@@ -23,6 +23,8 @@ use futures::TryStreamExt as _;
 use http::Version;
 use observed::Sink;
 use tick::Clock;
+
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 #[cfg_attr(miri, ignore)]
 #[test]
@@ -154,7 +156,7 @@ fn mixed_completion_cancellation_and_body_drops_remain_usable() {
 fn full_fetch_pipeline_uses_the_winhttp_transport() {
     let server = TestServer::http([ResponsePlan::ok("full pipeline")]);
     let clock = Clock::new_frozen();
-    let memory = OpaqueMemory::new(GlobalPool::new());
+    let memory = MEMORY.clone();
     let deps = WinHttpDeps::builder(clock, memory, Sink::noop()).build();
     let client = HttpClient::builder_winhttp(deps)
         .insecure_allow_http()
