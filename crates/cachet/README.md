@@ -282,9 +282,9 @@ See the `telemetry_accumulator` example for a DashMap-based accumulation pattern
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbaWkqhnCoP40bX0_PVavH0WcbT5lvBYobChYb1adcKzrXPOxhZIiCaGJ5dGVzYnVmZjAuMTYuMIJmY2FjaGV0ZjAuMjAuMIJtY2FjaGV0X21lbW9yeWYwLjEwLjGCbmNhY2hldF9zZXJ2aWNlZTAuNi4zgmtjYWNoZXRfdGllcmUwLjYuM4JkdGlja2YwLjEwLjGCZ3RyYWNpbmdmMC4xLjQ0gml1bmlmbGlnaHRmMC4xMC4x
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbaWkqhnCoP40bX0_PVavH0WcbT5lvBYobChYb1adcKzrXPOxhZIiCaGJ5dGVzYnVmZjAuMTYuMIJmY2FjaGV0ZjAuMjAuMIJtY2FjaGV0X21lbW9yeWYwLjEwLjGCbmNhY2hldF9zZXJ2aWNlZTAuNi4zgmtjYWNoZXRfdGllcmUwLjYuM4JkdGlja2YwLjEwLjGCZ3RyYWNpbmdmMC4xLjQ0gml1bmlmbGlnaHRmMC4xMS4w
  [__link0]: https://docs.rs/cachet/0.20.0/cachet/?search=TimeToRefresh
- [__link1]: https://crates.io/crates/uniflight/0.10.1
+ [__link1]: https://crates.io/crates/uniflight/0.11.0
  [__link10]: https://docs.rs/cachet_tier/0.6.3/cachet_tier/?search=CacheTier
  [__link11]: https://docs.rs/cachet/0.20.0/cachet/?search=InsertPolicy
  [__link12]: https://docs.rs/cachet/0.20.0/cachet/?search=TimeToRefresh

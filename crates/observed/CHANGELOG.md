@@ -5,7 +5,7 @@
 - Align the version with the `observed` package family.
 - Update the local requirement for `observed_macros` from `=0.31.0` to `=0.31.1`.
 - Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
-- Update the local requirement for `performables` from `^0.5.0` to `^0.5.1`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
 - Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
 - Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
 

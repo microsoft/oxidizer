@@ -11,7 +11,7 @@
 - Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
 - Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
 - Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
-- Update the local requirement for `uniflight` from `^0.10.0` to `^0.10.1`.
+- Update the local requirement for `uniflight` from `^0.10.0` to `^0.11.0`.
 
 ## [0.19.0] - 2026-11-24
 

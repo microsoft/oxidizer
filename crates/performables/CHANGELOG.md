@@ -1,7 +1,8 @@
 # Changelog
 
-## [0.5.1] - 2026-12-02
+## [0.6.0] - 2026-12-02
 
+- Breaking: Require Seismograph 0.7 for the optional `seismograph` feature. Applications must configure and capture with Seismograph 0.7 to collect these events.
 - Make blocking waits and Linux wake dispatch directly testable without changing synchronization behavior.
 - Replace compiler-output fixtures with direct type contracts and extend contention and wake tests.
 - Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.

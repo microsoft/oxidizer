@@ -5,7 +5,7 @@
 - Breaking: Update crates that exchange types from `bytesbuf` together. This release uses incompatible dependency versions.
 - Document an equivalent default-level mutation without changing compression behavior.
 - Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
-- Update the local requirement for `performables` from `^0.5.0` to `^0.5.1`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
 - Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2`.
 
 ## [0.6.0] - 2026-11-24

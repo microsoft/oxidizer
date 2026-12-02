@@ -5,7 +5,7 @@
 - Document an equivalent builder-default mutation without changing cache behavior.
 - Update the local requirement for `cachet_tier` from `^0.6.2` to `^0.6.3`.
 - Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
-- Update the local requirement for `performables` from `^0.5.0` to `^0.5.1`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
 - Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
 
 ## [0.10.0] - 2026-11-24

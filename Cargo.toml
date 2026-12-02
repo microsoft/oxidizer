@@ -224,7 +224,7 @@ paste = { package = "pastey", version = "0.2.3", default-features = false }
 path-tree = { version = "0.8.3", default-features = false }
 pbjson = { version = "0.9.0", default-features = false }
 pbjson-build = { version = "0.9.0", default-features = false }
-performables = { path = "crates/performables", default-features = false, version = "0.5.1" }
+performables = { path = "crates/performables", default-features = false, version = "0.6.0" }
 pin-project = { version = "1.1.8", default-features = false }
 pin-project-lite = { version = "0.2.13", default-features = false }
 # Like ohno, use the published version shared with an external consumer (events_once).
@@ -241,7 +241,7 @@ protox = { version = "0.10.0", default-features = false }
 ptr_meta = { version = "0.3.1", default-features = false }
 quinn = { version = "0.11.12", default-features = false }
 quote = { version = "1.0.42", default-features = false }
-rallocator = { path = "crates/rallocator", default-features = false, version = "0.5.1" }
+rallocator = { path = "crates/rallocator", default-features = false, version = "0.6.0" }
 rapidhash = { version = "4.1.1", default-features = false }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 rcgen = { version = "0.14.5", default-features = false }
@@ -313,7 +313,7 @@ trait-variant = { version = "0.1.2", default-features = false }
 typeid = { version = "1.0.3", default-features = false }
 unicode-ident = { version = "1.0.22", default-features = false }
 unicode-width = { version = "0.2.2", default-features = false }
-uniflight = { path = "crates/uniflight", default-features = false, version = "0.10.1" }
+uniflight = { path = "crates/uniflight", default-features = false, version = "0.11.0" }
 ustr = { version = "1.1.0", default-features = false }
 uuid = { version = "1.21.0", default-features = false }
 widestring = { version = "1.2.1", default-features = false }
