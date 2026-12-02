@@ -46,7 +46,7 @@ async fn main() -> Result<(), ohno::AppError> {
     let sink = utils::print_sink();
 
     // The fake handler returns responses without network I/O.
-    let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(sink.clone())).build();
+    let client = HttpClient::builder_fake(StatusCode::OK, FakeDeps::with_clock(&tick::Clock::new_frozen(), sink.clone())).build();
 
     // Send 10 requests with a string URI.
     for _ in 0..10 {
