@@ -2,6 +2,7 @@
 
 ## [0.8.0] - 2026-12-02
 
+- Use shared providers in WinHTTP body, request, and transport tests without changing production transport behavior.
 - Forward the configured sink and client attributes through the Fetch custom transport context for WinHTTP telemetry.
 - Use the identical default `http_body::Body::size_hint` implementation instead of a private override.
 - Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0` on `cfg(windows)`.

@@ -2,6 +2,7 @@
 
 ## [0.3.0] - 2026-12-02
 
+- Use shared memory fixtures in body-logging regression tests without changing telemetry behavior.
 - Breaking: Use Observed 0.32 types with the public API.
 - Breaking: Update explicit server layer types from `TelemetryLayer` to `TelemetryLayer<Server>`. `Telemetry::server` remains the construction method.
 - Add `Telemetry::client` for outgoing request events, total-duration layers, and optional body logging.

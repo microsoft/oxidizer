@@ -2,6 +2,7 @@
 
 ## [0.16.0] - 2026-12-02
 
+- Document application-owned memory providers and `OpaqueMemory` at library builder boundaries. General-purpose tests and benchmarks share a lazy pool.
 - Breaking: Update crates that exchange types from `seismograph_io` together. This release uses incompatible dependency versions.
 - Document equivalent mutations without changing buffer behavior.
 - Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.

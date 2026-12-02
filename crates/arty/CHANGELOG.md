@@ -2,11 +2,13 @@
 
 ## [0.8.0] - 2026-12-02
 
+- Document endpoint builders that accept `arty::io::Io` and application-owned dependencies while keeping concrete I/O contexts private.
 - Breaking: Start recording before tasks run when you need complete task views. Monitoring reconstructs tasks only from retained events.
 - Tasks with no event after recording starts no longer appear in the model.
 - Allow `#[arty::main]` and `#[arty::test]` functions without a context argument.
 - Implement `ThreadAware` for `JoinError`.
 - Update the local requirement for `arty_executor` from `=0.7.0` to `=0.8.0`.
+- Update the local requirement for `arty_io_core` from `^0.5.0` to `^0.5.1`.
 - Update the local requirement for `arty_io_host` from `=0.7.0` to `=0.8.0`.
 - Update the local requirement for `arty_macros` from `=0.7.0` to `=0.8.0`.
 - Update the local requirement for `observed` from `^0.31.0` to `^0.32.0`.

@@ -2,6 +2,7 @@
 
 ## [0.14.0] - 2026-12-02
 
+- Breaking: Pass `HttpBodyBuilder` to `HyperTransportBuilder::new` instead of its removed setter. The transport no longer creates an implicit memory pool.
 - Breaking: Use Observed 0.32 types with the public API.
 - Breaking: Pass an `observed::Sink` instead of an OpenTelemetry meter to the transport builder.
 - Emit connection events and metrics through the supplied sink with runtime, transport, and client-name attributes.

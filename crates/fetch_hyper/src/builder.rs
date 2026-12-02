@@ -9,7 +9,6 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use anyspawn::Spawner;
-use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch_options::{ConnectionIdleTimeout, ConnectionKeepAlive, ConnectionPoolOptions, Http2Options, PoolIndex, TransportOptions};
 use fetch_tls::TlsBackend;
 use http::Version;
@@ -73,14 +72,16 @@ where
 /// Transport-level knobs (request filter, supported HTTP versions, connect
 /// timeout, connection pool, keep-alive, HTTP/2 tuning) come from the
 /// [`fetch_options::TransportOptions`] passed to [`new`](Self::new). The
-/// remaining knobs (body builder, pool index) have dedicated setters.
+/// body builder is mandatory and the pool index has a dedicated setter.
 ///
 /// # Examples
 ///
 /// ```
 /// use anyspawn::Spawner;
+/// use bytesbuf::mem::GlobalPool;
 /// use fetch_hyper::{HyperTransport, HyperTransportBuilder};
 /// use fetch_options::TransportOptions;
+/// use http_extensions::HttpBodyBuilder;
 /// use hyper_util::rt::TokioIo;
 /// use layered::Execute;
 /// use observed::Sink;
@@ -105,6 +106,7 @@ where
 ///     tick::ClockControl::new()
 ///         .auto_advance_timers(true)
 ///         .to_clock(),
+///     HttpBodyBuilder::new(GlobalPool::new(), &tick::Clock::new_frozen()),
 ///     TransportOptions::default(),
 ///     Sink::noop(),
 /// )
@@ -119,7 +121,7 @@ where
 {
     pub(crate) connector: C,
     pub(crate) clock: Clock,
-    pub(crate) body_builder: Option<HttpBodyBuilder>,
+    pub(crate) body_builder: HttpBodyBuilder,
     pub(crate) options: TransportOptions,
     pub(crate) pool_index: PoolIndex,
     pub(crate) sink: Sink,
@@ -153,13 +155,20 @@ where
     /// accounting and acts as `hyper`'s timer. `sink` receives the connection
     /// events of the transport.
     ///
-    /// `options` drives every transport-level knob; pass
-    /// [`TransportOptions::default`] to accept the defaults. The body builder
-    /// and the pool index have dedicated setters instead.
+    /// `body_builder` supplies the application-owned memory provider and body policies. `options`
+    /// drives every transport-level knob; pass [`TransportOptions::default`] to accept the
+    /// defaults. The pool index has a dedicated setter.
     ///
     /// The `TLS` backend is supplied at [`build`](Self::build) time.
     #[must_use]
-    pub fn new(connector: C, spawner: Spawner, clock: Clock, mut options: TransportOptions, sink: Sink) -> Self {
+    pub fn new(
+        connector: C,
+        spawner: Spawner,
+        clock: Clock,
+        body_builder: HttpBodyBuilder,
+        mut options: TransportOptions,
+        sink: Sink,
+    ) -> Self {
         // #[gamma::skip(call_result.default, tag = "equivalent", reason = "coerce_options returns unit; default_after still executes its option updates and replaces only () with ()")]
         coerce_options(&mut options);
 
@@ -168,7 +177,7 @@ where
         Self {
             connector,
             clock,
-            body_builder: None,
+            body_builder,
             options,
             pool_index: PoolIndex::new(0),
             sink,
@@ -176,16 +185,6 @@ where
             hyper_builder,
             _marker: PhantomData,
         }
-    }
-
-    /// Sets the [`HttpBodyBuilder`] used to wrap incoming response bodies.
-    ///
-    /// When not set, [`build`](Self::build) constructs one with a fresh
-    /// [`GlobalPool`] and the builder's clock.
-    #[must_use]
-    pub fn body_builder(mut self, body_builder: HttpBodyBuilder) -> Self {
-        self.body_builder = Some(body_builder);
-        self
     }
 
     /// Sets the pool index used to tag connection-level telemetry.
@@ -218,11 +217,7 @@ where
     /// otherwise [`TlsBackend`] cannot be constructed.
     #[must_use]
     pub fn build(self, tls: TlsBackend) -> HyperTransport {
-        let body_builder = self
-            .body_builder
-            .clone()
-            .unwrap_or_else(|| HttpBodyBuilder::new(OpaqueMemory::new(GlobalPool::new()), &self.clock));
-
+        let body_builder = self.body_builder.clone();
         HyperTransport::new(build_hyper_handler(self, tls, body_builder).into_dynamic())
     }
 }
@@ -681,11 +676,11 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_body_builder_setter_keeps_the_supplied_limits() {
+    fn gamma_round2_body_builder_constructor_keeps_the_supplied_limits() {
         let body = HttpBodyBuilder::new_fake().with_options(http_extensions::HttpBodyOptions::default().buffer_limit(17));
         let expected = format!("{body:?}");
-        let builder = make_builder().body_builder(body);
-        assert_eq!(format!("{:?}", builder.body_builder.unwrap()), expected);
+        let builder = make_builder_with_body(body);
+        assert_eq!(format!("{:?}", builder.body_builder), expected);
     }
 
     fn tls() -> TlsBackend {
@@ -693,10 +688,22 @@ mod tests {
     }
 
     fn make_builder_with(options: TransportOptions) -> HyperTransportBuilder<FakeConnector, crate::testing::FakeStream> {
+        make_builder_with_body_and_options(HttpBodyBuilder::new_fake(), options)
+    }
+
+    fn make_builder_with_body(body_builder: HttpBodyBuilder) -> HyperTransportBuilder<FakeConnector, crate::testing::FakeStream> {
+        make_builder_with_body_and_options(body_builder, TransportOptions::default())
+    }
+
+    fn make_builder_with_body_and_options(
+        body_builder: HttpBodyBuilder,
+        options: TransportOptions,
+    ) -> HyperTransportBuilder<FakeConnector, crate::testing::FakeStream> {
         HyperTransportBuilder::new(
             FakeConnector::new_success(Bytes::new(), tick::ClockControl::new().auto_advance_timers(true).to_clock()),
             Spawner::new_tokio(None),
             tick::ClockControl::new().auto_advance_timers(true).to_clock(),
+            body_builder,
             options,
             Sink::noop(),
         )
@@ -811,10 +818,10 @@ mod tests {
             FakeConnector::new_pending_response(response_bytes, clock.clone()),
             Spawner::new_tokio(None),
             clock,
+            HttpBodyBuilder::new_fake(),
             http_and_https_options(),
             sink,
         )
-        .body_builder(HttpBodyBuilder::new_fake())
         .client_attributes("tokio", "hyper", "books")
         .build(tls());
         handler.execute(crate::testing::create_test_request()).await.unwrap();
@@ -851,10 +858,10 @@ mod tests {
             FakeConnector::new_success(Bytes::new(), clock.clone()),
             Spawner::new_tokio(None),
             clock,
+            HttpBodyBuilder::new_fake(),
             options,
             Sink::noop(),
         )
-        .body_builder(HttpBodyBuilder::new_fake())
         .build(tls());
     }
 
@@ -867,10 +874,10 @@ mod tests {
             FakeConnector::new_success(response_bytes, clock.clone()),
             Spawner::new_tokio(None),
             clock,
+            HttpBodyBuilder::new_fake(),
             http_and_https_options(),
             Sink::noop(),
         )
-        .body_builder(HttpBodyBuilder::new_fake())
         .build(tls());
         let cloned = handler.clone();
         let _ = format!("{cloned:?}");
@@ -887,10 +894,10 @@ mod tests {
             FakeConnector::new_success(response_bytes, clock.clone()),
             Spawner::new_tokio(None),
             clock,
+            HttpBodyBuilder::new_fake(),
             http_and_https_options(),
             Sink::noop(),
         )
-        .body_builder(HttpBodyBuilder::new_fake())
         .build(tls());
 
         let service: DynamicService<HttpRequest, Result<HttpResponse>> = handler.into();
@@ -900,16 +907,15 @@ mod tests {
 
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn build_without_body_builder_uses_default() {
-        // Pin the default body builder path in `build`: when no `body_builder`
-        // is provided, `build` synthesizes one and still produces a working
-        // transport.
+    async fn build_uses_constructor_body_builder() {
+        // Pin the constructor-owned body builder path through transport construction.
         let response_bytes = Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
         let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
         let handler = HyperTransportBuilder::new(
             FakeConnector::new_success(response_bytes, clock.clone()),
             Spawner::new_tokio(None),
             clock,
+            HttpBodyBuilder::new_fake(),
             http_and_https_options(),
             Sink::noop(),
         )

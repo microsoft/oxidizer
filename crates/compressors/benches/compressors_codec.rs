@@ -22,6 +22,7 @@
 
 use std::hint::black_box;
 use std::num::NonZeroUsize;
+use std::sync::LazyLock;
 
 use bytesbuf::BytesView;
 use bytesbuf::mem::GlobalPool;
@@ -32,6 +33,8 @@ use criterion::{BenchmarkId, Criterion, Throughput};
 
 /// Sizes chosen to bracket real traffic: a small API response, a page, and a large document.
 const SIZES: [usize; 3] = [1024, 64 * 1024, 1024 * 1024];
+
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 /// Builds a payload that compresses like real data rather than like a repeated string.
 ///
@@ -153,7 +156,7 @@ struct Input {
 
 impl Input {
     fn new(format: Format, size: usize) -> Self {
-        let memory = GlobalPool::new();
+        let memory = MEMORY.clone();
         Self {
             format,
             bytes: view(&payload(size), &memory),
@@ -271,7 +274,7 @@ fn decompression(criterion: &mut Criterion) {
 fn pooling_input(format: Format, pooled: bool) -> Input {
     let mut input = Input::new(format, 4096);
     if !pooled {
-        input.resources = input.resources.with_pool_capacity(0);
+        input.resources = Resources::new(input.resources.memory().clone()).with_pool_capacity(0);
     }
     input.warm_compression(None, None);
     input
@@ -348,7 +351,7 @@ fn pooling(criterion: &mut Criterion) {
 }
 
 fn segmentation_input(segment: Option<usize>) -> Input {
-    let memory = GlobalPool::new();
+    let memory = MEMORY.clone();
     let bytes = payload(64 * 1024);
     let input = Input {
         format: REPRESENTATIVE_FORMAT,
@@ -571,7 +574,7 @@ fn brotli_window(criterion: &mut Criterion) {
 /// leaves the level groups undecidable on their own. Ratio is deterministic, so it is computed
 /// once rather than benchmarked.
 fn ratios() {
-    let memory = GlobalPool::new();
+    let memory = MEMORY.clone();
     let resources = Resources::new(memory.clone());
     let bytes = payload(64 * 1024);
     let input = view(&bytes, &memory);

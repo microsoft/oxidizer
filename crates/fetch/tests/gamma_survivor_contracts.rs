@@ -5,6 +5,9 @@
 
 #![cfg(feature = "test-util")]
 
+use std::sync::LazyLock;
+
+use bytesbuf::mem::GlobalPool;
 use fetch::fake::{FakeDeps, FakeHandler};
 use fetch::handlers::Buffering;
 use fetch::{HttpBodyBuilder, HttpClient, HttpError, HttpResponseBuilder};
@@ -14,6 +17,8 @@ use observed::Sink;
 use tick::Clock;
 
 testing_aids::init_tracing!();
+
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 #[test]
 fn gamma_survivor_buffering_preserves_stream_error() {
@@ -35,7 +40,11 @@ fn gamma_survivor_buffering_preserves_stream_error() {
 
 #[test]
 fn gamma_survivor_relative_request_fails_before_fake_transport() {
-    let client = HttpClient::builder_fake(http::StatusCode::OK, FakeDeps::with_clock(&Clock::new_frozen(), Sink::noop())).build();
+    let client = HttpClient::builder_fake(
+        http::StatusCode::OK,
+        FakeDeps::new(&Clock::new_frozen(), MEMORY.clone(), Sink::noop()),
+    )
+    .build();
     let request = http::Request::get("/relative").body(HttpBodyBuilder::new_fake().empty()).unwrap();
     block_on(client.execute(request)).unwrap_err();
 }
@@ -55,7 +64,7 @@ fn gamma_survivor_two_pool_custom_factory_receives_tls_options() {
     let expected_tls = format!("{tls:?}");
     let deps = CustomDeps {
         clock: Clock::new_frozen(),
-        memory: bytesbuf::mem::OpaqueMemory::new(bytesbuf::mem::GlobalPool::new()),
+        memory: MEMORY.clone().into(),
         sink: Sink::noop(),
         extras: (),
     };
@@ -106,7 +115,7 @@ fn gamma_survivor_standard_pipeline_retains_zero_hedge_configuration() {
         HttpResponseBuilder::new_fake().status(status).build()
     });
     let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();
-    let client = HttpClient::builder_fake(handler, FakeDeps::with_clock(&clock, Sink::noop()))
+    let client = HttpClient::builder_fake(handler, FakeDeps::new(&clock, MEMORY.clone(), Sink::noop()))
         .standard_pipeline(|pipeline, _| {
             pipeline
                 .total_timeout(|layer| layer.timeout(Duration::MAX))

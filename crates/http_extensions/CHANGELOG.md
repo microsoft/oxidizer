@@ -2,6 +2,7 @@
 
 ## [0.17.0] - 2026-12-02
 
+- Reuse a lazy memory provider in `HttpBodyBuilder::new_fake` and related test fixtures instead of creating a pool for each call.
 - Breaking: `uri_template_label` returns `None` for plain paths unless an explicit label is present. Use a typed template or explicit label.
 - Breaking: Update crates that exchange types from `bytesbuf` together. This release uses incompatible dependency versions.
 - Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.

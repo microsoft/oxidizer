@@ -78,7 +78,7 @@ argh = { version = "0.1.13", default-features = false }
 arrayvec = { version = "0.7.6", default-features = false }
 arty = { path = "crates/arty", default-features = false, version = "0.8.0" }
 arty_executor = { path = "crates/arty_executor", default-features = false, version = "=0.8.0" }
-arty_io_core = { path = "crates/arty_io_core", default-features = false, version = "0.5.0" }
+arty_io_core = { path = "crates/arty_io_core", default-features = false, version = "0.5.1" }
 arty_io_host = { path = "crates/arty_io_host", default-features = false, version = "=0.8.0" }
 arty_macros = { path = "crates/arty_macros", default-features = false, version = "=0.8.0" }
 arty_macros_impl = { path = "crates/arty_macros_impl", default-features = false, version = "=0.8.0" }

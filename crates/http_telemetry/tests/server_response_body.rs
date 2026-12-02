@@ -11,8 +11,8 @@ mod common;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -27,6 +27,8 @@ use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue, TRANSFER_ENCODING};
 use http::{Method, StatusCode, Version};
 use http_body::{Body, Frame};
 use http_extensions::{HttpBody, HttpBodyBuilder, HttpError, HttpRequest};
+
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 use layered::{Layer, Service};
 use observed::{Severity, Value};
 use ohno::Labeled;
@@ -332,7 +334,7 @@ fn body_error_reports_error_event_with_status() {
 fn body_timeout_reports_error_instead_of_abandonment() {
     let timeout = Duration::from_millis(100);
     let clock = ClockControl::new();
-    let body = HttpBodyBuilder::new(GlobalPool::new(), &clock.to_clock())
+    let body = HttpBodyBuilder::new(MEMORY.clone(), &clock.to_clock())
         .with_options(http_extensions::HttpBodyOptions::new().timeout(timeout))
         .stream(stream::pending());
     let (mut body, capture) = respond(StatusCode::OK, get(body));
