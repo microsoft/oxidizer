@@ -156,6 +156,7 @@ data_privacy = { path = "../data_privacy" }
 fastrand.workspace = true
 fetch_hyper = { path = "../fetch_hyper", features = ["rustls", "native-tls"] }
 fetch_tls = { path = "../fetch_tls", features = ["rustls", "native-tls"] }
+future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["executor", "std"] }
 http_compression = { path = "../http_compression", features = ["brotli", "deflate", "gzip", "zstd"] }
 http_extensions = { path = "../http_extensions", features = ["test-util", "json"] }

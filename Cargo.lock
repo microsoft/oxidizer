@@ -1791,6 +1791,7 @@ dependencies = [
  "fetch_options",
  "fetch_tls",
  "fundle",
+ "future_assert",
  "futures",
  "http",
  "http_compression",

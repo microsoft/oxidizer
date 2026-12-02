@@ -15,6 +15,7 @@ use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
 use fetch::fake::{FakeDeps, FakeHandler};
 use fetch::pipeline::RecoveryMode;
 use fetch::{HttpClient, HttpClientBuilder, HttpResponseBuilder};
+use future_assert::FutureTestExt;
 use futures::executor::block_on;
 use http::StatusCode;
 use layered::Stack;
@@ -28,6 +29,7 @@ const ATTEMPT_COMPLETE: &str = "http.client.request.complete";
 const ATTEMPT_ABANDONED: &str = "http.client.request.abandoned";
 const TOTAL_COMPLETE: &str = "http.client.request.total.complete";
 const TOTAL_ERROR: &str = "http.client.request.total.error";
+const TOTAL_ABANDONED: &str = "http.client.request.total.abandoned";
 
 #[test]
 fn retry_emits_each_attempt_and_one_total() {
@@ -149,6 +151,23 @@ fn total_timeout_reports_one_total_error() {
         [
             outcome(ATTEMPT_ABANDONED, None, Some("abandoned")),
             outcome(TOTAL_ERROR, None, Some("response_timeout")),
+        ]
+    );
+}
+
+#[test]
+fn dropped_request_reports_abandoned_attempt_and_total() {
+    let (sink, processor) = capture();
+    let client = HttpClient::builder_fake(FakeHandler::never_completes(), FakeDeps::with_clock(&Clock::new_frozen(), sink)).build();
+
+    // `unwrap_pending` polls the request once, so the request starts, and then drops it.
+    client.get(URI).fetch().unwrap_pending();
+
+    assert_eq!(
+        outcomes(&processor),
+        [
+            outcome(ATTEMPT_ABANDONED, None, Some("abandoned")),
+            outcome(TOTAL_ABANDONED, None, Some("abandoned")),
         ]
     );
 }
