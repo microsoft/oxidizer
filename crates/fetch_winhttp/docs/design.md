@@ -395,15 +395,18 @@ Counters:
 
 | Counter | Unit | Dimensions |
 |---------|------|------------|
-| `fetch.winhttp.request.accepted.count` | `{request}` | none |
-| `fetch.winhttp.request.error.count` | `{error}` | none |
+| `fetch.winhttp.request.accepted.count` | `{request}` | `fetch.runtime`, `fetch.transport`, `http.client.name` |
+| `fetch.winhttp.request.error.count` | `{error}` | `fetch.runtime`, `fetch.transport`, `http.client.name` |
 
-The counters have no dimensions. They do not include request, connection, or
-endpoint attributes. Divide the error count by the request count to calculate
-the failure rate before a response is returned. Body-read failures occur after
-that point and are outside both counters.
+The dimensions are the client attributes of `fetch`: `fetch.runtime` and
+`fetch.transport` are both `winhttp`, and `http.client.name` is the name of the
+client, so each client has its own series. The counters do not include request,
+connection, or endpoint attributes. Divide the error count by the request count
+to calculate the failure rate before a response is returned. Body-read failures
+occur after that point and are outside both counters.
 
-Log records contain the higher-cardinality context:
+Both log events also have the client attributes as fields. Log records contain
+the higher-cardinality context:
 
 | Event | Field | Value |
 |-------|-------|-------|
