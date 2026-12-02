@@ -111,7 +111,7 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     let storage = Arc::new(context.finish()?);
     let capture_events = EventCollection::all(Arc::clone(&storage), events_summary.clone());
     let capture = Capture::new(Arc::clone(&storage), capture_events);
-    let allocations = builders.allocations.finish(&storage);
+    let allocations = Arc::new(builders.allocations.finish(&storage));
     let cache = builders.cache.finish(&storage)?;
     let io = builders.io.finish(&storage)?;
     let heaps = Arc::new(heaps::Model::new(source_metadata.snmalloc, source_metadata.mimalloc));
@@ -119,7 +119,7 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     let threads = builders.threads.finish(&storage, events_summary, &allocations, &primitives);
     let runtime = builders.runtime.finish(&storage, storage.events.len());
     let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
-    let filter = Arc::new(filter::Index::new(&storage, runtime_source, &runtime)?);
+    let filter = Arc::new(filter::Index::new(&storage, Arc::clone(&allocations), runtime_source, &runtime)?);
     let selection = filter.full_summary(&storage);
     Ok(ModelData {
         capture,
@@ -136,11 +136,11 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     })
 }
 
-pub(crate) fn filtered_model(full: &ModelData, requested: &Filter) -> Result<ModelData, Error> {
+pub(crate) fn filtered_model(base: &ModelData, requested: &Filter) -> Result<ModelData, Error> {
     debug_assert!(requested.is_active());
-    let storage = &full.capture.storage;
-    let selected = full.filter.select(storage, requested);
-    let runtime_source = full.filter.selected_runtime_source(storage, &selected.events);
+    let storage = &base.capture.storage;
+    let selected = base.filter.select(storage, requested);
+    let runtime_source = base.filter.selected_runtime_source(storage, &selected.events);
     let mut builders = Builders::new(&storage.thread_logs, runtime_source.as_ref(), storage.recording, true);
     for &index in &selected.events {
         let event = &storage.events[index];
@@ -160,7 +160,7 @@ pub(crate) fn filtered_model(full: &ModelData, requested: &Filter) -> Result<Mod
         lost: Some(storage.lost_events),
         selected: selected_count,
     };
-    let allocations = builders.allocations.finish_selected(storage, &full.allocations);
+    let allocations = Arc::new(builders.allocations.finish_selected(storage, &base.filter.capture_allocations));
     let cache = builders.cache.finish(storage)?;
     let io = builders.io.finish(storage)?;
     let primitives = builders.primitives.finish(storage);
@@ -175,14 +175,14 @@ pub(crate) fn filtered_model(full: &ModelData, requested: &Filter) -> Result<Mod
         capture,
         allocations,
         cache,
-        heaps: Arc::clone(&full.heaps),
+        heaps: Arc::clone(&base.heaps),
         io,
         primitives,
         threads,
         runtime,
         task_history,
         selection: selected.summary,
-        filter: Arc::clone(&full.filter),
+        filter: Arc::clone(&base.filter),
     })
 }
 

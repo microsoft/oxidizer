@@ -75,7 +75,7 @@ pub struct Model {
 
 pub(crate) struct ModelData {
     pub(crate) capture: Capture,
-    pub(crate) allocations: allocations::Model,
+    pub(crate) allocations: Arc<allocations::Model>,
     pub(crate) cache: cache::Model,
     pub(crate) heaps: Arc<heaps::Model>,
     pub(crate) io: io::Model,
@@ -173,6 +173,8 @@ impl Model {
     /// and immutable event storage with this model. It rebuilds event-derived
     /// domains from one pass over selected event identities. The original model
     /// does not change.
+    /// An active filter selects from the original capture, even if this model
+    /// is already filtered. An inactive filter leaves the current selection unchanged.
     ///
     /// # Examples
     ///

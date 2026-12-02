@@ -160,14 +160,26 @@ fn hidden_allocation_endpoints_keep_complete_lifetime_context() {
         vec![symbol(10, "app::allocate"), symbol(20, "noise::resize")],
     ))
     .unwrap();
-    let view = model
-        .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap())
-        .unwrap();
+    let app = Filter::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap();
+    let view = model.filter(&app).unwrap();
 
     let record = view.allocations().records().next().unwrap();
     assert_eq!(record.event_id().get(), 0);
     assert_eq!(record.final_size(), 4096);
     assert_eq!(view.allocations().summary().live_bytes(), 4096);
+
+    let resized = view
+        .filter(&Filter::parse("crate:noise", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    let event = resized.capture().events().iter().next().unwrap();
+    assert_eq!(event.kind(), EventKind::Reallocation);
+    let resize_record = resized.allocations().record(&event.id()).unwrap();
+    assert_eq!(resize_record.lifetime_id(), record.lifetime_id());
+    assert_eq!(resize_record.final_size(), 4096);
+
+    let restored = resized.filter(&app).unwrap();
+    assert_eq!(restored.allocations().summary(), view.allocations().summary());
+    assert_eq!(restored.allocations().hotspots()[0].allocated_bytes(), 64);
 }
 
 #[test]

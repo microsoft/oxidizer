@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use seismograph::recorder::event::{EventKind, EventPayload};
 use seismograph::recorder::io::IoOperationId;
@@ -224,6 +225,7 @@ pub struct SelectionSummary {
 }
 
 pub(crate) struct Index {
+    pub(crate) capture_allocations: Arc<crate::allocations::Model>,
     provenances: Box<[StackProvenance]>,
     event_provenance: Box<[u32]>,
     spawn_provenance: HashMap<TaskKey, u32>,
@@ -240,6 +242,7 @@ pub(crate) struct Selection {
 impl Index {
     pub(crate) fn new(
         storage: &Storage,
+        capture_allocations: Arc<crate::allocations::Model>,
         runtime_source: Option<seismograph_runtime::snapshot::Snapshot>,
         runtime_model: &runtime::Model,
     ) -> Result<Self, crate::Error> {
@@ -313,6 +316,7 @@ impl Index {
         }
 
         Ok(Self {
+            capture_allocations,
             provenances: provenances.into_boxed_slice(),
             event_provenance: event_provenance.into_boxed_slice(),
             spawn_provenance,
