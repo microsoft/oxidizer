@@ -1435,11 +1435,11 @@ fn recording_popup_is_blocked_during_capture_and_recording_updates() {
 fn refresh_schedules_the_next_worker_for_each_screen() {
     let mut browse = App::new();
     let before = browse.next_refresh();
-    browse.refresh_with(|| Ok(Discovery::default()), |_descriptor| Ok(RecorderUpdate::default()));
+    assert!(!browse.refresh_with(|| Ok(Discovery::default()), |_descriptor| Ok(RecorderUpdate::default())));
     let browse_state = (browse.next_refresh() > before, browse.discovery_receiver.is_some());
 
     let mut connected = connected_app(MonitorTab::Info);
-    connected.refresh_with(|| Ok(Discovery::default()), |_descriptor| Ok(RecorderUpdate::default()));
+    assert!(!connected.refresh_with(|| Ok(Discovery::default()), |_descriptor| Ok(RecorderUpdate::default())));
     let connected_state = (connected.statistics_receiver.is_some(), connected.discovery_receiver.is_none());
 
     assert_eq!((browse_state, connected_state), ((true, true), (true, true)));
@@ -2282,7 +2282,7 @@ fn recording_write_invalidates_older_reads_and_pauses_refresh() {
     let (_sender, receiver) = unbounded();
     app.finish_start_recording_configuration(receiver, Ok(()));
 
-    app.refresh_with(|| panic!("connected discovery"), |_| panic!("read during write"));
+    assert!(!app.refresh_with(|| panic!("connected discovery"), |_| panic!("read during write")));
     app.poll_recorder_statistics();
 
     assert_eq!((app.statistics_receiver.is_none(), app.recorder_statistics), (true, None));
@@ -2781,7 +2781,7 @@ fn offline_navigation_never_starts_remote_actions() {
         for key in ['s', 'r', 'c', 'd', 'C'] {
             assert!(!app.handle_key(KeyCode::Char(key)));
         }
-        app.refresh_with(|| panic!("offline discovery"), |_| panic!("offline statistics"));
+        assert!(!app.refresh_with(|| panic!("offline discovery"), |_| panic!("offline statistics")));
         app.apply_recording_configuration_with(RecordingConfiguration::default(), |_, _| panic!("offline recording"));
     }
     assert!(matches!(

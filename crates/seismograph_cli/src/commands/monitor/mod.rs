@@ -93,7 +93,7 @@ fn run_terminal(mut app: app::App, mut loader: Option<offline::Loader>) -> Resul
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend).map_err(Error::Io)?;
     terminal.clear().map_err(Error::Io)?;
-    app.refresh();
+    let _status_changed = app.refresh();
     let mut load_error = None;
     let mut redraw = true;
     let mut next_busy_redraw = app.io.instant();
@@ -152,14 +152,18 @@ fn run_terminal(mut app: app::App, mut loader: Option<offline::Loader>) -> Resul
                 Event::FocusGained | Event::FocusLost | Event::Paste(_) => {}
             }
         }
-        if refresh_is_due(app.io.instant(), app.next_refresh()) {
-            app.refresh();
-        }
+        let now = app.io.instant();
+        let next_refresh = app.next_refresh();
+        redraw |= refresh_if_due(now, next_refresh, || app.refresh());
     }
 }
 
 fn refresh_is_due(now: Instant, next_refresh: Instant) -> bool {
     now >= next_refresh
+}
+
+fn refresh_if_due(now: Instant, next_refresh: Instant, refresh: impl FnOnce() -> bool) -> bool {
+    refresh_is_due(now, next_refresh) && refresh()
 }
 
 fn should_exit(app: &mut app::App, key: crossterm::event::KeyEvent) -> bool {
@@ -265,7 +269,7 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
-    use super::{Error, TerminalGuard, app, refresh_is_due, should_exit};
+    use super::{Error, TerminalGuard, app, refresh_if_due, refresh_is_due, should_exit};
 
     #[test]
     fn monitor_errors_have_specific_messages() {
@@ -332,6 +336,28 @@ mod tests {
             ],
             [false, true, true]
         );
+    }
+
+    #[test]
+    fn due_refresh_propagates_a_synchronous_redraw_request() {
+        let deadline = std::time::Instant::now();
+        let called = Cell::new(false);
+        assert!(refresh_if_due(deadline, deadline, || {
+            called.set(true);
+            true
+        }));
+        assert!(called.get());
+
+        called.set(false);
+        assert!(!refresh_if_due(
+            deadline.checked_sub(Duration::from_nanos(1)).unwrap(),
+            deadline,
+            || {
+                called.set(true);
+                true
+            }
+        ));
+        assert!(!called.get());
     }
 
     #[test]

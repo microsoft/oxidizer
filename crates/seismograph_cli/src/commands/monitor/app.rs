@@ -1382,33 +1382,34 @@ impl App {
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
-    pub(super) fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) -> bool {
         let discovery_io = self.io.clone();
         let activity_io = self.io.clone();
         self.refresh_with(
             move || discover(&discovery_io),
             move |descriptor| recorder_activity(&activity_io, descriptor),
-        );
+        )
     }
 
-    fn refresh_with<D, S>(&mut self, discover: D, recorder_statistics: S)
+    fn refresh_with<D, S>(&mut self, discover: D, recorder_statistics: S) -> bool
     where
         D: FnOnce() -> Result<Discovery, super::Error> + Send + 'static,
         S: FnOnce(&MonitorDescriptor) -> Result<RecorderUpdate, super::Error> + Send + 'static,
     {
         self.next_refresh = self.io.instant().checked_add(REFRESH_INTERVAL).unwrap_or_else(|| self.io.instant());
         if matches!(self.screen, Screen::Offline { .. }) {
-            return;
+            return false;
         }
         if let Screen::Connected { descriptor, .. } = &self.screen {
             if self.statistics_receiver.is_none() && self.recording_receiver.is_none() && self.capture_receiver.is_none() {
-                self.start_recorder_statistics_with(descriptor.clone(), recorder_statistics);
+                return self.start_recorder_statistics_with(descriptor.clone(), recorder_statistics);
             }
-            return;
+            return false;
         }
         if self.discovery_receiver.is_none() {
-            self.start_discovery_with(discover);
+            return self.start_discovery_with(discover);
         }
+        false
     }
 
     fn native_back(&mut self, code: KeyCode) -> bool {
@@ -1631,7 +1632,9 @@ impl App {
                     self.selected = advance_selection(self.selected, self.instances.len());
                 }
                 KeyCode::Enter => self.connect_selected_instance(),
-                KeyCode::Char('r') => self.refresh(),
+                KeyCode::Char('r') => {
+                    let _status_changed = self.refresh();
+                }
                 _ => {}
             },
             Screen::Connected { tab, snapshot, .. } | Screen::Offline { tab, snapshot, .. } => {
@@ -1658,7 +1661,7 @@ impl App {
                         self.statistics_receiver = None;
                         self.screen = Screen::Browse;
                         self.server_version = None;
-                        self.refresh();
+                        let _status_changed = self.refresh();
                     }
                     KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => *tab = tab.previous(),
                     KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => *tab = tab.next(),
@@ -2035,7 +2038,7 @@ impl App {
         }
     }
     #[cfg_attr(coverage_nightly, coverage(off))]
-    fn start_discovery_with<F>(&mut self, discover: F)
+    fn start_discovery_with<F>(&mut self, discover: F) -> bool
     where
         F: FnOnce() -> Result<Discovery, super::Error> + Send + 'static,
     {
@@ -2044,13 +2047,19 @@ impl App {
             let result = discover().map_err(|error| error.to_string());
             let _receiver_closed = sender.send(result);
         }) {
-            Ok(_worker) => self.discovery_receiver = Some(receiver),
-            Err(error) => self.status = format!("failed to start monitor discovery worker: {error}"),
+            Ok(_worker) => {
+                self.discovery_receiver = Some(receiver);
+                false
+            }
+            Err(error) => {
+                self.status = format!("failed to start monitor discovery worker: {error}");
+                true
+            }
         }
     }
 
     #[cfg_attr(coverage_nightly, coverage(off))]
-    fn start_recorder_statistics_with<F>(&mut self, descriptor: MonitorDescriptor, recorder_statistics: F)
+    fn start_recorder_statistics_with<F>(&mut self, descriptor: MonitorDescriptor, recorder_statistics: F) -> bool
     where
         F: FnOnce(&MonitorDescriptor) -> Result<RecorderUpdate, super::Error> + Send + 'static,
     {
@@ -2059,8 +2068,14 @@ impl App {
             let result = recorder_statistics(&descriptor).map_err(|error| error.to_string());
             let _receiver_closed = sender.send(result);
         }) {
-            Ok(_worker) => self.statistics_receiver = Some(receiver),
-            Err(error) => self.status = format!("failed to start recorder statistics worker: {error}"),
+            Ok(_worker) => {
+                self.statistics_receiver = Some(receiver);
+                false
+            }
+            Err(error) => {
+                self.status = format!("failed to start recorder statistics worker: {error}");
+                true
+            }
         }
     }
 
