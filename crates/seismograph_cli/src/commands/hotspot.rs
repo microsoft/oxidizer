@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use seismograph_model::Model;
-use seismograph_model::hotspot::{Analyzer, Config, Report};
+use seismograph_model::hotspot::{Analyzer, Category, Config, Report, Severity};
 
 #[derive(Args, Debug)]
 pub(crate) struct VerbArgs {
@@ -42,36 +42,70 @@ fn file_error(kind: &str, path: &Path, error: impl std::fmt::Display) -> io::Err
 
 fn write_report(report: &Report, output: &mut impl Write) -> io::Result<()> {
     writeln!(output, "# Hotspot report\n")?;
+    let high = report.findings.iter().filter(|finding| finding.severity == Severity::High).count();
     writeln!(
         output,
-        "This report uses retained evidence. An empty report does not rule out performance problems.\n"
+        "Findings shown: {} (high: {high}, medium: {}).",
+        report.findings.len(),
+        report.findings.len() - high
     )?;
+    if report.omitted != 0 {
+        writeln!(output, "Additional findings hidden by the report limits: {}.", report.omitted)?;
+    }
     if let Some(warning) = &report.capture_warning {
-        writeln!(output, "## Capture warning\n")?;
+        write!(output, "\n> **Capture loss:** ")?;
         write_text(output, warning)?;
-        writeln!(output, "\n")?;
+        writeln!(output)?;
     }
     if report.findings.is_empty() {
-        writeln!(output, "No actionable hotspots met the evidence thresholds.")?;
+        if report.omitted == 0 {
+            writeln!(
+                output,
+                "\nNo retained evidence met the thresholds. This does not rule out performance problems."
+            )?;
+        } else {
+            writeln!(
+                output,
+                "\nIncrease the report or category limits to see the findings that met the thresholds."
+            )?;
+        }
     }
     for (index, finding) in report.findings.iter().enumerate() {
-        write!(output, "## {}. ", index + 1)?;
+        write!(output, "\n## {}. ", index + 1)?;
         write_text(output, &finding.title)?;
-        writeln!(output, "\n")?;
+        let category = finding.kind.category();
+        let site = match category {
+            Category::AsyncRuntime | Category::BlockingRuntime => "Task origin",
+            Category::Cache => "Tier",
+            Category::Io => "Resource",
+            _ => "Location",
+        };
+        write!(output, "\n\n**{} · {}**\n\n- {site}: ", finding.severity.label(), category.label())?;
+        write_location(output, &finding.location)?;
+        writeln!(output)?;
         for (label, text) in [
-            ("Severity", finding.severity.label()),
-            ("Category", finding.category.label()),
-            ("Location", finding.location.as_str()),
-            ("Evidence", finding.evidence.as_str()),
-            ("Explanation", finding.explanation.as_str()),
-            ("Agent instruction", finding.agent_instruction.as_str()),
+            ("Observed", finding.evidence.as_str()),
+            ("Why it matters", finding.explanation.as_str()),
+            ("Next step", finding.next_step.as_str()),
         ] {
-            write!(output, "{label}: ")?;
+            write!(output, "- {label}: ")?;
             write_text(output, text)?;
-            writeln!(output, "\n")?;
+            writeln!(output)?;
         }
     }
     output.flush()
+}
+
+// A code span preserves Windows paths and Rust symbols without Markdown escapes.
+fn write_location(output: &mut impl Write, location: &str) -> io::Result<()> {
+    let longest = location.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let padding = if location.starts_with('`') || location.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    write!(output, "{fence}{padding}{}{padding}{fence}", location.replace(['\r', '\n'], " "))
 }
 
 fn write_text(output: &mut impl Write, text: &str) -> io::Result<()> {
@@ -90,7 +124,7 @@ mod tests {
     use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::snapshot::DecodedSnapshot;
-    use seismograph_model::hotspot::{Category, Finding, FindingKind, Severity};
+    use seismograph_model::hotspot::{Finding, FindingKind};
 
     use super::*;
 
@@ -132,13 +166,12 @@ mod tests {
     fn report_preserves_finding_order_details_and_escapes_snapshot_text() {
         let finding = Finding {
             severity: Severity::High,
-            category: Category::AsyncRuntime,
             kind: FindingKind::LongAsyncPoll,
             title: "Slow <task>\n# injected".into(),
             evidence: "3 polls * 10 ms".into(),
-            location: r"C:\src\my_task.rs:42 [task]".into(),
+            location: "C:\\src\\my_task.rs:42 [task] `generated`\n# next".into(),
             explanation: "Work delays `other` tasks.".into(),
-            agent_instruction: "Reduce the measured work.".into(),
+            next_step: "Reduce the measured work.".into(),
             score: 100,
             source: None,
         };
@@ -146,6 +179,7 @@ mod tests {
         second.title = "Second finding".into();
         let output = markdown(&Report {
             findings: vec![finding, second],
+            omitted: 0,
             capture_warning: Some("Lost <events>".into()),
         });
         insta::assert_snapshot!("hotspot_markdown_escaping", output);

@@ -4,36 +4,24 @@ expression: output
 ---
 # Hotspot report
 
-This report uses retained evidence. An empty report does not rule out performance problems.
+Findings shown: 2 (high: 2, medium: 0).
 
-## Capture warning
-
-Lost \<events\>
+> **Capture loss:** Lost \<events\>
 
 ## 1. Slow \<task\> \# injected
 
-Severity: High
+**High · Async runtime**
 
-Category: Async runtime
-
-Location: C:\\src\\my\_task.rs:42 \[task\]
-
-Evidence: 3 polls \* 10 ms
-
-Explanation: Work delays \`other\` tasks.
-
-Agent instruction: Reduce the measured work.
+- Task origin: ``C:\src\my_task.rs:42 [task] `generated` # next``
+- Observed: 3 polls \* 10 ms
+- Why it matters: Work delays \`other\` tasks.
+- Next step: Reduce the measured work.
 
 ## 2. Second finding
 
-Severity: High
+**High · Async runtime**
 
-Category: Async runtime
-
-Location: C:\\src\\my\_task.rs:42 \[task\]
-
-Evidence: 3 polls \* 10 ms
-
-Explanation: Work delays \`other\` tasks.
-
-Agent instruction: Reduce the measured work.
+- Task origin: ``C:\src\my_task.rs:42 [task] `generated` # next``
+- Observed: 3 polls \* 10 ms
+- Why it matters: Work delays \`other\` tasks.
+- Next step: Reduce the measured work.

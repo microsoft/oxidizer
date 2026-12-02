@@ -4,22 +4,15 @@ expression: markdown(&report)
 ---
 # Hotspot report
 
-This report uses retained evidence. An empty report does not rule out performance problems.
+Findings shown: 1 (high: 0, medium: 1).
 
-## Capture warning
-
-50.0% of accepted telemetry was overwritten. Findings are retained lower-bound evidence.
+> **Capture loss:** The recorder overwrote 1 of 2 accepted events (50.0%). Counts, timings, and percentages below describe only retained events.
 
 ## 1. Mutex contention
 
-Severity: Medium
+**Medium · Contention**
 
-Category: Contention
-
-Location: 0x0000000000000001
-
-Evidence: 1 retained Contention events across 1 objects and 1 threads; top stack 1 events
-
-Explanation: Frequent contention can serialize work and increase tail latency. Counts are retained events, not wait duration.
-
-Agent instruction: At 0x0000000000000001, reduce the observed Contention (1 retained Contention events across 1 objects and 1 threads; top stack 1 events). Shorten the critical section, move unrelated work outside the synchronization boundary, or partition shared state. Preserve synchronization semantics. Add a deterministic concurrency test and compare retained contention events with the same workload.
+- Location: `No application frame identified`
+- Observed: Contention events: 1; distinct recorded objects: 1; threads: 1; events without stacks: 0.
+- Why it matters: Counts show how often contention was recorded, not how long callers waited.
+- Next step: Capture contention stacks with your application's symbols. Use the resulting call site to measure wait time before changing your code.

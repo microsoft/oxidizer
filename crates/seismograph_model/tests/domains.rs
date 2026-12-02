@@ -550,7 +550,7 @@ fn standard_hotspots_use_model_allocation_groups_and_allocation_frame_policy() {
                 index,
                 EventKind::Allocation,
                 allocation(index + 1, 0, index + 1, 9 * 1024),
-                &[10, 11],
+                &[9, 10, 11],
             )
         })
         .collect();
@@ -585,8 +585,11 @@ fn standard_hotspots_use_model_allocation_groups_and_allocation_frame_policy() {
         .iter()
         .find(|finding| finding.kind == FindingKind::Allocation)
         .unwrap();
-    assert_eq!(finding.category, Category::Allocation);
+    assert_eq!(finding.kind.category(), Category::Allocation);
     assert_eq!(finding.title, "High allocation churn");
     assert_eq!(finding.location, "app::allocate (worker.rs:44)");
-    assert_eq!(finding.evidence, "1,000 allocations, 8.78 MiB total, 9.00 KiB maximum");
+    assert_eq!(
+        finding.evidence,
+        "Allocations: 1,000; total allocated: 8.78 MiB; largest: 9.00 KiB. With no recorded free: 1,000 (8.78 MiB at last observed size)."
+    );
 }

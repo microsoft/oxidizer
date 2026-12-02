@@ -37,13 +37,13 @@ pub struct Config {
     pub very_long_blocking_queue: SignedDuration,
     /// Minimum blocking execution duration used by advice.
     pub long_blocking_execution: SignedDuration,
-    /// Minimum cache outcomes for a low-hit-rate finding.
+    /// Minimum recorded lookup hits and misses for a low-hit-rate finding. Errors do not count.
     pub cache_lookups: u64,
-    /// Minimum cache miss percentage for a low-hit-rate finding.
+    /// Minimum percentage of misses among recorded lookup hits and misses.
     pub cache_miss_percent: u64,
     /// Maximum findings retained for one category.
     pub max_category_findings: usize,
-    /// Maximum frequent-slow-poll findings retained in one report.
+    /// Maximum spawn sites reported for tasks with frequent slow polls.
     pub max_slow_poll_task_findings: usize,
     /// Maximum findings retained in one report.
     pub max_findings: usize,

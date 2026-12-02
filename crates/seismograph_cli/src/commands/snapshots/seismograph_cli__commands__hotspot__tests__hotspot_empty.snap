@@ -4,10 +4,8 @@ expression: markdown(&default_report)
 ---
 # Hotspot report
 
-This report uses retained evidence. An empty report does not rule out performance problems.
+Findings shown: 0 (high: 0, medium: 0).
 
-## Capture warning
+> **Capture loss:** The recorder overwrote 1 of 2 accepted events (50.0%). Counts, timings, and percentages below describe only retained events.
 
-50.0% of accepted telemetry was overwritten. Findings are retained lower-bound evidence.
-
-No actionable hotspots met the evidence thresholds.
+No retained evidence met the thresholds. This does not rule out performance problems.

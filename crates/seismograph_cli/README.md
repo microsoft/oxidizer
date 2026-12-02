@@ -33,6 +33,10 @@ seismograph hotspot capture.seismograph > hotspots.md
 seismograph hotspot capture.seismograph --config analyzer.json > hotspots.md
 ```
 
+Each finding gives the observed evidence, its location, and a next step.
+A runtime location identifies where the task was spawned, not where it spent CPU time.
+The report groups runtime samples from the same spawn site across workers.
+
 The optional configuration file contains a JSON object. Its keys match the
 fields of `seismograph_model::hotspot::Config`. Omitted fields keep their
 defaults. Durations use Jiff strings such as `"5ms"`.
@@ -54,5 +58,5 @@ Unknown fields and invalid values produce an error. For example:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_cli">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb4TfHmXbVGiYbzQKBvcU77mgbZn9i8UMqC9gbExYJUHaW3dBhZIGCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbYYa0aBnp6NIbTL985IFYfUMbBnsutLs9qkcbjsyyIDh6i-JhZIGCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMA
  [__link0]: https://docs.rs/seismograph_cli/0.6.0/seismograph_cli/fn.execute.html

@@ -1,8 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use super::{Analysis, Category, Config, Finding, FindingKind, FindingSource, Severity};
-use crate::Model;
+use std::fmt::Write;
+
+use seismograph::recorder::event::{EventKind, EventPayload};
+
+use super::{Analysis, Config, Finding, FindingKind, FindingSource, Severity, format_count};
+use crate::{Label, Model};
 
 /// Finds retained I/O failures.
 #[derive(Clone, Debug, Default)]
@@ -19,41 +23,32 @@ impl Analysis for IoAnalysis {
                 let summary = resource.summary();
                 let resource_id = resource.id().get();
                 let failures = summary.failures();
-                let evidence = format!(
-                    "{} errors across {} reads and {} writes",
+                let mut evidence = format!(
+                    "Failed finishes: {}; canceled finishes: {}. Read starts: {}; write starts: {}.",
                     format_count(failures),
+                    format_count(summary.errors() - failures),
                     format_count(summary.reads()),
                     format_count(summary.writes())
                 );
+                let last = resource.last_failure_event_id();
+                if let Some(event) = last.as_ref().and_then(|id| resource.events().get(id))
+                    && let EventPayload::Io(payload) = event.payload() {
+                    let operation = if event.kind() == EventKind::IoReadFinished { "read" } else { "write" };
+                    write!(evidence, " Last failure: {operation} operation #{} on thread #{}.", payload.operation_id.get(), event.thread_id().get())
+                        .expect("formatting into a String cannot fail");
+                }
                 Finding {
                     severity: Severity::High,
-                    category: Category::Io,
                     kind: FindingKind::IoFailures,
                     title: "I/O failures".into(),
-                    evidence: evidence.clone(),
-                    location: format!("I/O resource #{resource_id}"),
-                    explanation: "Failed I/O can trigger retries, partial work, and latency amplification.".into(),
-                    agent_instruction: format!(
-                        "Find the instrumentation for I/O resource #{resource_id}. Handle the {failures} retained errors explicitly. Retry \
-                         only idempotent operations with bounded policy, preserve the original error, and add success, partial-completion, \
-                         and failure tests."
-                    ),
+                    evidence,
+                    location: format!("{} resource #{resource_id}", resource.kind().label().unwrap_or("I/O")),
+                    explanation: "A failed read or write can leave a request incomplete. Canceled operations are counted separately.".into(),
+                    next_step: "Look up the failed read or write in your application logs. Check the underlying file or connection error before retrying, especially if a write could have partially succeeded.".into(),
                     score: failures,
-                    source: resource.last_failure_event_id().map(FindingSource::Event),
+                    source: last.map(FindingSource::Event),
                 }
             })
             .collect()
     }
-}
-
-fn format_count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut output = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.bytes().enumerate() {
-        if index != 0 && (digits.len() - index).is_multiple_of(3) {
-            output.push(',');
-        }
-        output.push(char::from(digit));
-    }
-    output
 }

@@ -1,292 +1,274 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use jiff::SignedDuration;
+use jiff::fmt::friendly::{FractionalUnit, SpanPrinter};
+use jiff::{SignedDuration, SignedDurationRound, Unit};
 
-use super::{Analysis, Category, Config, Finding, FindingKind, FindingSource, Severity};
-use crate::Model;
-use crate::runtime::{Task, TaskGroup, TaskKind, TaskLocation};
+use super::{Analysis, Config, Finding, FindingKind, FindingSource, Severity, format_count};
+use crate::runtime::{Task, TaskKind};
+use crate::{Model, StackId};
 
-/// Finds long polls, frequent slow polls, and scheduling delays.
-#[derive(Clone, Debug, Default)]
-pub(super) struct AsyncRuntimeAnalysis;
+#[derive(Debug)]
+pub(super) struct RuntimeAnalysis;
 
-/// Finds blocking-pool queue delays.
-#[derive(Clone, Debug, Default)]
-pub(super) struct BlockingRuntimeAnalysis;
-
-impl Analysis for AsyncRuntimeAnalysis {
+impl Analysis for RuntimeAnalysis {
     fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {
-        let mut findings = Vec::new();
-        for runtime in model.runtime().runtimes() {
-            for task in runtime.tasks() {
-                if task.kind() == &TaskKind::Asynchronous
-                    && let Some(finding) = slow_task_finding(task, config)
-                {
-                    findings.push(finding);
+        let mut sites = BTreeMap::<Site<'_>, AsyncSite>::new();
+        let mut blocking_sites = BTreeMap::<Site<'_>, BlockingSite>::new();
+        // A task can run on multiple workers. The runtime owns one copy of each task's samples.
+        for task in model.runtime().runtimes().iter().flat_map(crate::runtime::Runtime::tasks) {
+            match task.kind() {
+                TaskKind::Asynchronous if !task.polls().is_empty() => {
+                    sites.entry(Site::of(task)).or_default().observe(task, config);
                 }
-            }
-            for worker in runtime.async_workers() {
-                for group in worker.task_groups() {
-                    if group.kind() != &TaskKind::Asynchronous {
-                        continue;
-                    }
-                    if let Some(finding) = long_poll_finding(group, config) {
-                        findings.push(finding);
-                    }
-                    if let Some(finding) = scheduling_finding(group, config) {
-                        findings.push(finding);
+                TaskKind::Blocking => {
+                    if let Some(execution) = task.execution() {
+                        let site = blocking_sites.entry(Site::of(task)).or_default();
+                        site.queue.observe(execution.queue_delay(), task);
+                        site.max_execution = site.max_execution.max(execution.duration());
                     }
                 }
+                _ => {}
             }
         }
+        let mut findings = Vec::new();
+        for (site, stats) in sites {
+            stats.findings(&site, config, &mut findings);
+        }
+        findings.extend(blocking_sites.into_iter().filter_map(|(site, stats)| stats.finding(&site, config)));
         findings
     }
 }
 
-impl Analysis for BlockingRuntimeAnalysis {
-    fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {
-        model
-            .runtime()
-            .runtimes()
-            .iter()
-            .flat_map(|runtime| runtime.blocking_workers())
-            .flat_map(|worker| worker.task_groups())
-            .filter(|group| group.kind() == &TaskKind::Blocking)
-            .filter_map(|group| blocking_finding(group, config))
-            .collect()
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum Site<'a> {
+    Location(&'a str, u32, u32),
+    Task(u64, u64),
+}
+
+impl<'a> Site<'a> {
+    fn of(task: &'a Task) -> Self {
+        match task.location() {
+            Some(site) => Self::Location(site.file(), site.line(), site.column()),
+            None => Self::Task(task.key().runtime_id().get(), task.key().task_id().get()),
+        }
     }
 }
 
-fn slow_task_finding(task: &Task, config: &Config) -> Option<Finding> {
-    let tracked = u64::try_from(task.polls().len()).unwrap_or(u64::MAX);
-    if tracked == 0 {
-        return None;
+impl std::fmt::Display for Site<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Location(file, line, column) => write!(f, "{file}:{line}:{column}"),
+            Self::Task(runtime, task) => write!(f, "runtime #{runtime} task #{task}"),
+        }
     }
-    let slow = task
-        .polls()
-        .iter()
-        .filter(|poll| signed(nanos(poll.duration())) > config.slow_task_poll)
-        .count();
-    let slow = u64::try_from(slow).unwrap_or(u64::MAX);
-    if !config.has_frequent_slow_polls(slow, tracked) {
-        return None;
+}
+
+#[derive(Default)]
+struct Samples {
+    count: u64,
+    total_ns: u128,
+    maximum: Duration,
+    stack: Option<StackId>,
+}
+
+impl Samples {
+    fn observe(&mut self, value: Duration, task: &Task) {
+        if self.count == 0 || value > self.maximum || (value == self.maximum && self.stack.is_none()) {
+            self.maximum = value;
+            self.stack = task.spawn_stack();
+        }
+        self.count += 1;
+        self.total_ns += value.as_nanos();
     }
-    let maximum = task.polls().iter().map(|poll| nanos(poll.duration())).max().unwrap_or_default();
-    let tenths = u128::from(slow) * 1_000 / u128::from(tracked);
-    let location = task_location(task);
-    let evidence = format!(
-        "{} of {} tracked polls ({}.{:01}%) exceeded {}; maximum {}",
-        format_count(slow),
-        format_count(tracked),
-        tenths / 10,
-        tenths % 10,
-        format_duration(config.slow_task_poll.as_nanos()),
-        format_duration(maximum)
-    );
-    let task_id = task.key().task_id().get();
-    Some(Finding {
-        severity: if slow.saturating_mul(2) >= tracked && signed(maximum) >= config.long_async_poll {
-            Severity::High
-        } else {
-            Severity::Medium
-        },
-        category: Category::AsyncRuntime,
-        kind: FindingKind::SlowTaskPoll,
-        title: format!("Async task #{task_id} has frequent slow polls"),
-        evidence: evidence.clone(),
-        location: location.clone(),
-        explanation: "Frequent long polls occupy an async worker and can delay unrelated ready tasks.".into(),
-        agent_instruction: format!(
-            "At {location}, reduce slow polls for async task #{task_id} ({evidence}). Move blocking or CPU-heavy work to the blocking pool, \
-             or split bounded work into smaller state-machine steps. Preserve task behavior and cancellation. Add a focused runtime test or \
-             benchmark and compare the percentage of polls above {}.",
-            format_duration(config.slow_task_poll.as_nanos())
-        ),
-        score: u64::try_from(
-            (u128::from(slow) * 1_000 / u128::from(tracked))
-                .saturating_mul(1_000_000_000)
-                .saturating_add(u128::from(maximum)),
+
+    fn mean(&self) -> String {
+        format_duration(
+            i128::try_from(self.total_ns / u128::from(self.count)).expect("an average cannot exceed its u64-nanosecond samples"),
         )
-        .unwrap_or(u64::MAX),
-        source: task.spawn_stack().map(FindingSource::Stack),
-    })
-}
-
-fn long_poll_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
-    let summary = &group.summary().poll_time;
-    let maximum = nanos(summary.maximum?);
-    if !config.is_long_async_poll(signed(maximum), summary.samples) {
-        return None;
     }
-    let location = group_location(group)?;
-    let evidence = format!(
-        "{} polls, {} average, {} maximum",
-        format_count(summary.samples),
-        format_duration(nanos(summary.mean.unwrap_or_default())),
-        format_duration(maximum)
-    );
-    Some(Finding {
-        severity: if signed(maximum) >= config.very_long_async_poll {
-            Severity::High
-        } else {
-            Severity::Medium
-        },
-        category: Category::AsyncRuntime,
-        kind: FindingKind::LongAsyncPoll,
-        title: "Long async task polls".into(),
-        evidence: evidence.clone(),
-        location: location.clone(),
-        explanation: "A long poll occupies an async worker and delays unrelated ready tasks on that worker.".into(),
-        agent_instruction: format!(
-            "At {location}, shorten async poll execution ({evidence}). Move blocking or CPU-heavy work to the blocking pool, or split bounded \
-             work into smaller state-machine steps. Do not add unconditional yield loops that keep the same blocking work. Add a focused \
-             runtime test or benchmark and compare maximum poll duration."
-        ),
-        score: maximum,
-        source: group_source(group),
-    })
-}
 
-fn scheduling_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
-    let summary = &group.summary().scheduling_time;
-    let maximum = nanos(summary.maximum?);
-    if !config.is_long_async_poll(signed(maximum), summary.samples) {
-        return None;
+    fn source(&self) -> Option<FindingSource> {
+        self.stack.clone().map(FindingSource::Stack)
     }
-    let location = group_location(group)?;
-    let evidence = format!(
-        "{} samples, {} average, {} maximum",
-        format_count(summary.samples),
-        format_duration(nanos(summary.mean.unwrap_or_default())),
-        format_duration(maximum)
-    );
-    Some(Finding {
-        severity: if signed(maximum) >= config.very_long_async_poll {
-            Severity::High
-        } else {
-            Severity::Medium
-        },
-        category: Category::AsyncRuntime,
-        kind: FindingKind::LongSchedulingDelay,
-        title: "Long async scheduling delays".into(),
-        evidence: evidence.clone(),
-        location: location.clone(),
-        explanation: "A ready task waited too long before an async worker started its next poll.".into(),
-        agent_instruction: format!(
-            "At {location}, reduce async scheduling delay ({evidence}). Look for long polls, blocking work, or worker saturation. Preserve task \
-             behavior and cancellation. Add a focused runtime test and compare maximum scheduling delay."
-        ),
-        score: maximum,
-        source: group_source(group),
-    })
 }
 
-fn blocking_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
-    let queue = &group.summary().queue_time;
-    let maximum_queue = nanos(queue.maximum?);
-    if !config.is_long_blocking_queue(signed(maximum_queue), group.summary().executions) {
-        return None;
+#[derive(Default)]
+struct AsyncSite {
+    tasks: u64,
+    affected_tasks: u64,
+    affected_polls: u64,
+    slow_polls: u64,
+    slow: Samples,
+    polls: Samples,
+    delays: Samples,
+}
+
+impl AsyncSite {
+    fn observe(&mut self, task: &Task, config: &Config) {
+        self.tasks += 1;
+        let mut slow = 0;
+        let mut maximum = Duration::ZERO;
+        for poll in task.polls() {
+            let duration = poll.duration();
+            self.polls.observe(duration, task);
+            maximum = maximum.max(duration);
+            slow += u64::from(signed(duration) > config.slow_task_poll);
+            if let Some(delay) = poll.scheduling_delay() {
+                self.delays.observe(delay, task);
+            }
+        }
+        let tracked = u64::try_from(task.polls().len()).expect("complete polls cannot outnumber retained events");
+        if config.has_frequent_slow_polls(slow, tracked) {
+            self.affected_tasks += 1;
+            self.affected_polls += tracked;
+            self.slow_polls += slow;
+            self.slow.observe(maximum, task);
+        }
     }
-    let location = group_location(group)?;
-    let maximum_execution = group.summary().execution_time.maximum.map_or(0, nanos);
-    let evidence = format!(
-        "{} runs, {} average queue, {} maximum queue, {} maximum execution",
-        format_count(group.summary().executions),
-        format_duration(nanos(queue.mean.unwrap_or_default())),
-        format_duration(maximum_queue),
-        format_duration(maximum_execution)
-    );
-    let execution_advice = if config.is_long_blocking_execution(signed(maximum_execution)) {
-        " Reduce callback duration or split large batches before increasing pool size."
-    } else {
-        " Reduce burst concurrency or batch submissions before increasing pool size."
-    };
-    Some(Finding {
-        severity: if signed(maximum_queue) >= config.very_long_blocking_queue || maximum_execution >= 1_000_000_000 {
-            Severity::High
-        } else {
-            Severity::Medium
-        },
-        category: Category::BlockingRuntime,
-        kind: FindingKind::BlockingQueue,
-        title: "Blocking pool queue delay".into(),
-        evidence: evidence.clone(),
-        location: location.clone(),
-        explanation: "Blocking tasks waited before execution, which can delay every caller that depends on the shared pool.".into(),
-        agent_instruction: format!(
-            "At {location}, reduce blocking pool queue delay ({evidence}).{execution_advice} Preserve cancellation and error behavior. Add a \
-             focused load test and compare average and maximum queue duration."
-        ),
-        score: maximum_queue,
-        source: group_source(group),
-    })
+
+    fn findings(&self, site: &Site<'_>, config: &Config, out: &mut Vec<Finding>) {
+        if self.affected_tasks != 0 {
+            let high = self.slow_polls * 2 >= self.polls.count && signed(self.slow.maximum) >= config.long_async_poll;
+            out.push(Finding {
+                severity: if high { Severity::High } else { Severity::Medium },
+                kind: FindingKind::SlowTaskPoll,
+                title: "Slow task polls".into(),
+                location: site.to_string(),
+                evidence: format!(
+                    "{} of {} tasks exceeded the {}% slow-poll threshold. In those tasks, {} of {} polls exceeded {:#}; longest {}.",
+                    format_count(self.affected_tasks),
+                    format_count(self.tasks),
+                    config.slow_task_poll_percent,
+                    format_count(self.slow_polls),
+                    format_count(self.affected_polls),
+                    config.slow_task_poll,
+                    display(self.slow.maximum),
+                ),
+                explanation: "These tasks repeatedly held an async worker instead of returning control to other ready tasks.".into(),
+                next_step: "Profile the task created at this site. Move synchronous I/O off the async worker or split long CPU loops into smaller batches. Compare slow-poll frequency under the same load.".into(),
+                score: nanos(self.slow.maximum),
+                source: self.slow.source(),
+            });
+        }
+        for (samples, scheduling) in [(&self.polls, false), (&self.delays, true)] {
+            if samples.count == 0 || !config.is_long_async_poll(signed(samples.maximum), samples.count) {
+                continue;
+            }
+            let (kind, title, metric, explanation, advice) = if scheduling {
+                (
+                    FindingKind::LongSchedulingDelay,
+                    "Ready tasks waited for an async worker",
+                    "ready-to-poll delays",
+                    "This is time waiting to run, not time executing. Other tasks can hold workers in long polls, or the workload can exceed available worker capacity.",
+                    "Check other tasks for long polls. If workers stay busy and CPU is available, test more async workers. If CPU is saturated, add CPU capacity or scale out. Compare ready-to-poll delay at the same load.",
+                )
+            } else {
+                (
+                    FindingKind::LongAsyncPoll,
+                    "Long async task polls",
+                    "poll durations",
+                    "This task held a worker during a poll. Adding workers does not shorten that poll.",
+                    "Profile the code run by this task, starting with synchronous I/O and long CPU loops. Compare the longest poll and request latency after moving or splitting that work.",
+                )
+            };
+            out.push(Finding {
+                severity: if signed(samples.maximum) >= config.very_long_async_poll {
+                    Severity::High
+                } else {
+                    Severity::Medium
+                },
+                kind,
+                title: title.into(),
+                location: site.to_string(),
+                evidence: format!(
+                    "Recorded {metric}: {}; mean {}; longest {}.",
+                    format_count(samples.count),
+                    samples.mean(),
+                    display(samples.maximum)
+                ),
+                explanation: explanation.into(),
+                next_step: advice.into(),
+                score: nanos(samples.maximum),
+                source: samples.source(),
+            });
+        }
+    }
 }
 
-fn group_location(group: &TaskGroup) -> Option<String> {
-    group.tasks().filter_map(Task::location).map(format_location).min()
+#[derive(Default)]
+struct BlockingSite {
+    queue: Samples,
+    max_execution: Duration,
 }
 
-fn group_source(group: &TaskGroup) -> Option<FindingSource> {
-    group.tasks().filter_map(Task::spawn_stack).min().map(FindingSource::Stack)
-}
-
-fn task_location(task: &Task) -> String {
-    task.location().map_or_else(
-        || format!("runtime #{} task #{}", task.key().runtime_id().get(), task.key().task_id().get()),
-        format_location,
-    )
-}
-
-fn format_location(location: &TaskLocation) -> String {
-    format!("{}:{}:{}", location.file(), location.line(), location.column())
+impl BlockingSite {
+    fn finding(&self, site: &Site<'_>, config: &Config) -> Option<Finding> {
+        let queue = &self.queue;
+        if !config.is_long_blocking_queue(signed(queue.maximum), queue.count) {
+            return None;
+        }
+        let high = signed(queue.maximum) >= config.very_long_blocking_queue || self.max_execution >= Duration::from_secs(1);
+        Some(Finding {
+            severity: if high { Severity::High } else { Severity::Medium },
+            kind: FindingKind::BlockingQueue,
+            title: "Blocking pool queue delay".into(),
+            location: site.to_string(),
+            evidence: format!(
+                "{} runs. Queue wait: {} mean, {} longest. Execution: {} longest.",
+                format_count(queue.count),
+                queue.mean(),
+                display(queue.maximum),
+                display(self.max_execution)
+            ),
+            explanation: "Blocking work waited for a worker before it started. If the wait persists at normal load, the blocking pool may be too small.".into(),
+            next_step: if config.is_long_blocking_execution(signed(self.max_execution)) {
+                "Test more blocking workers at the same load and compare queue wait and request latency. Time the long blocking calls separately: more workers can reduce waiting, not the time each call takes."
+            } else {
+                "Test more blocking workers at the same load. Keep the higher limit if queue wait and request latency fall without overloading the downstream service."
+            }
+            .into(),
+            score: nanos(queue.maximum),
+            source: queue.source(),
+        })
+    }
 }
 
 fn nanos(duration: Duration) -> u64 {
-    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+    u64::try_from(duration.as_nanos()).expect("runtime sample durations originate from u64 nanoseconds")
 }
 
-fn signed(nanos: u64) -> SignedDuration {
-    SignedDuration::from_nanos_i128(i128::from(nanos))
+fn signed(duration: Duration) -> SignedDuration {
+    SignedDuration::from_nanos_i128(i128::from(nanos(duration)))
 }
 
-fn format_count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut output = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.bytes().enumerate() {
-        if index != 0 && (digits.len() - index).is_multiple_of(3) {
-            output.push(',');
-        }
-        output.push(char::from(digit));
-    }
+fn display(duration: Duration) -> String {
+    format_duration(i128::from(nanos(duration)))
+}
+
+fn format_duration(nanos: i128) -> String {
+    let duration = SignedDuration::from_nanos_i128(nanos);
+    let smallest = match nanos {
+        ..1_000 => return format!("{duration:#}"),
+        1_000..1_000_000 => Unit::Nanosecond,
+        1_000_000..1_000_000_000 => Unit::Microsecond,
+        _ => Unit::Millisecond,
+    };
+    let duration = duration
+        .round(SignedDurationRound::new().smallest(smallest).increment(10))
+        .expect("ten divides the next larger time unit for each supported rounding unit");
+    let unit = match duration.as_nanos() {
+        ..1_000_000 => FractionalUnit::Microsecond,
+        1_000_000..1_000_000_000 => FractionalUnit::Millisecond,
+        _ => FractionalUnit::Second,
+    };
+    let mut output = String::new();
+    SpanPrinter::new()
+        .fractional(Some(unit))
+        .print_duration(&duration, jiff::fmt::StdFmtWrite(&mut output))
+        .expect("formatting into a String cannot fail");
     output
-}
-
-fn format_duration(nanos: impl Into<i128>) -> String {
-    let nanos = nanos.into();
-    if nanos < 1_000 {
-        return format!("{nanos} ns");
-    }
-    if nanos < 1_000_000 {
-        return decimal_duration(nanos, 1_000, "µs");
-    }
-    if nanos < 1_000_000_000 {
-        return decimal_duration(nanos, 1_000_000, "ms");
-    }
-    decimal_duration(nanos, 1_000_000_000, "s")
-}
-
-fn decimal_duration(value: i128, unit: i128, suffix: &str) -> String {
-    let hundredths = value.saturating_mul(100).saturating_add(unit / 2) / unit;
-    let whole = hundredths / 100;
-    let fraction = hundredths % 100;
-    if fraction == 0 {
-        format!("{whole} {suffix}")
-    } else if fraction % 10 == 0 {
-        format!("{whole}.{} {suffix}", fraction / 10)
-    } else {
-        format!("{whole}.{fraction:02} {suffix}")
-    }
 }

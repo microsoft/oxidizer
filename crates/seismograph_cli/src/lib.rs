@@ -29,6 +29,10 @@
 //! seismograph hotspot capture.seismograph --config analyzer.json > hotspots.md
 //! ```
 //!
+//! Each finding gives the observed evidence, its location, and a next step.
+//! A runtime location identifies where the task was spawned, not where it spent CPU time.
+//! The report groups runtime samples from the same spawn site across workers.
+//!
 //! The optional configuration file contains a JSON object. Its keys match the
 //! fields of `seismograph_model::hotspot::Config`. Omitted fields keep their
 //! defaults. Durations use Jiff strings such as `"5ms"`.

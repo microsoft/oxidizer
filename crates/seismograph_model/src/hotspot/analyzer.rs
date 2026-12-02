@@ -1,13 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use super::{
-    AllocationAnalysis, AsyncRuntimeAnalysis, BlockingRuntimeAnalysis, CacheAnalysis, Category, Config, ContentionAnalysis, Finding,
-    FindingKind, IoAnalysis, Report,
+    AllocationAnalysis, CacheAnalysis, Config, ContentionAnalysis, Finding, FindingKind, IoAnalysis, Report, RuntimeAnalysis, format_count,
 };
 use crate::Model;
 
@@ -33,8 +32,7 @@ impl Analyzer {
             vec![
                 Box::new(ContentionAnalysis),
                 Box::new(AllocationAnalysis),
-                Box::new(AsyncRuntimeAnalysis),
-                Box::new(BlockingRuntimeAnalysis),
+                Box::new(RuntimeAnalysis),
                 Box::new(IoAnalysis),
                 Box::new(CacheAnalysis),
             ],
@@ -82,43 +80,50 @@ impl Analyzer {
     /// Analyzes one complete or filtered model.
     #[must_use]
     pub fn analyze(&self, model: &Model) -> Report {
-        let mut ordinal = 0_usize;
-        let mut findings = self
+        let mut candidates = self
             .analyses
             .iter()
             .flat_map(|analysis| analysis.analyze(model, &self.config))
-            .map(|finding| {
-                let ranked = RankedFinding { ordinal, finding };
-                ordinal = ordinal.saturating_add(1);
-                ranked
-            })
             .collect::<Vec<_>>();
-        findings.sort_unstable_by(compare_findings);
-        findings.dedup_by(|left, right| same_visible_finding(&left.finding, &right.finding));
-
-        let mut category_counts = BTreeMap::<Category, usize>::new();
-        let mut slow_poll_tasks = 0_usize;
-        let findings = findings
-            .into_iter()
-            .filter_map(|ranked| {
-                if ranked.finding.kind == FindingKind::SlowTaskPoll {
-                    if slow_poll_tasks >= self.config.max_slow_poll_task_findings {
-                        return None;
-                    }
-                    slow_poll_tasks += 1;
-                }
-                let category_count = category_counts.entry(ranked.finding.category.clone()).or_default();
-                if *category_count >= self.config.max_category_findings {
-                    return None;
-                }
-                *category_count += 1;
-                Some(ranked.finding)
-            })
-            .take(self.config.max_findings)
-            .collect();
+        candidates.sort_by(|a, b| {
+            b.severity
+                .cmp(&a.severity)
+                .then_with(|| a.kind.cmp(&b.kind))
+                .then_with(|| b.score.cmp(&a.score))
+                .then_with(|| a.location.cmp(&b.location))
+        });
+        let mut seen = BTreeSet::new();
+        let mut kind_counts = BTreeMap::new();
+        let mut ranked = Vec::new();
+        for finding in &candidates {
+            if seen.insert((&finding.kind, &finding.title, &finding.location, &finding.evidence)) {
+                let rank = kind_counts.entry((&finding.severity, &finding.kind)).or_insert(0_usize);
+                ranked.push((Reverse(&finding.severity), *rank, finding));
+                *rank += 1;
+            }
+        }
+        // Compare positions within detectors, not bytes with nanoseconds or error counts.
+        ranked.sort_by_key(|&(severity, rank, finding)| (severity, rank, &finding.kind));
+        let distinct = ranked.len();
+        let mut category_counts = BTreeMap::new();
+        let mut slow_sites = 0;
+        let mut findings = Vec::new();
+        for (_, _, finding) in ranked {
+            if findings.len() == self.config.max_findings {
+                break;
+            }
+            let count = category_counts.entry(finding.kind.category()).or_insert(0);
+            let slow = finding.kind == FindingKind::SlowTaskPoll;
+            if *count < self.config.max_category_findings && (!slow || slow_sites < self.config.max_slow_poll_task_findings) {
+                findings.push(finding.clone());
+                *count += 1;
+                slow_sites += usize::from(slow);
+            }
+        }
 
         let events = model.capture().events().summary();
         Report {
+            omitted: distinct - findings.len(),
             findings,
             capture_warning: capture_warning(events.reported, events.lost),
         }
@@ -140,26 +145,6 @@ impl fmt::Debug for Analyzer {
     }
 }
 
-struct RankedFinding {
-    ordinal: usize,
-    finding: Finding,
-}
-
-fn compare_findings(left: &RankedFinding, right: &RankedFinding) -> Ordering {
-    right
-        .finding
-        .severity
-        .cmp(&left.finding.severity)
-        .then_with(|| right.finding.score.cmp(&left.finding.score))
-        .then_with(|| left.finding.category.cmp(&right.finding.category))
-        .then_with(|| left.finding.location.cmp(&right.finding.location))
-        .then_with(|| left.ordinal.cmp(&right.ordinal))
-}
-
-fn same_visible_finding(left: &Finding, right: &Finding) -> bool {
-    left.category == right.category && left.title == right.title && left.location == right.location
-}
-
 fn capture_warning(total_events: Option<u64>, lost_events: Option<u64>) -> Option<String> {
     let (Some(total_events), Some(lost_events)) = (total_events, lost_events) else {
         return None;
@@ -169,7 +154,9 @@ fn capture_warning(total_events: Option<u64>, lost_events: Option<u64>) -> Optio
     }
     let tenths = u128::from(lost_events).saturating_mul(1_000) / u128::from(total_events);
     Some(format!(
-        "{}.{:01}% of accepted telemetry was overwritten. Findings are retained lower-bound evidence.",
+        "The recorder overwrote {} of {} accepted events ({}.{:01}%). Counts, timings, and percentages below describe only retained events.",
+        format_count(lost_events),
+        format_count(total_events),
         tenths / 10,
         tenths % 10
     ))

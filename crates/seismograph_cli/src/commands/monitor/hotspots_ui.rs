@@ -42,12 +42,7 @@ pub(super) fn draw(
     let findings = sorted_findings(report, view);
     draw_findings(frame, mouse, findings_area, report, &findings, view);
     let selected = view.selected.min(findings.len().saturating_sub(1));
-    draw_details(
-        frame,
-        details_area,
-        findings.get(selected).copied(),
-        report.capture_warning.as_deref(),
-    );
+    draw_details(frame, details_area, findings.get(selected).copied(), report);
 }
 
 fn sorted_findings(report: &Report, view: HotspotViewState) -> Vec<&Finding> {
@@ -55,7 +50,7 @@ fn sorted_findings(report: &Report, view: HotspotViewState) -> Vec<&Finding> {
     findings.sort_unstable_by(|(left_index, left), (right_index, right)| {
         let ordering = match view.sort {
             HotspotSort::Severity => left.severity.cmp(&right.severity),
-            HotspotSort::Category => left.category.label().cmp(right.category.label()),
+            HotspotSort::Category => left.kind.category().label().cmp(right.kind.category().label()),
             HotspotSort::Finding => left.title.cmp(&right.title),
             HotspotSort::Location => left.location.cmp(&right.location),
         };
@@ -87,14 +82,14 @@ fn draw_findings(
         let values = if area.width >= 76 {
             vec![
                 finding.severity.label().to_owned(),
-                finding.category.label().to_owned(),
+                finding.kind.category().label().to_owned(),
                 finding.title.clone(),
                 finding.location.clone(),
             ]
         } else if area.width >= 52 {
             vec![
                 finding.severity.label().to_owned(),
-                finding.category.label().to_owned(),
+                finding.kind.category().label().to_owned(),
                 finding.title.clone(),
             ]
         } else {
@@ -109,10 +104,16 @@ fn draw_findings(
             }
         }))
     });
-    let title = Line::from(format!(" Hotspots · {} findings ", findings.len()));
-    let empty = findings
-        .is_empty()
-        .then_some(Row::new(vec!["No actionable hotspots met the evidence thresholds.".to_owned()]));
+    let title = Line::from(if report.omitted == 0 {
+        format!(" Hotspots · {} findings ", findings.len())
+    } else {
+        format!(" Hotspots · {} shown · {} hidden by limits ", findings.len(), report.omitted)
+    });
+    let empty = findings.is_empty().then_some(Row::new(vec![if report.omitted == 0 {
+        "No actionable hotspots met the evidence thresholds."
+    } else {
+        "Report limits hide all findings."
+    }]));
     let rows = rows.chain(empty);
     let table = Table::new(rows, widths.clone())
         .header(
@@ -175,15 +176,17 @@ fn columns(width: u16) -> (Vec<&'static str>, Vec<HotspotSort>, Vec<Constraint>)
     }
 }
 
-fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, finding: Option<&Finding>, capture_warning: Option<&str>) {
+fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, finding: Option<&Finding>, report: &Report) {
     if area.is_empty() {
         return;
     }
     let mut lines = finding.map_or_else(
         || {
-            vec![Line::from(
-                "No actionable hotspot met the current evidence thresholds.\n\nThis analyzer omits weak signals that need deeper investigation.",
-            )]
+            vec![Line::from(if report.omitted == 0 {
+                "No actionable hotspot met the current evidence thresholds."
+            } else {
+                "Findings met the thresholds. Increase the report limits to show them."
+            })]
         },
         |finding| {
             vec![
@@ -192,7 +195,7 @@ fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, finding: Option<&Fin
                         finding.severity.label(),
                         severity_style(&finding.severity).add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(format!(" · {}", finding.category.label())),
+                    Span::raw(format!(" · {}", finding.kind.category().label())),
                 ]),
                 Line::from(Span::styled(&finding.title, Style::default().add_modifier(Modifier::BOLD))),
                 Line::from(format!("Location: {}", finding.location)),
@@ -202,14 +205,14 @@ fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, finding: Option<&Fin
                 Line::from(finding.explanation.as_str()),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "Agent instruction",
+                    "Next step",
                     Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
                 )),
-                Line::from(finding.agent_instruction.as_str()),
+                Line::from(finding.next_step.as_str()),
             ]
         },
     );
-    if let Some(warning) = capture_warning {
+    if let Some(warning) = report.capture_warning.as_deref() {
         lines.extend([
             Line::from(""),
             Line::from(Span::styled(
@@ -244,20 +247,19 @@ fn severity_style(severity: &Severity) -> Style {
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use seismograph_model::hotspot::{Category, FindingKind};
+    use seismograph_model::hotspot::FindingKind;
 
     use super::*;
 
-    fn finding(severity: Severity, category: Category, title: &str) -> Finding {
+    fn finding(severity: Severity, kind: FindingKind, title: &str) -> Finding {
         Finding {
             severity,
-            category,
-            kind: FindingKind::Allocation,
+            kind,
             title: title.into(),
             evidence: "evidence".into(),
             location: "src/lib.rs:1:1".into(),
             explanation: "explanation".into(),
-            agent_instruction: "instruction".into(),
+            next_step: "instruction".into(),
             score: 1,
             source: None,
         }
@@ -267,10 +269,10 @@ mod tests {
     fn sorting_keeps_high_severity_findings_first_by_default() {
         let report = Report {
             findings: vec![
-                finding(Severity::Medium, Category::Cache, "cache"),
-                finding(Severity::High, Category::Allocation, "allocation"),
+                finding(Severity::Medium, FindingKind::CacheMisses, "cache"),
+                finding(Severity::High, FindingKind::Allocation, "allocation"),
             ],
-            capture_warning: None,
+            ..Report::default()
         };
 
         let sorted = sorted_findings(
@@ -289,11 +291,11 @@ mod tests {
     fn category_sort_uses_visible_labels_and_keeps_severity_as_the_secondary_key() {
         let report = Report {
             findings: vec![
-                finding(Severity::Medium, Category::Contention, "contended"),
-                finding(Severity::Medium, Category::AsyncRuntime, "async medium"),
-                finding(Severity::High, Category::AsyncRuntime, "async high"),
+                finding(Severity::Medium, FindingKind::Contention, "contended"),
+                finding(Severity::Medium, FindingKind::LongAsyncPoll, "async medium"),
+                finding(Severity::High, FindingKind::LongAsyncPoll, "async high"),
             ],
-            capture_warning: None,
+            ..Report::default()
         };
         let view = HotspotViewState {
             selected: 0,
@@ -337,10 +339,11 @@ mod tests {
     }
 
     #[test]
-    fn findings_and_agent_instruction_render_with_sort_targets() {
+    fn findings_and_next_step_render_with_sort_targets() {
         let report = Report {
-            findings: vec![finding(Severity::High, Category::Allocation, "large allocation")],
+            findings: vec![finding(Severity::High, FindingKind::Allocation, "large allocation")],
             capture_warning: Some("10.0% overwritten".into()),
+            omitted: 0,
         };
         let view = HotspotViewState {
             selected: 0,
@@ -356,7 +359,7 @@ mod tests {
                 let [left, right] =
                     ratatui::layout::Layout::horizontal([Constraint::Percentage(45), Constraint::Min(1)]).areas(frame.area());
                 draw_findings(frame, &mouse, left, &report, &findings, view);
-                draw_details(frame, right, findings.first().copied(), report.capture_warning.as_deref());
+                draw_details(frame, right, findings.first().copied(), &report);
             })
             .unwrap();
         let output = terminal
@@ -367,7 +370,7 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
 
-        assert!(output.contains("Agent instruction"));
+        assert!(output.contains("Next step"));
         assert!(output.contains("10.0% overwritten"));
         assert!(matches!(
             mouse.at(terminal.backend().buffer().area, 1, 1),
@@ -379,7 +382,17 @@ mod tests {
     fn empty_details_include_the_capture_warning() {
         let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
         terminal
-            .draw(|frame| draw_details(frame, frame.area(), None, Some("25.0% overwritten; counts are lower bounds")))
+            .draw(|frame| {
+                draw_details(
+                    frame,
+                    frame.area(),
+                    None,
+                    &Report {
+                        capture_warning: Some("25.0% overwritten; counts are lower bounds".into()),
+                        ..Report::default()
+                    },
+                )
+            })
             .unwrap();
         let output = terminal
             .backend()

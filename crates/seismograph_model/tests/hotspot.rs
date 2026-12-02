@@ -25,16 +25,15 @@ impl Analysis for FixedAnalysis {
     }
 }
 
-fn finding(category: Category, kind: FindingKind, title: &str, location: &str, score: u64) -> Finding {
+fn finding(kind: FindingKind, title: &str, location: &str, score: u64) -> Finding {
     Finding {
         severity: Severity::High,
-        category,
         kind,
         title: title.into(),
         evidence: "retained evidence".into(),
         location: location.into(),
         explanation: "The evidence can delay work.".into(),
-        agent_instruction: "Reduce the measured work and compare the same workload.".into(),
+        next_step: "Reduce the measured work and compare the same workload.".into(),
         score,
         source: None,
     }
@@ -94,7 +93,7 @@ fn contention_model(events: u64) -> Model {
             timestamp: EventTimestamp::from_ticks(index),
             kind: EventKind::MutexContention,
             payload: EventPayload::Object(ObjectId::new(11)),
-            call_stack: vec![Address::new(10), Address::new(20)],
+            call_stack: vec![Address::new(9), Address::new(10), Address::new(20)],
         })
         .chain((0..50).map(|index| Event {
             thread_id: ThreadId::new(7),
@@ -165,9 +164,60 @@ fn built_in_contention_uses_retained_model_evidence_and_customer_thresholds() {
     assert_eq!(report.findings.len(), 1);
     let finding = &report.findings[0];
     assert_eq!(finding.title, "Mutex contention");
-    assert_eq!(finding.location, "app::lock (lib.rs:42)");
-    assert!(finding.evidence.contains("49 retained Contention events"));
+    assert_eq!(finding.location, "app::lock (src/lib.rs:42)");
+    assert!(finding.evidence.contains("Contention events: 49"));
     assert!(matches!(finding.source, Some(FindingSource::Stack(_))));
+}
+
+#[test]
+fn missing_stacks_do_not_hide_contention_or_claim_a_call_site_for_all_events() {
+    let make_event = |sequence, stack| Event {
+        thread_id: ThreadId::new(1),
+        sequence: EventSequence::new(sequence),
+        timestamp: EventTimestamp::from_ticks(sequence),
+        kind: EventKind::MutexContention,
+        payload: EventPayload::Object(ObjectId::new(8)),
+        call_stack: stack,
+    };
+    for attributed in [false, true] {
+        let stack = if attributed {
+            vec![Address::new(99), Address::new(20)]
+        } else {
+            Vec::new()
+        };
+        let model = Model::from_snapshot(DecodedSnapshot {
+            events: Events {
+                events: vec![make_event(1, vec![]), make_event(2, vec![]), make_event(3, stack)],
+                ..Events::default()
+            },
+            symbols: vec![Symbol {
+                address: Address::new(20),
+                name: Some("app::lock".into()),
+                filename: None,
+                line: None,
+                column: None,
+            }],
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+        let report = Analyzer::new(Config {
+            contention_events: 3,
+            ..Config::default()
+        })
+        .analyze(&model);
+        let [finding] = report.findings.as_slice() else {
+            panic!("expected one contention finding")
+        };
+        assert_eq!(finding.source.is_some(), attributed);
+        if attributed {
+            assert_eq!(finding.location, "app::lock");
+            assert!(finding.evidence.contains("events without stacks: 2"));
+            assert!(finding.evidence.contains("application symbol: 1"));
+        } else {
+            assert!(finding.evidence.contains("events without stacks: 3"));
+            assert!(finding.next_step.contains("Capture contention stacks"));
+        }
+    }
 }
 
 #[test]
@@ -189,27 +239,29 @@ fn analyzer_accepts_complete_and_filtered_models() {
 }
 
 #[test]
-fn analyzer_keeps_nonadjacent_duplicates_and_applies_stable_ties() {
+fn analyzer_keeps_the_strongest_duplicate_and_distinct_evidence_at_the_same_site() {
+    let mut different_evidence = finding(FindingKind::Allocation, "same", "same", 70);
+    different_evidence.evidence = "a different stack contributed new evidence".into();
     let findings = vec![
-        finding(Category::Allocation, FindingKind::Allocation, "same", "same", 100),
-        finding(Category::Contention, FindingKind::Contention, "between", "same", 90),
-        finding(Category::Allocation, FindingKind::Allocation, "same", "same", 80),
-        finding(Category::Allocation, FindingKind::Allocation, "same", "same", 70),
-        finding(Category::AsyncRuntime, FindingKind::LongAsyncPoll, "async", "same", 60),
+        finding(FindingKind::Allocation, "same", "same", 100),
+        finding(FindingKind::Contention, "between", "same", 90),
+        finding(FindingKind::Allocation, "same", "same", 80),
+        different_evidence,
+        finding(FindingKind::LongAsyncPoll, "async", "same", 60),
     ];
     let report = Analyzer::custom(vec![Box::new(FixedAnalysis { findings })], Config::default()).analyze(&empty_model(0, 0));
 
     assert_eq!(
         report.findings.iter().map(|finding| finding.score).collect::<Vec<_>>(),
-        [100, 90, 80, 60]
+        [100, 90, 60, 70]
     );
+    assert_eq!(report.omitted, 0);
 }
 
 #[test]
 fn analyzer_applies_slow_poll_category_and_report_caps() {
     let slow = (0..7).map(|index| {
         finding(
-            Category::AsyncRuntime,
             FindingKind::SlowTaskPoll,
             &format!("slow {index}"),
             &format!("slow {index}"),
@@ -218,7 +270,6 @@ fn analyzer_applies_slow_poll_category_and_report_caps() {
     });
     let asynchronous = (0..5).map(|index| {
         finding(
-            Category::AsyncRuntime,
             FindingKind::LongAsyncPoll,
             &format!("async {index}"),
             &format!("async {index}"),
@@ -227,7 +278,6 @@ fn analyzer_applies_slow_poll_category_and_report_caps() {
     });
     let allocations = (0..10).map(|index| {
         finding(
-            Category::Allocation,
             FindingKind::Allocation,
             &format!("allocation {index}"),
             &format!("allocation {index}"),
@@ -236,7 +286,6 @@ fn analyzer_applies_slow_poll_category_and_report_caps() {
     });
     let cache = (0..10).map(|index| {
         finding(
-            Category::Cache,
             FindingKind::CacheMisses,
             &format!("cache {index}"),
             &format!("cache {index}"),
@@ -244,14 +293,19 @@ fn analyzer_applies_slow_poll_category_and_report_caps() {
         )
     });
     let findings = slow.chain(asynchronous).chain(allocations).chain(cache).collect();
-    let report = Analyzer::custom(vec![Box::new(FixedAnalysis { findings })], Config::default()).analyze(&empty_model(0, 0));
+    let config = Config {
+        max_slow_poll_task_findings: 3,
+        ..Config::default()
+    };
+    let report = Analyzer::custom(vec![Box::new(FixedAnalysis { findings })], config).analyze(&empty_model(0, 0));
 
     assert_eq!(report.findings.len(), 20);
+    assert_eq!(report.omitted, 12);
     assert_eq!(
         report
             .findings
             .iter()
-            .filter(|finding| finding.category == Category::AsyncRuntime)
+            .filter(|finding| finding.kind.category() == Category::AsyncRuntime)
             .count(),
         8
     );
@@ -261,24 +315,28 @@ fn analyzer_applies_slow_poll_category_and_report_caps() {
             .iter()
             .filter(|finding| finding.kind == FindingKind::SlowTaskPoll)
             .count(),
-        5
+        3
     );
     assert_eq!(
         report
             .findings
             .iter()
-            .filter(|finding| finding.category == Category::Allocation)
+            .filter(|finding| finding.kind.category() == Category::Allocation)
             .count(),
-        8
+        6
     );
     assert_eq!(
-        report.findings.iter().filter(|finding| finding.category == Category::Cache).count(),
-        4
+        report
+            .findings
+            .iter()
+            .filter(|finding| finding.kind.category() == Category::Cache)
+            .count(),
+        6
     );
 }
 
 #[test]
-fn standard_analyzer_uses_typed_io_and_cache_semantics_with_existing_text() {
+fn standard_analyzer_separates_cache_lookup_results_and_io_cancellations_from_errors() {
     let mut events = Vec::new();
     events.extend((0..60).map(|index| Event {
         thread_id: ThreadId::new(1),
@@ -327,20 +385,23 @@ fn standard_analyzer_uses_typed_io_and_cache_semantics_with_existing_text() {
         .iter()
         .find(|finding| finding.kind == FindingKind::IoFailures)
         .unwrap();
-    assert_eq!(io.evidence, "1 errors across 1 reads and 1 writes");
+    assert_eq!(
+        io.evidence,
+        "Failed finishes: 1; canceled finishes: 1. Read starts: 1; write starts: 1. Last failure: read operation #1 on thread #7."
+    );
     assert!(matches!(io.source, Some(FindingSource::Event(_))));
     let errors = report
         .findings
         .iter()
         .find(|finding| finding.kind == FindingKind::CacheErrors)
         .unwrap();
-    assert_eq!(errors.evidence, "2 errors across 102 lookup outcomes");
+    assert_eq!(errors.evidence, "Error events: 2. Get error: 2.");
     let misses = report
         .findings
         .iter()
         .find(|finding| finding.kind == FindingKind::CacheMisses)
         .unwrap();
-    assert_eq!(misses.evidence, "40 hits, 60 misses, 2 errors (58% misses)");
+    assert_eq!(misses.evidence, "Hits: 40; misses: 60 (60% of 100 hit/miss outcomes).");
 }
 
 fn runtime_event(
@@ -391,6 +452,83 @@ fn runtime_source(descriptors: &[u64]) -> SourceSnapshot {
         schema_version: seismograph_runtime::snapshot::source::SCHEMA_VERSION,
         data,
     }
+}
+
+#[test]
+fn async_sites_pool_samples_across_workers_without_counting_a_migrating_task_twice() {
+    let mut events = Vec::new();
+    let mut sequences = [0; 2];
+    let mut timestamp = 0;
+    for (worker, sequence) in [1, 2].into_iter().zip(&mut sequences) {
+        *sequence += 1;
+        events.push(runtime_event(
+            *sequence,
+            timestamp,
+            EventKind::WorkerStarted,
+            Some(worker),
+            worker,
+            0,
+            1,
+            0,
+        ));
+    }
+    for (worker, task, duration) in [(1, 10, 2_000_000), (2, 10, 15_000_000), (2, 11, 16_000_000), (2, 12, 100_000)] {
+        let sequence = &mut sequences[usize::try_from(worker - 1).unwrap()];
+        timestamp += 1;
+        *sequence += 1;
+        events.push(runtime_event(
+            *sequence,
+            timestamp,
+            EventKind::TaskPollStarted,
+            Some(worker),
+            task,
+            1,
+            0,
+            0,
+        ));
+        timestamp += duration;
+        *sequence += 1;
+        events.push(runtime_event(
+            *sequence,
+            timestamp,
+            EventKind::TaskPollFinished,
+            Some(worker),
+            task,
+            1,
+            duration,
+            0,
+        ));
+    }
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            recording: Policies {
+                runtime_tasks: seismograph::recorder::Policy::all(false),
+                ..Policies::default()
+            },
+            events,
+            ..Events::default()
+        },
+        sources: vec![runtime_source(&[1])],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::default().analyze(&model);
+    let evidence = |kind| {
+        report
+            .findings
+            .iter()
+            .filter(|finding| finding.kind == kind)
+            .map(|finding| finding.evidence.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        evidence(FindingKind::LongAsyncPoll),
+        ["Recorded poll durations: 4; mean 8.28ms; longest 16ms."]
+    );
+    assert_eq!(
+        evidence(FindingKind::SlowTaskPoll),
+        ["2 of 3 tasks exceeded the 10% slow-poll threshold. In those tasks, 3 of 3 polls exceeded 500µs; longest 16ms."]
+    );
 }
 
 #[test]
@@ -510,6 +648,9 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
     ] {
         assert!(report.findings.iter().any(|finding| finding.kind == kind), "{kind:?}");
     }
+    let advice = |kind| &report.findings.iter().find(|finding| finding.kind == kind).unwrap().next_step;
+    assert!(advice(FindingKind::LongSchedulingDelay).contains("more async workers"));
+    assert!(advice(FindingKind::BlockingQueue).contains("more blocking workers"));
     assert!(
         report
             .findings

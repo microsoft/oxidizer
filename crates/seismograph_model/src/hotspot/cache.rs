@@ -1,8 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use super::{Analysis, Category, Config, Finding, FindingKind, FindingSource, Severity};
+use super::{Analysis, Config, Finding, FindingKind, FindingSource, Severity, format_count};
 use crate::Model;
+use crate::cache::{ExactRatio, Outcome};
 
 /// Finds cache errors and low hit rates.
 #[derive(Clone, Debug, Default)]
@@ -14,63 +15,66 @@ impl Analysis for CacheAnalysis {
         for tier in model.cache().tiers() {
             let summary = tier.summary();
             let tier_id = tier.key().id().get();
-            let location = format!("cache tier 0x{tier_id:x}");
+            let location = format!("{} cache tier 0x{tier_id:x}", tier.key().role().label());
             if summary.errors() != 0 {
                 let errors = summary.errors();
-                let evidence = format!(
-                    "{} errors across {} lookup outcomes",
-                    format_count(errors),
-                    format_count(summary.lookups())
-                );
+                let error_kinds = tier
+                    .outcomes()
+                    .iter()
+                    .filter(|row| row.outcome().is_error())
+                    .map(|row| format!("{}: {}", row.outcome().label(), format_count(row.events())))
+                    .collect::<Vec<_>>();
+                let evidence = format!("Error events: {}. {}.", format_count(errors), error_kinds.join("; "));
                 findings.push(Finding {
                     severity: Severity::High,
-                    category: Category::Cache,
                     kind: FindingKind::CacheErrors,
                     title: "Cache operation errors".into(),
-                    evidence: evidence.clone(),
+                    evidence,
                     location: location.clone(),
-                    explanation: "Cache errors can turn an optimization into request failures or repeated fallback work.".into(),
-                    agent_instruction: format!(
-                        "Find the cache instrumentation for tier 0x{tier_id:x}. Fix the {errors} retained cache errors without hiding them \
-                         or converting them to hits. Preserve fallback behavior. Add deterministic error and recovery tests, then compare \
-                         the error count."
-                    ),
+                    explanation: "A cache error can fail a request or send extra work to a backing service. It is not a cache miss.".into(),
+                    next_step: "Check your application logs for the listed cache operation. Confirm whether affected requests failed or used a fallback, then verify the error count after fixing the cause.".into(),
                     score: errors,
-                    source: last_event(tier, |outcome| outcome.is_error()).map(FindingSource::Event),
+                    source: last_event(tier, Outcome::is_error).map(FindingSource::Event),
                 });
             }
-            let Some(miss_ratio) = summary.miss_ratio() else {
+            let misses = tier
+                .outcomes()
+                .iter()
+                .filter(|row| lookup_miss(row.outcome()))
+                .map(crate::cache::OutcomeSummary::events)
+                .sum::<u64>();
+            let decided = summary.hits() + misses;
+            let Some(miss_ratio) = ExactRatio::new(misses, decided) else {
                 continue;
             };
-            if summary.lookups() < config.cache_lookups || !miss_ratio.is_at_least_percent(config.cache_miss_percent) {
+            if decided < config.cache_lookups || !miss_ratio.is_at_least_percent(config.cache_miss_percent) {
                 continue;
             }
             let evidence = format!(
-                "{} hits, {} misses, {} errors ({}% misses)",
+                "Hits: {}; misses: {} ({}% of {} hit/miss outcomes).",
                 format_count(summary.hits()),
-                format_count(summary.misses()),
-                format_count(summary.errors()),
-                miss_ratio.percent()
+                format_count(misses),
+                miss_ratio.percent(),
+                format_count(decided)
             );
             findings.push(Finding {
                 severity: Severity::Medium,
-                category: Category::Cache,
                 kind: FindingKind::CacheMisses,
                 title: "Low cache hit rate".into(),
-                evidence: evidence.clone(),
-                location: location.clone(),
-                explanation: "A low hit rate adds compute, allocation, or I/O work while retaining cache maintenance overhead.".into(),
-                agent_instruction: format!(
-                    "Find the cache instrumentation for tier 0x{tier_id:x}. Improve the observed hit rate by checking key normalization, \
-                     capacity, lifetime, and invalidation behavior. Do not extend lifetime beyond correctness requirements. Add \
-                     deterministic hit, miss, and eviction tests, then compare the same workload."
-                ),
-                score: summary.misses(),
-                source: last_event(tier, |outcome| outcome.is_miss()).map(FindingSource::Event),
+                evidence,
+                location,
+                explanation: "A miss matters when fetching or rebuilding the value costs more than the lookup.".into(),
+                next_step: "Check whether requests reuse the same keys. If useful entries expire or are evicted before reuse, test a longer lifetime or a larger cache. Compare request latency and backing-service load.".into(),
+                score: misses,
+                source: last_event(tier, lookup_miss).map(FindingSource::Event),
             });
         }
         findings
     }
+}
+
+fn lookup_miss(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Miss | Outcome::Expired | Outcome::RefreshMiss)
 }
 
 fn last_event(tier: &crate::cache::Tier, predicate: impl Fn(&crate::cache::Outcome) -> bool) -> Option<crate::EventId> {
@@ -79,16 +83,4 @@ fn last_event(tier: &crate::cache::Tier, predicate: impl Fn(&crate::cache::Outco
         .rev()
         .find(|operation| predicate(operation.outcome()))
         .map(crate::cache::Operation::event_id)
-}
-
-fn format_count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut output = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.bytes().enumerate() {
-        if index != 0 && (digits.len() - index).is_multiple_of(3) {
-            output.push(',');
-        }
-        output.push(char::from(digit));
-    }
-    output
 }

@@ -6,13 +6,12 @@ Report {
     findings: [
         Finding {
             severity: High,
-            category: Cache,
             kind: CacheErrors,
             title: "Cache operation errors",
-            evidence: "2 errors across 102 lookup outcomes",
-            location: "cache tier 0xffffffffffffffff",
-            explanation: "Cache errors can turn an optimization into request failures or repeated fallback work.",
-            agent_instruction: "Find the cache instrumentation for tier 0xffffffffffffffff. Fix the 2 retained cache errors without hiding them or converting them to hits. Preserve fallback behavior. Add deterministic error and recovery tests, then compare the error count.",
+            evidence: "Error events: 2. Get error: 2.",
+            location: "primary cache tier 0xffffffffffffffff",
+            explanation: "A cache error can fail a request or send extra work to a backing service. It is not a cache miss.",
+            next_step: "Check your application logs for the listed cache operation. Confirm whether affected requests failed or used a fallback, then verify the error count after fixing the cause.",
             score: 2,
             source: Some(
                 Event(
@@ -24,13 +23,12 @@ Report {
         },
         Finding {
             severity: High,
-            category: Io,
             kind: IoFailures,
             title: "I/O failures",
-            evidence: "1 errors across 1 reads and 1 writes",
-            location: "I/O resource #18446744073709551615",
-            explanation: "Failed I/O can trigger retries, partial work, and latency amplification.",
-            agent_instruction: "Find the instrumentation for I/O resource #18446744073709551615. Handle the 1 retained errors explicitly. Retry only idempotent operations with bounded policy, preserve the original error, and add success, partial-completion, and failure tests.",
+            evidence: "Failed finishes: 1; canceled finishes: 1. Read starts: 1; write starts: 1. Last failure: read operation #1 on thread #7.",
+            location: "File resource #18446744073709551615",
+            explanation: "A failed read or write can leave a request incomplete. Canceled operations are counted separately.",
+            next_step: "Look up the failed read or write in your application logs. Check the underlying file or connection error before retrying, especially if a write could have partially succeeded.",
             score: 1,
             source: Some(
                 Event(
@@ -42,13 +40,12 @@ Report {
         },
         Finding {
             severity: Medium,
-            category: Cache,
             kind: CacheMisses,
             title: "Low cache hit rate",
-            evidence: "40 hits, 60 misses, 2 errors (58% misses)",
-            location: "cache tier 0xffffffffffffffff",
-            explanation: "A low hit rate adds compute, allocation, or I/O work while retaining cache maintenance overhead.",
-            agent_instruction: "Find the cache instrumentation for tier 0xffffffffffffffff. Improve the observed hit rate by checking key normalization, capacity, lifetime, and invalidation behavior. Do not extend lifetime beyond correctness requirements. Add deterministic hit, miss, and eviction tests, then compare the same workload.",
+            evidence: "Hits: 40; misses: 60 (60% of 100 hit/miss outcomes).",
+            location: "primary cache tier 0xffffffffffffffff",
+            explanation: "A miss matters when fetching or rebuilding the value costs more than the lookup.",
+            next_step: "Check whether requests reuse the same keys. If useful entries expire or are evicted before reuse, test a longer lifetime or a larger cache. Compare request latency and backing-service load.",
             score: 60,
             source: Some(
                 Event(
@@ -59,5 +56,6 @@ Report {
             ),
         },
     ],
+    omitted: 0,
     capture_warning: None,
 }

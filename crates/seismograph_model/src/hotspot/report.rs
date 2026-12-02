@@ -36,7 +36,7 @@ pub enum FindingKind {
     Allocation,
     /// Synchronization contention.
     Contention,
-    /// One task with frequent slow polls.
+    /// Tasks at one spawn site with frequent slow polls.
     SlowTaskPoll,
     /// A group with long asynchronous polls.
     LongAsyncPoll,
@@ -50,6 +50,21 @@ pub enum FindingKind {
     CacheMisses,
     /// Input or output failures.
     IoFailures,
+}
+
+impl FindingKind {
+    /// Returns the category used for display and report limits.
+    #[must_use]
+    pub const fn category(&self) -> Category {
+        match self {
+            Self::Allocation => Category::Allocation,
+            Self::Contention => Category::Contention,
+            Self::SlowTaskPoll | Self::LongAsyncPoll | Self::LongSchedulingDelay => Category::AsyncRuntime,
+            Self::BlockingQueue => Category::BlockingRuntime,
+            Self::CacheErrors | Self::CacheMisses => Category::Cache,
+            Self::IoFailures => Category::Io,
+        }
+    }
 }
 
 /// Typed source evidence for a finding.
@@ -66,8 +81,6 @@ pub enum FindingSource {
 pub struct Finding {
     /// Finding severity.
     pub severity: Severity,
-    /// Finding category.
-    pub category: Category,
     /// Detector contract that produced the finding.
     pub kind: FindingKind,
     /// Short user-visible title.
@@ -78,9 +91,9 @@ pub struct Finding {
     pub location: String,
     /// Why the evidence can affect the application.
     pub explanation: String,
-    /// Copy-ready instruction for a coding agent.
-    pub agent_instruction: String,
-    /// Detector-specific rank within one severity.
+    /// A concrete investigation or change to test against this evidence.
+    pub next_step: String,
+    /// Rank within the same severity and kind. Scores from different detectors use different units.
     pub score: u64,
     /// Typed source evidence, when available.
     pub source: Option<FindingSource>,
@@ -91,6 +104,8 @@ pub struct Finding {
 pub struct Report {
     /// Ranked and bounded findings.
     pub findings: Vec<Finding>,
+    /// Distinct findings that met the thresholds but exceeded a configured limit.
+    pub omitted: usize,
     /// Capture-loss warning derived from the model summary.
     pub capture_warning: Option<String>,
 }
