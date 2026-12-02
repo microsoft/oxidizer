@@ -458,7 +458,12 @@ fn normalize_path(path: &Path) -> PathBuf {
 fn metadata_identifies_same_file(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt as _;
 
-    left.dev() == right.dev() && left.ino() == right.ino()
+    same_file_identity((left.dev(), left.ino()), (right.dev(), right.ino()))
+}
+
+#[cfg(unix)]
+fn same_file_identity(left: (u64, u64), right: (u64, u64)) -> bool {
+    left == right
 }
 
 #[cfg(not(unix))]
@@ -563,6 +568,14 @@ fn parse_duration(value: &OsStr) -> Result<Duration, Error> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(unix)]
+    fn file_identity_requires_both_device_and_inode() {
+        assert!(super::same_file_identity((3, 19), (3, 19)));
+        assert!(!super::same_file_identity((3, 19), (4, 19)));
+        assert!(!super::same_file_identity((3, 19), (3, 20)));
+    }
+
     #[test]
     fn november_actual_path_resolution_retains_declared_identity_and_native_errors_without_filesystem_observation() {
         struct Restore(Option<TestResolutionHooks>);

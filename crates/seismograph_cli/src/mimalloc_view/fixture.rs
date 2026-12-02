@@ -159,7 +159,7 @@ pub(crate) fn source(snapshot: &Snapshot) -> SourceSnapshot {
 pub(crate) fn container(sources: &[SourceSnapshot]) -> Vec<u8> {
     // Current container: one recorder thread and one ArcClone with a captured stack.
     let mut bytes = b"SEISMOG\0".to_vec();
-    bytes.extend_from_slice(&10_u16.to_le_bytes());
+    bytes.extend_from_slice(&11_u16.to_le_bytes());
     bytes.extend_from_slice(&0_u16.to_le_bytes());
     bytes.extend_from_slice(&0_u64.to_le_bytes());
     bytes.extend_from_slice(&1_u32.to_le_bytes());

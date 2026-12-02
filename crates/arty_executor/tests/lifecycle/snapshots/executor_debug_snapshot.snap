@@ -47,6 +47,7 @@ Executor {
             panic_policy: PanicPolicy(
                 Shutdown,
             ),
+            monitoring: None,
         },
     },
     active: [],

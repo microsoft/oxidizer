@@ -25,8 +25,10 @@ impl WorkerMarker {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // Public APIs cannot attach or inspect the worker-classification TLS marker.
 mod tests {
+    use performables::arc::Arc;
+
     use super::*;
-    use crate::runtime::worker::asynchronous;
+    use crate::runtime::worker::blocking;
 
     thread_local! {
         static OWNER: Owner = const { Owner };
@@ -50,7 +52,10 @@ mod tests {
     fn marker_remains_accessible_after_destructible_worker_state() {
         std::thread::spawn(|| {
             OWNER.with(|_| {});
-            asynchronous::LocalWorker::attach();
+            let monitoring = seismograph_runtime::Runtime::builder("")
+                .build()
+                .blocking_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Blocking));
+            blocking::LocalWorker::install(Arc::new(()), monitoring);
         })
         .join()
         .unwrap();

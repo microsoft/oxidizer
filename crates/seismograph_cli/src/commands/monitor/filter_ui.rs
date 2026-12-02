@@ -16,6 +16,7 @@ use super::app::{App, Screen};
 use super::data::CapturedSnapshot;
 use super::filter::{FilterSpec, RuntimeStackMode};
 use super::filter_index::FilterIndex;
+use super::table_ui;
 
 #[derive(Default)]
 pub(super) struct Filters {
@@ -327,6 +328,7 @@ impl App {
         frame.render_widget(Paragraph::new(lines).style(Style::default().fg(Color::Yellow)), area);
     }
 
+    // #[gamma::skip(all, reason = "This private popup renderer controls field layout, truncation, validation text, focus, and cursor placement")]
     pub(super) fn draw_filter_popup(&self, frame: &mut ratatui::Frame<'_>) {
         let Some(popup) = &self.filters.popup else {
             return;
@@ -383,7 +385,7 @@ impl App {
             let prefix_width = Line::from(prefix.as_str()).width();
             let value = visible_tail(&value, usize::from(fields.width).saturating_sub(prefix_width));
             let style = if selected {
-                Style::default().fg(Color::Black).bg(Color::Cyan)
+                table_ui::selection_style(true)
             } else {
                 Style::default()
             };
@@ -613,7 +615,8 @@ mod tests {
     #[test]
     fn applying_filter_resets_panel_positions_but_preserves_display_options() {
         use super::super::app::{
-            CacheFocus, HeapFocus, IoFocus, PrimitiveFocus, RuntimeFocus, TaskEventsFocus, TaskHistogram, ThreadFocus,
+            CacheFocus, GroupHistogram, HeapFocus, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus,
+            TaskEventsFocus, ThreadFocus,
         };
         use super::super::data::AllocationStackFilter;
 
@@ -624,8 +627,7 @@ mod tests {
         app.primitive_view.descending = false;
         app.primitive_view.stack_filter = AllocationStackFilter::All;
         app.thread_view.stack_filter = AllocationStackFilter::All;
-        app.runtime_view.task_sort_descending = false;
-        app.runtime_view.task_histogram = TaskHistogram::Ready;
+        app.runtime_view.group_histogram = GroupHistogram::Secondary;
         app.runtime_view.events.stack_filter = AllocationStackFilter::All;
         let expected = (
             app.heap_view,
@@ -653,9 +655,14 @@ mod tests {
         app.thread_view.participant_selected = 2;
         app.thread_view.object_selected = 1;
         app.thread_view.stack_scroll = 2;
-        app.runtime_view.focus = RuntimeFocus::Events;
-        app.runtime_view.worker_selected = 4;
+        app.runtime_view.focus = RuntimeWorkersFocus::Blocking;
+        app.runtime_view.section = RuntimeSectionFocus::GroupTasks;
+        app.runtime_view.detail_mode = RuntimeDetailMode::Events;
+        app.runtime_view.runtime_selected = 4;
+        app.runtime_view.blocking_selected = 4;
+        app.runtime_view.blocking_task_selected = 3;
         app.runtime_view.task_selected = 3;
+        app.runtime_view.task_selected_explicitly = true;
         app.runtime_view.activity_scroll = 2;
         app.runtime_view.events.focus = TaskEventsFocus::Occurrences;
         app.runtime_view.events.operation_selected = 4;
