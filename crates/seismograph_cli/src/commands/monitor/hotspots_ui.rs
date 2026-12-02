@@ -7,7 +7,7 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
-use seismograph_model::hotspot::{Finding, Report, Severity};
+use seismograph_model::hotspot::{Category, Finding, Report, Severity};
 
 use super::super::app::{HotspotSort, HotspotViewState};
 use super::super::data::CapturedSnapshot;
@@ -55,7 +55,7 @@ fn sorted_findings(report: &Report, view: HotspotViewState) -> Vec<&Finding> {
     findings.sort_unstable_by(|(left_index, left), (right_index, right)| {
         let ordering = match view.sort {
             HotspotSort::Severity => left.severity.cmp(&right.severity),
-            HotspotSort::Category => left.category.label().cmp(right.category.label()),
+            HotspotSort::Category => category_label(&left.category).cmp(category_label(&right.category)),
             HotspotSort::Finding => left.title.cmp(&right.title),
             HotspotSort::Location => left.location.cmp(&right.location),
         };
@@ -86,19 +86,19 @@ fn draw_findings(
     let rows = findings.iter().skip(first).take(visible).map(|finding| {
         let values = if area.width >= 76 {
             vec![
-                finding.severity.label().to_owned(),
-                finding.category.label().to_owned(),
+                severity_label(&finding.severity).to_owned(),
+                category_label(&finding.category).to_owned(),
                 finding.title.clone(),
                 finding.location.clone(),
             ]
         } else if area.width >= 52 {
             vec![
-                finding.severity.label().to_owned(),
-                finding.category.label().to_owned(),
+                severity_label(&finding.severity).to_owned(),
+                category_label(&finding.category).to_owned(),
                 finding.title.clone(),
             ]
         } else {
-            vec![finding.severity.label().to_owned(), finding.title.clone()]
+            vec![severity_label(&finding.severity).to_owned(), finding.title.clone()]
         };
         Row::new(values.into_iter().enumerate().map(|(index, value)| {
             let cell = Cell::from(value);
@@ -189,10 +189,10 @@ fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, finding: Option<&Fin
             vec![
                 Line::from(vec![
                     Span::styled(
-                        finding.severity.label(),
+                        severity_label(&finding.severity),
                         severity_style(&finding.severity).add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(format!(" · {}", finding.category.label())),
+                    Span::raw(format!(" · {}", category_label(&finding.category))),
                 ]),
                 Line::from(Span::styled(&finding.title, Style::default().add_modifier(Modifier::BOLD))),
                 Line::from(format!("Location: {}", finding.location)),
@@ -240,11 +240,29 @@ fn severity_style(severity: &Severity) -> Style {
     })
 }
 
+const fn severity_label(severity: &Severity) -> &'static str {
+    match severity {
+        Severity::Medium => "Medium",
+        Severity::High => "High",
+    }
+}
+
+const fn category_label(category: &Category) -> &'static str {
+    match category {
+        Category::Allocation => "Allocation",
+        Category::Contention => "Contention",
+        Category::AsyncRuntime => "Async runtime",
+        Category::BlockingRuntime => "Blocking runtime",
+        Category::Cache => "Cache",
+        Category::Io => "I/O",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use seismograph_model::hotspot::{Category, FindingKind};
+    use seismograph_model::hotspot::FindingKind;
 
     use super::*;
 

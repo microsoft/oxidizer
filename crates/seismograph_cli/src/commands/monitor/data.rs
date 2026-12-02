@@ -650,7 +650,7 @@ impl PrimitiveSnapshot {
             (
                 std::cmp::Reverse(group.contentions),
                 std::cmp::Reverse(group.events),
-                group.kind.label(),
+                super::formatting::family_label(group.kind),
             )
         });
         Self {

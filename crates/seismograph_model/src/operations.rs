@@ -52,23 +52,6 @@ impl Family {
         Self::Channel,
     ];
 
-    /// Returns the family caption.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Allocation => "Allocation",
-            Self::Arc => "Arc",
-            Self::Mutex => "Mutex",
-            Self::RwLock => "RwLock",
-            Self::Barrier => "Barrier",
-            Self::Condvar => "Condvar",
-            Self::Notify => "Notify",
-            Self::Once => "OnceLock / LazyLock",
-            Self::Channel => "Channel",
-            Self::UnknownLock => "Mutex or RwLock",
-        }
-    }
-
     /// Returns operations in family order, including possible poison observations.
     ///
     /// Poison belongs to a concrete lock family only when another selected
@@ -118,19 +101,6 @@ impl Family {
     #[must_use]
     pub fn identifies(self, kind: EventKind) -> bool {
         Operation::from_event_kind(kind).is_some_and(|operation| !operation.is_lock_poison() && operation.family() == self)
-    }
-
-    /// Returns the limits of this family's recorded object identities.
-    #[must_use]
-    pub const fn identity_note(self) -> &'static str {
-        match self {
-            Self::Allocation => {
-                "Retained allocation lifetimes include resizes. Gaps can hide endpoints. The freeing actor is not the allocation owner."
-            }
-            Self::Arc => "Arc address observations split at retained create/drop boundaries; missing lifetimes may hide address reuse",
-            Self::UnknownLock => "Lock address observations; lock family and object lifetime are not recorded",
-            _ => "Same-family address observations, not a guaranteed single object lifetime; address reuse may be present",
-        }
     }
 }
 
@@ -261,24 +231,6 @@ impl Operation {
         Self::LockPoisonCleared,
     ];
 
-    /// Returns the full caption shared with the event-kind catalog.
-    ///
-    /// # Panics
-    ///
-    /// Panics if an operation's event kind lacks its required catalog caption.
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        self.event_kind()
-            .caption()
-            .expect("every supported operation has an event-kind catalog caption")
-    }
-
-    /// Returns the short caption used within a primitive family.
-    #[must_use]
-    pub const fn primitive_caption(self) -> &'static str {
-        self.definition().2
-    }
-
     /// Returns the family established by this operation.
     #[must_use]
     pub const fn family(self) -> Family {
@@ -338,46 +290,46 @@ impl Operation {
         self.definition().0
     }
 
-    const fn definition(self) -> (EventKind, Family, &'static str) {
+    const fn definition(self) -> (EventKind, Family) {
         match self {
-            Self::Allocation => (EventKind::Allocation, Family::Allocation, "Allocation"),
-            Self::Reallocation => (EventKind::Reallocation, Family::Allocation, "Allocation resize"),
-            Self::Deallocation => (EventKind::Deallocation, Family::Allocation, "Deallocation"),
-            Self::ArcCreate => (EventKind::ArcCreate, Family::Arc, "Create"),
-            Self::ArcClone => (EventKind::ArcClone, Family::Arc, "Clone"),
-            Self::ArcDeref => (EventKind::ArcDeref, Family::Arc, "Deref"),
-            Self::ArcDrop => (EventKind::ArcDrop, Family::Arc, "Final drop"),
-            Self::ArcRelocate => (EventKind::ArcRelocate, Family::Arc, "Relocate"),
-            Self::MutexAccess => (EventKind::MutexAccess, Family::Mutex, "Acquisition"),
-            Self::MutexContention => (EventKind::MutexContention, Family::Mutex, "Contention"),
-            Self::MutexRelease => (EventKind::MutexRelease, Family::Mutex, "Release"),
-            Self::RwLockReadAccess => (EventKind::RwLockReadAccess, Family::RwLock, "Read acquisition"),
-            Self::RwLockReadContention => (EventKind::RwLockReadContention, Family::RwLock, "Read contention"),
-            Self::RwLockReadRelease => (EventKind::RwLockReadRelease, Family::RwLock, "Read release"),
-            Self::RwLockWriteAccess => (EventKind::RwLockWriteAccess, Family::RwLock, "Write acquisition"),
-            Self::RwLockWriteContention => (EventKind::RwLockWriteContention, Family::RwLock, "Write contention"),
-            Self::RwLockWriteRelease => (EventKind::RwLockWriteRelease, Family::RwLock, "Write release"),
-            Self::BarrierAccess => (EventKind::BarrierAccess, Family::Barrier, "Completed wait"),
-            Self::BarrierContention => (EventKind::BarrierContention, Family::Barrier, "Blocked wait"),
-            Self::BarrierRelease => (EventKind::BarrierRelease, Family::Barrier, "Generation release"),
-            Self::CondvarAccess => (EventKind::CondvarAccess, Family::Condvar, "Completed wait"),
-            Self::CondvarContention => (EventKind::CondvarContention, Family::Condvar, "Blocked wait"),
-            Self::CondvarNotify => (EventKind::CondvarNotify, Family::Condvar, "Notification"),
-            Self::NotifyAccess => (EventKind::NotifyAccess, Family::Notify, "Completed wait"),
-            Self::NotifyContention => (EventKind::NotifyContention, Family::Notify, "No immediate permit"),
-            Self::NotifySignal => (EventKind::NotifySignal, Family::Notify, "Notification"),
-            Self::OnceAccess => (EventKind::OnceAccess, Family::Once, "Access"),
-            Self::OnceContention => (EventKind::OnceContention, Family::Once, "Contention"),
-            Self::OnceInitialize => (EventKind::OnceInitialize, Family::Once, "Initialization"),
-            Self::ChannelSend => (EventKind::ChannelSend, Family::Channel, "Send"),
-            Self::ChannelSendContention => (EventKind::ChannelSendContention, Family::Channel, "Send contention"),
-            Self::ChannelReceive => (EventKind::ChannelReceive, Family::Channel, "Receive"),
-            Self::ChannelReceiveContention => (EventKind::ChannelReceiveContention, Family::Channel, "Receive wait (empty)"),
-            Self::ChannelClose => (EventKind::ChannelClose, Family::Channel, "Close"),
-            Self::ChannelHighWatermark => (EventKind::ChannelHighWatermark, Family::Channel, "High watermark"),
-            Self::LockPoisoned => (EventKind::LockPoisoned, Family::UnknownLock, "Poisoned"),
-            Self::LockPoisonObserved => (EventKind::LockPoisonObserved, Family::UnknownLock, "Poison observed"),
-            Self::LockPoisonCleared => (EventKind::LockPoisonCleared, Family::UnknownLock, "Poison cleared"),
+            Self::Allocation => (EventKind::Allocation, Family::Allocation),
+            Self::Reallocation => (EventKind::Reallocation, Family::Allocation),
+            Self::Deallocation => (EventKind::Deallocation, Family::Allocation),
+            Self::ArcCreate => (EventKind::ArcCreate, Family::Arc),
+            Self::ArcClone => (EventKind::ArcClone, Family::Arc),
+            Self::ArcDeref => (EventKind::ArcDeref, Family::Arc),
+            Self::ArcDrop => (EventKind::ArcDrop, Family::Arc),
+            Self::ArcRelocate => (EventKind::ArcRelocate, Family::Arc),
+            Self::MutexAccess => (EventKind::MutexAccess, Family::Mutex),
+            Self::MutexContention => (EventKind::MutexContention, Family::Mutex),
+            Self::MutexRelease => (EventKind::MutexRelease, Family::Mutex),
+            Self::RwLockReadAccess => (EventKind::RwLockReadAccess, Family::RwLock),
+            Self::RwLockReadContention => (EventKind::RwLockReadContention, Family::RwLock),
+            Self::RwLockReadRelease => (EventKind::RwLockReadRelease, Family::RwLock),
+            Self::RwLockWriteAccess => (EventKind::RwLockWriteAccess, Family::RwLock),
+            Self::RwLockWriteContention => (EventKind::RwLockWriteContention, Family::RwLock),
+            Self::RwLockWriteRelease => (EventKind::RwLockWriteRelease, Family::RwLock),
+            Self::BarrierAccess => (EventKind::BarrierAccess, Family::Barrier),
+            Self::BarrierContention => (EventKind::BarrierContention, Family::Barrier),
+            Self::BarrierRelease => (EventKind::BarrierRelease, Family::Barrier),
+            Self::CondvarAccess => (EventKind::CondvarAccess, Family::Condvar),
+            Self::CondvarContention => (EventKind::CondvarContention, Family::Condvar),
+            Self::CondvarNotify => (EventKind::CondvarNotify, Family::Condvar),
+            Self::NotifyAccess => (EventKind::NotifyAccess, Family::Notify),
+            Self::NotifyContention => (EventKind::NotifyContention, Family::Notify),
+            Self::NotifySignal => (EventKind::NotifySignal, Family::Notify),
+            Self::OnceAccess => (EventKind::OnceAccess, Family::Once),
+            Self::OnceContention => (EventKind::OnceContention, Family::Once),
+            Self::OnceInitialize => (EventKind::OnceInitialize, Family::Once),
+            Self::ChannelSend => (EventKind::ChannelSend, Family::Channel),
+            Self::ChannelSendContention => (EventKind::ChannelSendContention, Family::Channel),
+            Self::ChannelReceive => (EventKind::ChannelReceive, Family::Channel),
+            Self::ChannelReceiveContention => (EventKind::ChannelReceiveContention, Family::Channel),
+            Self::ChannelClose => (EventKind::ChannelClose, Family::Channel),
+            Self::ChannelHighWatermark => (EventKind::ChannelHighWatermark, Family::Channel),
+            Self::LockPoisoned => (EventKind::LockPoisoned, Family::UnknownLock),
+            Self::LockPoisonObserved => (EventKind::LockPoisonObserved, Family::UnknownLock),
+            Self::LockPoisonCleared => (EventKind::LockPoisonCleared, Family::UnknownLock),
         }
     }
 

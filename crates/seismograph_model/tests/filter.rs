@@ -187,7 +187,7 @@ fn runtime_spawn_mode_uses_spawn_provenance_and_event_mode_never_fabricates_a_po
         .unwrap();
     assert_eq!(event_view.capture().events().len(), 1);
     assert_eq!(event_view.runtime().summary().polls, 0);
-    assert_eq!(event_view.diagnostics().runtime().skipped_polls(), 0);
+    assert_eq!(event_view.runtime().diagnostics().skipped_polls(), 0);
 
     let incomplete = Model::from_snapshot(snapshot(
         vec![
@@ -200,5 +200,5 @@ fn runtime_spawn_mode_uses_spawn_provenance_and_event_mode_never_fabricates_a_po
     .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap())
     .unwrap();
     assert_eq!(incomplete.runtime().summary().polls, 0);
-    assert_eq!(incomplete.diagnostics().runtime().skipped_polls(), 1);
+    assert_eq!(incomplete.runtime().diagnostics().skipped_polls(), 1);
 }

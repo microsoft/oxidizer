@@ -11,8 +11,8 @@ use seismograph::snapshot::DecodedSnapshot;
 
 use crate::capture::{CompactEvent, Storage};
 use crate::{
-    Capture, CaptureSummary, Diagnostics, Error, EventCollection, EventSummary, Filter, ModelData, StackId, allocations, cache, filter,
-    heaps, io, primitives, runtime, source, task_history, threads,
+    Capture, CaptureSummary, Error, EventCollection, EventSummary, Filter, ModelData, StackId, allocations, cache, filter, heaps, io,
+    primitives, runtime, source, task_history, threads,
 };
 
 #[derive(Clone, Copy)]
@@ -118,7 +118,6 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     let threads = builders.threads.finish(&storage, events_summary, &allocations, &primitives);
     let runtime = builders.runtime.finish(&storage, storage.events.len());
     let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
-    let diagnostics = Diagnostics::new(runtime.diagnostics().clone());
     let summary = CaptureSummary {
         reported: storage.total_events,
         retained,
@@ -142,7 +141,6 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
         threads,
         runtime,
         task_history,
-        diagnostics,
         selection,
         filter,
     })
@@ -183,7 +181,6 @@ pub(crate) fn filtered_model(full: &ModelData, requested: &Filter) -> Result<Mod
         EventCollection::new(Arc::clone(storage), selected.events, event_summary),
     );
     let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
-    let diagnostics = Diagnostics::new(runtime.diagnostics().clone());
     let summary = CaptureSummary {
         reported: storage.total_events,
         retained,
@@ -205,7 +202,6 @@ pub(crate) fn filtered_model(full: &ModelData, requested: &Filter) -> Result<Mod
         threads,
         runtime,
         task_history,
-        diagnostics,
         selection: selected.summary,
         filter: Arc::clone(&full.filter),
     })

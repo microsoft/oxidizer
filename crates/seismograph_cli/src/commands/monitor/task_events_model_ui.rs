@@ -15,7 +15,7 @@ use seismograph_model::{EnumExt, EventId, EventRef};
 
 use super::app::{RuntimeDetailMode, RuntimeViewState, TaskEventOperationSort, TaskEventsFocus, TaskOccurrenceSort};
 use super::data::CapturedSnapshot;
-use super::formatting::{format_count, format_runtime_duration};
+use super::formatting::{format_count, format_runtime_duration, identity_note, operation_label};
 use super::grid::{self, Column, Grid, Page, Presentation, Source};
 use super::mouse::{ListTarget, MouseRows};
 use super::runtime::RuntimeTaskSummary;
@@ -123,10 +123,11 @@ pub(super) fn draw(
         },
         |left, right| {
             let ordering = match view.events.operation_sort {
-                TaskEventOperationSort::Operation => left.operation.label().cmp(right.operation.label()),
+                TaskEventOperationSort::Operation => operation_label(left.operation).cmp(operation_label(right.operation)),
                 TaskEventOperationSort::Events => left.events.cmp(&right.events),
             };
-            directed(ordering, view.events.operation_descending).then_with(|| left.operation.label().cmp(right.operation.label()))
+            directed(ordering, view.events.operation_descending)
+                .then_with(|| operation_label(left.operation).cmp(operation_label(right.operation)))
         },
         view.events.operation_selected,
     );
@@ -331,7 +332,7 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
             width: 25,
             alignment: Alignment::Left,
             sortable: true,
-            format: |row: &OperationRow| row.operation.label().into(),
+            format: |row: &OperationRow| operation_label(row.operation).into(),
             target: ListTarget::TaskOperationHeader(TaskEventOperationSort::Operation),
         },
         Column {
@@ -418,7 +419,7 @@ fn draw_occurrences(
         area,
         page,
         Presentation {
-            title: format!(" Task occurrences | {} ", operation.label()),
+            title: format!(" Task occurrences | {} ", operation_label(operation)),
             context: String::new(),
             detail: None,
             empty: "No retained occurrences.",
@@ -453,7 +454,7 @@ fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Opt
         kind: event.kind(),
         detail: detail(&event),
         relative_stack_known: application.len() != complete.len(),
-        identity_note: history.family().identity_note(),
+        identity_note: identity_note(history.family()),
         application_frames: format_frames(snapshot.model().capture(), application),
         complete_frames: format_frames(snapshot.model().capture(), complete),
     })

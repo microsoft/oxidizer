@@ -11,9 +11,7 @@ use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId,
 use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
-use seismograph_model::hotspot::{
-    Analysis, Analyzer, Category, Config, Finding, FindingKind, FindingSource, Report, ReportFormat, Severity,
-};
+use seismograph_model::hotspot::{Analysis, Analyzer, Category, Config, Finding, FindingKind, FindingSource, Severity};
 use seismograph_model::{Filter, Model, RuntimeStackMode};
 
 struct FixedAnalysis {
@@ -242,27 +240,6 @@ fn analyzer_applies_slow_poll_category_and_report_caps() {
         report.findings.iter().filter(|finding| finding.category == Category::Cache).count(),
         4
     );
-}
-
-#[test]
-fn markdown_export_keeps_warning_evidence_and_agent_instruction() {
-    let report = Report {
-        findings: vec![finding(
-            Category::Contention,
-            FindingKind::Contention,
-            "Mutex contention",
-            "src/lib.rs:42",
-            50,
-        )],
-        capture_warning: Some("5.0% of accepted telemetry was overwritten.".into()),
-    };
-
-    let markdown = report.export(ReportFormat::Markdown);
-
-    assert!(markdown.starts_with("# Hotspot report\n\n> [!WARNING]"));
-    assert!(markdown.contains("## High · Contention · Mutex contention"));
-    assert!(markdown.contains("- Evidence: retained evidence"));
-    assert!(markdown.contains("### Agent instruction"));
 }
 
 #[test]

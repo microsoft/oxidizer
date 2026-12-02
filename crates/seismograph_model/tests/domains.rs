@@ -367,7 +367,7 @@ fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
         .find(|operation| operation.operation() == Operation::MutexAccess)
         .unwrap();
     assert_eq!(
-        (mutex.summary().events(), mutex.summary().objects(), mutex.summary().participants(),),
+        (mutex.summary().events(), mutex.summary().objects(), mutex.participants().len(),),
         (2, 1, 2)
     );
     let peer = mutex
@@ -386,7 +386,7 @@ fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
         .iter()
         .find(|operation| operation.operation() == Operation::Allocation)
         .unwrap();
-    assert_eq!(allocation.summary().participants(), 2);
+    assert_eq!(allocation.participants().len(), 2);
     assert!(
         allocation
             .participants()
@@ -446,7 +446,7 @@ fn thread_relationships_preserve_family_order_stack_multiplicity_and_standalone_
         .find(|operation| operation.operation() == Operation::MutexAccess)
         .unwrap();
     assert_eq!(
-        (mutex.summary().events(), mutex.summary().objects(), mutex.summary().participants()),
+        (mutex.summary().events(), mutex.summary().objects(), mutex.participants().len(),),
         (3, 2, 5)
     );
     assert_eq!(
@@ -503,7 +503,7 @@ fn thread_relationships_preserve_family_order_stack_multiplicity_and_standalone_
         .iter()
         .find(|operation| operation.operation() == Operation::LockPoisonObserved)
         .unwrap();
-    assert_eq!(standalone.summary().participants(), 1);
+    assert_eq!(standalone.participants().len(), 1);
     assert!(standalone.participants()[0].is_self());
     assert_eq!(standalone.participants()[0].objects()[0].related_stacks()[0].stack_id(), None);
     assert!(model.threads().get(ThreadId::new(99)).unwrap().operations().is_empty());

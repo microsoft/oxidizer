@@ -1,8 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::fmt::Write;
-
 use crate::{EventId, StackId};
 
 /// Finding severity in stable ranking order.
@@ -12,17 +10,6 @@ pub enum Severity {
     Medium,
     /// Actionable evidence with a large observed effect or an error.
     High,
-}
-
-impl Severity {
-    /// Returns the user-visible label.
-    #[must_use]
-    pub const fn label(&self) -> &'static str {
-        match self {
-            Self::Medium => "Medium",
-            Self::High => "High",
-        }
-    }
 }
 
 /// Finding category in stable analysis order.
@@ -40,21 +27,6 @@ pub enum Category {
     Cache,
     /// Input and output operations.
     Io,
-}
-
-impl Category {
-    /// Returns the user-visible label.
-    #[must_use]
-    pub const fn label(&self) -> &'static str {
-        match self {
-            Self::Allocation => "Allocation",
-            Self::Contention => "Contention",
-            Self::AsyncRuntime => "Async runtime",
-            Self::BlockingRuntime => "Blocking runtime",
-            Self::Cache => "Cache",
-            Self::Io => "I/O",
-        }
-    }
 }
 
 /// The detector contract that produced a finding.
@@ -114,14 +86,6 @@ pub struct Finding {
     pub source: Option<FindingSource>,
 }
 
-/// A supported report export format.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum ReportFormat {
-    /// GitHub-flavored Markdown.
-    Markdown,
-}
-
 /// A bounded hotspot report.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Report {
@@ -129,40 +93,4 @@ pub struct Report {
     pub findings: Vec<Finding>,
     /// Capture-loss warning derived from the model summary.
     pub capture_warning: Option<String>,
-}
-
-impl Report {
-    /// Exports this report in the selected format.
-    #[must_use]
-    pub fn export(&self, format: ReportFormat) -> String {
-        match format {
-            ReportFormat::Markdown => self.markdown(),
-        }
-    }
-
-    fn markdown(&self) -> String {
-        let mut output = String::from("# Hotspot report\n\n");
-        if let Some(warning) = &self.capture_warning {
-            writeln!(output, "> [!WARNING]\n> {warning}\n").expect("writing to a String cannot fail");
-        }
-        if self.findings.is_empty() {
-            output.push_str("No actionable hotspots met the evidence thresholds.\n");
-            return output;
-        }
-        for finding in &self.findings {
-            writeln!(
-                output,
-                "## {} · {} · {}\n\n- Location: {}\n- Evidence: {}\n\n{}\n\n### Agent instruction\n\n{}\n",
-                finding.severity.label(),
-                finding.category.label(),
-                finding.title,
-                finding.location,
-                finding.evidence,
-                finding.explanation,
-                finding.agent_instruction
-            )
-            .expect("writing to a String cannot fail");
-        }
-        output
-    }
 }

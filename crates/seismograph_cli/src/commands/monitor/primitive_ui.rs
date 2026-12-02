@@ -14,7 +14,7 @@ use seismograph_model::operations::{Family, Operation};
 
 use super::app::{PrimitiveFocus, PrimitiveHotspotSort, PrimitiveTypeSort, PrimitiveViewState};
 use super::data::{AllocationStackFilter, CapturedSnapshot, PrimitiveSort};
-use super::formatting::format_count;
+use super::formatting::{family_label, format_count, primitive_operation_label};
 use super::grid::{self, Column, Grid, Presentation, Source};
 use super::mouse::{ListTarget, MouseRows};
 use super::table_ui;
@@ -326,7 +326,7 @@ fn draw_capture(
                 .map(|(index, family)| TypeRow {
                     index,
                     kind: family.kind(),
-                    label: family.kind().label(),
+                    label: family_label(family.kind()),
                     events: family.summary().events(),
                     objects: family.summary().objects(),
                     contentions: family.summary().contentions(),
@@ -389,7 +389,7 @@ fn draw_capture(
                 .map(|(index, operation)| OperationRow {
                     index,
                     operation: operation.operation(),
-                    label: operation.operation().primitive_caption(),
+                    label: primitive_operation_label(operation.operation()),
                     events: operation.summary().events(),
                     objects: operation.summary().objects(),
                     threads: operation.summary().threads(),

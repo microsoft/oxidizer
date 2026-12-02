@@ -217,7 +217,7 @@ fn task_history_leaves_operations_unassigned_when_poll_policy_is_incomplete() {
     assert!(model.task_history().task(&key).is_none());
     assert_eq!(model.task_history().summary().attributed(), 0);
     assert_eq!(model.task_history().summary().unassigned(), 1);
-    assert_eq!(model.diagnostics().runtime().skipped_polls(), 1);
+    assert_eq!(model.runtime().diagnostics().skipped_polls(), 1);
 }
 
 #[test]
@@ -251,8 +251,8 @@ fn incomplete_nested_conflicting_and_sampled_polls_are_skipped_without_losing_ra
         }
     }
     let kinds = model
-        .diagnostics()
         .runtime()
+        .diagnostics()
         .entries()
         .iter()
         .map(|entry| entry.kind())
@@ -364,19 +364,19 @@ fn blocking_execution_requires_both_consistent_boundaries() {
         execution.events().iter().map(|event| event.id().get()).collect::<Vec<_>>(),
         [2, 3, 4]
     );
-    assert_eq!(model.diagnostics().runtime().skipped_executions(), 2);
+    assert_eq!(model.runtime().diagnostics().skipped_executions(), 2);
     assert!(
         model
-            .diagnostics()
             .runtime()
+            .diagnostics()
             .entries()
             .iter()
             .any(|entry| entry.kind() == &DiagnosticKind::MissingExecutionFinish)
     );
     assert!(
         model
-            .diagnostics()
             .runtime()
+            .diagnostics()
             .entries()
             .iter()
             .any(|entry| entry.kind() == &DiagnosticKind::ExecutionDurationMismatch)

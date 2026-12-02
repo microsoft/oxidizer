@@ -5,6 +5,84 @@
 
 use jiff::fmt::friendly::{FractionalUnit, Spacing, SpanPrinter};
 use jiff::{SignedDuration, SignedDurationRound, Unit};
+use seismograph_model::EnumExt;
+use seismograph_model::operations::{Family, Operation};
+
+pub(super) fn operation_label(operation: Operation) -> &'static str {
+    operation
+        .event_kind()
+        .caption()
+        .expect("every supported operation has an event-kind catalog caption")
+}
+
+pub(super) const fn family_label(family: Family) -> &'static str {
+    match family {
+        Family::Allocation => "Allocation",
+        Family::Arc => "Arc",
+        Family::Mutex => "Mutex",
+        Family::RwLock => "RwLock",
+        Family::Barrier => "Barrier",
+        Family::Condvar => "Condvar",
+        Family::Notify => "Notify",
+        Family::Once => "OnceLock / LazyLock",
+        Family::Channel => "Channel",
+        Family::UnknownLock => "Mutex or RwLock",
+    }
+}
+
+pub(super) const fn primitive_operation_label(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Allocation => "Allocation",
+        Operation::Reallocation => "Allocation resize",
+        Operation::Deallocation => "Deallocation",
+        Operation::ArcCreate => "Create",
+        Operation::ArcClone => "Clone",
+        Operation::ArcDeref => "Deref",
+        Operation::ArcDrop => "Final drop",
+        Operation::ArcRelocate => "Relocate",
+        Operation::MutexAccess => "Acquisition",
+        Operation::MutexContention => "Contention",
+        Operation::MutexRelease => "Release",
+        Operation::RwLockReadAccess => "Read acquisition",
+        Operation::RwLockReadContention => "Read contention",
+        Operation::RwLockReadRelease => "Read release",
+        Operation::RwLockWriteAccess => "Write acquisition",
+        Operation::RwLockWriteContention => "Write contention",
+        Operation::RwLockWriteRelease => "Write release",
+        Operation::BarrierAccess => "Completed wait",
+        Operation::BarrierContention => "Blocked wait",
+        Operation::BarrierRelease => "Generation release",
+        Operation::CondvarAccess => "Completed wait",
+        Operation::CondvarContention => "Blocked wait",
+        Operation::CondvarNotify => "Notification",
+        Operation::NotifyAccess => "Completed wait",
+        Operation::NotifyContention => "No immediate permit",
+        Operation::NotifySignal => "Notification",
+        Operation::OnceAccess => "Access",
+        Operation::OnceContention => "Contention",
+        Operation::OnceInitialize => "Initialization",
+        Operation::ChannelSend => "Send",
+        Operation::ChannelSendContention => "Send contention",
+        Operation::ChannelReceive => "Receive",
+        Operation::ChannelReceiveContention => "Receive wait (empty)",
+        Operation::ChannelClose => "Close",
+        Operation::ChannelHighWatermark => "High watermark",
+        Operation::LockPoisoned => "Poisoned",
+        Operation::LockPoisonObserved => "Poison observed",
+        Operation::LockPoisonCleared => "Poison cleared",
+    }
+}
+
+pub(super) const fn identity_note(family: Family) -> &'static str {
+    match family {
+        Family::Allocation => {
+            "Retained allocation lifetimes include resizes. Gaps can hide endpoints. The freeing actor is not the allocation owner."
+        }
+        Family::Arc => "Arc address observations split at retained create/drop boundaries; missing lifetimes can hide address reuse",
+        Family::UnknownLock => "Lock address observations; lock family and object lifetime are not recorded",
+        _ => "Same-family address observations, not a guaranteed single object lifetime; address reuse can be present",
+    }
+}
 
 pub(super) fn format_count(value: u64) -> String {
     let digits = value.to_string();
@@ -125,5 +203,15 @@ mod tests {
     #[test]
     fn saturated_duration_remains_formatable_after_rounding() {
         assert!(!format_runtime_duration(u64::MAX).is_empty());
+    }
+
+    #[test]
+    fn operation_presentation_covers_the_model_catalog() {
+        for operation in Operation::ALL {
+            assert!(!operation_label(operation).is_empty());
+            assert!(!primitive_operation_label(operation).is_empty());
+            assert!(!family_label(operation.family()).is_empty());
+            assert!(!identity_note(operation.family()).is_empty());
+        }
     }
 }

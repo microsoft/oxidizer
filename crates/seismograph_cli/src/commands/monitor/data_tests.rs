@@ -457,7 +457,7 @@ fn gamma_survivor_unclassified_io_operation_does_not_drop_later_classified_opera
 #[test]
 fn model_enum_navigation_and_labels_cover_every_variant() {
     assert_eq!(
-        PrimitiveKind::PRIMITIVES.map(|kind| (kind.label(), kind.operations().len())),
+        PrimitiveKind::PRIMITIVES.map(|kind| (super::super::formatting::family_label(kind), kind.operations().len())),
         [
             ("Arc", 5),
             ("Mutex", 6),
@@ -591,7 +591,7 @@ fn primitive_operation_metadata_covers_every_variant() {
     ];
 
     assert_eq!(
-        operations.map(Operation::primitive_caption),
+        operations.map(super::super::formatting::primitive_operation_label),
         [
             "Create",
             "Clone",
@@ -649,14 +649,17 @@ fn primitive_operation_metadata_covers_every_variant() {
 #[test]
 fn thread_operation_metadata_covers_every_variant() {
     for kind in Operation::ALL {
-        assert!(!kind.label().is_empty());
+        assert!(!super::super::formatting::operation_label(kind).is_empty());
         assert!(!super::super::thread_ui::relationship_label(kind).is_empty());
         for related in Operation::ALL {
             let _ = kind.is_related(related.event_kind());
         }
     }
-    assert_eq!(Operation::Allocation.label(), "Allocation");
-    assert_eq!(Operation::ChannelHighWatermark.label(), "Channel high watermark");
+    assert_eq!(super::super::formatting::operation_label(Operation::Allocation), "Allocation");
+    assert_eq!(
+        super::super::formatting::operation_label(Operation::ChannelHighWatermark),
+        "Channel high watermark"
+    );
     assert_eq!(
         super::super::thread_ui::relationship_label(Operation::Allocation),
         "Threads that resized or deallocated these allocations"

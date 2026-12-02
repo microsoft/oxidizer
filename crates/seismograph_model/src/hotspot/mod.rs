@@ -28,5 +28,5 @@ pub use config::{
 };
 pub use contention::ContentionAnalysis;
 pub use io::IoAnalysis;
-pub use report::{Category, Finding, FindingKind, FindingSource, Report, ReportFormat, Severity};
+pub use report::{Category, Finding, FindingKind, FindingSource, Report, Severity};
 pub use runtime::{AsyncRuntimeAnalysis, BlockingRuntimeAnalysis};

@@ -17,7 +17,7 @@ use seismograph_model::threads::ObjectIdentity;
 
 use super::app::{ThreadFocus, ThreadListSort, ThreadObjectSort, ThreadOperationSort, ThreadParticipantSort, ThreadViewState};
 use super::data::CapturedSnapshot;
-use super::formatting::format_count;
+use super::formatting::{format_count, operation_label};
 use super::grid::{self, Column, Grid, Presentation, Source};
 use super::mouse::{ListTarget, MouseRows};
 use super::primitive_ui::{self, StackDetail};
@@ -479,10 +479,10 @@ fn draw_capture(
                 .iter()
                 .map(|operation| OperationRow {
                     operation: operation.operation(),
-                    label: operation.operation().label(),
+                    label: operation_label(operation.operation()),
                     events: operation.summary().events(),
                     objects: operation.summary().objects(),
-                    threads: operation.summary().participants(),
+                    threads: u64::try_from(operation.participants().len()).unwrap_or(u64::MAX),
                     contention: operation.operation().is_contention(),
                 })
                 .collect()

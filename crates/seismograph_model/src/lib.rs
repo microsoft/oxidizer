@@ -58,24 +58,6 @@ pub struct Model {
     data: Arc<ModelData>,
 }
 
-/// Diagnostics produced while the model resolves retained source evidence.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Diagnostics {
-    runtime: runtime::Diagnostics,
-}
-
-impl Diagnostics {
-    pub(crate) fn new(runtime: runtime::Diagnostics) -> Self {
-        Self { runtime }
-    }
-
-    /// Returns diagnostics from runtime lifecycle reconstruction.
-    #[must_use]
-    pub fn runtime(&self) -> &runtime::Diagnostics {
-        &self.runtime
-    }
-}
-
 pub(crate) struct ModelData {
     pub(crate) summary: CaptureSummary,
     pub(crate) capture: Capture,
@@ -87,7 +69,6 @@ pub(crate) struct ModelData {
     pub(crate) threads: threads::Model,
     pub(crate) runtime: runtime::Model,
     pub(crate) task_history: task_history::Model,
-    pub(crate) diagnostics: Diagnostics,
     pub(crate) selection: SelectionSummary,
     pub(crate) filter: Arc<filter::Index>,
 }
@@ -170,12 +151,6 @@ impl Model {
     #[must_use]
     pub fn task_history(&self) -> &task_history::Model {
         &self.data.task_history
-    }
-
-    /// Returns model-construction diagnostics.
-    #[must_use]
-    pub fn diagnostics(&self) -> &Diagnostics {
-        &self.data.diagnostics
     }
 
     /// Returns filter selection counts for this model.

@@ -65,7 +65,6 @@ pub struct Thread {
 pub struct RelationshipSummary {
     events: u64,
     objects: u64,
-    participants: u64,
 }
 
 impl RelationshipSummary {
@@ -79,12 +78,6 @@ impl RelationshipSummary {
     #[must_use]
     pub const fn objects(&self) -> u64 {
         self.objects
-    }
-
-    /// Returns distinct related threads.
-    #[must_use]
-    pub const fn participants(&self) -> u64 {
-        self.participants
     }
 }
 
@@ -378,7 +371,6 @@ fn relationship_operations(
                         summary: RelationshipSummary {
                             events: participant.events,
                             objects: u64::try_from(participant.objects.len()).unwrap_or(u64::MAX),
-                            participants: 1,
                         },
                         objects: participant.objects.into_boxed_slice(),
                     })
@@ -389,7 +381,6 @@ fn relationship_operations(
                     summary: RelationshipSummary {
                         events: builder.events,
                         objects: builder.objects,
-                        participants: u64::try_from(participants.len()).unwrap_or(u64::MAX),
                     },
                     participants,
                 });

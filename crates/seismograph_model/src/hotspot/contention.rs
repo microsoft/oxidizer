@@ -80,7 +80,7 @@ fn contention_finding(
     let evidence = format!(
         "{} retained {} events across {} objects and {} threads; top stack {} events",
         format_count(group.events),
-        operation.primitive_caption(),
+        operation_label(operation),
         format_count(objects),
         format_count(threads),
         format_count(stack_events)
@@ -89,7 +89,7 @@ fn contention_finding(
         severity,
         category: Category::Contention,
         kind: FindingKind::Contention,
-        title: format!("{} contention", operation.family().label()),
+        title: format!("{} contention", family_label(operation)),
         evidence: evidence.clone(),
         location: location.clone(),
         explanation: "Frequent contention can serialize work and increase tail latency. Counts are retained events, not wait duration."
@@ -98,11 +98,31 @@ fn contention_finding(
             "At {location}, reduce the observed {} ({evidence}). Shorten the critical section, move unrelated work outside the \
              synchronization boundary, or partition shared state. Preserve synchronization semantics. Add a deterministic concurrency \
              test and compare retained contention events with the same workload.",
-            operation.primitive_caption()
+            operation_label(operation)
         ),
         score: group.events,
         source: Some(FindingSource::Stack(stack_id)),
     })
+}
+
+const fn family_label(operation: Operation) -> &'static str {
+    match operation {
+        Operation::MutexContention => "Mutex",
+        Operation::RwLockReadContention | Operation::RwLockWriteContention => "RwLock",
+        Operation::OnceContention => "OnceLock / LazyLock",
+        Operation::ChannelSendContention => "Channel",
+        _ => "Synchronization",
+    }
+}
+
+const fn operation_label(operation: Operation) -> &'static str {
+    match operation {
+        Operation::MutexContention | Operation::OnceContention => "Contention",
+        Operation::RwLockReadContention => "Read contention",
+        Operation::RwLockWriteContention => "Write contention",
+        Operation::ChannelSendContention => "Send contention",
+        _ => "Contention",
+    }
 }
 
 const fn actionable_contention(operation: Operation) -> bool {
