@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use observed_destination_core::{DestinationResult, LogFormatConfig, ResourceHeader, Rfc3339Nanos, print_log_record};
+use opentelemetry_sdk::Resource;
 use performables::Error as ChannelError;
 use performables::arc::Arc;
 use performables::sync::channel::{OneshotSender, Receiver, bounded, unbounded};
@@ -118,6 +119,7 @@ struct Worker {
     // Capacity-triggered writes do not restart the automatic cadence.
     last_flush: Instant,
     resource_header: ResourceHeader,
+    resource_received: bool,
     first_write_error: Option<String>,
     dropped_event_count: Arc<AtomicU64>,
     next_dropped_event_check: Instant,
@@ -149,6 +151,7 @@ impl Worker {
             flush_interval,
             last_flush: clock.instant(),
             resource_header: ResourceHeader::new(),
+            resource_received: false,
             first_write_error: None,
             dropped_event_count,
             next_dropped_event_check: clock.instant() + DROPPED_EVENT_WARN_INTERVAL,
@@ -179,19 +182,24 @@ impl Worker {
                 return;
             }
 
-            let processed_log = match self.log_rx.try_recv() {
-                Ok(log) => {
-                    self.write_log(&log);
-                    // Drain a bounded batch before checking control messages again
-                    // so control stays responsive under sustained logging.
-                    self.drain_ready_logs(MAX_LOG_DRAIN_PER_TICK);
-                    true
+            // Records wait for the provider resource. See `resource_received`.
+            let processed_log = if self.resource_received {
+                match self.log_rx.try_recv() {
+                    Ok(log) => {
+                        self.write_log(&log);
+                        // Drain a bounded batch before checking control messages again
+                        // so control stays responsive under sustained logging.
+                        self.drain_ready_logs(MAX_LOG_DRAIN_PER_TICK);
+                        true
+                    }
+                    Err(error) if error.is_empty() => false,
+                    Err(error) => {
+                        debug_assert!(error.is_closed());
+                        return;
+                    }
                 }
-                Err(error) if error.is_empty() => false,
-                Err(error) => {
-                    debug_assert!(error.is_closed());
-                    return;
-                }
+            } else {
+                false
             };
 
             self.report_dropped_events_if_due();
@@ -238,9 +246,7 @@ impl Worker {
                 Ok(ControlMessage::Flush(ack)) => {
                     let _ = ack.send(self.flush_pending());
                 }
-                Ok(ControlMessage::SetResource(resource)) => {
-                    self.resource_header.set_resource(&resource);
-                }
+                Ok(ControlMessage::SetResource(resource)) => self.apply_resource(&resource),
                 Err(error) if error.is_empty() => return false,
                 Err(error) => {
                     debug_assert!(error.is_closed());
@@ -248,6 +254,11 @@ impl Worker {
                 }
             }
         }
+    }
+
+    fn apply_resource(&mut self, resource: &Resource) {
+        self.resource_header.set_resource(resource);
+        self.resource_received = true;
     }
 
     fn report_dropped_events_if_due(&mut self) {
@@ -354,7 +365,6 @@ mod tests {
     use std::{io, str};
 
     use opentelemetry::logs::{LogRecord as _, Logger as _, LoggerProvider as _};
-    use opentelemetry_sdk::Resource;
     use opentelemetry_sdk::error::OTelSdkError;
     use opentelemetry_sdk::logs::{LogProcessor as _, SdkLoggerProvider};
     use performables::sync::channel::{Sender, oneshot};
@@ -516,7 +526,7 @@ mod tests {
             DEFAULT_BUFFER_SIZE,
             control.to_simple_clock(),
         );
-        worker.resource_header.set_resource(&Resource::builder_empty().build());
+        worker.apply_resource(&Resource::builder_empty().build());
         let mut processor = Some(BackgroundLogProcessor {
             inner: Arc::new(BackgroundWriterInner {
                 log_tx: inputs.log_tx,
@@ -580,6 +590,8 @@ mod tests {
         let control = tick::ClockControl::new();
         let output = Arc::new(Mutex::new(Vec::new()));
         let (mut worker, inputs) = worker_with_inputs(Box::new(SharedWriter(Arc::clone(&output))), 0, control.to_simple_clock());
+        // Records, and thus losses, exist only after `build()` delivered the resource.
+        worker.apply_resource(&Resource::builder_empty().build());
         // Simulates two records that the processor dropped while the worker was busy.
         inputs.dropped_event_count.store(2, Ordering::Relaxed);
         let mut wake_tx = Some(inputs.wake_tx);
@@ -810,7 +822,7 @@ mod tests {
         let writer = Arc::new(Mutex::<_>::new(Some(writer)));
         let opener: WriterOpener = Arc::new(move |_: &Path| Ok(writer.lock().take().unwrap()))
             .coerce::<dyn Fn(&Path) -> io::Result<Box<dyn Write + Send>> + Send + Sync>(|arc| arc);
-        background_processor(
+        let mut processor = background_processor(
             LogFormatConfig::minimal(),
             &opener,
             Path::new("unused"),
@@ -820,7 +832,10 @@ mod tests {
             Duration::from_hours(1),
             DEFAULT_FLUSH_ACK_TIMEOUT,
         )
-        .unwrap()
+        .unwrap();
+        // Like `LoggerProviderBuilder::build`, deliver a resource before any record.
+        processor.set_resource(&Resource::builder_empty().build());
+        processor
     }
 
     #[test]
@@ -833,7 +848,8 @@ mod tests {
         ] {
             let processor = processor_with_writer(writer, buffer_size, DEFAULT_QUEUE_CAPACITY);
             processor.inner.log_tx.send(queued_log("final record")).unwrap();
-            processor.inner.wake_tx.try_send(()).unwrap();
+            // A wake that `set_resource` left pending is enough, so a full wake channel is fine.
+            let _ = processor.inner.wake_tx.try_send(());
             let result = processor.shutdown_with_timeout(Duration::from_secs(10)).unwrap_err();
             assert!(result.to_string().contains(error));
             processor.shutdown().unwrap();
@@ -995,7 +1011,7 @@ mod tests {
             let (_log_tx, log_rx) = unbounded();
             let stats = Arc::new(Mutex::new(WriteStats::default()));
             let mut worker = worker_with_buffer(Box::new(CountingWriter(Arc::clone(&stats))), log_rx, buffer_size);
-            worker.resource_header.set_resource(&Resource::builder_empty().build());
+            worker.apply_resource(&Resource::builder_empty().build());
             for _ in 0..1024 {
                 worker.write_log(&log);
             }
@@ -1056,7 +1072,7 @@ mod tests {
             DEFAULT_BUFFER_SIZE,
             SimpleClock::new_frozen(),
         );
-        worker.resource_header.set_resource(&Resource::builder_empty().build());
+        worker.apply_resource(&Resource::builder_empty().build());
         inputs.log_tx.send(queued_log("pending record")).unwrap();
         drop(inputs.log_tx);
 
@@ -1077,7 +1093,7 @@ mod tests {
             DEFAULT_BUFFER_SIZE,
             SimpleClock::new_frozen(),
         );
-        worker.resource_header.set_resource(&Resource::builder_empty().build());
+        worker.apply_resource(&Resource::builder_empty().build());
         inputs.log_tx.send(queued_log("pending record")).unwrap();
         drop(inputs.control_tx);
 
@@ -1123,7 +1139,7 @@ mod tests {
         };
         let clock = tick::ClockControl::new().auto_advance(Duration::from_millis(10)).to_simple_clock();
         let (mut worker, inputs) = worker_with_inputs(Box::new(writer), DEFAULT_BUFFER_SIZE, clock);
-        worker.resource_header.set_resource(&Resource::builder_empty().build());
+        worker.apply_resource(&Resource::builder_empty().build());
         inputs.log_tx.send(queued_log("pending record")).unwrap();
         drop(inputs.wake_tx);
         let mut waited = false;
@@ -1139,6 +1155,39 @@ mod tests {
             .unwrap();
 
         assert_eq!(output_text(&output), "<Resource: >\npending record\n");
+    }
+
+    #[test]
+    fn records_wait_for_the_provider_resource() {
+        let gate_open = Arc::new(AtomicBool::new(false));
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer = GatedWriter {
+            open: Arc::clone(&gate_open),
+            output: Arc::clone(&output),
+        };
+        let clock = tick::ClockControl::new().auto_advance(Duration::from_millis(10)).to_simple_clock();
+        let (mut worker, inputs) = worker_with_inputs(Box::new(writer), 0, clock);
+        inputs.dropped_event_count.store(1, Ordering::Relaxed);
+        // The record is already queued when the worker first finds no resource.
+        inputs.log_tx.send(queued_log("first record")).unwrap();
+        let mut control_tx = Some(inputs.control_tx);
+        let mut waits = 0;
+
+        worker.serve(|receiver, _| {
+            waits += 1;
+            if waits == 1 {
+                // The resource arrives only after the worker has seen the queued record.
+                gate_open.store(true, Ordering::Relaxed);
+                let resource = ControlMessage::SetResource(Resource::builder_empty().build());
+                control_tx.as_ref().unwrap().send(resource).unwrap();
+                return Ok(());
+            }
+            drop(control_tx.take());
+            receiver.recv_timeout(Duration::ZERO)
+        });
+
+        // The record waited, so it has one header, for the configured empty resource.
+        assert_eq!(output_text(&output), "<Resource: >\nfirst record\n");
     }
 
     #[test]
@@ -1195,7 +1244,7 @@ mod tests {
             remaining: 100,
         };
         let mut worker = worker_with_writer(Box::new(writer), log_rx);
-        worker.resource_header.set_resource(&Resource::builder_empty().build());
+        worker.apply_resource(&Resource::builder_empty().build());
 
         worker.flush_pending().unwrap();
 
@@ -1227,6 +1276,7 @@ mod tests {
             DEFAULT_BUFFER_SIZE,
             control.to_simple_clock(),
         );
+        worker.apply_resource(&Resource::builder_empty().build());
         for _ in 0..MAX_LOG_DRAIN_PER_TICK + 2 {
             inputs.log_tx.send(queued_log("backlog record")).unwrap();
         }

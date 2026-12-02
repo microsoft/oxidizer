@@ -152,6 +152,7 @@ An idle `Worker` waits on `wake_rx`. Receiving this notification ends that wait.
 The `Worker::serve` loop handles control messages, writes a limited batch of
 records, and examines the flush and loss-report deadlines. After each batch of log records,
 the worker checks for control messages, even when more records are waiting.
+Until the first `SetResource` message arrives, the loop does not read records.
 
 The separate control channel lets provider requests enter even when the record
 queue is full. After adding a record or control request, `BackgroundLogProcessor`
@@ -181,11 +182,10 @@ described in this section. All record formatting and byte buffering happen insid
 `Worker` uses its `ResourceHeader` to write the current resource attributes
 before its first record or loss warning. A `SetResource` control message replaces
 the resource and enables a new header before the next record or warning.
-`BackgroundLogProcessor::set_resource` sends this message and then waits for a
-flush acknowledgment, as `force_flush` does. Control messages keep their order,
-so the acknowledgment shows that `Worker` applied the resource. The SDK calls
-`set_resource` from `LoggerProviderBuilder::build`, before any record exists, so
-the first record uses the configured resource.
+The SDK sends the first `SetResource` message from `LoggerProviderBuilder::build`,
+before any record exists. Until `Worker` applies it, `Worker` does not read the
+record queue, so the first record uses the configured resource. This order does
+not depend on thread timing or on `flush_ack_timeout`.
 `Worker` uses the current resource when it processes a queued record.
 
 `Worker::write_log_result` calls `print_log_record` to convert each record to

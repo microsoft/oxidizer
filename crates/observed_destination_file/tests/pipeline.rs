@@ -34,7 +34,7 @@ fn force_flush_writes_records_with_resource_configured_after_registration() {
         .with_resource(Resource::builder_empty().with_service_name("example").build())
         .build();
 
-    // Emit right after `build()`, which must apply the resource before the first record.
+    // Emit right after `build()`. The first record must still use the configured resource.
     let logger = provider.logger("test");
     let mut record = logger.create_log_record();
     record.set_severity_number(Severity::Warn);
