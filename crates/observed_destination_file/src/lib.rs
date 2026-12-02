@@ -21,11 +21,12 @@
 //! the native file system in tests, through the `writer_opener` method of each
 //! destination.
 //!
-//! Internally, log records are forwarded to a background thread through a
-//! bounded [`performables`](https://docs.rs/performables/) channel, avoiding
-//! mutex contention on the hot (emit) path. When the channel is full, the newest
-//! records are dropped rather than blocking the caller, and drops are periodically
-//! reported in the destination output.
+//! Internally, log records pass through a bounded
+//! [`performables`](https://docs.rs/performables/) channel to a background thread.
+//! That thread formats records and writes them to the file. Sending can wait for
+//! an internal mutex, but does not wait for queue capacity. When the channel is
+//! full, the newest records are dropped. The worker periodically reports drops
+//! in the destination output.
 //!
 //! # Behavior and quirks
 //!
