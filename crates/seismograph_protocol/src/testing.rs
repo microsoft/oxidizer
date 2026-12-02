@@ -15,7 +15,7 @@
 
 use std::io;
 #[cfg(unix)]
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -26,60 +26,14 @@ use crate::{discovery, platform};
 
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(unix)]
+const FIXTURE_ROOT_MODE: u32 = 0o700;
 
 /// Temporary directory protected like production user entries.
 #[derive(Debug)]
 pub struct Directory {
     directory: discovery::Directory,
-    _temporary: TemporaryDirectory,
-}
-
-#[derive(Debug)]
-struct TemporaryDirectory(PathBuf);
-
-impl TemporaryDirectory {
-    fn new() -> io::Result<Self> {
-        #[cfg(unix)]
-        let root = Path::new("/tmp");
-        #[cfg(windows)]
-        let root = std::env::temp_dir();
-        for _ in 0..128 {
-            let mut random = [0_u8; 16];
-            getrandom::fill(&mut random).map_err(io::Error::other)?;
-            let path = root.join(format!("sg-{}-{:032x}", std::process::id(), u128::from_le_bytes(random)));
-            match create_temporary_directory(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "failed to create a unique Seismograph test directory",
-        ))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TemporaryDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-#[cfg(unix)]
-fn create_temporary_directory(path: &Path) -> io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.mode(0o700);
-    builder.create(path)
-}
-
-#[cfg(windows)]
-fn create_temporary_directory(path: &Path) -> io::Result<()> {
-    std::fs::create_dir(path)
+    _temporary: tempfile::TempDir,
 }
 
 impl Default for Directory {
@@ -96,7 +50,19 @@ impl Directory {
     /// Panics when creating, securing, or opening the native test directory fails.
     #[must_use]
     pub fn new() -> Self {
-        let temporary = TemporaryDirectory::new().unwrap();
+        // macOS's per-user TMPDIR can exceed sockaddr_un's pathname limit
+        // after appending the registry and monitor identity.
+        #[cfg(unix)]
+        let temporary = {
+            let permissions = std::fs::Permissions::from_mode(FIXTURE_ROOT_MODE);
+            tempfile::Builder::new()
+                .permissions(permissions.clone())
+                .tempdir_in("/tmp")
+                .and_then(|directory| secure_fixture_root(directory, permissions))
+                .unwrap()
+        };
+        #[cfg(windows)]
+        let temporary = tempfile::tempdir().unwrap();
         let path = fixture_directory_path(temporary.path());
         let owner = MonitorOwner::current().unwrap();
         platform::create_directory(&path, &owner).unwrap();
@@ -132,6 +98,12 @@ impl Directory {
     pub fn descriptor(&self) -> MonitorDescriptor {
         fixture_descriptor(self.path(), &NEXT_INSTANCE, || MonitorOwner::current().unwrap(), std::process::id)
     }
+}
+
+#[cfg(unix)]
+fn secure_fixture_root(directory: tempfile::TempDir, permissions: std::fs::Permissions) -> io::Result<tempfile::TempDir> {
+    // The creation mode is filtered by the process umask.
+    std::fs::set_permissions(directory.path(), permissions).map(|()| directory)
 }
 
 fn fixture_directory_path(root: &Path) -> PathBuf {
@@ -330,6 +302,16 @@ mod gamma_round2_tests {
             Path::new("owned-root").join("monitor")
         );
         assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(2));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "native filesystem permissions are exercised by native tests")]
+    fn secure_fixture_root_restores_owner_write_permission() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let directory = secure_fixture_root(directory, std::fs::Permissions::from_mode(FIXTURE_ROOT_MODE)).unwrap();
+        assert_eq!(directory.path().metadata().unwrap().permissions().mode() & 0o777, 0o700);
     }
 
     #[test]

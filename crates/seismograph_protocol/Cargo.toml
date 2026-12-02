@@ -19,7 +19,6 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-tempfile.workspace = true
 
 [package.metadata.docs.rs]
 features = ["test-util"]
@@ -46,6 +45,7 @@ windows-sys = { workspace = true, features = [
 
 [dependencies]
 getrandom.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

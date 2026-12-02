@@ -18,7 +18,6 @@ compile_error!("Seismograph local monitors require Unix or Windows");
 pub(crate) struct RegistryDirectory {
     pub(crate) path: std::path::PathBuf,
     pub(crate) file: std::fs::File,
-    #[cfg(unix)]
     pub(crate) temporary: Option<tempfile::TempDir>,
 }
 
