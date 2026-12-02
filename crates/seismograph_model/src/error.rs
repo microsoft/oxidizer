@@ -142,8 +142,13 @@ mod tests {
             None,
             std::backtrace::Backtrace::force_capture(),
         );
-        let display = error.to_string();
-        assert!(display.starts_with("failed\n"));
-        assert!(display.lines().count() > 1);
+        #[cfg(miri)]
+        assert_eq!(error.backtrace.status(), std::backtrace::BacktraceStatus::Captured);
+        #[cfg(not(miri))]
+        {
+            let display = error.to_string();
+            assert!(display.starts_with("failed\n"));
+            assert!(display.lines().count() > 1);
+        }
     }
 }
