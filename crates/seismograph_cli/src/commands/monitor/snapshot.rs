@@ -1,12 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use super::data::{CapturedSnapshot, deallocated_allocations};
+use super::data::CapturedSnapshot;
 use super::filter_index::FilterIndex;
 
-pub(super) fn heap_error(allocator: Option<&crate::allocator_view::Snapshot>) -> Option<String> {
-    allocator
-        .is_none_or(|snapshot| snapshot.native.is_none() && snapshot.mimalloc.is_none())
+pub(super) fn heap_error(view: &seismograph_model::View) -> Option<String> {
+    (view.heaps().native().is_none() && view.heaps().mimalloc().is_none())
         .then(|| "Native allocator source unavailable; container allocation events remain available.".into())
 }
 
@@ -41,10 +40,6 @@ pub(super) fn prepare_with_progress(
     {
         progress(Phase::DecodeAllocator);
     }
-    let mut allocator = Some(crate::allocator_sources::decode(&decoded.sources).map_err(|error| match error {
-        crate::snapshot_error::Error::DecodeAllocator(error) => super::Error::MemorySnapshot(error).to_string(),
-        error => error.to_string(),
-    })?);
     if decoded
         .sources
         .iter()
@@ -60,28 +55,17 @@ pub(super) fn prepare_with_progress(
             format!("Failed to build pure capture model: {error}")
         }
     })?;
-    // Application events do not depend on the presence of an allocator source.
-    let view = allocator.get_or_insert_with(crate::allocator_view::Snapshot::event_only);
-    let callers = crate::allocation_identities::callers(&model);
-    view.callers = Some(callers);
-
     progress(Phase::AllocationIndex);
-    let deallocated = allocator.as_ref().map(deallocated_allocations).unwrap_or_default();
     progress(Phase::Symbols);
-    let addresses = crate::snapshot_symbols::merge(
-        allocator.as_mut().map_or_else(Vec::new, |view| std::mem::take(&mut view.addresses)),
-        model.capture().symbols().to_vec(),
-    );
-    if let Some(view) = &mut allocator {
-        view.addresses.clone_from(&addresses);
-    }
+    let addresses = crate::snapshot_symbols::merge(Vec::new(), model.capture().symbols().to_vec());
     progress(Phase::IndexStacks);
-    let filter_index = std::sync::Arc::new(FilterIndex::with_model(model, allocator, addresses, deallocated, None));
+    let filter_index = std::sync::Arc::new(FilterIndex::with_model(model, addresses));
     let capture = filter_index.capture();
     progress(Phase::Ready);
     Ok(capture)
 }
 
+#[cfg(test)]
 pub(super) fn release_stacks<T: Send>(events: &mut [T], release: impl Fn(&mut T) + Sync) {
     // Large captures own tens of millions of independent stack allocations. Bound
     // reclamation parallelism so freeing them does not monopolize the whole host.
@@ -109,6 +93,7 @@ pub(super) fn release_stacks<T: Send>(events: &mut [T], release: impl Fn(&mut T)
     });
 }
 
+#[cfg(test)]
 fn release_chunks<T>(chunks: impl Iterator<Item = T>, mut release: impl FnMut(T) -> std::io::Result<()>) {
     for chunk in chunks {
         if release(chunk).is_err() {
@@ -284,7 +269,7 @@ mod tests {
             result.err().unwrap(),
             "multiple native allocator sources make the inventory ambiguous"
         );
-        assert_eq!(phases, ["DecodeAllocator"]);
+        assert_eq!(phases, ["DecodeAllocator", "Model"]);
     }
 
     fn allocator_source(snapshot: &seismograph_rallocator::native::Snapshot) -> SourceSnapshot {
@@ -337,7 +322,7 @@ mod tests {
                 usize::from(expected_native || expected_mimalloc)
             );
             assert_eq!(
-                (capture.native.is_some(), capture.mimalloc.is_some()),
+                (capture.test.native.is_some(), capture.test.mimalloc.is_some()),
                 (expected_native, expected_mimalloc)
             );
         }
@@ -351,19 +336,19 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert!(snapshot.memory().is_none());
+        assert!(snapshot.native_heaps().is_some());
         assert!(snapshot.allocations().is_some());
         assert!(snapshot.heap_error.is_none());
-        assert_eq!(snapshot.native.as_deref(), Some(&allocator));
+        assert_eq!(snapshot.test.native.as_deref(), Some(&allocator));
         let filtered = snapshot
             .filter_index
             .as_ref()
             .unwrap()
             .render(&super::super::filter::FilterSpec::default());
-        assert!(filtered.memory().is_none());
+        assert!(filtered.native_heaps().is_some());
         assert!(filtered.allocations().is_some());
         assert_eq!(filtered.heap_error, snapshot.heap_error);
-        assert_eq!(filtered.native, snapshot.native);
+        assert_eq!(filtered.test.native, snapshot.test.native);
     }
 
     fn allocation_capture() -> DecodedSnapshot {
@@ -536,7 +521,7 @@ mod tests {
             allocations.records[0].stack(super::super::data::AllocationStackFilter::All),
             ["application::runtime"]
         );
-        assert!(capture.native.is_none());
+        assert!(capture.test.native.is_none());
     }
 
     #[test]
@@ -582,7 +567,7 @@ mod tests {
                 .iter()
                 .all(|record| { record.stack(AllocationStackFilter::All) == ["application::allocate (allocate.rs:9)"] })
         );
-        assert!(capture.native.is_none() && capture.mimalloc.is_none());
+        assert!(capture.test.native.is_none() && capture.test.mimalloc.is_none());
     }
 
     #[test]
@@ -629,14 +614,14 @@ mod tests {
         assert!(records[0].label().contains("view #1") && records[0].label().contains("matched"));
         assert!(records[1].label().contains("view #3") && records[1].label().contains("matched"));
         assert!(records[2].label().contains("view #6") && records[2].label().contains("unmatched"));
-        assert_eq!(allocations.native.as_deref(), Some(&native));
+        assert_eq!(allocations.test.native.as_deref(), Some(&native));
         let frees = index.render(&FilterSpec::parse("", "crate:application", true, RuntimeStackMode::Event).unwrap());
         let records = &frees.allocations().unwrap().records;
         assert_eq!(records.len(), 3);
         assert!(!records[0].label().contains("orphan"));
         assert!(!records[1].label().contains("orphan"));
         assert!(records[2].label().contains("orphan free"));
-        assert_eq!(frees.native.as_deref(), Some(&native));
+        assert_eq!(frees.test.native.as_deref(), Some(&native));
     }
 
     #[test]

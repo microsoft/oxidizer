@@ -392,7 +392,6 @@ mod tests {
         dispatch(events, &mut context, &mut counter).unwrap();
 
         assert_eq!(counter.observations, 5);
-        assert_eq!(counter.runtime.observation_counts(), (5, 0));
         assert_eq!(context.events.len(), 5);
     }
 }

@@ -615,13 +615,12 @@ mod tests {
     #[test]
     fn applying_filter_resets_panel_positions_but_preserves_display_options() {
         use super::super::app::{
-            CacheFocus, GroupHistogram, HeapFocus, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus,
+            CacheFocus, GroupHistogram, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus,
             TaskEventsFocus, ThreadFocus,
         };
         use super::super::data::AllocationStackFilter;
 
         let mut app = offline();
-        app.heap_view.stack_filter = AllocationStackFilter::All;
         app.allocation_view.descending = false;
         app.allocation_view.stack_filter = AllocationStackFilter::All;
         app.primitive_view.descending = false;
@@ -638,10 +637,6 @@ mod tests {
             app.io_view,
             app.cache_view,
         );
-        app.heap_view.focus = HeapFocus::Hotspots;
-        app.heap_view.bucket_selected = 4;
-        app.heap_view.hotspot_selected = 3;
-        app.heap_view.stack_scroll = 2;
         app.allocation_view.selected = 4;
         app.allocation_view.stack_scroll = 2;
         app.primitive_view.focus = PrimitiveFocus::Hotspots;

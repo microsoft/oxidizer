@@ -1,4 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-pub(super) use seismograph_model::{Filter as FilterSpec, FilterParseError, Match, RuntimeStackMode, StackProvenance};
+#[cfg(test)]
+pub(super) use seismograph_model::StackProvenance;
+pub(super) use seismograph_model::{Filter as FilterSpec, FilterParseError, RuntimeStackMode};

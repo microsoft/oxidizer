@@ -20,18 +20,18 @@
 //! The `monitor` command opens a live terminal UI. The `view` command opens a
 //! saved snapshot in the same UI.
 
-#[cfg(feature = "monitor")]
+#[cfg(all(test, feature = "monitor"))]
 mod allocation_identities;
-#[cfg(feature = "monitor")]
+#[cfg(all(test, feature = "monitor"))]
 mod allocator_sources;
-#[cfg(feature = "monitor")]
+#[cfg(all(test, feature = "monitor"))]
 mod allocator_topology;
-#[cfg(feature = "monitor")]
+#[cfg(all(test, feature = "monitor"))]
 mod allocator_view;
 mod commands;
 #[cfg(feature = "monitor")]
 mod mimalloc_view;
-#[cfg(feature = "monitor")]
+#[cfg(all(test, feature = "monitor"))]
 mod snapshot_error;
 #[cfg(feature = "monitor")]
 mod snapshot_symbols;

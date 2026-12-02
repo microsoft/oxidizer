@@ -140,8 +140,8 @@ mod tests {
         );
         assert_eq!(
             (
-                snapshot.mimalloc.as_deref(),
-                snapshot.native.as_deref(),
+                snapshot.test.mimalloc.as_deref(),
+                snapshot.test.native.as_deref(),
                 snapshot.heap_error,
                 snapshot.captured_at,
                 snapshot.captured_instant,
@@ -163,13 +163,13 @@ mod tests {
         assert_eq!(snapshot.model_view().capture().sources()[0].data, data);
         assert_eq!(
             (
-                snapshot.memory().is_some(),
+                snapshot.native_heaps().is_some(),
                 snapshot.allocations().is_some(),
                 snapshot.heap_error,
                 snapshot.captured_at,
                 snapshot.captured_instant,
             ),
-            (false, true, None, None, None),
+            (true, true, None, None, None),
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         std::fs::remove_file(path).unwrap();
@@ -183,7 +183,7 @@ mod tests {
             (
                 "bad-allocator",
                 native_bytes(seismograph_rallocator::source::ID, b"invalid"),
-                "invalid rallocator snapshot",
+                "invalid allocator source payload",
             ),
             (
                 "bad-runtime",
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(
             (
                 phases,
-                snapshot.memory().is_none(),
+                snapshot.native_heaps().is_none() && snapshot.mimalloc_heaps().is_none(),
                 snapshot.allocations().is_none(),
                 snapshot.heap_error.is_some(),
                 snapshot.captured_at,

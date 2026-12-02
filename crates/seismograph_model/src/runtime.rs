@@ -1052,11 +1052,6 @@ impl Builder {
         );
         Finalizer::new(self, storage).finish()
     }
-
-    #[cfg(test)]
-    pub(crate) fn observation_counts(&self) -> (usize, usize) {
-        (self.observed_events, self.runtime_event_indices.len())
-    }
 }
 
 impl EventObserver for Builder {

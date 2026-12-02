@@ -81,14 +81,13 @@ fn lazy_capture() -> Box<CapturedSnapshot> {
 
 // These private states prove that hidden analyses did not run, without timing
 // thresholds or adding inspection APIs to the CLI.
-fn analyses(capture: &CapturedSnapshot) -> [bool; 7] {
+fn analyses(capture: &CapturedSnapshot) -> [bool; 6] {
     [
-        capture.memory.get().is_some(),
-        capture.allocations.get().is_some(),
-        capture.primitives.get().is_some(),
-        capture.io.get().is_some(),
-        capture.cache.get().is_some(),
-        capture.threads.get().is_some(),
+        capture.test.allocations.get().is_some(),
+        capture.test.primitives.get().is_some(),
+        capture.test.io.get().is_some(),
+        capture.test.cache.get().is_some(),
+        capture.test.threads.get().is_some(),
         capture.hotspots.get().is_some(),
     ]
 }
@@ -106,22 +105,22 @@ fn loaded(app: &App) -> &CapturedSnapshot {
 #[test]
 fn preparation_and_info_leave_legacy_analyses_uninitialized() {
     let capture = lazy_capture();
-    assert_eq!(analyses(&capture), [false; 7]);
+    assert_eq!(analyses(&capture), [false; 6]);
     let mut app = App::offline("lazy.seismograph".into());
     app.finish_offline_load(capture);
-    assert_eq!(analyses(loaded(&app)), [false; 7]);
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
     let info = render(&app, 180, 60);
     assert!(info.contains("9 accepted · 6 overwritten · 1 threads"), "{info}");
-    assert_eq!(analyses(loaded(&app)), [false; 7]);
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
 
     app.handle_key(KeyCode::Char('9'));
     let cache = render(&app, 180, 60);
     assert!(cache.contains("1 retained cache events"), "{cache}");
     assert!(cache.contains("9 accepted, 6 overwritten"), "{cache}");
-    assert_eq!(analyses(loaded(&app)), [false; 7]);
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
     assert_eq!(loaded(&app).model_view().cache().tiers().len(), 1);
     assert_eq!(render(&app, 180, 60), cache);
-    assert_eq!(analyses(loaded(&app)), [false; 7]);
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
 }
 
 #[test]
@@ -132,14 +131,14 @@ fn visible_views_initialize_only_their_own_analysis_and_reuse_it_on_redraw() {
         ('5', &[][..], "Threads"),
         ('6', &[][..], "Runtime"),
         ('8', &[][..], "I/O"),
-        ('0', &[6][..], "Hotspots"),
+        ('0', &[5][..], "Hotspots"),
     ] {
         let mut app = App::offline("lazy.seismograph".into());
         app.finish_offline_load(lazy_capture());
         app.handle_key(KeyCode::Char(key));
         let first = render(&app, 180, 60);
         assert!(first.contains(text), "{key}: {first}");
-        let mut expected = [false; 7];
+        let mut expected = [false; 6];
         for &slot in slots {
             expected[slot] = true;
         }
@@ -166,7 +165,7 @@ fn filters_and_new_captures_get_independent_views_and_demand_caches() {
     let app_filter = FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap();
     let noise_filter = FilterSpec::parse("crate:noise", "", false, RuntimeStackMode::Event).unwrap();
     let filtered = index.render(&app_filter);
-    assert_eq!(analyses(&filtered), [false; 7]);
+    assert_eq!(analyses(&filtered), [false; 6]);
     assert_eq!(
         filtered
             .model_view()
@@ -181,11 +180,11 @@ fn filters_and_new_captures_get_independent_views_and_demand_caches() {
     app.finish_offline_load(filtered);
     app.handle_key(KeyCode::Char('9'));
     assert!(render(&app, 180, 60).contains("1 retained cache events"));
-    assert_eq!(analyses(loaded(&app)), [false; 7]);
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
     app.handle_key(KeyCode::Char('4'));
     let first = render(&app, 180, 60);
     assert!(first.contains("Arc"));
-    assert_eq!(analyses(loaded(&app)), [false; 7]);
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
     assert_eq!(loaded(&app).model_view().primitives().families().len(), 1);
     let primitives = std::ptr::from_ref(loaded(&app).primitives());
     assert_eq!(loaded(&app).primitives().groups.len(), 1);
@@ -193,7 +192,7 @@ fn filters_and_new_captures_get_independent_views_and_demand_caches() {
     assert_eq!(std::ptr::from_ref(loaded(&app).primitives()), primitives);
 
     let other = index.render(&noise_filter);
-    assert_eq!(analyses(&other), [false; 7]);
+    assert_eq!(analyses(&other), [false; 6]);
     assert_eq!(
         other
             .model_view()
@@ -209,7 +208,7 @@ fn filters_and_new_captures_get_independent_views_and_demand_caches() {
     assert_eq!(original.primitives().groups.len(), 2);
 
     app.finish_offline_load(lazy_capture());
-    assert_eq!(analyses(loaded(&app)), [false; 7]);
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
     assert!(!std::sync::Arc::ptr_eq(loaded(&app).filter_index.as_ref().unwrap(), index));
 }
 
@@ -225,18 +224,17 @@ fn filtering_real_container_events_preserves_both_original_typed_backend_snapsho
 
     assert_eq!(
         (
-            filtered.native.as_deref(),
-            filtered.mimalloc.as_deref(),
+            filtered.test.native.as_deref(),
+            filtered.test.mimalloc.as_deref(),
             filtered.filter_summary.events.total,
             filtered.filter_summary.events.shown,
             filtered.heap_error.as_deref(),
-            filtered.memory().is_some(),
         ),
-        (Some(&native), Some(&mimalloc), 1, 0, None, false),
+        (Some(&native), Some(&mimalloc), 1, 0, None),
     );
     assert!(std::sync::Arc::ptr_eq(
-        original.mimalloc.as_ref().unwrap(),
-        filtered.mimalloc.as_ref().unwrap()
+        original.test.mimalloc.as_ref().unwrap(),
+        filtered.test.mimalloc.as_ref().unwrap()
     ));
 }
 
@@ -248,7 +246,7 @@ fn source_backend_mismatch_stops_monitor_snapshot_preparation() {
 
     let error = super::snapshot::prepare(decoded).err().unwrap();
 
-    assert_eq!(error, "allocator source snmalloc contains a mimalloc payload");
+    assert_eq!(error, "native allocator source contains a mimalloc allocator payload");
 }
 
 #[test]
@@ -259,7 +257,7 @@ fn duplicate_mimalloc_sources_stop_monitor_preparation_instead_of_replacing_stat
 
     let error = super::snapshot::prepare(decoded).err().unwrap();
 
-    assert_eq!(error, "multiple mimalloc allocator sources make the inventory ambiguous");
+    assert_eq!(error, "multiple mimalloc sources make the inventory ambiguous");
 }
 
 #[test]

@@ -8,8 +8,8 @@ use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders};
 
 use super::app::{
-    AllocatorBackend, App, CacheFocus, HeapFocus, IoFocus, MonitorTab, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus,
-    RuntimeTaskRowSort, RuntimeTaskTypeSort, RuntimeWorkersFocus, Screen, TaskEventsFocus, TaskPollSort, ThreadFocus,
+    AllocatorBackend, App, CacheFocus, IoFocus, MonitorTab, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeTaskRowSort,
+    RuntimeTaskTypeSort, RuntimeWorkersFocus, Screen, TaskEventsFocus, TaskPollSort, ThreadFocus,
 };
 use super::data::CapturedSnapshot;
 
@@ -491,10 +491,7 @@ impl App {
             _ => {}
         }
         let selected = match target {
-            ListTarget::HeapBuckets => {
-                self.heap_view.focus = HeapFocus::Buckets;
-                &mut self.heap_view.bucket_selected
-            }
+            ListTarget::HeapBuckets => return,
             ListTarget::Allocations => &mut self.allocation_view.selected,
             ListTarget::PrimitiveTypes => {
                 self.primitive_view.focus = PrimitiveFocus::Types;
@@ -595,6 +592,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::app::HeapFocus;
     use super::*;
 
     #[test]

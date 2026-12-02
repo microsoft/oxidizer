@@ -49,11 +49,7 @@ use ratatui::backend::CrosstermBackend;
 
 /// Arguments for the live monitor TUI.
 #[derive(Args, Clone, Copy, Debug)]
-pub(crate) struct VerbArgs {
-    #[cfg(test)]
-    #[arg(skip)]
-    pub(crate) terminal_error: Option<io::ErrorKind>,
-}
+pub(crate) struct VerbArgs {}
 
 /// Arguments for inspecting a saved snapshot.
 #[derive(Args, Debug)]
@@ -76,14 +72,7 @@ pub(crate) fn view(args: ViewArgs) -> Result<(), Error> {
 
 /// Runs the live monitor TUI.
 #[cfg_attr(coverage_nightly, coverage(off))]
-pub(crate) fn verb(args: VerbArgs) -> Result<(), Error> {
-    #[cfg(test)]
-    if let Some(kind) = args.terminal_error {
-        return Err(Error::Io(kind.into()));
-    }
-    #[cfg(not(test))]
-    let _ = args;
-
+pub(crate) fn verb(_args: VerbArgs) -> Result<(), Error> {
     run_terminal(app::App::with_io(seismograph_protocol::io::MonitorIo::new_native()), None)
 }
 
@@ -187,11 +176,15 @@ impl<W: Write, D: FnMut() -> io::Result<()>> Drop for TerminalGuard<W, D> {
 pub(crate) enum Error {
     Io(io::Error),
     Protocol(seismograph_protocol::Error),
+    #[cfg(test)]
     MemorySnapshot(seismograph_rallocator::Error),
     Remote(String),
     Clock(String),
     UnexpectedResponse,
-    SnapshotFile { path: PathBuf, message: String },
+    SnapshotFile {
+        path: PathBuf,
+        message: String,
+    },
 }
 
 impl Error {
@@ -208,6 +201,7 @@ impl fmt::Display for Error {
         match self {
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Protocol(error) => write!(formatter, "{error}"),
+            #[cfg(test)]
             Self::MemorySnapshot(error) => write!(formatter, "invalid rallocator snapshot: {error}"),
             Self::Remote(message) => write!(formatter, "monitor rejected the request: {message}"),
             Self::Clock(message) => write!(formatter, "system clock failed: {message}"),
@@ -222,6 +216,7 @@ impl std::error::Error for Error {
         match self {
             Self::Io(error) => Some(error),
             Self::Protocol(error) => Some(error),
+            #[cfg(test)]
             Self::MemorySnapshot(error) => Some(error),
             Self::Remote(_) | Self::Clock(_) | Self::UnexpectedResponse | Self::SnapshotFile { .. } => None,
         }
@@ -237,17 +232,7 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
-    use super::{Error, TerminalGuard, VerbArgs, app, refresh_is_due, should_exit, verb};
-
-    #[test]
-    fn verb_propagates_terminal_initialization_failure() {
-        assert!(matches!(
-            verb(VerbArgs {
-                terminal_error: Some(io::ErrorKind::PermissionDenied),
-            }),
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied
-        ));
-    }
+    use super::{Error, TerminalGuard, app, refresh_is_due, should_exit};
 
     #[test]
     fn monitor_errors_have_specific_messages() {
