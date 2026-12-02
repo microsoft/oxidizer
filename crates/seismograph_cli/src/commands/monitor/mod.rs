@@ -47,6 +47,17 @@ use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_ra
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+/// Maximum delay before the terminal checks background workers.
+///
+/// One frame keeps worker completion responsive without redrawing unchanged
+/// terminal content or spinning while the application is idle.
+const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(16);
+/// Redraw cadence for elapsed-time text while an operation is active.
+///
+/// A tenth of a second keeps the timer readable without repainting every
+/// background-worker poll.
+const BUSY_REDRAW_INTERVAL: Duration = Duration::from_millis(100);
+
 /// Arguments for the live monitor TUI.
 #[derive(Args, Clone, Copy, Debug)]
 pub(crate) struct VerbArgs {}
@@ -84,6 +95,8 @@ fn run_terminal(mut app: app::App, mut loader: Option<offline::Loader>) -> Resul
     terminal.clear().map_err(Error::Io)?;
     app.refresh();
     let mut load_error = None;
+    let mut redraw = true;
+    let mut next_busy_redraw = app.io.instant();
 
     loop {
         if let Some(active) = &mut loader
@@ -98,25 +111,45 @@ fn run_terminal(mut app: app::App, mut loader: Option<offline::Loader>) -> Resul
                 }
             }
             loader = None;
+            redraw = true;
         }
-        app.poll_discovery();
-        app.poll_snapshot_capture();
-        app.poll_filter();
-        app.poll_recorder_statistics();
-        app.poll_recording_configuration();
-        terminal.draw(|frame| app.draw(frame)).map_err(Error::Io)?;
-        let wait = app
-            .next_refresh()
-            .saturating_duration_since(app.io.instant())
-            .min(Duration::from_millis(200));
+        redraw |= app.poll_discovery();
+        redraw |= app.poll_snapshot_capture();
+        redraw |= app.poll_filter();
+        redraw |= app.poll_recorder_statistics();
+        redraw |= app.poll_recording_configuration();
+        let now = app.io.instant();
+        let busy = app.has_animated_status();
+        if busy && now >= next_busy_redraw {
+            redraw = true;
+            next_busy_redraw = now.checked_add(BUSY_REDRAW_INTERVAL).unwrap_or(now);
+        } else if !busy {
+            next_busy_redraw = now;
+        }
+        if redraw {
+            terminal.draw(|frame| app.draw(frame)).map_err(Error::Io)?;
+            redraw = false;
+        }
+        let now = app.io.instant();
+        let mut wait = app.next_refresh().saturating_duration_since(now).min(BACKGROUND_POLL_INTERVAL);
+        if busy {
+            wait = wait.min(next_busy_redraw.saturating_duration_since(now));
+        }
         if event::poll(wait).map_err(Error::Io)? {
             match event::read().map_err(Error::Io)? {
-                Event::Key(key) if should_exit(&mut app, key) => return load_error.map_or(Ok(()), Err),
+                Event::Key(key) => {
+                    if should_exit(&mut app, key) {
+                        return load_error.map_or(Ok(()), Err);
+                    }
+                    redraw |= key.kind == KeyEventKind::Press;
+                }
                 Event::Mouse(mouse) => {
                     let size = terminal.size().map_err(Error::Io)?;
                     app.handle_mouse(mouse, ratatui::layout::Rect::new(0, 0, size.width, size.height));
+                    redraw = true;
                 }
-                _ => {}
+                Event::Resize(_, _) => redraw = true,
+                Event::FocusGained | Event::FocusLost | Event::Paste(_) => {}
             }
         }
         if refresh_is_due(app.io.instant(), app.next_refresh()) {
@@ -299,6 +332,17 @@ mod tests {
             ],
             [false, true, true]
         );
+    }
+
+    #[test]
+    fn idle_background_poll_does_not_request_a_redraw() {
+        let mut app = app::App::new();
+
+        assert!(!app.poll_discovery());
+        assert!(!app.poll_snapshot_capture());
+        assert!(!app.poll_filter());
+        assert!(!app.poll_recorder_statistics());
+        assert!(!app.poll_recording_configuration());
     }
 
     #[test]

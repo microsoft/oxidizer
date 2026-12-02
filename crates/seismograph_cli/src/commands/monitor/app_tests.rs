@@ -2007,25 +2007,25 @@ fn discovery_messages_preserve_selection_and_handle_errors() {
         .into()))
         .unwrap();
     app.discovery_receiver = Some(receiver);
-    app.poll_discovery();
+    assert!(app.poll_discovery());
     assert_eq!((app.selected, app.status.as_str()), (1, "2 application(s) available"));
 
     let (sender, receiver) = unbounded();
     sender.send(Ok(Discovery::default())).unwrap();
     app.discovery_receiver = Some(receiver);
-    app.poll_discovery();
+    assert!(app.poll_discovery());
     assert_eq!(app.status, "No reachable Seismograph monitors found");
 
     let (sender, receiver) = unbounded();
     sender.send(Err("discovery failed".into())).unwrap();
     app.discovery_receiver = Some(receiver);
-    app.poll_discovery();
+    assert!(app.poll_discovery());
     assert_eq!(app.status, "discovery failed");
 
     let (sender, receiver) = unbounded::<Result<Discovery, String>>();
     drop(sender);
     app.discovery_receiver = Some(receiver);
-    app.poll_discovery();
+    assert!(app.poll_discovery());
     assert_eq!(app.status, "Monitor discovery worker stopped unexpectedly");
 }
 
@@ -2035,7 +2035,7 @@ fn discovery_results_are_ignored_after_connecting() {
     let (sender, receiver) = unbounded();
     sender.send(Ok(Discovery::default())).unwrap();
     app.discovery_receiver = Some(receiver);
-    app.poll_discovery();
+    assert!(!app.poll_discovery());
 
     assert!(matches!(app.screen, Screen::Connected { .. }));
 }

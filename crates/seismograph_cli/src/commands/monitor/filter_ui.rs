@@ -98,6 +98,10 @@ impl FilterPopup {
 }
 
 impl Filters {
+    pub(super) const fn is_running(&self) -> bool {
+        self.started_at.is_some()
+    }
+
     /// Cancel publication, but retain the worker slot until its CPU work finishes.
     pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -235,9 +239,9 @@ impl App {
         }
     }
 
-    pub(super) fn poll_filter(&mut self) {
+    pub(super) fn poll_filter(&mut self) -> bool {
         let Some(result) = self.filters.poll() else {
-            return;
+            return false;
         };
         let pending = self.filters.pending.take();
         let queued = std::mem::take(&mut self.filters.queued);
@@ -251,6 +255,7 @@ impl App {
         {
             self.status = error;
         }
+        true
     }
 
     fn finish_filter(&mut self, completion: FilterCompletion) {

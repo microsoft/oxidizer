@@ -1799,15 +1799,15 @@ impl App {
         self.start_recording_configuration_with(descriptor, configuration, set_recording);
     }
 
-    pub(super) fn poll_recording_configuration(&mut self) {
+    pub(super) fn poll_recording_configuration(&mut self) -> bool {
         let Some(result) = receive_worker_result(self.recording_receiver.as_ref(), "Recording configuration") else {
-            return;
+            return false;
         };
         self.recording_receiver = None;
         // A failed multi-command update can still have changed part of the configuration.
         self.next_refresh = self.io.instant();
         if self.recording_generation != self.connection_generation {
-            return;
+            return false;
         }
         match result {
             Ok(update) => {
@@ -1824,52 +1824,56 @@ impl App {
             }
             Err(error) => self.status = error,
         }
+        true
     }
 
-    pub(super) fn poll_snapshot_capture(&mut self) {
+    pub(super) fn poll_snapshot_capture(&mut self) -> bool {
+        let mut changed = false;
         loop {
             let message = match receive_capture_message(self.capture_receiver.as_ref()) {
                 Ok(Some(message)) => message,
-                Ok(None) => return,
+                Ok(None) => return changed,
                 Err(error) => {
                     if self.clear_in_progress {
                         self.finish_clear_buffers(Err(error));
                     } else {
                         self.finish_snapshot_capture(Err(error));
                     }
-                    return;
+                    return true;
                 }
             };
             match message {
                 CaptureMessage::Recording(result) => {
                     if self.capture_is_current() {
                         self.reconcile_recording(result);
+                        changed = true;
                     }
                 }
                 CaptureMessage::Cleared(result) => {
                     self.finish_clear_buffers(result);
-                    return;
+                    return true;
                 }
                 CaptureMessage::Progress(step) => {
                     if self.capture_is_current() {
                         self.capture_step = Some(step);
+                        changed = true;
                     }
                 }
                 CaptureMessage::Complete(result) => {
                     self.finish_snapshot_capture(result);
-                    return;
+                    return true;
                 }
             }
         }
     }
 
-    pub(super) fn poll_discovery(&mut self) {
+    pub(super) fn poll_discovery(&mut self) -> bool {
         let Some(result) = receive_worker_result(self.discovery_receiver.as_ref(), "Monitor discovery") else {
-            return;
+            return false;
         };
         self.discovery_receiver = None;
         if !matches!(self.screen, Screen::Browse) {
-            return;
+            return false;
         }
         match result {
             Ok(discovery) => {
@@ -1895,15 +1899,16 @@ impl App {
             }
             Err(error) => self.status = error,
         }
+        true
     }
 
-    pub(super) fn poll_recorder_statistics(&mut self) {
+    pub(super) fn poll_recorder_statistics(&mut self) -> bool {
         let Some(result) = receive_worker_result(self.statistics_receiver.as_ref(), "Recorder statistics") else {
-            return;
+            return false;
         };
         self.statistics_receiver = None;
         if !matches!(self.screen, Screen::Connected { .. }) || self.recording_receiver.is_some() || self.capture_receiver.is_some() {
-            return;
+            return false;
         }
         match result {
             Ok(update) => {
@@ -1920,6 +1925,11 @@ impl App {
                 self.status = error;
             }
         }
+        true
+    }
+
+    pub(super) fn has_animated_status(&self) -> bool {
+        self.capture_started_at.is_some() || self.filters.is_running()
     }
 
     fn finish_snapshot_capture(&mut self, result: Result<CaptureOutcome, String>) {
