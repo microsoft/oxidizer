@@ -1,7 +1,8 @@
 # Changelog
 
-## [0.10.1] - 2026-12-02
+## [0.11.0] - 2026-12-02
 
+- Breaking: Enable instrumentation on Performables 0.6 and configure the matching Seismograph 0.7 recorder. The previous Performables 0.5 feature settings no longer enable cache ownership events.
 - Document an equivalent builder-default mutation without changing cache behavior.
 - Update the local requirement for `cachet_tier` from `^0.6.2` to `^0.6.3`.
 - Use published `ohno` `^0.5.4` instead of local `^0.5.5`.

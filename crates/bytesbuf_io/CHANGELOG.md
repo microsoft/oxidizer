@@ -2,6 +2,7 @@
 
 ## [0.16.0] - 2026-12-02
 
+- Use shared memory providers in reader and stream regression tests without changing production I/O behavior.
 - Breaking: Update crates that exchange types from `bytesbuf` together. This release uses incompatible dependency versions.
 - Extend `Null` reader tests for reads, end of input, pending operations, and errors without changing reader behavior.
 - Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.

@@ -2,6 +2,7 @@
 
 ## [0.7.0] - 2026-12-02
 
+- Breaking: Replace `Resources::global()` and `Resources::default()` with `Resources::new(memory)`. Pass application-owned memory and retain the resources for reuse.
 - Breaking: Update crates that exchange types from `bytesbuf` together. This release uses incompatible dependency versions.
 - Document an equivalent default-level mutation without changing compression behavior.
 - Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.

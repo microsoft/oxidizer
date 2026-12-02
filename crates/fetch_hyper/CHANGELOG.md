@@ -2,6 +2,10 @@
 
 ## [0.14.0] - 2026-12-02
 
+- Breaking: Pass `HttpBodyBuilder` to `HyperTransportBuilder::new` instead of its removed setter. The transport no longer creates an implicit memory pool.
+- Breaking: Use Observed 0.32 types with the public API.
+- Breaking: Pass an `observed::Sink` instead of an OpenTelemetry meter to the transport builder.
+- Emit connection events and metrics through the supplied sink with runtime, transport, and client-name attributes.
 - Breaking: Update crates that exchange types from `anyspawn`, `bytesbuf`, and `http_extensions` together. This release uses incompatible dependency versions.
 - Update the local requirement for `anyspawn` from `^0.12.0` to `^0.13.0`.
 - Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.

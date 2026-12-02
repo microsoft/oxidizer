@@ -2,6 +2,7 @@
 
 ## [0.7.0] - 2026-12-02
 
+- Breaking: Pass application-owned `Resources` to `Compression::client` and `Compression::server`. These constructors no longer select global resources.
 - Breaking: Update crates that exchange types from `bytesbuf`, `compressors`, and `http_extensions` together. This release uses incompatible dependency versions.
 - Share buffered compression error handling and extend buffering-boundary tests without changing header or error behavior.
 - Use the identical default `http_body::Body::size_hint` implementation instead of a private override.

@@ -5,8 +5,9 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.31.1] - 2026-12-02
+## [0.32.0] - 2026-12-02
 
+- Parse and generate optional histogram boundaries for the public event macro while preserving existing invocations.
 - Align the version with the `observed` package family.
 
 ## [0.31.0] - 2026-11-24

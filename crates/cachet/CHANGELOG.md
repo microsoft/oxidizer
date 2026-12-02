@@ -2,10 +2,12 @@
 
 ## [0.20.0] - 2026-12-02
 
+- Update serialization examples and regression fixtures to use application-owned memory providers without changing cache behavior.
+- Breaking: Use Observed 0.32 types with the public API.
 - Breaking: Update crates that exchange types from `anyspawn`, `bytesbuf`, and `seismograph` together. This release uses incompatible dependency versions.
 - Update the local requirement for `anyspawn` from `^0.12.0` to `^0.13.0`.
 - Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
-- Update the local requirement for `cachet_memory` from `^0.10.0` to `^0.10.1`.
+- Update the local requirement for `cachet_memory` from `^0.10.0` to `^0.11.0`.
 - Update the local requirement for `cachet_service` from `^0.6.2` to `^0.6.3`.
 - Update the local requirement for `cachet_tier` from `^0.6.2` to `^0.6.3`.
 - Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
