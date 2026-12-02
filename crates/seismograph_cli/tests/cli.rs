@@ -13,13 +13,12 @@ fn command_list_matches_enabled_features() {
     let help = String::from_utf8(result.stdout).unwrap();
     let listed = |name| help.lines().any(|line| line.split_whitespace().next() == Some(name));
     assert!(listed("hotspot"));
-    assert_eq!(listed("capture"), cfg!(feature = "monitor"));
-    assert_eq!(listed("list"), cfg!(feature = "monitor"));
+    assert!(listed("capture"));
+    assert!(listed("list"));
     assert_eq!(listed("monitor"), cfg!(feature = "monitor"));
     assert_eq!(listed("view"), cfg!(feature = "monitor"));
 }
 
-#[cfg(feature = "monitor")]
 #[test]
 #[cfg_attr(miri, ignore = "filesystem and subprocess behavior is exercised by native tests")]
 fn list_prints_process_identity_columns() {
@@ -32,7 +31,6 @@ fn list_prints_process_identity_columns() {
     );
 }
 
-#[cfg(feature = "monitor")]
 #[test]
 #[cfg_attr(miri, ignore = "filesystem and subprocess behavior is exercised by native tests")]
 fn capture_reports_a_missing_process_before_writing_a_snapshot() {

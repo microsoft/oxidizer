@@ -36,23 +36,21 @@ doc = false
 default = ["monitor"]
 monitor = [
     "dep:crossterm",
-    "dep:jiff",
     "dep:performables",
     "dep:ratatui",
     "dep:seismograph_protocol",
     "dep:seismograph_rallocator",
     "dep:seismograph_runtime",
-    "seismograph_model/recording",
 ]
 
 [dependencies]
 clap = { workspace = true, features = ["color", "derive", "error-context", "help", "std", "suggestions", "usage"] }
 crossterm = { workspace = true, optional = true }
-jiff = { workspace = true, default-features = true, optional = true }
+jiff = { workspace = true, default-features = true }
 performables = { workspace = true, features = ["seismograph"], optional = true }
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"], optional = true }
 seismograph.workspace = true
-seismograph_model.workspace = true
+seismograph_model = { workspace = true, features = ["recording"] }
 seismograph_protocol = { workspace = true, optional = true }
 seismograph_rallocator = { workspace = true, optional = true }
 seismograph_runtime = { workspace = true, optional = true }
@@ -61,7 +59,6 @@ serde_json = { workspace = true, features = ["std"] }
 [dev-dependencies]
 crossterm.workspace = true
 insta.workspace = true
-jiff = { workspace = true, default-features = true }
 performables = { path = "../performables", features = ["seismograph"] }
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 seismograph_model = { path = "../seismograph_model", features = ["recording", "test-util"] }

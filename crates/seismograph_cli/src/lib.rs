@@ -11,9 +11,9 @@
 
 //! Command-line access to Seismograph monitoring and snapshot data.
 //!
-//! The `hotspot` command is available with or without default features.
-//! The default `monitor` feature adds the `capture`, `list`, `monitor`, and
-//! `view` commands.
+//! The `capture`, `hotspot`, and `list` commands are always available.
+//! The default `monitor` feature adds the interactive `monitor` and `view`
+//! commands.
 //! Call [`execute`] to run the same parser from another Rust application.
 //!
 //! The `monitor` command opens a live terminal UI. The `view` command opens a
@@ -99,10 +99,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Controls recording and snapshots for one process.
-    #[cfg(any(test, feature = "monitor"))]
     Capture(commands::capture::VerbArgs),
     /// Lists applications with a live Seismograph monitor.
-    #[cfg(any(test, feature = "monitor"))]
     List(commands::list::VerbArgs),
     /// Opens the live application monitor.
     #[cfg(any(test, feature = "monitor"))]
@@ -151,9 +149,7 @@ fn exit_code(result: Result<(), Box<dyn std::error::Error>>, program: &str) -> u
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
-        #[cfg(any(test, feature = "monitor"))]
         Command::Capture(args) => commands::capture::verb(args).map_err(Into::into),
-        #[cfg(any(test, feature = "monitor"))]
         Command::List(args) => commands::list::verb(args),
         #[cfg(any(test, feature = "monitor"))]
         Command::Monitor(args) => commands::monitor::verb(args).map_err(Into::into),

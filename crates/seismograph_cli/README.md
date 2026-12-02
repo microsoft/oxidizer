@@ -15,9 +15,9 @@
 
 Command-line access to Seismograph monitoring and snapshot data.
 
-The `hotspot` command is available with or without default features.
-The default `monitor` feature adds the `capture`, `list`, `monitor`, and
-`view` commands.
+The `capture`, `hotspot`, and `list` commands are always available.
+The default `monitor` feature adds the interactive `monitor` and `view`
+commands.
 Call [`execute`][__link0] to run the same parser from another Rust application.
 
 The `monitor` command opens a live terminal UI. The `view` command opens a
@@ -73,5 +73,5 @@ Unknown fields and invalid values produce an error. For example:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_cli">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbh9aHu3qY-eYbgTwGvGClmyEblZyXHwSUKkobOYWbwnPywY9hZIGCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbE3rtSr8iufsb-5MbcdhOxZcbpesRUwLky04bwcajr39hT3FhZIGCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMA
  [__link0]: https://docs.rs/seismograph_cli/0.6.0/seismograph_cli/fn.execute.html
