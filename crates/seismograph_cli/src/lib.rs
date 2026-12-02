@@ -11,11 +11,8 @@
 
 //! Command-line access to Seismograph monitoring and snapshot data.
 //!
-//! The default `monitor` feature provides the `monitor`, `view`, and `hotspot`
-//! commands. The first two commands use the terminal UI, live protocol, and
-//! allocator views.
-//! A build without default features still supports `--help` and `--version`,
-//! but it has no subcommands.
+//! The `hotspot` command is available with or without default features.
+//! The default `monitor` feature adds the interactive `monitor` and `view` commands.
 //! Call [`execute`] to run the same parser from another Rust application.
 //!
 //! The `monitor` command opens a live terminal UI. The `view` command opens a
@@ -90,7 +87,6 @@ enum Command {
     #[cfg(feature = "monitor")]
     View(commands::monitor::ViewArgs),
     /// Writes a Markdown hotspot report for a saved snapshot.
-    #[cfg(feature = "monitor")]
     Hotspot(commands::hotspot::VerbArgs),
 }
 
@@ -135,7 +131,6 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Monitor(args) => commands::monitor::verb(args).map_err(Into::into),
         #[cfg(feature = "monitor")]
         Command::View(args) => commands::monitor::view(args).map_err(Into::into),
-        #[cfg(feature = "monitor")]
         Command::Hotspot(args) => commands::hotspot::verb(args),
     }
 }
@@ -157,15 +152,10 @@ mod tests {
 
     #[test]
     fn help_version_and_unknown_commands_use_standard_parser_results() {
-        let unknown = if cfg!(feature = "monitor") {
-            clap::error::ErrorKind::InvalidSubcommand
-        } else {
-            clap::error::ErrorKind::UnknownArgument
-        };
         for (argument, expected) in [
             ("--help", clap::error::ErrorKind::DisplayHelp),
             ("--version", clap::error::ErrorKind::DisplayVersion),
-            ("unknown", unknown),
+            ("unknown", clap::error::ErrorKind::InvalidSubcommand),
         ] {
             let error = Cli::try_parse_from(["seismograph", argument]).err().unwrap();
             assert_eq!(error.kind(), expected);
@@ -177,7 +167,7 @@ mod tests {
         let command = Cli::command();
         assert_eq!(command.find_subcommand("monitor").is_some(), cfg!(feature = "monitor"));
         assert_eq!(command.find_subcommand("view").is_some(), cfg!(feature = "monitor"));
-        assert_eq!(command.find_subcommand("hotspot").is_some(), cfg!(feature = "monitor"));
+        assert!(command.find_subcommand("hotspot").is_some());
     }
 
     #[cfg(feature = "monitor")]
@@ -187,7 +177,6 @@ mod tests {
         assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
-    #[cfg(feature = "monitor")]
     #[test]
     fn hotspot_requires_a_snapshot_and_accepts_an_optional_configuration_path() {
         let error = Cli::try_parse_from(["seismograph", "hotspot"]).err().unwrap();
@@ -200,8 +189,10 @@ mod tests {
             "analyzer.json",
         ])
         .unwrap();
-        let super::Command::Hotspot(args) = cli.command else {
-            panic!("expected hotspot command");
+        let args = match cli.command {
+            super::Command::Hotspot(args) => args,
+            #[cfg(feature = "monitor")]
+            _ => panic!("expected hotspot command"),
         };
         insta::assert_debug_snapshot!((args.snapshot_file, args.config), @r#"
         (
