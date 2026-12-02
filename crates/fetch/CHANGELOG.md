@@ -14,7 +14,7 @@
 - Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0`.
 - Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
 - Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
-- Update the local requirement for `performables` from `^0.5.0` to `^0.5.1`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
 - Update the local requirement for `seatbelt` from `^0.13.0` to `^0.13.1`.
 - Update the local requirement for `seatbelt_http` from `^0.14.0` to `^0.15.0`.
 - Update the local requirement for `templated_uri` from `^0.7.2` to `^0.7.3`.

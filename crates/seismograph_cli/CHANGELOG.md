@@ -6,7 +6,7 @@
 - Breaking: Start recording before tasks run when you need complete task views. Task views reconstruct only retained events.
 - Add performance hotspot views, runtime task groups, and task details.
 - Make table navigation and filtering consistent across monitoring views.
-- Update the local requirement for `performables` from `^0.5.0` to `^0.5.1`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
 - Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
 - Update the local requirement for `seismograph_protocol` from `^0.4.0` to `^0.4.1`.
 - Update the local requirement for `seismograph_rallocator` from `^0.6.0` to `^0.7.0`.

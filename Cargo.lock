@@ -4209,7 +4209,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "performables"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "alloc_tracker",
  "criterion",
@@ -4690,7 +4690,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rallocator"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "criterion",
  "libc",
@@ -6435,7 +6435,7 @@ checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "uniflight"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "ahash",
  "async-once-cell",
