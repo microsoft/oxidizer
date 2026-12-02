@@ -60,7 +60,7 @@ const BUSY_REDRAW_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Arguments for the live monitor TUI.
 #[derive(Args, Clone, Copy, Debug)]
-pub(crate) struct VerbArgs {}
+pub(crate) struct VerbArgs;
 
 /// Arguments for inspecting a saved snapshot.
 #[derive(Args, Debug)]

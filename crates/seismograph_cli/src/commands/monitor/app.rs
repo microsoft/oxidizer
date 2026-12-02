@@ -2245,54 +2245,27 @@ fn handle_heap_key(code: KeyCode, view: &mut HeapViewState, snapshot: Option<&Ca
     view.native.key(code, None)
 }
 
+fn navigate_primitive(code: KeyCode, view: &mut PrimitiveViewState, total: usize) {
+    match view.focus {
+        PrimitiveFocus::Types => {
+            super::grid::navigate(code, &mut view.primitive_selected, total);
+            view.reset_operations();
+        }
+        PrimitiveFocus::Operations => {
+            super::grid::navigate(code, &mut view.operation_selected, total);
+            view.reset_hotspots();
+        }
+        PrimitiveFocus::Hotspots => {
+            super::grid::navigate(code, &mut view.hotspot_selected, total);
+            view.stack_scroll = 0;
+        }
+    }
+}
+
 fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
     let total = snapshot.map_or(0, |snapshot| super::primitive_ui::total(snapshot, *view));
-    if matches!(code, KeyCode::Home | KeyCode::End) {
-        match view.focus {
-            PrimitiveFocus::Types => {
-                super::grid::navigate(code, &mut view.primitive_selected, total);
-                view.reset_operations();
-            }
-            PrimitiveFocus::Operations => {
-                super::grid::navigate(code, &mut view.operation_selected, total);
-                view.reset_hotspots();
-            }
-            PrimitiveFocus::Hotspots => {
-                super::grid::navigate(code, &mut view.hotspot_selected, total);
-                view.stack_scroll = 0;
-            }
-        }
-        return true;
-    }
     match code {
-        KeyCode::Up => match view.focus {
-            PrimitiveFocus::Types => {
-                view.primitive_selected = view.primitive_selected.saturating_sub(1);
-                view.reset_operations();
-            }
-            PrimitiveFocus::Operations => {
-                view.operation_selected = view.operation_selected.saturating_sub(1);
-                view.reset_hotspots();
-            }
-            PrimitiveFocus::Hotspots => {
-                view.hotspot_selected = view.hotspot_selected.saturating_sub(1);
-                view.stack_scroll = 0;
-            }
-        },
-        KeyCode::Down => match view.focus {
-            PrimitiveFocus::Types => {
-                view.primitive_selected = advance_selection(view.primitive_selected, total);
-                view.reset_operations();
-            }
-            PrimitiveFocus::Operations => {
-                view.operation_selected = advance_selection(view.operation_selected, total);
-                view.reset_hotspots();
-            }
-            PrimitiveFocus::Hotspots => {
-                view.hotspot_selected = advance_selection(view.hotspot_selected, total);
-                view.stack_scroll = 0;
-            }
-        },
+        KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => navigate_primitive(code, view, total),
         KeyCode::Enter => {
             view.focus = match view.focus {
                 PrimitiveFocus::Types => PrimitiveFocus::Operations,
@@ -2402,64 +2375,7 @@ fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option
             view.stack_filter = view.stack_filter.toggle();
             view.stack_scroll = 0;
         }
-        KeyCode::Char('[' | ']') => {
-            let forward = code == KeyCode::Char(']');
-            match view.focus {
-                ThreadFocus::Threads => {
-                    view.thread_sort = cycle(
-                        view.thread_sort,
-                        &[
-                            ThreadListSort::Id,
-                            ThreadListSort::Name,
-                            ThreadListSort::Retained,
-                            ThreadListSort::Overwritten,
-                        ],
-                        forward,
-                    );
-                    view.thread_selected = 0;
-                    view.reset_operation();
-                }
-                ThreadFocus::Operations => {
-                    view.operation_sort = cycle(
-                        view.operation_sort,
-                        &[
-                            ThreadOperationSort::Operation,
-                            ThreadOperationSort::Events,
-                            ThreadOperationSort::Objects,
-                            ThreadOperationSort::Threads,
-                        ],
-                        forward,
-                    );
-                    view.reset_operation();
-                }
-                ThreadFocus::Participants => {
-                    view.participant_sort = cycle(
-                        view.participant_sort,
-                        &[
-                            ThreadParticipantSort::Id,
-                            ThreadParticipantSort::Name,
-                            ThreadParticipantSort::Objects,
-                            ThreadParticipantSort::Events,
-                        ],
-                        forward,
-                    );
-                    view.reset_participant();
-                }
-                ThreadFocus::Objects => {
-                    view.object_sort = cycle(
-                        view.object_sort,
-                        &[
-                            ThreadObjectSort::Object,
-                            ThreadObjectSort::Own,
-                            ThreadObjectSort::Related,
-                            ThreadObjectSort::Total,
-                        ],
-                        forward,
-                    );
-                    view.reset_object();
-                }
-            }
-        }
+        KeyCode::Char('[' | ']') => cycle_thread_sort(view, code == KeyCode::Char(']')),
         KeyCode::Char('r') => {
             match view.focus {
                 ThreadFocus::Threads => view.thread_descending = !view.thread_descending,
@@ -2480,6 +2396,64 @@ fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option
         _ => return false,
     }
     true
+}
+
+fn cycle_thread_sort(view: &mut ThreadViewState, forward: bool) {
+    match view.focus {
+        ThreadFocus::Threads => {
+            view.thread_sort = cycle(
+                view.thread_sort,
+                &[
+                    ThreadListSort::Id,
+                    ThreadListSort::Name,
+                    ThreadListSort::Retained,
+                    ThreadListSort::Overwritten,
+                ],
+                forward,
+            );
+            view.thread_selected = 0;
+            view.reset_operation();
+        }
+        ThreadFocus::Operations => {
+            view.operation_sort = cycle(
+                view.operation_sort,
+                &[
+                    ThreadOperationSort::Operation,
+                    ThreadOperationSort::Events,
+                    ThreadOperationSort::Objects,
+                    ThreadOperationSort::Threads,
+                ],
+                forward,
+            );
+            view.reset_operation();
+        }
+        ThreadFocus::Participants => {
+            view.participant_sort = cycle(
+                view.participant_sort,
+                &[
+                    ThreadParticipantSort::Id,
+                    ThreadParticipantSort::Name,
+                    ThreadParticipantSort::Objects,
+                    ThreadParticipantSort::Events,
+                ],
+                forward,
+            );
+            view.reset_participant();
+        }
+        ThreadFocus::Objects => {
+            view.object_sort = cycle(
+                view.object_sort,
+                &[
+                    ThreadObjectSort::Object,
+                    ThreadObjectSort::Own,
+                    ThreadObjectSort::Related,
+                    ThreadObjectSort::Total,
+                ],
+                forward,
+            );
+            view.reset_object();
+        }
+    }
 }
 
 #[expect(

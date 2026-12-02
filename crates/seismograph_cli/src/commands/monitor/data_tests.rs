@@ -1973,8 +1973,7 @@ fn lock_poison_events_correlate_with_their_lock_object_group() {
     );
 }
 
-#[test]
-fn io_and_cache_snapshots_aggregate_resources_operations_and_outcomes() {
+fn io_and_cache_events() -> Events {
     let event = |sequence, timestamp, kind, payload| RuntimeEvent {
         thread_id: ThreadId::new(7),
         sequence: EventSequence::new(sequence),
@@ -2006,7 +2005,7 @@ fn io_and_cache_snapshots_aggregate_resources_operations_and_outcomes() {
             value: u64::from(fallback),
         })
     };
-    let events = Events {
+    Events {
         clock: EventClock::ProcessMonotonic,
         total_events: 10,
         lost_events: 1,
@@ -2037,8 +2036,12 @@ fn io_and_cache_snapshots_aggregate_resources_operations_and_outcomes() {
                 }),
             ),
         ],
-    };
+    }
+}
 
+#[test]
+fn io_and_cache_snapshots_aggregate_resources_operations_and_outcomes() {
+    let events = io_and_cache_events();
     let io = IoMonitorSnapshot::from_events(&events);
     let cache = CacheMonitorSnapshot::from_events(&events);
 

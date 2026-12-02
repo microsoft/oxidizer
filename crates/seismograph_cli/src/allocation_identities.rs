@@ -135,7 +135,6 @@ fn legacy_kind(operation: Operation) -> EventKind {
 
 const fn legacy_heap(kind: seismograph::recorder::alloc::HeapKind) -> HeapKind {
     match kind {
-        seismograph::recorder::alloc::HeapKind::General => HeapKind::General,
         seismograph::recorder::alloc::HeapKind::Bump => HeapKind::Bump,
         seismograph::recorder::alloc::HeapKind::Thread => HeapKind::Thread,
         _ => HeapKind::General,

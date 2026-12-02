@@ -12,12 +12,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use seismograph::recorder::thread::ThreadId;
 use seismograph_model::operations::{Family, Operation};
+use seismograph_model::threads::{self, Participant, Thread};
 use seismograph_model::{ObjectIdentity, StackId};
 
 use super::app::{ThreadFocus, ThreadListSort, ThreadObjectSort, ThreadOperationSort, ThreadParticipantSort, ThreadViewState};
 use super::data::CapturedSnapshot;
 use super::formatting::{format_count, operation_label};
-use super::grid::{self, Column, Grid, Presentation, Source};
+use super::grid::{self, Column, Grid, Page, Presentation, Source};
 use super::mouse::{ListTarget, MouseRows};
 use super::primitive_ui::{self, StackDetail};
 use super::table_ui;
@@ -31,7 +32,7 @@ pub(super) struct Queries {
     detail: Option<(DetailKey, InteractionStacks)>,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 struct DetailKey {
     thread: u64,
     operation: Operation,
@@ -394,26 +395,21 @@ fn messages(frame: &mut ratatui::Frame<'_>, areas: &[Rect; 5], from: usize, mess
     }
 }
 
-fn draw_capture(
+fn draw_threads(
     frame: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
-    areas: [Rect; 5],
-    snapshot: &CapturedSnapshot,
+    area: Rect,
+    grid: &mut Grid<ThreadRow>,
+    model: &threads::Model,
+    names: &BTreeMap<ThreadId, String>,
     view: ThreadViewState,
-) -> Result<(), String> {
-    let mut queries = snapshot
-        .ui
-        .threads
-        .lock()
-        .map_err(|error| format!("The thread cache is unavailable after a panic: {error}"))?;
-    let model = snapshot.model().threads();
-    let names = thread_names(snapshot);
+) -> Option<ThreadId> {
     let hidden = model
         .threads()
         .iter()
         .filter(|thread| names.get(&thread.id()).is_some_and(|name| name.starts_with("seismograph-monitor")))
         .count();
-    let threads = queries.threads.load(
+    let threads = grid.load(
         Source::single(0),
         sort_indices(view)[0],
         view.thread_descending,
@@ -433,15 +429,14 @@ fn draw_capture(
         |left, right| compare_threads(left, right, view),
         view.thread_selected,
     );
-    let selected_thread = threads.selected(view.thread_selected).map(|row| row.id);
     let id_width = threads.rows().iter().fold(10, |width, row| {
         width.max(u16::try_from(row.id.get().to_string().len() + 1).unwrap_or(21))
     });
-    let columns = thread_columns(areas[0].width, false, id_width);
+    let columns = thread_columns(area.width, false, id_width);
     grid::draw(
         frame,
         mouse,
-        areas[0],
+        area,
         &threads,
         Presentation {
             title: " Threads ".into(),
@@ -461,15 +456,19 @@ fn draw_capture(
             style: |_, _| Style::default(),
         },
     );
-    let Some(thread_id) = selected_thread else {
-        draw_empty_dependents(frame, &areas, 0);
-        return Ok(());
-    };
-    let thread = model
-        .get(thread_id)
-        .expect("a selected thread row comes from the same thread model");
-    let operations = queries.operations.load(
-        Source::single(thread_id.get()),
+    threads.selected(view.thread_selected).map(|row| row.id)
+}
+
+fn draw_operations(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    grid: &mut Grid<OperationRow>,
+    thread: &Thread,
+    view: ThreadViewState,
+) -> Option<Operation> {
+    let operations = grid.load(
+        Source::single(thread.id().get()),
         sort_indices(view)[1],
         view.operation_descending,
         || {
@@ -489,11 +488,10 @@ fn draw_capture(
         |left, right| compare_operations(left, right, view),
         view.operation_selected,
     );
-    let selected_operation = operations.selected(view.operation_selected).map(|row| row.operation);
     grid::draw(
         frame,
         mouse,
-        areas[1],
+        area,
         &operations,
         Presentation {
             title: " Operations ".into(),
@@ -515,6 +513,32 @@ fn draw_capture(
             },
         },
     );
+    operations.selected(view.operation_selected).map(|row| row.operation)
+}
+
+fn draw_capture(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    areas: [Rect; 5],
+    snapshot: &CapturedSnapshot,
+    view: ThreadViewState,
+) -> Result<(), String> {
+    let mut queries = snapshot
+        .ui
+        .threads
+        .lock()
+        .map_err(|error| format!("The thread cache is unavailable after a panic: {error}"))?;
+    let model = snapshot.model().threads();
+    let names = thread_names(snapshot);
+    let selected_thread = draw_threads(frame, mouse, areas[0], &mut queries.threads, model, &names, view);
+    let Some(thread_id) = selected_thread else {
+        draw_empty_dependents(frame, &areas, 0);
+        return Ok(());
+    };
+    let thread = model
+        .get(thread_id)
+        .expect("a selected thread row comes from the same thread model");
+    let selected_operation = draw_operations(frame, mouse, areas[1], &mut queries.operations, thread, view);
     let Some(operation_kind) = selected_operation else {
         draw_empty_dependents(frame, &areas, 1);
         return Ok(());
@@ -549,30 +573,7 @@ fn draw_capture(
         |left, right| compare_participants(left, right, view),
         view.participant_selected,
     );
-    let selected_participant = participants.selected(view.participant_selected).map(|row| row.id);
-    let participant_width = participants.rows().iter().fold(10, |width, row| {
-        width.max(u16::try_from(row.id.get().to_string().len() + 1).unwrap_or(21))
-    });
-    let columns = participant_columns(areas[2].width, participant_width);
-    grid::draw(
-        frame,
-        mouse,
-        areas[2],
-        &participants,
-        Presentation {
-            title: format!(" {} ", relationship_label(operation_kind)),
-            context: String::new(),
-            detail: None,
-            empty: "No related retained thread activity for these objects.",
-            columns: &columns,
-            sort: sort_indices(view)[2],
-            descending: view.participant_descending,
-            selected: view.participant_selected,
-            focused: view.focus == ThreadFocus::Participants,
-            target: ListTarget::ThreadParticipants,
-            style: |_, _| Style::default(),
-        },
-    );
+    let selected_participant = draw_participants(frame, mouse, areas[2], &participants, operation_kind, view);
     let Some(participant_id) = selected_participant else {
         draw_empty_dependents(frame, &areas, 2);
         return Ok(());
@@ -588,52 +589,7 @@ fn draw_capture(
         participant_id.get(),
         0,
     ]);
-    let objects = queries.objects.load(
-        object_source,
-        sort_indices(view)[3],
-        view.object_descending,
-        || {
-            participant
-                .objects()
-                .iter()
-                .map(|object| {
-                    let numeric = match object.identity() {
-                        ObjectIdentity::Allocation(id) => id.get(),
-                        ObjectIdentity::Address(id) => id.get(),
-                    };
-                    ObjectRow {
-                        identity: object.identity().clone(),
-                        numeric,
-                        own: object.own_events(),
-                        related: object.related_events(),
-                        total: object.own_events().saturating_add(object.related_events()),
-                    }
-                })
-                .collect()
-        },
-        |left, right| compare_objects(left, right, view),
-        view.object_selected,
-    );
-    let selected_object = objects.selected(view.object_selected).map(|row| row.identity.clone());
-    grid::draw(
-        frame,
-        mouse,
-        areas[3],
-        &objects,
-        Presentation {
-            title: " Objects ".into(),
-            context: String::new(),
-            detail: None,
-            empty: "No shared retained objects.",
-            columns: OBJECT_COLUMNS,
-            sort: sort_indices(view)[3],
-            descending: view.object_descending,
-            selected: view.object_selected,
-            focused: view.focus == ThreadFocus::Objects,
-            target: ListTarget::ThreadObjects,
-            style: |_, _| Style::default(),
-        },
-    );
+    let selected_object = draw_objects(frame, mouse, areas[3], &mut queries.objects, participant, object_source, view);
     if let Some(identity) = selected_object {
         let object = participant
             .objects()
@@ -658,6 +614,97 @@ fn draw_capture(
         draw_empty_dependents(frame, &areas, 3);
     }
     Ok(())
+}
+
+fn draw_participants(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    participants: &Page<'_, ParticipantRow>,
+    operation: Operation,
+    view: ThreadViewState,
+) -> Option<ThreadId> {
+    let participant_width = participants.rows().iter().fold(10, |width, row| {
+        width.max(u16::try_from(row.id.get().to_string().len() + 1).unwrap_or(21))
+    });
+    let columns = participant_columns(area.width, participant_width);
+    grid::draw(
+        frame,
+        mouse,
+        area,
+        participants,
+        Presentation {
+            title: format!(" {} ", relationship_label(operation)),
+            context: String::new(),
+            detail: None,
+            empty: "No related retained thread activity for these objects.",
+            columns: &columns,
+            sort: sort_indices(view)[2],
+            descending: view.participant_descending,
+            selected: view.participant_selected,
+            focused: view.focus == ThreadFocus::Participants,
+            target: ListTarget::ThreadParticipants,
+            style: |_, _| Style::default(),
+        },
+    );
+    participants.selected(view.participant_selected).map(|row| row.id)
+}
+
+fn draw_objects(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    grid: &mut Grid<ObjectRow>,
+    participant: &Participant,
+    source: Source,
+    view: ThreadViewState,
+) -> Option<ObjectIdentity> {
+    let objects = grid.load(
+        source,
+        sort_indices(view)[3],
+        view.object_descending,
+        || {
+            participant
+                .objects()
+                .iter()
+                .map(|object| {
+                    let numeric = match object.identity() {
+                        ObjectIdentity::Allocation(id) => id.get(),
+                        ObjectIdentity::Address(id) => id.get(),
+                    };
+                    ObjectRow {
+                        identity: object.identity().clone(),
+                        numeric,
+                        own: object.own_events(),
+                        related: object.related_events(),
+                        total: object.own_events().saturating_add(object.related_events()),
+                    }
+                })
+                .collect()
+        },
+        |left, right| compare_objects(left, right, view),
+        view.object_selected,
+    );
+    grid::draw(
+        frame,
+        mouse,
+        area,
+        &objects,
+        Presentation {
+            title: " Objects ".into(),
+            context: String::new(),
+            detail: None,
+            empty: "No shared retained objects.",
+            columns: OBJECT_COLUMNS,
+            sort: sort_indices(view)[3],
+            descending: view.object_descending,
+            selected: view.object_selected,
+            focused: view.focus == ThreadFocus::Objects,
+            target: ListTarget::ThreadObjects,
+            style: |_, _| Style::default(),
+        },
+    );
+    objects.selected(view.object_selected).map(|row| row.identity.clone())
 }
 
 fn draw_empty_dependents(frame: &mut ratatui::Frame<'_>, areas: &[Rect; 5], level: usize) {
@@ -692,7 +739,7 @@ fn draw_selected_stacks(
     object: &seismograph_model::threads::RelatedObject,
     view: ThreadViewState,
 ) -> Result<(), String> {
-    if !queries.detail.as_ref().is_some_and(|(cached, _)| cached == &key) {
+    if queries.detail.as_ref().is_none_or(|(cached, _)| cached != &key) {
         let allocation = matches!(key.object, ObjectIdentity::Allocation(_));
         let load = |group: Option<(u64, Option<StackId>)>| {
             group
@@ -700,7 +747,7 @@ fn draw_selected_stacks(
                 .transpose()
         };
         queries.detail = Some((
-            key.clone(),
+            key,
             InteractionStacks {
                 own: load(top_stack(object.own_stacks()))?,
                 related: load(top_stack(object.related_stacks()))?,
@@ -708,7 +755,7 @@ fn draw_selected_stacks(
         ));
     }
     let stacks = &queries.detail.as_ref().expect("selected objects initialize stack details").1;
-    let numeric = match &key.object {
+    let numeric = match object.identity() {
         ObjectIdentity::Allocation(id) => id.get(),
         ObjectIdentity::Address(id) => id.get(),
     };

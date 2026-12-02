@@ -391,7 +391,7 @@ mod tests {
                         capture_warning: Some("25.0% overwritten; counts are lower bounds".into()),
                         ..Report::default()
                     },
-                )
+                );
             })
             .unwrap();
         let output = terminal

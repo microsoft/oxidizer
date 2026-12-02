@@ -382,14 +382,11 @@ fn presentation<'a, T>(snapshot: &CapturedSnapshot, columns: &'a [Column<T>], vi
 fn detail<'a>(
     snapshot: &CapturedSnapshot,
     cached: &'a mut Option<(Option<StackId>, StackDetail)>,
-    stack_id: Option<StackId>,
+    stack_id: Option<&StackId>,
     allocation: bool,
 ) -> Result<&'a StackDetail, String> {
-    if !cached.as_ref().is_some_and(|(key, _)| key == &stack_id) {
-        *cached = Some((
-            stack_id.clone(),
-            primitive_ui::selected_frames(snapshot, stack_id.as_ref(), allocation)?,
-        ));
+    if cached.as_ref().is_none_or(|(key, _)| key.as_ref() != stack_id) {
+        *cached = Some((stack_id.cloned(), primitive_ui::selected_frames(snapshot, stack_id, allocation)?));
     }
     Ok(&cached.as_ref().expect("selected rows initialize stack detail").1)
 }
@@ -412,7 +409,7 @@ fn draw_record_detail(
         );
         return Ok(());
     };
-    let frames = detail(snapshot, cached, row.stack_id.clone(), true)?.frames(view.stack_filter);
+    let frames = detail(snapshot, cached, row.stack_id.as_ref(), true)?.frames(view.stack_filter);
     let mut lines = row.details();
     lines.push("Captured operation stack:".into());
     lines.extend(frames.iter().cloned());
@@ -443,7 +440,7 @@ fn draw_hotspot_detail(
         grid::draw_message(frame, area, " Stack Trace ".into(), "Select an allocation hotspot.", true);
         return Ok(());
     };
-    let frames = detail(snapshot, cached, row.stack_id.clone(), true)?.frames(view.stack_filter);
+    let frames = detail(snapshot, cached, row.stack_id.as_ref(), true)?.frames(view.stack_filter);
     let visible = usize::from(area.height.saturating_sub(2));
     let scroll = view.stack_scroll.min(frames.len().saturating_sub(visible));
     let lines = if frames.is_empty() {

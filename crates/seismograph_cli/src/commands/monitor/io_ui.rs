@@ -10,6 +10,7 @@ use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
 use seismograph::recorder::io::{IoOutcome, IoResourceId};
 use seismograph_model::Label;
+use seismograph_model::io::Resource;
 
 use super::app::{IoFocus, IoOperationSort, IoResourceSort, IoViewState};
 use super::data::CapturedSnapshot;
@@ -348,8 +349,20 @@ fn draw_capture(
     let resource = model
         .get(resource_id)
         .expect("a selected resource row comes from the same I/O model");
-    let operations = queries.operations.load(
-        Source::single(resource_id.get()),
+    draw_operations(frame, mouse, areas[1], &mut queries.operations, resource, view);
+    Ok(())
+}
+
+fn draw_operations(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    grid: &mut Grid<OperationRow>,
+    resource: &Resource,
+    view: IoViewState,
+) {
+    let operations = grid.load(
+        Source::single(resource.id().get()),
         operation_sort(view),
         view.operation_descending,
         || {
@@ -391,7 +404,7 @@ fn draw_capture(
     grid::draw(
         frame,
         mouse,
-        areas[1],
+        area,
         &operations,
         Presentation {
             title: " Operations ".into(),
@@ -418,5 +431,4 @@ fn draw_capture(
             },
         },
     );
-    Ok(())
 }

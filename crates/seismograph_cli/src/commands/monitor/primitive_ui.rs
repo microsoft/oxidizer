@@ -9,8 +9,8 @@ use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph};
-use seismograph_model::StackId;
 use seismograph_model::operations::{Family, Operation};
+use seismograph_model::{StackId, primitives};
 
 use super::app::{PrimitiveFocus, PrimitiveHotspotSort, PrimitiveTypeSort, PrimitiveViewState};
 use super::data::{AllocationStackFilter, CapturedSnapshot, PrimitiveSort};
@@ -301,20 +301,16 @@ pub(super) fn draw(
     }
 }
 
-fn draw_capture(
+fn draw_types(
     frame: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
-    areas: [Rect; 4],
+    area: Rect,
+    grid: &mut Grid<TypeRow>,
     snapshot: &CapturedSnapshot,
     view: PrimitiveViewState,
-) -> Result<(), String> {
-    let mut queries = snapshot
-        .ui
-        .primitives
-        .lock()
-        .map_err(|error| format!("The primitive cache is unavailable after a panic: {error}"))?;
+) -> Option<(usize, Family)> {
     let model = snapshot.model().primitives();
-    let types = queries.types.load(
+    let types = grid.load(
         Source::single(0),
         type_sort(view),
         view.type_descending,
@@ -336,11 +332,10 @@ fn draw_capture(
         |left, right| compare_types(left, right, view),
         view.primitive_selected,
     );
-    let selected_type = types.selected(view.primitive_selected).map(|row| (row.index, row.kind));
     grid::draw(
         frame,
         mouse,
-        areas[0],
+        area,
         &types,
         Presentation {
             title: " Primitive Types ".into(),
@@ -367,17 +362,19 @@ fn draw_capture(
             },
         },
     );
-    if areas[1..].iter().all(|area| area.is_empty()) {
-        return Ok(());
-    }
-    let Some((family_index, family_kind)) = selected_type else {
-        draw_dependents(frame, &areas[1..], "Select a primitive type to inspect its operations.");
-        return Ok(());
-    };
-    let family = model
-        .family(family_kind)
-        .expect("a selected family row comes from the same primitive model");
-    let operations = queries.operations.load(
+    types.selected(view.primitive_selected).map(|row| (row.index, row.kind))
+}
+
+fn draw_operations(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    grid: &mut Grid<OperationRow>,
+    family_index: usize,
+    family: &primitives::Family,
+    view: PrimitiveViewState,
+) -> Option<(usize, Operation)> {
+    let operations = grid.load(
         Source::single(u64::try_from(family_index).unwrap_or(u64::MAX)),
         operation_sort(view),
         view.descending,
@@ -401,11 +398,10 @@ fn draw_capture(
         |left, right| compare_operations(left, right, view),
         view.operation_selected,
     );
-    let selected_operation = operations.selected(view.operation_selected).map(|row| (row.index, row.operation));
     grid::draw(
         frame,
         mouse,
-        areas[1],
+        area,
         &operations,
         Presentation {
             title: " Operations ".into(),
@@ -427,6 +423,35 @@ fn draw_capture(
             },
         },
     );
+    operations.selected(view.operation_selected).map(|row| (row.index, row.operation))
+}
+
+fn draw_capture(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    areas: [Rect; 4],
+    snapshot: &CapturedSnapshot,
+    view: PrimitiveViewState,
+) -> Result<(), String> {
+    let mut queries = snapshot
+        .ui
+        .primitives
+        .lock()
+        .map_err(|error| format!("The primitive cache is unavailable after a panic: {error}"))?;
+    let selected_type = draw_types(frame, mouse, areas[0], &mut queries.types, snapshot, view);
+    if areas[1..].iter().all(|area| area.is_empty()) {
+        return Ok(());
+    }
+    let Some((family_index, family_kind)) = selected_type else {
+        draw_dependents(frame, &areas[1..], "Select a primitive type to inspect its operations.");
+        return Ok(());
+    };
+    let family = snapshot
+        .model()
+        .primitives()
+        .family(family_kind)
+        .expect("a selected family row comes from the same primitive model");
+    let selected_operation = draw_operations(frame, mouse, areas[1], &mut queries.operations, family_index, family, view);
     if areas[2..].iter().all(|area| area.is_empty()) {
         return Ok(());
     }
@@ -445,7 +470,8 @@ fn draw_capture(
         u64::from(view.stack_filter == AllocationStackFilter::Application),
         0,
     ]);
-    let hotspots = queries.hotspots.load(
+    let Queries { hotspots, detail, .. } = &mut *queries;
+    let hotspots = hotspots.load(
         source,
         usize::from(view.hotspot_sort == PrimitiveHotspotSort::Location),
         view.hotspot_descending,
@@ -463,7 +489,6 @@ fn draw_capture(
         |left, right| compare_hotspots(left, right, view),
         view.hotspot_selected,
     );
-    let selected_stack = hotspots.selected(view.hotspot_selected).map(|row| row.stack_id.clone());
     let columns = hotspot_columns(areas[2].width);
     grid::draw(
         frame,
@@ -485,7 +510,7 @@ fn draw_capture(
         },
     );
     if !areas[3].is_empty() {
-        draw_stack(frame, areas[3], snapshot, &mut queries.detail, selected_stack, view)?;
+        draw_stack(frame, areas[3], snapshot, detail, hotspots.selected(view.hotspot_selected), view)?;
     }
     Ok(())
 }
@@ -501,15 +526,18 @@ fn draw_stack(
     area: Rect,
     snapshot: &CapturedSnapshot,
     cached: &mut Option<(Option<StackId>, StackDetail)>,
-    selected: Option<Option<StackId>>,
+    selected: Option<&HotspotRow>,
     view: PrimitiveViewState,
 ) -> Result<(), String> {
-    let Some(selected) = selected else {
+    let Some(hotspot) = selected else {
         grid::draw_message(frame, area, " Stack Trace ".into(), "Select a hotspot to inspect its stack.", false);
         return Ok(());
     };
-    if !cached.as_ref().is_some_and(|(key, _)| key == &selected) {
-        *cached = Some((selected.clone(), selected_frames(snapshot, selected.as_ref(), false)?));
+    if cached.as_ref().is_none_or(|(key, _)| key != &hotspot.stack_id) {
+        *cached = Some((
+            hotspot.stack_id.clone(),
+            selected_frames(snapshot, hotspot.stack_id.as_ref(), false)?,
+        ));
     }
     let stack = cached
         .as_ref()

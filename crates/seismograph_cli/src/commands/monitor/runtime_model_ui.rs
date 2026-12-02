@@ -173,14 +173,13 @@ fn draw_capture(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, areas: [Rect;
     };
     if !areas[1].is_empty() {
         let detail = worker_index.map(|worker_index| worker_detail(snapshot, runtime, worker_index));
-        if let Some(worker_index) = worker_index {
-            if queries
+        if let Some(worker_index) = worker_index
+            && queries
                 .worker_detail
                 .as_ref()
                 .is_none_or(|(key, _)| *key != (runtime_id, worker_index))
-            {
-                queries.worker_detail = detail.map(|detail| ((runtime_id, worker_index), detail));
-            }
+        {
+            queries.worker_detail = detail.map(|detail| ((runtime_id, worker_index), detail));
         }
         super::ui::runtime_ui::draw_worker_activity(
             frame,
@@ -244,10 +243,7 @@ fn selected_runtime(snapshot: &CapturedSnapshot, view: RuntimeViewState) -> Opti
     runtimes.get(view.runtime_selected.min(runtimes.len().saturating_sub(1)))
 }
 
-fn workers(
-    runtime: &seismograph_model::runtime::Runtime,
-    focus: RuntimeWorkersFocus,
-) -> impl Iterator<Item = &Worker> + DoubleEndedIterator {
+fn workers(runtime: &seismograph_model::runtime::Runtime, focus: RuntimeWorkersFocus) -> impl DoubleEndedIterator<Item = &Worker> {
     runtime.workers().iter().filter(move |worker| match focus {
         RuntimeWorkersFocus::Asynchronous => !is_blocking(worker),
         RuntimeWorkersFocus::Blocking => is_blocking(worker),
@@ -258,7 +254,7 @@ fn is_blocking(worker: &Worker) -> bool {
     worker.kind() == &WorkerKind::Blocking || worker.summary().executions != 0
 }
 
-fn groups(worker: &Worker, focus: RuntimeWorkersFocus) -> impl Iterator<Item = &TaskGroup> + DoubleEndedIterator {
+fn groups(worker: &Worker, focus: RuntimeWorkersFocus) -> impl DoubleEndedIterator<Item = &TaskGroup> {
     worker.task_groups().iter().filter(move |group| match focus {
         RuntimeWorkersFocus::Asynchronous => group.kind() == &TaskKind::Asynchronous,
         RuntimeWorkersFocus::Blocking => group.kind() == &TaskKind::Blocking,
@@ -518,7 +514,7 @@ fn task_row(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerId>) 
             .model()
             .task_history()
             .task(task.key())
-            .map_or(0, |history| history.events()),
+            .map_or(0, seismograph_model::task_history::TaskHistory::events),
         polls: u64::try_from(local_polls.len()).unwrap_or(u64::MAX),
         maximum_poll: local_polls.iter().map(|poll| duration_nanos(poll.duration())).max(),
         queue: execution.map(|execution| duration_nanos(execution.queue_delay())),
@@ -599,7 +595,7 @@ fn draw_workers(
     let live = runtime
         .workers()
         .iter()
-        .flat_map(|worker| worker.task_groups())
+        .flat_map(seismograph_model::runtime::Worker::task_groups)
         .filter(|group| match view.focus {
             RuntimeWorkersFocus::Asynchronous => group.kind() == &TaskKind::Asynchronous,
             RuntimeWorkersFocus::Blocking => group.kind() == &TaskKind::Blocking,
@@ -987,12 +983,10 @@ pub(super) fn find_task(snapshot: &CapturedSnapshot, mut view: RuntimeViewState,
     let mut unknown = false;
     for (runtime_index, runtime) in model.runtimes().iter().enumerate() {
         for task in runtime.tasks().filter(|task| task.key().task_id().get() == task_id) {
-            match task.kind() {
-                TaskKind::Asynchronous | TaskKind::Blocking => {
-                    found.get_or_insert((runtime_index, runtime, task));
-                }
-                TaskKind::Unknown => unknown = true,
-                _ => unknown = true,
+            if matches!(task.kind(), TaskKind::Asynchronous | TaskKind::Blocking) {
+                found.get_or_insert((runtime_index, runtime, task));
+            } else {
+                unknown = true;
             }
         }
     }
@@ -1008,7 +1002,7 @@ pub(super) fn find_task(snapshot: &CapturedSnapshot, mut view: RuntimeViewState,
     } else {
         RuntimeWorkersFocus::Asynchronous
     };
-    let worker_id = task.workers().first().copied().or(task.origin_worker());
+    let worker_id = task.workers().first().copied().or_else(|| task.origin_worker());
     view.runtime_selected = runtime_index;
     view.focus = focus;
     let workers = sorted_workers(runtime, view);
@@ -1072,7 +1066,7 @@ fn task_summary(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerI
             .model()
             .task_history()
             .task(task.key())
-            .map_or(0, |history| history.events()),
+            .map_or(0, seismograph_model::task_history::TaskHistory::events),
         state: task_state(task.state()).into(),
         worker_ids: task.workers().iter().copied().map(WorkerId::get).collect(),
         kind: task_kind(task.kind()),
@@ -1224,7 +1218,7 @@ fn worker_detail(snapshot: &CapturedSnapshot, runtime: &seismograph_model::runti
         worker_id: worker.key().worker_id().map(WorkerId::get),
         role: worker.role().map_or_else(|| "Unknown".into(), |role| format!("{role:?}")),
         state: worker.state().map_or_else(|| "Unknown".into(), |state| format!("{state:?}")),
-        thread_id: worker.thread_id().map(|thread| thread.get()),
+        thread_id: worker.thread_id().map(seismograph::recorder::thread::ThreadId::get),
         thread_name,
         current_task: worker.current_task().map(TaskId::get),
         park_events: worker.summary().parks,
@@ -1300,7 +1294,6 @@ fn observe_outcome(summary: &mut TaskOutcomeSummary, state: &TaskState) {
         TaskState::Completed => summary.completed = summary.completed.saturating_add(1),
         TaskState::Cancelled => summary.canceled = summary.canceled.saturating_add(1),
         TaskState::Panicked => summary.panicked = summary.panicked.saturating_add(1),
-        TaskState::Unknown => {}
         _ => {}
     }
 }
@@ -1309,7 +1302,6 @@ fn task_kind(kind: &TaskKind) -> RuntimeTaskKind {
     match kind {
         TaskKind::Asynchronous => RuntimeTaskKind::Asynchronous,
         TaskKind::Blocking => RuntimeTaskKind::Blocking,
-        TaskKind::Unknown => RuntimeTaskKind::Unknown,
         _ => RuntimeTaskKind::Unknown,
     }
 }
@@ -1494,22 +1486,17 @@ fn group_maximum_duration(row: &GroupRow) -> String {
 }
 fn group_style(row: &GroupRow, column: usize) -> Style {
     let config = seismograph_model::hotspot::Config::default();
-    let hot = (column == 6
-        && row
-            .maximum_wait
-            .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls_or_runs)))
-        || (column == 6
-            && row
-                .maximum_wait
-                .is_some_and(|value| config.is_long_blocking_queue(signed_duration(value), row.polls_or_runs)))
-        || (column == 8
-            && row
-                .maximum_duration
-                .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls_or_runs)))
-        || (column == 8
-            && row
-                .maximum_duration
-                .is_some_and(|value| config.is_long_blocking_execution(signed_duration(value))));
+    let hot = match column {
+        6 => row.maximum_wait.is_some_and(|value| {
+            let duration = signed_duration(value);
+            config.is_long_async_poll(duration, row.polls_or_runs) || config.is_long_blocking_queue(duration, row.polls_or_runs)
+        }),
+        8 => row.maximum_duration.is_some_and(|value| {
+            let duration = signed_duration(value);
+            config.is_long_async_poll(duration, row.polls_or_runs) || config.is_long_blocking_execution(duration)
+        }),
+        _ => false,
+    };
     if hot {
         Style::default().fg(Color::Yellow)
     } else {

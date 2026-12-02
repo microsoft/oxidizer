@@ -1379,10 +1379,7 @@ mod tests {
     use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
     use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
     use seismograph::recorder::thread::{ThreadId, ThreadLog};
-    use seismograph_rallocator::callers::{
-        AddressLookup, AddressLookupFields, Callers, CallersFields, Event as AllocationEvent, EventFields as AllocationEventFields,
-        EventKind as AllocationEventKind, HeapKind,
-    };
+    use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
 
     use super::super::app::{CacheFocus, RuntimeWorkersFocus};
     use super::*;
@@ -1415,33 +1412,12 @@ mod tests {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the representative capture intentionally exercises every monitor panel from one coherent fixture"
-    )]
     fn representative_capture() -> Box<CapturedSnapshot> {
         representative_capture_with_native(Some(crate::native_view::fixture::snapshot()))
     }
 
-    fn representative_capture_with_native(native: Option<seismograph_rallocator::native::Snapshot>) -> Box<CapturedSnapshot> {
-        let allocation_event = |allocation_id, thread, kind, size, align, stack: Vec<u64>| {
-            AllocationEvent::from_fields(AllocationEventFields {
-                thread_log_id: 1,
-                event_thread_id: thread,
-                sequence: allocation_id,
-                allocation_id,
-                kind,
-                heap_id: 1,
-                heap_kind: HeapKind::General,
-                freed_after_heap_release: false,
-                address: allocation_id * 16,
-                size,
-                align,
-                call_stack: stack,
-            })
-        };
+    fn representative_allocator() -> Snapshot {
         let mut allocator = Snapshot::new();
-        allocator.native = native.clone().map(std::sync::Arc::new);
         allocator.stats.live_bytes = 100_000;
         allocator.stats.peak_live_bytes = 200_000;
         allocator.stats.mapped_bytes = 400_000;
@@ -1511,20 +1487,11 @@ mod tests {
                 upper_bound: 64,
             },
         });
-        allocator.callers = Some(Callers::from_fields(CallersFields {
-            session_id: 1,
-            total_events: 4,
-            lost_events: 1,
-            threads: Vec::new(),
-            events: vec![
-                allocation_event(1, 1, AllocationEventKind::Allocated, 32, 8, vec![0x9000, 0x1000]),
-                allocation_event(2, 1, AllocationEventKind::Allocated, 100_000, 8, vec![0x2000]),
-                allocation_event(3, 1, AllocationEventKind::Allocated, 32, 128 * 1024, Vec::new()),
-                allocation_event(1, 2, AllocationEventKind::Deallocated, 32, 8, vec![0x3000]),
-            ],
-            thread_names: Vec::new(),
-        }));
-        let addresses = vec![
+        allocator
+    }
+
+    fn representative_addresses() -> Vec<AddressLookup> {
+        vec![
             AddressLookup::from_fields(AddressLookupFields {
                 address: 0x1000,
                 symbol: Some("app::allocate".into()),
@@ -1553,9 +1520,10 @@ mod tests {
                 line: Some(1),
                 column: None,
             }),
-        ];
-        allocator.addresses = addresses.clone();
+        ]
+    }
 
+    fn representative_events() -> Events {
         let allocation_payload = |id| {
             use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
             EventPayload::Allocation(Allocation {
@@ -1569,7 +1537,7 @@ mod tests {
                 alignment: 8,
             })
         };
-        let events = Events {
+        let mut events = Events {
             clock: EventClock::ProcessMonotonic,
             total_events: 10,
             lost_events: 1,
@@ -1598,170 +1566,196 @@ mod tests {
                 runtime_event(2, 6, EventKind::Deallocation, allocation_payload(9), &[0x3000]),
                 runtime_event(1, 12, EventKind::Allocation, allocation_payload(10), &[]),
                 runtime_event(2, 13, EventKind::Deallocation, allocation_payload(10), &[]),
-                runtime_event(
-                    1,
-                    14,
-                    EventKind::IoReadStarted,
-                    EventPayload::Io(IoEvent {
-                        operation_id: IoOperationId::from_raw(1).unwrap(),
-                        resource_id: IoResourceId::from_raw(2).unwrap(),
-                        buffer_id: BufferId::from_raw(3),
-                        requested_bytes: 4_096,
-                        completed_bytes: 0,
-                        buffer_len: 8_192,
-                        buffer_span_count: 2,
-                        resource_kind: IoResourceKind::File,
-                        outcome: IoOutcome::Pending,
-                    }),
-                    &[],
-                ),
-                runtime_event(
-                    1,
-                    15,
-                    EventKind::IoReadFinished,
-                    EventPayload::Io(IoEvent {
-                        operation_id: IoOperationId::from_raw(1).unwrap(),
-                        resource_id: IoResourceId::from_raw(2).unwrap(),
-                        buffer_id: BufferId::from_raw(3),
-                        requested_bytes: 4_096,
-                        completed_bytes: 2_048,
-                        buffer_len: 10_240,
-                        buffer_span_count: 3,
-                        resource_kind: IoResourceKind::File,
-                        outcome: IoOutcome::Success,
-                    }),
-                    &[],
-                ),
-                runtime_event(
-                    2,
-                    16,
-                    EventKind::CacheHit,
-                    EventPayload::Numeric(NumericEvent {
-                        object_id: ObjectId::new(0x1234),
-                        value: 0,
-                    }),
-                    &[],
-                ),
-                runtime_event(
-                    2,
-                    17,
-                    EventKind::CacheMiss,
-                    EventPayload::Numeric(NumericEvent {
-                        object_id: ObjectId::new(0x1234),
-                        value: 0,
-                    }),
-                    &[],
-                ),
-                runtime_event(
-                    1,
-                    7,
-                    EventKind::TaskSpawned,
-                    EventPayload::Runtime(RuntimeEvent {
-                        runtime_id: RuntimeId::from_raw(1).unwrap(),
-                        worker_id: None,
-                        type_id: None,
-                        subject_id: 10,
-                        related_id: 0,
-                        value_0: 11,
-                        value_1: 0,
-                    }),
-                    &[0x1000],
-                ),
-                runtime_event(
-                    1,
-                    8,
-                    EventKind::TaskPollStarted,
-                    EventPayload::Runtime(RuntimeEvent {
-                        runtime_id: RuntimeId::from_raw(1).unwrap(),
-                        worker_id: Some(WorkerId::from_raw(2).unwrap()),
-                        type_id: None,
-                        subject_id: 10,
-                        related_id: 0,
-                        value_0: 25,
-                        value_1: 1,
-                    }),
-                    &[],
-                ),
-                runtime_event(
-                    1,
-                    9,
-                    EventKind::TaskPollFinished,
-                    EventPayload::Runtime(RuntimeEvent {
-                        runtime_id: RuntimeId::from_raw(1).unwrap(),
-                        worker_id: Some(WorkerId::from_raw(2).unwrap()),
-                        type_id: None,
-                        subject_id: 10,
-                        related_id: 0,
-                        value_0: 200,
-                        value_1: 1,
-                    }),
-                    &[],
-                ),
-                runtime_event(
-                    3,
-                    10,
-                    EventKind::WorkerStarted,
-                    EventPayload::Runtime(RuntimeEvent {
-                        runtime_id: RuntimeId::from_raw(1).unwrap(),
-                        worker_id: Some(WorkerId::from_raw(3).unwrap()),
-                        type_id: None,
-                        subject_id: 3,
-                        related_id: 0,
-                        value_0: 2,
-                        value_1: u64::from(u32::MAX),
-                    }),
-                    &[],
-                ),
-                runtime_event(
-                    1,
-                    11,
-                    EventKind::TaskEnqueued,
-                    EventPayload::Runtime(RuntimeEvent {
-                        runtime_id: RuntimeId::from_raw(1).unwrap(),
-                        worker_id: None,
-                        type_id: None,
-                        subject_id: 20,
-                        related_id: 10,
-                        value_0: 12,
-                        value_1: 0,
-                    }),
-                    &[0x1000],
-                ),
-                runtime_event(
-                    3,
-                    12,
-                    EventKind::TaskMaterialized,
-                    EventPayload::Runtime(RuntimeEvent {
-                        runtime_id: RuntimeId::from_raw(1).unwrap(),
-                        worker_id: Some(WorkerId::from_raw(3).unwrap()),
-                        type_id: None,
-                        subject_id: 20,
-                        related_id: 0,
-                        value_0: 50,
-                        value_1: 17,
-                    }),
-                    &[],
-                ),
-                runtime_event(
-                    3,
-                    13,
-                    EventKind::TaskCompleted,
-                    EventPayload::Runtime(RuntimeEvent {
-                        runtime_id: RuntimeId::from_raw(1).unwrap(),
-                        worker_id: Some(WorkerId::from_raw(3).unwrap()),
-                        type_id: None,
-                        subject_id: 20,
-                        related_id: 0,
-                        value_0: 300,
-                        value_1: 0,
-                    }),
-                    &[],
-                ),
             ],
         };
+        events.events.extend(io_and_cache_events());
+        events.events.extend(async_task_events());
+        events.events.extend(blocking_task_events());
+        events
+    }
+
+    fn io_and_cache_events() -> [Event; 4] {
+        [
+            runtime_event(
+                1,
+                14,
+                EventKind::IoReadStarted,
+                EventPayload::Io(IoEvent {
+                    operation_id: IoOperationId::from_raw(1).unwrap(),
+                    resource_id: IoResourceId::from_raw(2).unwrap(),
+                    buffer_id: BufferId::from_raw(3),
+                    requested_bytes: 4_096,
+                    completed_bytes: 0,
+                    buffer_len: 8_192,
+                    buffer_span_count: 2,
+                    resource_kind: IoResourceKind::File,
+                    outcome: IoOutcome::Pending,
+                }),
+                &[],
+            ),
+            runtime_event(
+                1,
+                15,
+                EventKind::IoReadFinished,
+                EventPayload::Io(IoEvent {
+                    operation_id: IoOperationId::from_raw(1).unwrap(),
+                    resource_id: IoResourceId::from_raw(2).unwrap(),
+                    buffer_id: BufferId::from_raw(3),
+                    requested_bytes: 4_096,
+                    completed_bytes: 2_048,
+                    buffer_len: 10_240,
+                    buffer_span_count: 3,
+                    resource_kind: IoResourceKind::File,
+                    outcome: IoOutcome::Success,
+                }),
+                &[],
+            ),
+            runtime_event(
+                2,
+                16,
+                EventKind::CacheHit,
+                EventPayload::Numeric(NumericEvent {
+                    object_id: ObjectId::new(0x1234),
+                    value: 0,
+                }),
+                &[],
+            ),
+            runtime_event(
+                2,
+                17,
+                EventKind::CacheMiss,
+                EventPayload::Numeric(NumericEvent {
+                    object_id: ObjectId::new(0x1234),
+                    value: 0,
+                }),
+                &[],
+            ),
+        ]
+    }
+
+    fn async_task_events() -> [Event; 3] {
+        [
+            runtime_event(
+                1,
+                7,
+                EventKind::TaskSpawned,
+                EventPayload::Runtime(RuntimeEvent {
+                    runtime_id: RuntimeId::from_raw(1).unwrap(),
+                    worker_id: None,
+                    type_id: None,
+                    subject_id: 10,
+                    related_id: 0,
+                    value_0: 11,
+                    value_1: 0,
+                }),
+                &[0x1000],
+            ),
+            runtime_event(
+                1,
+                8,
+                EventKind::TaskPollStarted,
+                EventPayload::Runtime(RuntimeEvent {
+                    runtime_id: RuntimeId::from_raw(1).unwrap(),
+                    worker_id: Some(WorkerId::from_raw(2).unwrap()),
+                    type_id: None,
+                    subject_id: 10,
+                    related_id: 0,
+                    value_0: 25,
+                    value_1: 1,
+                }),
+                &[],
+            ),
+            runtime_event(
+                1,
+                9,
+                EventKind::TaskPollFinished,
+                EventPayload::Runtime(RuntimeEvent {
+                    runtime_id: RuntimeId::from_raw(1).unwrap(),
+                    worker_id: Some(WorkerId::from_raw(2).unwrap()),
+                    type_id: None,
+                    subject_id: 10,
+                    related_id: 0,
+                    value_0: 200,
+                    value_1: 1,
+                }),
+                &[],
+            ),
+        ]
+    }
+
+    fn blocking_task_events() -> [Event; 4] {
+        [
+            runtime_event(
+                3,
+                10,
+                EventKind::WorkerStarted,
+                EventPayload::Runtime(RuntimeEvent {
+                    runtime_id: RuntimeId::from_raw(1).unwrap(),
+                    worker_id: Some(WorkerId::from_raw(3).unwrap()),
+                    type_id: None,
+                    subject_id: 3,
+                    related_id: 0,
+                    value_0: 2,
+                    value_1: u64::from(u32::MAX),
+                }),
+                &[],
+            ),
+            runtime_event(
+                1,
+                11,
+                EventKind::TaskEnqueued,
+                EventPayload::Runtime(RuntimeEvent {
+                    runtime_id: RuntimeId::from_raw(1).unwrap(),
+                    worker_id: None,
+                    type_id: None,
+                    subject_id: 20,
+                    related_id: 10,
+                    value_0: 12,
+                    value_1: 0,
+                }),
+                &[0x1000],
+            ),
+            runtime_event(
+                3,
+                12,
+                EventKind::TaskMaterialized,
+                EventPayload::Runtime(RuntimeEvent {
+                    runtime_id: RuntimeId::from_raw(1).unwrap(),
+                    worker_id: Some(WorkerId::from_raw(3).unwrap()),
+                    type_id: None,
+                    subject_id: 20,
+                    related_id: 0,
+                    value_0: 50,
+                    value_1: 17,
+                }),
+                &[],
+            ),
+            runtime_event(
+                3,
+                13,
+                EventKind::TaskCompleted,
+                EventPayload::Runtime(RuntimeEvent {
+                    runtime_id: RuntimeId::from_raw(1).unwrap(),
+                    worker_id: Some(WorkerId::from_raw(3).unwrap()),
+                    type_id: None,
+                    subject_id: 20,
+                    related_id: 0,
+                    value_0: 300,
+                    value_1: 0,
+                }),
+                &[],
+            ),
+        ]
+    }
+
+    fn representative_capture_with_native(native: Option<seismograph_rallocator::native::Snapshot>) -> Box<CapturedSnapshot> {
+        let addresses = representative_addresses();
+        let mut allocator = representative_allocator();
+        allocator.native = native.clone().map(std::sync::Arc::new);
+        allocator.addresses.clone_from(&addresses);
         let decoded = seismograph::snapshot::DecodedSnapshot {
             capture_duration_nanos: 1,
-            events,
+            events: representative_events(),
             sources: native
                 .map(|native| crate::mimalloc_view::fixture::source(&native.into()))
                 .into_iter()
@@ -1772,7 +1766,7 @@ mod tests {
         let deallocated = super::super::data::deallocated_allocations(&allocator);
         let filter_index = std::sync::Arc::new(super::super::filter_index::FilterIndex::new(
             decoded,
-            Some(allocator.clone()),
+            Some(allocator),
             None,
             addresses,
             deallocated,

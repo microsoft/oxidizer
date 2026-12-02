@@ -471,7 +471,6 @@ impl App {
             _ => {}
         }
         let selected = match target {
-            ListTarget::HeapBuckets => return,
             ListTarget::Allocations => &mut self.allocation_view.selected,
             ListTarget::PrimitiveTypes => {
                 self.primitive_view.focus = PrimitiveFocus::Types;
@@ -519,6 +518,7 @@ impl App {
             }
             ListTarget::HotspotFindings => &mut self.hotspot_view.selected,
             ListTarget::Applications
+            | ListTarget::HeapBuckets
             | ListTarget::NativeSubsystems
             | ListTarget::NativeClasses
             | ListTarget::NativeMemory
@@ -728,10 +728,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one regression verifies consistent click sorting across every diagnostic table"
-    )]
     fn metric_header_clicks_select_and_reverse_sorting() {
         let mut app = App::offline("capture.seismograph".into());
         if let Screen::Offline { tab, .. } = &mut app.screen {

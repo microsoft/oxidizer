@@ -6,7 +6,7 @@
 use std::cmp::Ordering;
 
 use ratatui::layout::{Alignment, Rect};
-use seismograph_model::cache::{TierKey, TierRole};
+use seismograph_model::cache::{Tier, TierKey, TierRole};
 
 use super::app::{CacheFocus, CacheOperationSort, CacheTierSort, CacheViewState};
 use super::data::CapturedSnapshot;
@@ -254,8 +254,20 @@ pub(super) fn draw(
         return;
     };
     let tier = model.get(&key).expect("a selected tier row comes from the same cache model");
+    draw_outcomes(frame, mouse, areas[1], &mut queries.outcomes, tier, view);
+}
+
+fn draw_outcomes(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    grid: &mut Grid<OutcomeRow>,
+    tier: &Tier,
+    view: CacheViewState,
+) {
+    let key = tier.key();
     let source = Source::pair(key.id().get(), u64::from(matches!(key.role(), TierRole::Fallback)));
-    let outcomes = queries.outcomes.load(
+    let outcomes = grid.load(
         source,
         usize::from(view.operation_sort == CacheOperationSort::Events),
         view.operation_descending,
@@ -274,7 +286,7 @@ pub(super) fn draw(
     grid::draw(
         frame,
         mouse,
-        areas[1],
+        area,
         &outcomes,
         Presentation {
             title: " Outcomes ".into(),
