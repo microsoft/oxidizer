@@ -52,7 +52,7 @@ pub(super) fn prepare_with_progress(
         if error.is_invalid_source() {
             error.to_string()
         } else {
-            format!("Failed to build pure capture model: {error}")
+            format!("Snapshot model construction failed: {error}")
         }
     })?;
     progress(Phase::AllocationIndex);
@@ -456,10 +456,10 @@ mod tests {
         assert_eq!(
             (
                 filtered.model().capture().capture_duration_nanos(),
-                filtered.model().capture().total_events(),
-                filtered.model().capture().lost_events(),
+                filtered.model().capture().events().summary().reported,
+                filtered.model().capture().events().summary().lost,
             ),
-            (123, 6, 7),
+            (123, Some(6), Some(7)),
         );
         assert_eq!(
             filtered
@@ -498,7 +498,7 @@ mod tests {
 
         assert_eq!(
             error,
-            "Failed to build pure capture model: retained cache event does not contain an object or numeric payload"
+            "Snapshot model construction failed: retained cache event does not contain an object or numeric payload"
         );
         assert_eq!(phases, ["DecodeRuntime", "Model"]);
     }

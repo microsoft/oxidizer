@@ -7,6 +7,18 @@
 //! more [`Finding`] values. [`Analyzer`] combines analyses and applies the
 //! shared ordering, deduplication, category caps, and report limit. It does not
 //! query SQL or format terminal widgets.
+//!
+//! # Examples
+//!
+//! ```
+//! use seismograph_model::Model;
+//! use seismograph_model::hotspot::{Analyzer, Config};
+//!
+//! let model = Model::from_snapshot(Default::default())?;
+//! let report = Analyzer::new(Config::default()).analyze(&model);
+//! assert!(report.findings.is_empty());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 mod allocation;
 mod analyzer;

@@ -42,7 +42,7 @@ pub mod threads;
 use std::fmt;
 use std::sync::Arc;
 
-pub use capture::{Capture, CaptureSummary};
+pub use capture::Capture;
 pub use enums::EnumExt;
 pub use error::Error;
 pub use events::{EventCollection, EventId, EventRange, EventRef, EventSummary, StackId};
@@ -59,7 +59,6 @@ pub struct Model {
 }
 
 pub(crate) struct ModelData {
-    pub(crate) summary: CaptureSummary,
     pub(crate) capture: Capture,
     pub(crate) allocations: allocations::Model,
     pub(crate) cache: cache::Model,
@@ -85,12 +84,6 @@ impl Model {
     /// schema, contains malformed data, or conflicts with its source identity.
     pub fn from_snapshot(snapshot: seismograph::snapshot::DecodedSnapshot) -> Result<Self, Error> {
         build::model(snapshot).map(|data| Self { data: Arc::new(data) })
-    }
-
-    /// Returns the capture summary for this logical model.
-    #[must_use]
-    pub fn summary(&self) -> &CaptureSummary {
-        &self.data.summary
     }
 
     /// Returns capture data for this logical model.

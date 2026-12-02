@@ -24,28 +24,12 @@ pub struct Analyzer {
 }
 
 impl Analyzer {
-    /// Creates an analyzer with the default configuration.
+    /// Creates the built-in analyzer set with the given configuration.
     ///
-    /// Use [`Self::default`] for the current built-in set. An empty collection
-    /// intentionally produces only the capture warning.
+    /// Use [`Self::custom`] to run a different set of analyses.
     #[must_use]
-    pub fn new(analyses: Vec<Box<dyn Analysis>>) -> Self {
-        Self::with_config(analyses, Config::default())
-    }
-
-    /// Creates an analyzer with customer configuration.
-    #[must_use]
-    pub fn with_config(analyses: Vec<Box<dyn Analysis>>, config: Config) -> Self {
-        Self {
-            analyses: analyses.into_boxed_slice(),
-            config,
-        }
-    }
-
-    /// Creates the current built-in analysis set with customer configuration.
-    #[must_use]
-    pub fn standard(config: Config) -> Self {
-        Self::with_config(
+    pub fn new(config: Config) -> Self {
+        Self::custom(
             vec![
                 Box::new(ContentionAnalysis),
                 Box::new(AllocationAnalysis),
@@ -56,6 +40,37 @@ impl Analyzer {
             ],
             config,
         )
+    }
+
+    /// Creates an analyzer from an ordered set of analyses.
+    ///
+    /// An empty set produces only the capture warning.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use seismograph_model::Model;
+    /// use seismograph_model::hotspot::{Analysis, Analyzer, Config, Finding};
+    ///
+    /// struct NoFindings;
+    ///
+    /// impl Analysis for NoFindings {
+    ///     fn analyze(&self, _model: &Model, _config: &Config) -> Vec<Finding> {
+    ///         Vec::new()
+    ///     }
+    /// }
+    ///
+    /// let model = Model::from_snapshot(Default::default())?;
+    /// let analyzer = Analyzer::custom(vec![Box::new(NoFindings)], Config::default());
+    /// assert!(analyzer.analyze(&model).findings.is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn custom(analyses: Vec<Box<dyn Analysis>>, config: Config) -> Self {
+        Self {
+            analyses: analyses.into_boxed_slice(),
+            config,
+        }
     }
 
     /// Returns the active thresholds and limits.
@@ -102,16 +117,17 @@ impl Analyzer {
             .take(self.config.max_findings)
             .collect();
 
+        let events = model.capture().events().summary();
         Report {
             findings,
-            capture_warning: capture_warning(model.summary().reported, model.summary().lost),
+            capture_warning: capture_warning(events.reported, events.lost),
         }
     }
 }
 
 impl Default for Analyzer {
     fn default() -> Self {
-        Self::standard(Config::default())
+        Self::new(Config::default())
     }
 }
 
@@ -144,7 +160,10 @@ fn same_visible_finding(left: &Finding, right: &Finding) -> bool {
     left.category == right.category && left.title == right.title && left.location == right.location
 }
 
-fn capture_warning(total_events: u64, lost_events: u64) -> Option<String> {
+fn capture_warning(total_events: Option<u64>, lost_events: Option<u64>) -> Option<String> {
+    let (Some(total_events), Some(lost_events)) = (total_events, lost_events) else {
+        return None;
+    };
     if total_events == 0 || u128::from(lost_events) * 100 < u128::from(total_events) * 5 {
         return None;
     }

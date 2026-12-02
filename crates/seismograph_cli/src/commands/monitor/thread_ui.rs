@@ -607,7 +607,7 @@ fn draw_capture(
                         numeric,
                         own: object.own_events(),
                         related: object.related_events(),
-                        total: object.total_events(),
+                        total: object.own_events().saturating_add(object.related_events()),
                     }
                 })
                 .collect()

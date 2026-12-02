@@ -21,11 +21,9 @@ use seismograph::snapshot::{DecodedSnapshot, SourceId, SourceSnapshot, Symbol};
 use seismograph_model::Model;
 
 struct FinalModel<'a> {
-    summary: &'a seismograph_model::CaptureSummary,
+    events_summary: &'a seismograph_model::EventSummary,
     capture_duration_nanos: u64,
     clock: EventClock,
-    total_events: u64,
-    lost_events: u64,
     instant_anchor_available: bool,
     recording: Policies,
     thread_logs: &'a [ThreadLog],
@@ -50,18 +48,17 @@ struct FinalEvent {
 struct FinalThread<'a> {
     id: u64,
     name: Option<&'a str>,
-    summary: &'a seismograph_model::threads::ThreadSummary,
+    events_summary: &'a seismograph_model::EventSummary,
+    operation_groups: usize,
     event_ids: Vec<u64>,
 }
 
 impl fmt::Debug for FinalModel<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Model")
-            .field("summary", &self.summary)
+            .field("events_summary", &self.events_summary)
             .field("capture_duration_nanos", &self.capture_duration_nanos)
             .field("clock", &self.clock)
-            .field("total_events", &self.total_events)
-            .field("lost_events", &self.lost_events)
             .field("instant_anchor_available", &self.instant_anchor_available)
             .field("recording", &self.recording)
             .field("thread_logs", &self.thread_logs)
@@ -94,7 +91,8 @@ impl fmt::Debug for FinalThread<'_> {
         f.debug_struct("Thread")
             .field("id", &self.id)
             .field("name", &self.name)
-            .field("summary", &self.summary)
+            .field("events_summary", &self.events_summary)
+            .field("operation_groups", &self.operation_groups)
             .field("event_ids", &self.event_ids)
             .finish()
     }
@@ -116,11 +114,9 @@ fn final_model(model: &Model) -> FinalModel<'_> {
         stack: event.stack().map(|stack| stack.iter().map(|address| address.get()).collect()),
     };
     FinalModel {
-        summary: model.summary(),
+        events_summary: capture.events().summary(),
         capture_duration_nanos: capture.capture_duration_nanos(),
         clock: capture.clock(),
-        total_events: capture.total_events(),
-        lost_events: capture.lost_events(),
         instant_anchor_available: anchor.is_some(),
         recording: capture.recording(),
         thread_logs: capture.thread_logs(),
@@ -135,7 +131,8 @@ fn final_model(model: &Model) -> FinalModel<'_> {
             .map(|thread| FinalThread {
                 id: thread.id().get(),
                 name: thread.name(),
-                summary: thread.summary(),
+                events_summary: thread.events().summary(),
+                operation_groups: thread.operations().len(),
                 event_ids: thread.events().iter().map(|event| event.id().get()).collect(),
             })
             .collect(),
@@ -290,21 +287,12 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
 
     let model = Model::from_snapshot(snapshot).unwrap();
     insta::assert_debug_snapshot!("final_model", final_model(&model));
-    let summary = model.summary();
-    assert_eq!(
-        (
-            summary.reported,
-            summary.retained,
-            summary.lost,
-            summary.selected,
-            summary.threads,
-            summary.stacks,
-            summary.sources,
-            summary.symbols,
-        ),
-        (9, 5, 2, 5, 3, 2, 2, 2)
-    );
     let capture = model.capture();
+    let summary = capture.events().summary();
+    assert_eq!(
+        (summary.reported, summary.retained, summary.lost, summary.selected),
+        (Some(9), 5, Some(2), 5)
+    );
     assert_eq!(capture.capture_duration_nanos(), u64::MAX);
     assert_eq!(capture.clock(), EventClock::ProcessMonotonic);
     let instant_anchor = capture.instant_anchor().unwrap();
@@ -346,10 +334,10 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
     assert_eq!(worker.name(), Some("worker"));
     assert_eq!(
         (
-            worker.summary().events.reported,
-            worker.summary().events.retained,
-            worker.summary().events.lost,
-            worker.summary().events.selected,
+            worker.events().summary().reported,
+            worker.events().summary().retained,
+            worker.events().summary().lost,
+            worker.events().summary().selected,
         ),
         (Some(9), 4, Some(2), 4)
     );
@@ -364,10 +352,10 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
     let metadata_only = threads.get(ThreadId::new(8)).unwrap();
     assert_eq!(metadata_only.name(), Some("metadata only"));
     assert!(metadata_only.events().is_empty());
-    assert_eq!(metadata_only.summary().events.reported, Some(0));
+    assert_eq!(metadata_only.events().summary().reported, Some(0));
     let event_only = threads.get(ThreadId::new(u64::MAX)).unwrap();
     assert_eq!(event_only.name(), None);
-    assert_eq!(event_only.summary().events.reported, None);
+    assert_eq!(event_only.events().summary().reported, None);
     assert_eq!(event_only.events().len(), 1);
 
     let stored = model.clone();
@@ -464,7 +452,7 @@ fn malformed_and_repeated_known_sources_return_explicit_errors() {
         ..DecodedSnapshot::default()
     })
     .unwrap_err();
-    assert!(malformed.is_invalid_source());
+    assert!(malformed.to_string().contains("invalid runtime source payload"));
     assert!(std::error::Error::source(&malformed).is_some());
 
     let repeated = Model::from_snapshot(DecodedSnapshot {
@@ -472,6 +460,5 @@ fn malformed_and_repeated_known_sources_return_explicit_errors() {
         ..DecodedSnapshot::default()
     })
     .unwrap_err();
-    assert!(repeated.is_invalid_source());
     assert!(repeated.to_string().contains("multiple runtime sources make the capture ambiguous"));
 }

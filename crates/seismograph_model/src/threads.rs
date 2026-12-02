@@ -29,22 +29,6 @@ pub struct Summary {
     pub events: EventSummary,
 }
 
-/// Summary of one logical thread.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ThreadSummary {
-    /// Event counts for this thread.
-    pub events: EventSummary,
-    operation_groups: u64,
-}
-
-impl ThreadSummary {
-    /// Returns operation groups with retained relationship evidence.
-    #[must_use]
-    pub const fn operation_groups(&self) -> u64 {
-        self.operation_groups
-    }
-}
-
 /// Immutable logical threads for one capture.
 pub struct Model {
     summary: Summary,
@@ -55,7 +39,6 @@ pub struct Model {
 pub struct Thread {
     id: ThreadId,
     name_log_index: Option<usize>,
-    summary: ThreadSummary,
     events: EventCollection,
     operations: Box<[ThreadOperation]>,
 }
@@ -114,7 +97,6 @@ pub struct RelatedObject {
     identity: ObjectIdentity,
     own_events: u64,
     related_events: u64,
-    total_events: u64,
     own_stacks: Arc<[StackGroup]>,
     related_stacks: Arc<[StackGroup]>,
 }
@@ -204,10 +186,6 @@ impl Builder {
                 Thread {
                     id,
                     name_log_index: thread.name_log_index,
-                    summary: ThreadSummary {
-                        events: events_summary.clone(),
-                        operation_groups: u64::try_from(operations.len()).unwrap_or(u64::MAX),
-                    },
                     events: EventCollection::new(Arc::clone(storage), thread.events, events_summary),
                     operations,
                 }
@@ -284,12 +262,6 @@ impl Thread {
         self.name_log_index
             .and_then(|index| self.events.storage.thread_logs.get(index))
             .map(|log| log.name.as_str())
-    }
-
-    /// Returns this thread's summary.
-    #[must_use]
-    pub fn summary(&self) -> &ThreadSummary {
-        &self.summary
     }
 
     /// Returns this thread's retained events.
@@ -454,7 +426,6 @@ fn add_relationship_object(
                     identity: object.identity(),
                     own_events,
                     related_events: history.events,
-                    total_events: own_events.saturating_add(history.events),
                     own_stacks: Arc::clone(&own_stacks),
                     related_stacks: Arc::clone(&history.stacks),
                 });
@@ -610,12 +581,6 @@ impl RelatedObject {
         self.related_events
     }
 
-    /// Returns the saturated sum of own and related events.
-    #[must_use]
-    pub const fn total_events(&self) -> u64 {
-        self.total_events
-    }
-
     /// Returns owning-side raw stack groups.
     #[must_use]
     pub fn own_stacks(&self) -> &[StackGroup] {
@@ -654,7 +619,8 @@ impl std::fmt::Debug for Thread {
         f.debug_struct("Thread")
             .field("id", &self.id)
             .field("name", &self.name())
-            .field("summary", &self.summary)
+            .field("events", &self.events.summary())
+            .field("operations", &self.operations.len())
             .finish_non_exhaustive()
     }
 }

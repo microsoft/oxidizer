@@ -125,7 +125,7 @@ fn built_in_contention_uses_retained_model_evidence_and_customer_thresholds() {
 
     let mut config = Config::default();
     config.contention_events = 40;
-    let report = Analyzer::standard(config).analyze(&model);
+    let report = Analyzer::new(config).analyze(&model);
 
     assert_eq!(report.findings.len(), 1);
     let finding = &report.findings[0];
@@ -143,7 +143,7 @@ fn analyzer_accepts_complete_and_filtered_models() {
         .unwrap();
     let mut config = Config::default();
     config.contention_events = 40;
-    let analyzer = Analyzer::standard(config);
+    let analyzer = Analyzer::new(config);
 
     assert_eq!(model.capture().events().len(), 100);
     assert_eq!(filtered.capture().events().len(), 50);
@@ -162,7 +162,7 @@ fn analyzer_keeps_nonadjacent_duplicates_and_applies_stable_ties() {
         finding(Category::Allocation, FindingKind::Allocation, "same", "same", 70),
         finding(Category::AsyncRuntime, FindingKind::LongAsyncPoll, "async", "same", 60),
     ];
-    let report = Analyzer::new(vec![Box::new(FixedAnalysis { findings })]).analyze(&empty_model(0, 0));
+    let report = Analyzer::custom(vec![Box::new(FixedAnalysis { findings })], Config::default()).analyze(&empty_model(0, 0));
 
     assert_eq!(
         report.findings.iter().map(|finding| finding.score).collect::<Vec<_>>(),
@@ -209,7 +209,7 @@ fn analyzer_applies_slow_poll_category_and_report_caps() {
         )
     });
     let findings = slow.chain(asynchronous).chain(allocations).chain(cache).collect();
-    let report = Analyzer::new(vec![Box::new(FixedAnalysis { findings })]).analyze(&empty_model(0, 0));
+    let report = Analyzer::custom(vec![Box::new(FixedAnalysis { findings })], Config::default()).analyze(&empty_model(0, 0));
 
     assert_eq!(report.findings.len(), 20);
     assert_eq!(

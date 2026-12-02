@@ -81,10 +81,8 @@ pub struct Occurrence {
 pub struct HistoryId(u64);
 
 impl HistoryId {
-    /// Returns the zero-based history position.
-    #[must_use]
-    pub const fn get(&self) -> u64 {
-        self.0
+    fn index(&self) -> Option<usize> {
+        usize::try_from(self.0).ok()
     }
 }
 
@@ -311,9 +309,9 @@ impl Model {
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice();
-                let events = operations
-                    .iter()
-                    .fold(0_u64, |total, operation| total.saturating_add(operation.summary()));
+                let events = operations.iter().fold(0_u64, |total, operation| {
+                    total.saturating_add(u64::try_from(operation.occurrences.len()).unwrap_or(u64::MAX))
+                });
                 (key.clone(), TaskHistory { key, events, operations })
             })
             .collect();
@@ -347,7 +345,7 @@ impl Model {
     /// Finds one canonical related object history.
     #[must_use]
     pub fn history(&self, id: &HistoryId) -> Option<&ObjectHistory> {
-        usize::try_from(id.get()).ok().and_then(|index| self.histories.get(index))
+        id.index().and_then(|index| self.histories.get(index))
     }
 
     /// Finds one selected event by its original capture identity.
@@ -398,12 +396,6 @@ impl TaskOperation {
     #[must_use]
     pub const fn operation(&self) -> Operation {
         self.operation
-    }
-
-    /// Returns the number of attributed occurrences.
-    #[must_use]
-    pub fn summary(&self) -> u64 {
-        u64::try_from(self.occurrences.len()).unwrap_or(u64::MAX)
     }
 
     /// Returns actor occurrences in chronological history order.

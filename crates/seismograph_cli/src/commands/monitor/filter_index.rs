@@ -87,10 +87,11 @@ struct IndexedAllocation {
 #[cfg(test)]
 fn events_header(model: &seismograph_model::Model) -> Events {
     let capture = model.capture();
+    let summary = capture.events().summary();
     Events {
         clock: capture.clock(),
-        total_events: capture.total_events(),
-        lost_events: capture.lost_events(),
+        total_events: summary.reported.unwrap_or(0),
+        lost_events: summary.lost.unwrap_or(0),
         recording: capture.recording(),
         threads: capture.thread_logs().to_vec(),
         events: Vec::new(),
@@ -283,12 +284,13 @@ impl FilterIndex {
     }
 
     fn metadata(model: &seismograph_model::Model) -> CaptureMetadata {
+        let events = model.capture().events().summary();
         CaptureMetadata {
             allocation_counters: Some(AllocationCounters {
                 thread_count: u64::try_from(model.allocations().owners().len()).unwrap_or(u64::MAX),
-                total_events: model.capture().total_events(),
+                total_events: events.reported.unwrap_or(0),
                 retained_events: u64::try_from(model.allocations().records().len()).unwrap_or(u64::MAX),
-                lost_events: model.capture().lost_events(),
+                lost_events: events.lost.unwrap_or(0),
             }),
         }
     }

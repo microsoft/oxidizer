@@ -61,9 +61,7 @@ pub struct WorkerKey {
 }
 
 impl WorkerKey {
-    /// Creates a worker key. Use `None` for unassigned work.
-    #[must_use]
-    pub fn new(runtime_id: RuntimeId, worker_id: Option<WorkerId>) -> Self {
+    fn new(runtime_id: RuntimeId, worker_id: Option<WorkerId>) -> Self {
         Self { runtime_id, worker_id }
     }
 

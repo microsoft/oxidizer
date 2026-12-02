@@ -56,8 +56,8 @@ pub(crate) fn callers(model: &seismograph_model::Model) -> Callers {
         .collect();
     Callers::from_fields(CallersFields {
         session_id: 0,
-        total_events: model.capture().total_events(),
-        lost_events: model.capture().lost_events(),
+        total_events: model.capture().events().summary().reported.unwrap_or(0),
+        lost_events: model.capture().events().summary().lost.unwrap_or(0),
         threads,
         events,
         thread_names,

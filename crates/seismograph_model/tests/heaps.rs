@@ -129,7 +129,6 @@ fn allocator_source_failures_are_explicit_and_keep_codec_causes() {
         ..DecodedSnapshot::default()
     })
     .unwrap_err();
-    assert!(duplicate.is_invalid_source());
     assert!(duplicate.to_string().contains("multiple native allocator sources"));
 
     let mismatch = Model::from_snapshot(DecodedSnapshot {

@@ -3,20 +3,18 @@ source: crates/seismograph_model/tests/model.rs
 expression: final_model(&model)
 ---
 Model {
-    summary: CaptureSummary {
-        reported: 9,
+    events_summary: EventSummary {
+        reported: Some(
+            9,
+        ),
         retained: 5,
-        lost: 2,
+        lost: Some(
+            2,
+        ),
         selected: 5,
-        threads: 3,
-        stacks: 2,
-        sources: 2,
-        symbols: 2,
     },
     capture_duration_nanos: 18446744073709551615,
     clock: ProcessMonotonic,
-    total_events: 9,
-    lost_events: 2,
     instant_anchor_available: true,
     recording: Policies {
         allocations: Policy {
@@ -195,6 +193,7 @@ Model {
                         18446744073709551615,
                     ),
                     worker_id: None,
+                    type_id: None,
                     subject_id: 18446744073709551615,
                     related_id: 18446744073709551614,
                     value_0: 18446744073709551613,
@@ -305,18 +304,17 @@ Model {
             name: Some(
                 "worker",
             ),
-            summary: ThreadSummary {
-                events: EventSummary {
-                    reported: Some(
-                        9,
-                    ),
-                    retained: 4,
-                    lost: Some(
-                        2,
-                    ),
-                    selected: 4,
-                },
+            events_summary: EventSummary {
+                reported: Some(
+                    9,
+                ),
+                retained: 4,
+                lost: Some(
+                    2,
+                ),
+                selected: 4,
             },
+            operation_groups: 1,
             event_ids: [
                 0,
                 1,
@@ -329,31 +327,29 @@ Model {
             name: Some(
                 "metadata only",
             ),
-            summary: ThreadSummary {
-                events: EventSummary {
-                    reported: Some(
-                        0,
-                    ),
-                    retained: 0,
-                    lost: Some(
-                        0,
-                    ),
-                    selected: 0,
-                },
+            events_summary: EventSummary {
+                reported: Some(
+                    0,
+                ),
+                retained: 0,
+                lost: Some(
+                    0,
+                ),
+                selected: 0,
             },
+            operation_groups: 0,
             event_ids: [],
         },
         Thread {
             id: 18446744073709551615,
             name: None,
-            summary: ThreadSummary {
-                events: EventSummary {
-                    reported: None,
-                    retained: 1,
-                    lost: None,
-                    selected: 1,
-                },
+            events_summary: EventSummary {
+                reported: None,
+                retained: 1,
+                lost: None,
+                selected: 1,
             },
+            operation_groups: 1,
             event_ids: [
                 4,
             ],

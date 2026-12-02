@@ -21,7 +21,6 @@ pub struct Summary {
     events: u64,
     objects: u64,
     threads: u64,
-    hotspots: u64,
     contentions: u64,
 }
 
@@ -42,12 +41,6 @@ impl Summary {
     #[must_use]
     pub const fn threads(&self) -> u64 {
         self.threads
-    }
-
-    /// Returns exact raw stack groups, including the no-stack group.
-    #[must_use]
-    pub const fn hotspots(&self) -> u64 {
-        self.hotspots
     }
 
     /// Returns retained contention events.
@@ -75,14 +68,7 @@ pub struct Family {
 pub struct OperationGroup {
     operation: Operation,
     summary: Summary,
-    objects: Box<[Object]>,
     hotspots: Box<[Hotspot]>,
-}
-
-/// One selected object identity for an operation.
-pub struct Object {
-    id: ObjectId,
-    summary: Summary,
 }
 
 /// One exact raw stack group for an operation.
@@ -209,21 +195,11 @@ fn operation_group(operation: Operation, facts: &[&Fact]) -> Option<OperationGro
     if facts.is_empty() {
         return None;
     }
-    let mut by_object = BTreeMap::<ObjectId, Vec<&Fact>>::new();
     let mut by_stack = BTreeMap::<Option<StackId>, u64>::new();
     for fact in &facts {
-        by_object.entry(fact.object_id).or_default().push(fact);
         let count = by_stack.entry(fact.stack_id.clone()).or_default();
         *count = count.saturating_add(1);
     }
-    let objects = by_object
-        .into_iter()
-        .map(|(id, facts)| Object {
-            id,
-            summary: aggregate_summary(facts.into_iter()),
-        })
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
     let hotspots = by_stack
         .into_iter()
         .map(|(stack_id, events)| Hotspot { stack_id, events })
@@ -232,7 +208,6 @@ fn operation_group(operation: Operation, facts: &[&Fact]) -> Option<OperationGro
     Some(OperationGroup {
         operation,
         summary: aggregate_summary(facts.into_iter()),
-        objects,
         hotspots,
     })
 }
@@ -241,20 +216,17 @@ fn aggregate_summary<'a>(facts: impl IntoIterator<Item = &'a Fact>) -> Summary {
     let mut events = 0_u64;
     let mut objects = BTreeSet::new();
     let mut threads = BTreeSet::new();
-    let mut stacks = BTreeSet::new();
     let mut contentions = 0_u64;
     for fact in facts {
         events = events.saturating_add(1);
         objects.insert(fact.object_id);
         threads.insert(fact.thread_id);
-        stacks.insert(fact.stack_id.clone());
         contentions = contentions.saturating_add(u64::from(fact.operation.is_contention()));
     }
     Summary {
         events,
         objects: u64::try_from(objects.len()).unwrap_or(u64::MAX),
         threads: u64::try_from(threads.len()).unwrap_or(u64::MAX),
-        hotspots: u64::try_from(stacks.len()).unwrap_or(u64::MAX),
         contentions,
     }
 }
@@ -316,30 +288,10 @@ impl OperationGroup {
         &self.summary
     }
 
-    /// Returns selected objects in numeric identity order.
-    #[must_use]
-    pub fn objects(&self) -> &[Object] {
-        &self.objects
-    }
-
     /// Returns exact raw stack groups in stack identity order.
     #[must_use]
     pub fn hotspots(&self) -> &[Hotspot] {
         &self.hotspots
-    }
-}
-
-impl Object {
-    /// Returns the selected object identity.
-    #[must_use]
-    pub const fn id(&self) -> ObjectId {
-        self.id
-    }
-
-    /// Returns counts for this object and operation.
-    #[must_use]
-    pub const fn summary(&self) -> &Summary {
-        &self.summary
     }
 }
 
@@ -378,15 +330,6 @@ impl std::fmt::Debug for OperationGroup {
             .field("operation", &self.operation)
             .field("summary", &self.summary)
             .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for Object {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Object")
-            .field("id", &self.id)
-            .field("summary", &self.summary)
-            .finish()
     }
 }
 

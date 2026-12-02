@@ -85,11 +85,11 @@ impl CapturedSnapshot {
     }
 
     pub(super) fn source_total_events(&self) -> u64 {
-        self.model.capture().total_events()
+        self.model.capture().events().summary().reported.unwrap_or(0)
     }
 
     pub(super) fn source_lost_events(&self) -> u64 {
-        self.model.capture().lost_events()
+        self.model.capture().events().summary().lost.unwrap_or(0)
     }
 
     pub(super) fn visible_thread_count(&self) -> usize {

@@ -360,7 +360,7 @@ fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
     assert_eq!(threads.get(ThreadId::new(88)).unwrap().events().len(), 1);
     let owner = threads.get(ThreadId::new(1)).unwrap();
     assert_eq!(owner.name(), Some("seismograph-monitor-worker"));
-    assert_eq!(owner.summary().events.retained, 5);
+    assert_eq!(owner.events().summary().retained, 5);
     let mutex = owner
         .operations()
         .iter()
@@ -377,7 +377,7 @@ fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
         .unwrap();
     assert_eq!((peer.summary().objects(), peer.summary().events()), (1, 2));
     let object = &peer.objects()[0];
-    assert_eq!((object.own_events(), object.related_events(), object.total_events()), (2, 2, 4));
+    assert_eq!((object.own_events(), object.related_events()), (2, 2));
     assert_eq!((object.own_stacks()[0].events(), object.related_stacks()[0].events()), (2, 2));
     assert!(matches!(object.identity(), ObjectIdentity::Address(id) if *id == ObjectId::new(77)));
 

@@ -11,8 +11,8 @@ use seismograph::snapshot::DecodedSnapshot;
 
 use crate::capture::{CompactEvent, Storage};
 use crate::{
-    Capture, CaptureSummary, Error, EventCollection, EventSummary, Filter, ModelData, StackId, allocations, cache, filter, heaps, io,
-    primitives, runtime, source, task_history, threads,
+    Capture, Error, EventCollection, EventSummary, Filter, ModelData, StackId, allocations, cache, filter, heaps, io, primitives, runtime,
+    source, task_history, threads,
 };
 
 #[derive(Clone, Copy)]
@@ -118,20 +118,9 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     let threads = builders.threads.finish(&storage, events_summary, &allocations, &primitives);
     let runtime = builders.runtime.finish(&storage, storage.events.len());
     let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
-    let summary = CaptureSummary {
-        reported: storage.total_events,
-        retained,
-        lost: storage.lost_events,
-        selected: retained,
-        threads: threads.summary().threads,
-        stacks: u64::try_from(storage.stacks.len()).unwrap_or(u64::MAX),
-        sources: u64::try_from(storage.sources.len()).unwrap_or(u64::MAX),
-        symbols: u64::try_from(storage.symbols.len()).unwrap_or(u64::MAX),
-    };
     let filter = Arc::new(filter::Index::new(&storage, runtime_source, &runtime));
     let selection = filter.full_summary(&storage);
     Ok(ModelData {
-        summary,
         capture,
         allocations,
         cache,
@@ -181,18 +170,7 @@ pub(crate) fn filtered_model(full: &ModelData, requested: &Filter) -> Result<Mod
         EventCollection::new(Arc::clone(storage), selected.events, event_summary),
     );
     let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
-    let summary = CaptureSummary {
-        reported: storage.total_events,
-        retained,
-        lost: storage.lost_events,
-        selected: selected_count,
-        threads: threads.summary().threads,
-        stacks: full.summary.stacks,
-        sources: full.summary.sources,
-        symbols: full.summary.symbols,
-    };
     Ok(ModelData {
-        summary,
         capture,
         allocations,
         cache,

@@ -11,27 +11,6 @@ use seismograph::snapshot::{SourceSnapshot, Symbol};
 
 use crate::{EventCollection, StackId};
 
-/// Capture-wide counts for the complete model.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CaptureSummary {
-    /// Events reported by recorder counters before retention loss.
-    pub reported: u64,
-    /// Events retained in the snapshot.
-    pub retained: u64,
-    /// Events reported as overwritten before the snapshot.
-    pub lost: u64,
-    /// Events selected by this complete model.
-    pub selected: u64,
-    /// Logical threads present in metadata or retained events.
-    pub threads: u64,
-    /// Distinct nonempty ordered stacks.
-    pub stacks: u64,
-    /// Raw source sections, including opaque sections.
-    pub sources: u64,
-    /// Raw symbol records.
-    pub symbols: u64,
-}
-
 /// Lossless retained source data and compact event storage.
 pub struct Capture {
     pub(crate) storage: Arc<Storage>,
@@ -77,18 +56,6 @@ impl Capture {
     #[must_use]
     pub fn clock(&self) -> EventClock {
         self.storage.clock
-    }
-
-    /// Returns the total source-reported event count.
-    #[must_use]
-    pub fn total_events(&self) -> u64 {
-        self.storage.total_events
-    }
-
-    /// Returns the source-reported overwritten event count.
-    #[must_use]
-    pub fn lost_events(&self) -> u64 {
-        self.storage.lost_events
     }
 
     /// Returns the instant used as zero for normalized event times.

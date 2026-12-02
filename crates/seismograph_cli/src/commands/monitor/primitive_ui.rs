@@ -393,7 +393,7 @@ fn draw_capture(
                     events: operation.summary().events(),
                     objects: operation.summary().objects(),
                     threads: operation.summary().threads(),
-                    hotspots: operation.summary().hotspots(),
+                    hotspots: u64::try_from(operation.hotspots().len()).unwrap_or(u64::MAX),
                     contention: operation.operation().is_contention(),
                 })
                 .collect()

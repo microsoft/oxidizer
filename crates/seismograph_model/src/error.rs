@@ -5,7 +5,7 @@ use std::backtrace::{Backtrace, BacktraceStatus};
 use std::borrow::Cow;
 use std::fmt;
 
-/// An error from snapshot translation or indexed event lookup.
+/// An error from model construction or event selection.
 pub struct Error {
     kind: ErrorKind,
     message: Cow<'static, str>,
