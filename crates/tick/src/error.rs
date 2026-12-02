@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover standard-library backtrace capture and writer errors")]
-    fn gamma_round2_backtrace_formatting_preserves_a_writer_error() {
+    fn backtrace_formatting_preserves_a_writer_error() {
         use std::fmt::Write as _;
 
         struct FirstWriteOnly(bool);

@@ -266,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_symbol_owners_reject_partial_paths_and_keep_async_blocks() {
+    fn symbol_owners_reject_partial_paths_and_keep_async_blocks() {
         for symbol in [
             "",
             "<app::Type",

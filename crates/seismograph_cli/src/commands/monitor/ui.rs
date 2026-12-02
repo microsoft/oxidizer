@@ -2402,7 +2402,7 @@ fn recording_configuration_label(configuration: RecordingConfiguration) -> &'sta
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_survivor_missing_content_panes_keep_each_title_and_diagnostic() {
+    fn missing_content_panes_keep_each_title_and_diagnostic() {
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         let app = App::with_io(io);
         let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
@@ -2467,7 +2467,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_capture_popup_spinner_uses_supplied_duration_and_clears_background() {
+    fn capture_popup_spinner_uses_supplied_duration_and_clears_background() {
         for (millis, marker) in [(149, "|"), (150, "/"), (300, "-"), (450, "\\")] {
             let mut terminal = Terminal::new(TestBackend::new(80, 15)).unwrap();
             terminal
@@ -2502,7 +2502,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_info_unknown_configuration_keeps_identity_but_not_stale_statistics() {
+    fn info_unknown_configuration_keeps_identity_but_not_stale_statistics() {
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         let mut app = App::with_io(io);
         let owner = seismograph_protocol::monitor::MonitorOwner::WindowsSid("S-1-5-21-1-2-3-1001".into());
@@ -2601,7 +2601,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_connected_footer_unknown_has_no_disabled_indicators() {
+    fn connected_footer_unknown_has_no_disabled_indicators() {
         use super::{CaptureMode, Color, RecordingConfiguration, connected_footer};
         let unknown = connected_footer(None, CaptureMode::Continue, Some("captured"), "pending");
         assert_eq!(
@@ -2626,7 +2626,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_duration_units_change_at_exact_thresholds() {
+    fn duration_units_change_at_exact_thresholds() {
         for (nanos, expected) in [
             (0, "0ns"),
             (999, "999ns"),

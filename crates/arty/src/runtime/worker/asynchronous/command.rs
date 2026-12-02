@@ -156,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_commands_keep_distinct_debug_labels() {
+    fn private_commands_keep_distinct_debug_labels() {
         assert_eq!(format!("{:?}", SystemCommand::Shutdown), "Shutdown");
         assert_eq!(
             format!(
@@ -180,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_queued_closure_disposes_panicking_capture_payload_without_unwinding() {
+    fn queued_closure_disposes_panicking_capture_payload_without_unwinding() {
         struct Payload(Arc<AtomicUsize>);
         impl Drop for Payload {
             fn drop(&mut self) {

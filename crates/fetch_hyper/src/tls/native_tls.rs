@@ -366,15 +366,15 @@ mod tests {
     use crate::testing::{FakeConnector, FakeStream, TestError};
     use crate::tls::connector::TlsConnector;
 
-    struct GammaErrorIo(bool);
+    struct ErrorIo(bool);
 
-    impl hyper::rt::Read for GammaErrorIo {
+    impl hyper::rt::Read for ErrorIo {
         fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: ReadBufCursor<'_>) -> Poll<std::io::Result<()>> {
             Poll::Ready(Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)))
         }
     }
 
-    impl hyper::rt::Write for GammaErrorIo {
+    impl hyper::rt::Write for ErrorIo {
         fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, _: &[u8]) -> Poll<std::io::Result<usize>> {
             Poll::Ready(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)))
         }
@@ -397,12 +397,12 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_native_io_capabilities_and_error_kinds_are_forwarded() {
+    fn native_io_capabilities_and_error_kinds_are_forwarded() {
         let mut cx = Context::from_waker(std::task::Waker::noop());
         for vectored in [false, true] {
             let recorded = Arc::new(Mutex::new(None));
             let mut io = RecordingIo {
-                inner: GammaErrorIo(vectored),
+                inner: ErrorIo(vectored),
                 error_kind: Arc::clone(&recorded),
             };
             assert_eq!(hyper::rt::Write::is_write_vectored(&io), vectored);
@@ -414,7 +414,7 @@ mod tests {
             *recorded.lock().unwrap() = None;
             assert!(hyper::rt::Write::poll_shutdown(Pin::new(&mut io), &mut cx).is_ready());
             assert_eq!(*recorded.lock().unwrap(), Some(std::io::ErrorKind::NotConnected));
-            let stream = NativeTlsStream::Http(GammaErrorIo(vectored));
+            let stream = NativeTlsStream::Http(ErrorIo(vectored));
             assert_eq!(hyper::rt::Write::is_write_vectored(&stream), vectored);
         }
     }
@@ -424,7 +424,7 @@ mod tests {
         miri,
         ignore = "native tests cover server-name overrides through native TLS; Miri retains stream forwarding"
     )]
-    fn gamma_survivor_native_server_name_strips_ipv6_brackets() {
+    fn native_server_name_strips_ipv6_brackets() {
         let backend = native_tls_backend_config_with_override();
         assert_eq!(server_name(&backend, &"https://[::1]:8443/path".parse().unwrap()), "::1");
         assert_eq!(server_name(&backend, &"/path".parse().unwrap()), "");

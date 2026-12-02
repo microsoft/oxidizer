@@ -391,7 +391,7 @@ unsafe impl Codec for ZstdDecompress {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_round2_pledged_source_size_mismatch_returns_a_codec_error() {
+    fn pledged_source_size_mismatch_returns_a_codec_error() {
         let mut codec = ZstdCompress::new(Level::DEFAULT, &Zstd::new(), Pool::disabled().clone()).unwrap();
         codec.engine().set_pledged_src_size(Some(5)).unwrap();
         let mut output = [MaybeUninit::uninit(); 128];
@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_zstd_reset_and_limit_forwarding() {
+    fn zstd_reset_and_limit_forwarding() {
         use crate::engine::Codec as _;
         let limits = crate::limits::FormatLimits::new(Some(1), None, Some(2));
         let mut decoder = super::ZstdDecompress::new(
@@ -429,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_zstd_error_translation_keeps_native_code_and_settings() {
+    fn zstd_error_translation_keeps_native_code_and_settings() {
         let code = usize::MAX;
         let native = zstd_safe::get_error_name(code);
         assert_ne!(native, zstd_safe::get_error_name(0));

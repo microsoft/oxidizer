@@ -17,11 +17,11 @@ use super::constants::buffer_freezable;
 use super::uninit::{Uninit, copy_bytes_nonoverlapping};
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod buffer_boundary_tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_remove_and_insert_do_not_shift_initialized_spare_sentinels() {
+    fn remove_and_insert_do_not_shift_initialized_spare_sentinels() {
         let arena = crate::Arena::new();
         let source: alloc::vec::Vec<u8> = (0..32).map(|index| 101 + index).collect();
         for index in 0..4 {
@@ -58,7 +58,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_buffer_split_absorb_and_prefix_invariants() {
+    fn buffer_split_absorb_and_prefix_invariants() {
         let arena = crate::Arena::builder().with_capacity(2048).build();
         let _ = arena.alloc(0_u8);
         let current = arena.current();
@@ -96,7 +96,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_buffer_zst_split_preserves_unbounded_capacity() {
+    fn buffer_zst_split_preserves_unbounded_capacity() {
         let mut head = ArenaBuf::<()>::new();
         for _ in 0..3 {
             head.push_within_cap(()).unwrap();

@@ -289,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_duplicate_native_sources_keep_exact_error_and_decode_progress() {
+    fn duplicate_native_sources_keep_exact_error_and_decode_progress() {
         let source = || allocator_source(&seismograph_rallocator::native::Snapshot::default());
         let mut phases = Vec::new();
         let result = super::prepare_with_progress(

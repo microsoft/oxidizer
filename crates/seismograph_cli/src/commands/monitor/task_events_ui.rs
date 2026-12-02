@@ -460,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_task_operation_paging_and_complete_stack_order() {
+    fn task_operation_paging_and_complete_stack_order() {
         use seismograph::recorder::event::Address;
         let mut operation = event(3, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(7)));
         operation.call_stack = vec![Address::new(0x1234)];

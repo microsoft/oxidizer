@@ -804,7 +804,7 @@ fn remote_lines(observation: &Observation) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_survivor_native_capacity_units_and_rounding_boundaries() {
+    fn native_capacity_units_and_rounding_boundaries() {
         use super::bytes;
         for (value, expected) in [
             (0, "0 B"),
@@ -825,7 +825,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_native_navigation_reconciles_and_resets_dependents() {
+    fn native_navigation_reconciles_and_resets_dependents() {
         use super::{Depth, KeyCode, Navigation};
         let mut snapshot = crate::native_view::fixture::snapshot();
         let selected = snapshot.owners[0].id;
@@ -860,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_native_layout_boundaries_and_missing_owner_evidence_are_exact() {
+    fn native_layout_boundaries_and_missing_owner_evidence_are_exact() {
         for (width, height, left, body_y) in [
             (57, 32, 18, 11),
             (58, 32, 18, 11),

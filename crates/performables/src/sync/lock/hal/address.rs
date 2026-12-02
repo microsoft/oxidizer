@@ -214,7 +214,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nov4_native_uncontended_reader_release_does_not_dispatch_the_waiter_path() {
+    fn native_uncontended_reader_release_does_not_dispatch_the_waiter_path() {
         let lock = RwLock::new();
         let mut first = lock.try_read().unwrap();
         let mut second = lock.try_read().unwrap();
@@ -238,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_registered_reader_parks_before_retrying_writer_owned_state() {
+    fn registered_reader_parks_before_retrying_writer_owned_state() {
         let lock = RwLock::new();
         lock.state.store(WRITER, Ordering::Relaxed);
         let mut probes = 0;
@@ -263,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_registered_writer_uses_injected_park_then_acquires_released_state() {
+    fn registered_writer_uses_injected_park_then_acquires_released_state() {
         let lock = RwLock::new();
         lock.state.store(WRITER, Ordering::Relaxed);
         let mut acquisitions = Vec::new();

@@ -348,7 +348,7 @@ const fn info_scroll_key(kind: MouseEventKind) -> Option<KeyCode> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_survivor_minimum_panel_geometry_and_popup_cancel_drag() {
+    fn minimum_panel_geometry_and_popup_cancel_drag() {
         use super::*;
         let mut panels = Panels::default();
         panels.sizes[Split::Io as usize] = Some(Constraint::Length(99));
@@ -378,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_tab_mouse_rows_match_tiny_connected_layout() {
+    fn tab_mouse_rows_match_tiny_connected_layout() {
         for (height, expected) in [(3, MonitorTab::Info), (4, MonitorTab::Hotspots)] {
             let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
             let mut app = App::with_io(io);

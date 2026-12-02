@@ -1484,7 +1484,7 @@ mod io_write {
     }
 }
 
-mod mutants_for_vec {
+mod growth_and_ownership {
     #![allow(clippy::std_instead_of_core, reason = "test code")]
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::clone_on_ref_ptr, reason = "explicit .clone() clarifies test intent")]

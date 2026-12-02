@@ -208,7 +208,7 @@ mod tests {
     use crate::ClockControl;
 
     #[test]
-    fn gamma_survivor_finite_overflow_timer_sets_never_complete_period() {
+    fn finite_overflow_timer_sets_never_complete_period() {
         let clock = ClockControl::new().to_clock();
         let mut timer = Timer::new(&clock, Duration::MAX - Duration::from_nanos(1));
         assert!(timer.poll_next_tick(&Context::from_waker(Waker::noop())).is_pending());

@@ -442,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_attribution_open_poll_uses_actual_start_and_continuity() {
+    fn attribution_open_poll_uses_actual_start_and_continuity() {
         let mut events = [
             runtime_event(EventKind::TaskPollFinished, 10, 1),
             runtime_event(EventKind::TaskPollStarted, 20, 0),
@@ -538,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_crossing_rejection_expires_nested_polls_and_extends_groups() {
+    fn crossing_rejection_expires_nested_polls_and_extends_groups() {
         let mut polls = [poll(0, 10), poll(1, 3), poll(4, 6), poll(10, 12), poll(11, 13), poll(20, 21)];
         reject_crossing_polls(&mut polls);
         assert_eq!(polls.map(|poll| poll.valid), [true, true, true, false, false, true]);
@@ -549,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_assignment_removes_ended_polls_before_later_evidence() {
+    fn assignment_removes_ended_polls_before_later_evidence() {
         let events = (0..8).map(|i| runtime_event(EventKind::TaskPollStarted, i, 0)).collect::<Vec<_>>();
         let thread = Thread {
             id: 1,
@@ -574,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_attribution_keeps_later_threads_and_requires_complete_clock_and_policy() {
+    fn attribution_keeps_later_threads_and_requires_complete_clock_and_policy() {
         let mut ignored = runtime_event(EventKind::TaskPollStarted, 1, 0);
         ignored.payload = EventPayload::Object(seismograph::recorder::event::ObjectId::new(1));
         let mut start = runtime_event(EventKind::TaskPollStarted, 10, 0);

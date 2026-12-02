@@ -424,7 +424,7 @@ fn visible_tail(value: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_survivor_filter_popup_width_is_exactly_one_hundred_columns() {
+    fn filter_popup_width_is_exactly_one_hundred_columns() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
@@ -440,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_popup_editing_respects_field_boundaries_and_clears_errors() {
+    fn popup_editing_respects_field_boundaries_and_clears_errors() {
         use super::{FilterPopup, FilterSpec, KeyCode, RuntimeStackMode};
         let mut popup = FilterPopup::new(&FilterSpec::default());
         popup.error = Some("bad rule".into());

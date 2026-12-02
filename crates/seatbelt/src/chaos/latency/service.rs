@@ -264,7 +264,7 @@ mod tests {
     use crate::testing::FailReadyService;
 
     #[test]
-    fn gamma_survivor_latency_zero_random_boundary_does_not_inject_zero_rate() {
+    fn latency_zero_random_boundary_does_not_inject_zero_rate() {
         let clock = tick::ClockControl::new().to_clock();
         let context = ResilienceContext::<(), ()>::new(&clock);
         let shared: LatencyShared<(), ()> = LatencyShared::new(

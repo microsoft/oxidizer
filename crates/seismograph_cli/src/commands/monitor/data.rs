@@ -2802,7 +2802,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_allocation_tiers_check_alignment_and_rounded_slice_budget() {
+    fn allocation_tiers_check_alignment_and_rounded_slice_budget() {
         for (size, align, small, small_align, slice, region, expected) in [
             (0, 0, 1, 4096, 64, 128, MemoryTier::Small),
             (64, 8, 64, 4096, 64, 128, MemoryTier::Small),
@@ -2827,7 +2827,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_windows_stack_paths_are_normalized_before_classification() {
+    fn windows_stack_paths_are_normalized_before_classification() {
         for (filename, primitive, allocation) in [
             (r"C:\SRC\PERFORMABLES\src\sync.rs", true, false),
             (r"C:\SRC\RALLOCATOR\src\alloc.rs", false, true),
@@ -2848,7 +2848,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_retained_hotspots_count_only_allocations_and_live_identity_pairs() {
+    fn retained_hotspots_count_only_allocations_and_live_identity_pairs() {
         let snapshot = crate::allocator_view::Snapshot::event_only();
         let classes = [MemorySizeClass {
             block_bytes: 64,
@@ -2903,7 +2903,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_retained_routing_uses_first_topology_and_exact_default_thresholds() {
+    fn retained_routing_uses_first_topology_and_exact_default_thresholds() {
         let event = |size, align| {
             Event::from_fields(EventFields {
                 thread_log_id: 1,
@@ -2967,7 +2967,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_io_summary_retains_read_write_kind_counts_and_order() {
+    fn io_summary_retains_read_write_kind_counts_and_order() {
         let event = |sequence, timestamp, kind, resource, operation, requested, completed, outcome| RuntimeEvent {
             thread_id: ThreadId::new(1),
             sequence: EventSequence::new(sequence),
@@ -3033,7 +3033,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_unclassified_io_operation_does_not_drop_later_classified_operations() {
+    fn unclassified_io_operation_does_not_drop_later_classified_operations() {
         let event = |operation, kind| RuntimeEvent {
             thread_id: ThreadId::new(1),
             sequence: EventSequence::new(operation),

@@ -411,14 +411,14 @@ mod tests {
     use static_assertions::assert_not_impl_any;
 
     #[test]
-    fn gamma_round2_header_capacity_counts_separators_and_terminal_zero_exactly() {
+    fn header_capacity_counts_separators_and_terminal_zero_exactly() {
         assert_eq!(super::request_header_capacity_for_lengths([]).unwrap(), 1);
         assert_eq!(super::request_header_capacity_for_lengths([(2, 3)]).unwrap(), 10);
         assert_eq!(super::request_header_capacity_for_lengths([(1, 2), (3, 4)]).unwrap(), 19);
     }
 
     #[test]
-    fn gamma_round2_header_capacity_rejects_overflow_without_allocating_or_panicking() {
+    fn header_capacity_rejects_overflow_without_allocating_or_panicking() {
         super::request_header_capacity_for_lengths([(usize::MAX, 0)]).unwrap_err();
         super::request_header_capacity_for_lengths([(1, usize::MAX)]).unwrap_err();
         if let Some(too_large) = (u32::MAX as usize).checked_add(1) {
@@ -431,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_query_path_nul_and_legacy_protocol_errors() {
+    fn query_path_nul_and_legacy_protocol_errors() {
         assert_eq!(super::path_to_utf16("?x=value").unwrap().to_string().unwrap(), "/?x=value");
         assert!(
             super::path_to_utf16("?x=\0value")
@@ -715,7 +715,7 @@ mod tests {
         );
     }
     #[test]
-    fn november4_header_capacity_includes_exactly_one_terminator() {
+    fn header_capacity_includes_exactly_one_terminator() {
         assert_eq!(super::request_header_capacity_for_lengths([]).unwrap(), 1);
         assert_eq!(super::request_header_capacity_for_lengths([(2, 3)]).unwrap(), 10);
         assert_eq!(super::request_header_capacity_for_lengths([(2, 3), (4, 5)]).unwrap(), 23);
@@ -724,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn november4_embedded_host_nul_names_the_rejected_field() {
+    fn embedded_host_nul_names_the_rejected_field() {
         let error = super::host_to_utf16("before\0after").unwrap_err();
         assert!(error.to_string().contains("host contains an embedded zero character"), "{error}");
         assert_eq!(super::host_to_utf16("example.test").unwrap().to_string().unwrap(), "example.test");

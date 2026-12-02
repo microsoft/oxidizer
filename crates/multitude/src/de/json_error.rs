@@ -122,7 +122,7 @@ impl Error for JsonError {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod formatting_tests {
     use alloc::format;
     use alloc::string::String;
     use core::fmt::Write;
@@ -146,7 +146,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_json_error_exact_resource_labels_and_fmt_errors() {
+    fn json_error_exact_resource_labels_and_fmt_errors() {
         for (resource, label) in [
             (DeserializationResource::Depth, "nesting depth"),
             (DeserializationResource::SequenceLength, "sequence length"),

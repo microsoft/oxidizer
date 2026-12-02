@@ -333,7 +333,7 @@ mod tests {
     use crate::testing::RESOURCES;
 
     #[test]
-    fn nov6_zero_capacity_resources_reuse_the_process_wide_disabled_pool() {
+    fn zero_capacity_resources_reuse_the_process_wide_disabled_pool() {
         let first = crate::Resources::new(RESOURCES.memory().clone()).with_pool_capacity(0);
         let second = crate::Resources::new(RESOURCES.memory().clone()).with_pool_capacity(0);
         assert!(Arc::ptr_eq(&first.pool().inner, &Pool::disabled().inner));
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_poisoned_zstd_checkout_is_a_cache_miss() {
+    fn poisoned_zstd_checkout_is_a_cache_miss() {
         let pool = Pool::new();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _guard = pool.inner.zstd_decompressors.lock();
@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_first_idle_engine_fills_capacity_one() {
+    fn first_idle_engine_fills_capacity_one() {
         let pool = Pool::with_capacity(1);
         assert!(!pool.is_disabled());
         assert!(Pool::disabled().is_disabled());

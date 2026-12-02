@@ -193,7 +193,7 @@ fn fixture() -> Snapshot {
 }
 
 #[test]
-fn gamma_survivor_codec_rejects_invalid_borrowed_inventory_before_writing() {
+fn codec_rejects_invalid_borrowed_inventory_before_writing() {
     let snapshot = Snapshot {
         owner_count: 1,
         owners_complete: true,
@@ -207,7 +207,7 @@ fn gamma_survivor_codec_rejects_invalid_borrowed_inventory_before_writing() {
 }
 
 #[test]
-fn gamma_survivor_codec_display_propagates_formatter_failure() {
+fn codec_display_propagates_formatter_failure() {
     use std::fmt::Write as _;
     struct Reject;
     impl std::fmt::Write for Reject {
@@ -220,7 +220,7 @@ fn gamma_survivor_codec_display_propagates_formatter_failure() {
 }
 
 #[test]
-fn gamma_survivor_codec_overwrites_poison_and_preserves_borrowed_fields() {
+fn codec_overwrites_poison_and_preserves_borrowed_fields() {
     let snapshot = fixture();
     let length = encoded_len(&snapshot).unwrap();
     assert_eq!(length, 12122);
@@ -248,7 +248,7 @@ fn gamma_survivor_codec_overwrites_poison_and_preserves_borrowed_fields() {
 }
 
 #[test]
-fn gamma_survivor_duplicate_validation_crosses_stack_chunk_boundary() {
+fn duplicate_validation_crosses_stack_chunk_boundary() {
     let mut snapshot = Snapshot {
         owner_count: 1025,
         owners_complete: true,
@@ -272,7 +272,7 @@ fn gamma_survivor_duplicate_validation_crosses_stack_chunk_boundary() {
 }
 
 #[test]
-fn gamma_survivor_codec_errors_have_exact_context() {
+fn codec_errors_have_exact_context() {
     let good = bytes(&fixture());
     for (kind, message) in [
         (ErrorKind::InvalidMagic, "the magic bytes are invalid"),
@@ -302,7 +302,7 @@ fn gamma_survivor_codec_errors_have_exact_context() {
 }
 
 #[test]
-fn gamma_survivor_freshness_compares_zero_and_historical_sessions() {
+fn freshness_compares_zero_and_historical_sessions() {
     let mut snapshot = Snapshot {
         session_id: 0,
         round: 11,
