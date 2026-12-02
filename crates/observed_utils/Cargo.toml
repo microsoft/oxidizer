@@ -41,9 +41,6 @@ data_privacy = { workspace = true }
 observed = { workspace = true }
 opentelemetry = { workspace = true, features = ["logs"] }
 
-[dev-dependencies]
-tick = { path = "../tick" }
-
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

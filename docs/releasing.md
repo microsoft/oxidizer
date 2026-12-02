@@ -199,6 +199,10 @@ Examples:
 ./scripts/release-packages.ps1 -Packages 'foo@1.0.0','bar@2.5.0'
 ```
 
+Install the release planner's API compatibility tool with
+`just setup-release-tools`. The repository pins this tool separately because
+Anvil does not install `cargo-semver-checks`.
+
 ### Cascade-toward-dependents and topological consistency
 
 After parsing the tokens, the planner walks the workspace dependency

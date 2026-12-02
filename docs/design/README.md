@@ -8,11 +8,20 @@ Keep repository-specific automation only for capabilities outside Anvil's
 scope, such as release tooling and tests for that tooling. Generated Anvil
 files are updated with `cargo anvil`, not edited directly.
 
+Generated recipes live in `.anvil/` and the root `justfile` imports
+`.anvil/anvil.just`. Tool versions live in `.anvil/setup.just`.
+`.anvil/manifest.toml` records generated file ownership.
+GitHub actions live in `.anvil/github/actions/`.
+Workflow entry points remain in `.github/workflows/`.
+Repository-specific workflows use the generated setup action at its new path.
+The root `justfile` enables unstable Just features because the generated
+recipes use the `lists` setting.
+
 ## Upgrading Anvil
 
 Anvil preserves files that differ from their last generated content.
 An upgrade can therefore leave an older customized file in place.
-The version in `.anvil.lock` does not prove that all files match the new templates.
+The version in `.anvil/manifest.toml` does not prove that all files match the new templates.
 An `.anvil-proposed` file contains proposed replacement content.
 
 1. Install the selected release with `cargo install --locked --version VERSION cargo-anvil`.
@@ -21,7 +30,7 @@ An `.anvil-proposed` file contains proposed replacement content.
 4. Compare each customized file with the selected release's template. Prefer the template unless a current repository requirement needs an override.
 5. If a file must return to generated content, remove only that file after reviewing its differences. Run `cargo anvil` to recreate it.
 6. Run `cargo anvil` to apply the remaining updates.
-7. Review the generated changes and `.anvil.lock`. Run `cargo anvil --dry-run` again and explain every remaining override.
+7. Review the generated changes and `.anvil/manifest.toml`. Run `cargo anvil --dry-run` again and explain every remaining override.
 
 Move repository requirements to supported Anvil configuration where possible.
 Do not preserve an entire generated file to retain obsolete pins or comments.
@@ -33,12 +42,32 @@ Local action and workflow references remain local paths.
 If an Anvil template still uses an external action tag, resolve that upstream.
 Do not claim complete SHA pinning while generated templates still contain tags.
 
-The current example-runner override builds each example before its execution
-timeout starts. This keeps compilation outside the runtime limit.
-Review this override against the selected template during each upgrade.
-The PR workflow uses the unmodified Anvil template.
+The example runner uses the unmodified Anvil template.
+It builds selected examples together, then runs each example through Cargo Each.
+The timeout covers each `cargo run` invocation, including any package-specific
+rebuild or Cargo lock wait. It is not a runtime-only limit.
+The PR workflow also uses the unmodified Anvil template.
+
+Anvil does not install `cargo-semver-checks`.
+The repository release planner still requires this tool to classify API changes.
+The repository owns its version pin in `just setup-release-tools`.
+This recipe uses Anvil's tool installation helper.
+The PR fast tier no longer posts API compatibility advisory comments.
 
 ## Verification behavior
+
+Cargo-facing package selectors use Cargo Each's source-qualified output.
+This keeps a workspace package distinct from a registry dependency with the
+same name and version. Aggregate commands use `{cargo-specs}` and individual
+package commands use `{cargo-spec}` where the receiving command accepts Cargo
+package IDs. Wrappers with their own selection rules retain their supported
+input format.
+
+Formatting, manifest sorting, and license-header checks cover the whole
+workspace rather than only modified packages. The fast tier also checks for
+test-only features in published dependencies and unused or misplaced dependency
+declarations. Formatting runs once per workspace package through Cargo Each
+to stay within the Windows command-line length limit.
 
 Coverage collection uses `cargo coverage-gate run` on the pinned nightly toolchain.
 It runs both `--all-features` and `--no-default-features` configurations.

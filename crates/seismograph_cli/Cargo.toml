@@ -45,7 +45,6 @@ seismograph_runtime.workspace = true
 
 [dev-dependencies]
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
-tempfile.workspace = true
 
 # >>> anvil-managed: anvil-lints
 [lints]
