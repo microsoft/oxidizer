@@ -67,7 +67,7 @@ pub struct EventSummary {
 pub struct EventCollection {
     pub(crate) storage: Arc<Storage>,
     source_order: SourceOrder,
-    chronological: Box<[(ChronologicalKey, usize)]>,
+    chronological: Box<[usize]>,
     summary: EventSummary,
 }
 
@@ -160,11 +160,14 @@ impl EventCollection {
     fn from_order(storage: Arc<Storage>, source_order: SourceOrder, summary: EventSummary) -> Self {
         let mut chronological = Vec::with_capacity(source_order.len());
         for index in source_order.indices() {
-            if let Some(key) = ChronologicalKey::for_event(index, &storage.events[index]) {
-                chronological.push((key, index));
+            if storage.events[index].instant.is_some() {
+                chronological.push(index);
             }
         }
-        chronological.sort_unstable_by_key(|&(key, _)| key);
+        chronological.sort_unstable_by_key(|&index| {
+            ChronologicalKey::for_event(index, &storage.events[index])
+                .expect("chronological indexes include only events with normalized instants")
+        });
         Self {
             storage,
             source_order,
@@ -270,9 +273,13 @@ impl EventCollection {
     fn interval(&self, start: Instant, end: Instant) -> Vec<usize> {
         let start = ChronologicalKey::lower_bound(start);
         let end = ChronologicalKey::lower_bound(end);
-        let first = self.chronological.partition_point(|&(key, _)| key < start);
-        let last = self.chronological.partition_point(|&(key, _)| key < end);
-        self.chronological[first..last].iter().map(|&(_, index)| index).collect()
+        let key = |index| {
+            ChronologicalKey::for_event(index, &self.storage.events[index])
+                .expect("chronological indexes include only events with normalized instants")
+        };
+        let first = self.chronological.partition_point(|&index| key(index) < start);
+        let last = self.chronological.partition_point(|&index| key(index) < end);
+        self.chronological[first..last].to_vec()
     }
 }
 
