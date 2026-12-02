@@ -446,7 +446,7 @@ async fn runtime_capacity_sets_the_spawn_default(cx: TaskContext) {
     let custom = default.clone().with_capacity(NonZeroUsize::new(4).unwrap());
     assert_eq!(custom.capacity().get(), 4);
 
-    for (runtime, expected, override_size) in [(&default, 31, None), (&custom, 4, None), (&custom, 2, Some(2))] {
+    for (runtime, expected, override_size) in [(&default, 64, None), (&custom, 4, None), (&custom, 2, Some(2))] {
         let (started, ready) = oneshot::channel();
         let (release, gate) = oneshot::channel();
         let actor = Gated(Some((started, gate)));

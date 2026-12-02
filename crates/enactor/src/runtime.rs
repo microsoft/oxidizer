@@ -35,10 +35,11 @@ pub(crate) type Dispatched<M> = (ActorRef<M>, Thread, JoinHandle<Unaware<LoopExi
 
 /// Default capacity of an actor mailbox.
 ///
-/// A busy mailbox keeps its storage after it empties, so a large default costs
-/// memory in every actor. 31 keeps that cost small while still letting a
-/// sender run ahead of the actor by a few messages.
-const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(31).expect("literal is non-zero");
+/// The mailbox allocates room for messages only as they queue up, so this
+/// limit costs memory only in an actor whose mailbox fills. 64 lets a sender
+/// run ahead of a busy actor before it waits, and it is the default of other
+/// bounded actor mailboxes, such as the kameo actor library.
+const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).expect("literal is non-zero");
 
 /// Spawns actors onto the workers of an Arty runtime.
 ///
@@ -86,7 +87,7 @@ impl ActorRuntime {
     /// Creates a runtime from the context of the current Arty task.
     ///
     /// Actors that you spawn without a thread run on the worker of `cx`.
-    /// Mailboxes hold 31 messages until you call
+    /// Mailboxes hold 64 messages until you call
     /// [`with_capacity`](Self::with_capacity).
     #[must_use]
     pub fn new(cx: &TaskContext) -> Self {

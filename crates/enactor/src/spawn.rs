@@ -618,7 +618,7 @@ mod tests {
     async fn builder_uses_tuned_default_and_preserves_override(cx: TaskContext) {
         let runtime = ActorRuntime::new(&cx);
 
-        assert_eq!(runtime.builder().capacity.get(), 31);
+        assert_eq!(runtime.builder().capacity.get(), 64);
         let runtime = runtime.with_capacity(NonZeroUsize::new(63).unwrap());
         assert_eq!(runtime.builder().capacity.get(), 63);
         assert_eq!(runtime.builder().capacity(NonZeroUsize::new(7).unwrap()).capacity.get(), 7);

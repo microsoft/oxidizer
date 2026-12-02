@@ -124,7 +124,7 @@
 //! control queue before it takes the next message, so a full mailbox does not
 //! delay a stop.
 //!
-//! A mailbox holds 31 messages unless you change it. It allocates room for
+//! A mailbox holds 64 messages unless you change it. It allocates room for
 //! messages only as they queue up, and it keeps that room after it empties.
 //! [`ActorRuntime::with_capacity`] sets the capacity for every later spawn
 //! from that runtime. [`ActorSpawner::capacity`] sets it for one spawn.

@@ -131,7 +131,7 @@ requests go into a separate control queue with no limit. The actor reads the
 control queue before it takes the next message, so a full mailbox does not
 delay a stop.
 
-A mailbox holds 31 messages unless you change it. It allocates room for
+A mailbox holds 64 messages unless you change it. It allocates room for
 messages only as they queue up, and it keeps that room after it empties.
 [`ActorRuntime::with_capacity`][__link31] sets the capacity for every later spawn
 from that runtime. [`ActorSpawner::capacity`][__link32] sets it for one spawn.
@@ -262,7 +262,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbfjKgi3PEIk0bUBGP9qZsyiMbC-z-y5W-7DIbAa1h_CHAk3VhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbP39I1imhlhIb1Vnc4Nk7Inwb18z9JdcAYbgb7IyyyetMrSRhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
  [__link0]: https://crates.io/crates/arty/0.7.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
