@@ -7,6 +7,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use axum::Router;
+use axum::routing::get_service;
 use health::Aggregator;
 use health_probe::http::readiness_tower;
 use observed::Sink;
@@ -21,7 +22,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Create components and retain their publishers in application state.
 
-    let app = Router::new().route_service("/health/ready", readiness_tower::service(monitor));
+    let app = Router::new().route("/health/ready", get_service(readiness_tower::service(monitor)));
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     println!("listening on http://{}", listener.local_addr()?);
