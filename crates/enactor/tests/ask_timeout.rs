@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorRuntime, AskError, Context, Reply, TellError};
+use enactor::{Actor, ActorRef, ActorSystem, AskError, Context, Reply, TellError};
 use tick::{Clock, ClockControl};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -80,7 +80,7 @@ async fn block(actor: &ActorRef<Request>) -> oneshot::Sender<()> {
 
 #[arty::test]
 async fn reply_before_the_deadline_is_returned(cx: TaskContext) {
-    let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
+    let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
 
     let value = actor.ask_with_timeout(Request::Echo, 7, &frozen_clock(), TIMEOUT).await.unwrap();
 
@@ -89,7 +89,7 @@ async fn reply_before_the_deadline_is_returned(cx: TaskContext) {
 
 #[arty::test]
 async fn missing_reply_times_out(cx: TaskContext) {
-    let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
+    let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
 
     let error = actor.ask_timeout(Request::Hold, &rushing_clock(), TIMEOUT).await.unwrap_err();
 
@@ -101,7 +101,7 @@ async fn missing_reply_times_out(cx: TaskContext) {
 
 #[arty::test]
 async fn full_mailbox_past_the_deadline_times_out(cx: TaskContext) {
-    let actor: ActorRef<Request> = ActorRuntime::new(&cx)
+    let actor: ActorRef<Request> = ActorSystem::new(&cx)
         .builder()
         .capacity(NonZeroUsize::MIN)
         .spawn(Responder::default())
@@ -121,7 +121,7 @@ async fn full_mailbox_past_the_deadline_times_out(cx: TaskContext) {
 
 #[arty::test]
 async fn stopped_actor_is_not_a_timeout(cx: TaskContext) {
-    let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
+    let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
     actor.stop().await.unwrap();
 
     let error = actor.ask_timeout(Request::Hold, &rushing_clock(), TIMEOUT).await.unwrap_err();
@@ -131,7 +131,7 @@ async fn stopped_actor_is_not_a_timeout(cx: TaskContext) {
 
 #[arty::test]
 async fn ask_timeout_macro_appends_the_reply_to_a_payload_variant(cx: TaskContext) {
-    let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
+    let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
     let clock = frozen_clock();
 
     let value = enactor::ask_timeout!(actor, Request::Echo(5), &clock, TIMEOUT).await.unwrap();
@@ -141,7 +141,7 @@ async fn ask_timeout_macro_appends_the_reply_to_a_payload_variant(cx: TaskContex
 
 #[arty::test]
 async fn ask_timeout_macro_accepts_a_zero_payload_variant(cx: TaskContext) {
-    let actor: ActorRef<Request> = ActorRuntime::new(&cx).spawn(Responder::default());
+    let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
     let clock = frozen_clock();
 
     enactor::ask_timeout!(actor, Request::Ping, &clock, TIMEOUT).await.unwrap();
@@ -149,7 +149,7 @@ async fn ask_timeout_macro_accepts_a_zero_payload_variant(cx: TaskContext) {
 
 #[arty::test]
 async fn ask_timeout_macro_futures_borrow_neither_the_handle_nor_the_clock(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(Responder::default());
+    let spawned = ActorSystem::new(&cx).builder().spawn(Responder::default());
     let clock = frozen_clock();
 
     let ping = enactor::ask_timeout!(spawned.actor(), Request::Ping, &clock, TIMEOUT);
@@ -161,7 +161,7 @@ async fn ask_timeout_macro_futures_borrow_neither_the_handle_nor_the_clock(cx: T
 
 #[arty::test]
 async fn ask_timeout_macro_works_on_a_spawned_handle(cx: TaskContext) {
-    let actor = ActorRuntime::new(&cx).builder().spawn(Responder::default());
+    let actor = ActorSystem::new(&cx).builder().spawn(Responder::default());
     let clock = frozen_clock();
 
     let value = enactor::ask_timeout!(actor, Request::Echo(5), &clock, TIMEOUT).await.unwrap();

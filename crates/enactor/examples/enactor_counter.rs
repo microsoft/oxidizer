@@ -3,7 +3,7 @@
 
 //! Tell-driven counter updates.
 
-use enactor::{Actor, ActorRef, ActorRuntime, Context};
+use enactor::{Actor, ActorRef, ActorSystem, Context};
 
 struct Increment {
     by: u64,
@@ -39,8 +39,8 @@ impl Actor for CounterActor {
 
 #[arty::main]
 async fn main(cx: arty::task::Context) {
-    let rt = ActorRuntime::new(&cx);
-    let counter: ActorRef<CounterMessage> = rt.spawn(CounterActor { total: 0 });
+    let system = ActorSystem::new(&cx);
+    let counter: ActorRef<CounterMessage> = system.spawn(CounterActor { total: 0 });
 
     counter
         .tell(CounterMessage::Increment(Increment { by: 2 }))

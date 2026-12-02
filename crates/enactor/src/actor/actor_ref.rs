@@ -87,7 +87,7 @@ impl<M> From<TrySendError<M>> for TryTellError<M> {
 
 /// A handle that sends messages and stop or drain requests to one actor.
 ///
-/// Get a handle from a spawn method of [`ActorRuntime`](crate::ActorRuntime),
+/// Get a handle from a spawn method of [`ActorSystem`](crate::ActorSystem),
 /// or from [`Context::actor_ref`](crate::Context::actor_ref) inside a handler.
 /// A clone is cheap. Every clone sends to the same mailbox, and the actor
 /// itself is not copied. Dropping every handle does not stop the actor. It runs
@@ -102,7 +102,7 @@ impl<M> From<TrySendError<M>> for TryTellError<M> {
 /// # Examples
 ///
 /// ```
-/// use enactor::{Actor, ActorRef, ActorRuntime, Context, Reply};
+/// use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
 ///
 /// enum Message {
 ///     Set(String),
@@ -126,7 +126,7 @@ impl<M> From<TrySendError<M>> for TryTellError<M> {
 ///
 /// # #[arty::main]
 /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-/// let store: ActorRef<Message> = ActorRuntime::new(&cx).spawn(Store(String::new()));
+/// let store: ActorRef<Message> = ActorSystem::new(&cx).spawn(Store(String::new()));
 /// let writer = store.clone();
 ///
 /// writer.tell(Message::Set("ready".to_owned())).await?;

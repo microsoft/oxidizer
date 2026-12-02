@@ -5,7 +5,7 @@
 //!
 //! An actor owns its state and processes one message at a time with exclusive
 //! access to that state. Implement [`Actor`] for behavior, then spawn the value
-//! with [`ActorRuntime`](crate::ActorRuntime).
+//! with [`ActorSystem`](crate::ActorSystem).
 
 use crate::Message;
 
@@ -19,7 +19,7 @@ pub use self::context::Context;
 
 /// Defines the messages that an actor accepts and how it handles each one.
 ///
-/// The runtime calls [`handle`](Self::handle) once for each message, in the
+/// Enactor calls [`handle`](Self::handle) once for each message, in the
 /// order the mailbox received them. A handler has `&mut self`, so it changes
 /// actor state without a lock. The next message waits until the current
 /// handler returns, including every `.await` inside it.
@@ -69,14 +69,14 @@ pub trait Actor: Send + 'static {
 
     /// Finishes work that the actor owns after its mailbox closes.
     ///
-    /// The runtime calls this hook once, after a stop or a drain, before the
+    /// Enactor calls this hook once, after a stop or a drain, before the
     /// actor ends. The mailbox is already closed, so new sends fail. Messages
     /// that were still in the mailbox are already dropped, and their asks fail.
     /// [`SpawnedActor::wait_for_completion`](crate::SpawnedActor::wait_for_completion)
     /// waits for this hook to return.
     ///
     /// The default implementation does nothing. The hook does not run after a
-    /// handler panic, after the runtime aborts the actor task, or after a
+    /// handler panic, after the Arty runtime aborts the actor task, or after a
     /// process abort.
     ///
     /// # Examples

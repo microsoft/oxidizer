@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorExit, ActorRef, ActorRuntime, Context, Inbox, Reply, TimerHandle};
+use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Inbox, Reply, TimerHandle};
 use tick::ClockControl;
 
 use crate::support::within_turns;
@@ -70,9 +70,9 @@ impl Actor for TimerActor {
     }
 }
 
-fn spawn_timer_actor(runtime: &ActorRuntime) -> (ActorRef<Message>, flume::Receiver<Event>) {
+fn spawn_timer_actor(system: &ActorSystem) -> (ActorRef<Message>, flume::Receiver<Event>) {
     let (events, received) = flume::unbounded();
-    (runtime.spawn(TimerActor { events, timer: None }), received)
+    (system.spawn(TimerActor { events, timer: None }), received)
 }
 
 /// Returns after the actor handled every message that was sent before this call.
@@ -89,7 +89,7 @@ fn received(events: &flume::Receiver<Event>) -> Vec<Event> {
 
 #[arty::test]
 async fn timer_sends_its_message_once_after_the_delay(cx: TaskContext, control: ClockControl) {
-    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+    let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
     actor.tell(Message::StartTimer(Duration::from_secs(5))).await.unwrap();
     sync(&actor).await;
 
@@ -108,7 +108,7 @@ async fn timer_sends_its_message_once_after_the_delay(cx: TaskContext, control: 
 
 #[arty::test]
 async fn timer_message_comes_before_waiting_mailbox_messages(cx: TaskContext, control: ClockControl) {
-    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+    let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
     actor.tell(Message::StartTimer(Duration::from_secs(1))).await.unwrap();
     sync(&actor).await;
 
@@ -122,7 +122,7 @@ async fn timer_message_comes_before_waiting_mailbox_messages(cx: TaskContext, co
 
 #[arty::test]
 async fn interval_repeats_without_a_catch_up_burst(cx: TaskContext, control: ClockControl) {
-    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+    let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
     actor.tell(Message::StartInterval(Duration::from_secs(1))).await.unwrap();
     sync(&actor).await;
 
@@ -140,7 +140,7 @@ async fn interval_repeats_without_a_catch_up_burst(cx: TaskContext, control: Clo
 
 #[arty::test]
 async fn cancelled_timer_sends_nothing(cx: TaskContext, control: ClockControl) {
-    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+    let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
     actor.tell(Message::StartAndCancel).await.unwrap();
     actor.tell(Message::StartInterval(Duration::from_secs(1))).await.unwrap();
     sync(&actor).await;
@@ -157,7 +157,7 @@ async fn cancelled_timer_sends_nothing(cx: TaskContext, control: ClockControl) {
 
 #[arty::test]
 async fn zero_delay_counts_as_one_millisecond(cx: TaskContext, control: ClockControl) {
-    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+    let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
 
     // The timer of `Again` is not due at once, so the mailbox message gets through.
     actor.tell(Message::Again).await.unwrap();
@@ -172,7 +172,7 @@ async fn zero_delay_counts_as_one_millisecond(cx: TaskContext, control: ClockCon
 
 #[arty::test]
 async fn zero_period_counts_as_one_millisecond(cx: TaskContext, control: ClockControl) {
-    let (actor, events) = spawn_timer_actor(&ActorRuntime::new(&cx));
+    let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
 
     actor.tell(Message::StartInterval(Duration::ZERO)).await.unwrap();
     actor.tell(Message::Record(Event::Mailbox(1))).await.unwrap();
@@ -186,9 +186,9 @@ async fn zero_period_counts_as_one_millisecond(cx: TaskContext, control: ClockCo
 
 #[arty::test]
 async fn drain_ends_the_timers(cx: TaskContext, control: ClockControl) {
-    let runtime = ActorRuntime::new(&cx);
+    let system = ActorSystem::new(&cx);
     let (events_tx, events) = flume::unbounded();
-    let actor = runtime.builder().spawn(TimerActor {
+    let actor = system.builder().spawn(TimerActor {
         events: events_tx,
         timer: None,
     });
@@ -206,10 +206,10 @@ async fn drain_ends_the_timers(cx: TaskContext, control: ClockControl) {
 
 #[arty::test]
 async fn receive_loop_gets_timer_messages_first(cx: TaskContext, control: ClockControl) {
-    let runtime = ActorRuntime::new(&cx);
+    let system = ActorSystem::new(&cx);
     let (waiting_tx, waiting) = oneshot::channel();
     let (first_two_tx, first_two) = oneshot::channel();
-    let actor = runtime.spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
+    let actor = system.spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
         // The timer continues after its handle is dropped.
         ctx.start_timer(Duration::from_secs(1), 7);
         let _ = waiting_tx.send(());
@@ -228,9 +228,9 @@ async fn receive_loop_gets_timer_messages_first(cx: TaskContext, control: ClockC
 
 #[arty::test]
 async fn ended_actor_drops_its_timers(cx: TaskContext) {
-    let runtime = ActorRuntime::new(&cx);
+    let system = ActorSystem::new(&cx);
     let (factory_alive, factory_dropped) = oneshot::channel::<()>();
-    let actor = runtime
+    let actor = system
         .builder()
         .spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
             ctx.start_interval(Duration::from_secs(1), move || {

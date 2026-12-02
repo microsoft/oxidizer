@@ -68,7 +68,7 @@ async fn yield_now() {
 /// the actor arrive before mailbox messages. An actor that implements
 /// [`Actor`](crate::Actor) never sees its inbox. A receive-loop actor gets
 /// `&mut Inbox` and calls [`recv`](Self::recv) itself. See
-/// [`ActorSpawner::spawn_with`](crate::ActorSpawner::spawn_with) for an example.
+/// [`ActorBuilder::spawn_with`](crate::ActorBuilder::spawn_with) for an example.
 pub struct Inbox<M: Message> {
     delivery: Delivery<M>,
     control_rx: Receiver<Control>,

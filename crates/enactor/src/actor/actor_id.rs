@@ -8,8 +8,8 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // This is the one deliberate static in the crate. Ids must be unique across
-// every `ActorRuntime`, and code often builds one runtime per task, so a
-// counter per runtime would repeat ids. `tokio::task::Id` uses the same design.
+// every `ActorSystem`, and code often builds one system per task, so a
+// counter per system would repeat ids. `tokio::task::Id` uses the same design.
 static NEXT_ACTOR_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Identifies one spawned actor.

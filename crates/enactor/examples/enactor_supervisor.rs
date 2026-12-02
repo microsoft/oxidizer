@@ -3,11 +3,11 @@
 
 //! A supervisor that restarts a worker after the worker panics.
 //!
-//! The supervisor asks the runtime to monitor its worker. When the worker
+//! The supervisor asks the actor system to monitor its worker. When the worker
 //! panics, the supervisor starts a new worker, monitors it, and replaces its
 //! reference to the old worker.
 
-use enactor::{Actor, ActorExit, ActorRef, ActorRuntime, Context, Reply};
+use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Reply};
 
 const RESTARTS: u32 = 3;
 
@@ -38,7 +38,7 @@ enum SupervisorMessage {
 }
 
 struct Supervisor {
-    runtime: ActorRuntime,
+    system: ActorSystem,
     worker: ActorRef<WorkerMessage>,
     restarts: u32,
     restarted: flume::Sender<u32>,
@@ -53,8 +53,8 @@ impl Actor for Supervisor {
                 self.worker.tell(message).await.expect("main forwards only to a running worker");
             }
             SupervisorMessage::WorkerExited(ActorExit::Panicked) => {
-                let worker = self.runtime.builder().spawn(Worker);
-                self.runtime.monitor(&worker, ctx.actor_ref(), SupervisorMessage::WorkerExited);
+                let worker = self.system.builder().spawn(Worker);
+                self.system.monitor(&worker, ctx.actor_ref(), SupervisorMessage::WorkerExited);
                 self.worker = worker.into();
                 self.restarts += 1;
                 println!(
@@ -70,16 +70,16 @@ impl Actor for Supervisor {
 
 #[arty::main(panic = ignore)]
 async fn main(cx: arty::task::Context) {
-    let runtime = ActorRuntime::new(&cx);
+    let system = ActorSystem::new(&cx);
     let (restarted, restart_count) = flume::unbounded();
-    let worker = runtime.builder().spawn(Worker);
-    let supervisor: ActorRef<SupervisorMessage> = runtime.spawn(Supervisor {
-        runtime: runtime.clone(),
+    let worker = system.builder().spawn(Worker);
+    let supervisor: ActorRef<SupervisorMessage> = system.spawn(Supervisor {
+        system: system.clone(),
         worker: worker.actor().clone(),
         restarts: 0,
         restarted,
     });
-    runtime.monitor(&worker, &supervisor, SupervisorMessage::WorkerExited);
+    system.monitor(&worker, &supervisor, SupervisorMessage::WorkerExited);
 
     for expected in 1..=RESTARTS {
         supervisor

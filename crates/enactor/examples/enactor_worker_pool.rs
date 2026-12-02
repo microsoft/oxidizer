@@ -3,7 +3,7 @@
 
 //! Router actor forwarding work across two workers.
 
-use enactor::{Actor, ActorRef, ActorRuntime, Context, Reply};
+use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
 
 enum WorkerMessage {
     Describe(u32, Reply<String>),
@@ -55,11 +55,11 @@ impl Actor for RouterActor {
 
 #[arty::main]
 async fn main(cx: arty::task::Context) {
-    let rt = ActorRuntime::new(&cx);
+    let system = ActorSystem::new(&cx);
 
-    let worker_a: ActorRef<WorkerMessage> = rt.spawn(WorkerActor { id: 1 });
-    let worker_b: ActorRef<WorkerMessage> = rt.spawn(WorkerActor { id: 2 });
-    let router: ActorRef<RouterMessage> = rt.spawn(RouterActor {
+    let worker_a: ActorRef<WorkerMessage> = system.spawn(WorkerActor { id: 1 });
+    let worker_b: ActorRef<WorkerMessage> = system.spawn(WorkerActor { id: 2 });
+    let router: ActorRef<RouterMessage> = system.spawn(RouterActor {
         workers: vec![worker_a.clone(), worker_b.clone()],
         next: 0,
     });

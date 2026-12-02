@@ -10,7 +10,7 @@
 //! - `bounded_ask_timeout` uses [`ActorRef::ask_with_timeout`](enactor::ActorRef::ask_with_timeout)
 //!   with a deadline that never passes, so it shows the cost of the deadline.
 //! - `bounded_ask_receive_loop` uses `ActorRef::ask_with` on an actor written
-//!   as a receive loop with [`ActorSpawner::spawn_with`](enactor::ActorSpawner::spawn_with).
+//!   as a receive loop with [`ActorBuilder::spawn_with`](enactor::ActorBuilder::spawn_with).
 //! - `plain_task` uses a task that reads a bounded `performables` channel and
 //!   replies through a `oneshot` channel. These are the same channels that the
 //!   actor uses, so the difference between `actor` and `plain_task` is the
@@ -28,7 +28,7 @@ use arty::runtime::Runtime;
 use arty::task::RuntimeScheduler;
 use benchmarking::time_sample_async;
 use criterion::{Criterion, criterion_group, criterion_main};
-use enactor::{Actor, ActorRef, ActorRuntime, Context, Inbox, Reply};
+use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox, Reply};
 use performables::sync::channel;
 
 const CAPACITY: usize = 10;
@@ -57,7 +57,7 @@ impl Actor for EchoActor {
 fn sample_actor(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
-            let actor: ActorRef<Echo> = ActorRuntime::new(&cx).builder().capacity(INBOX_CAPACITY).spawn(EchoActor).into();
+            let actor: ActorRef<Echo> = ActorSystem::new(&cx).builder().capacity(INBOX_CAPACITY).spawn(EchoActor).into();
             actor.ask_with(Echo::Ask, 0).await.unwrap();
 
             let elapsed = time_sample_async(iters, |_| actor.ask_with(Echo::Ask, 0)).await;
@@ -71,7 +71,7 @@ fn sample_actor(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
 fn sample_actor_timeout(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
-            let actor: ActorRef<Echo> = ActorRuntime::new(&cx).builder().capacity(INBOX_CAPACITY).spawn(EchoActor).into();
+            let actor: ActorRef<Echo> = ActorSystem::new(&cx).builder().capacity(INBOX_CAPACITY).spawn(EchoActor).into();
             actor.ask_with_timeout(Echo::Ask, 0, cx.clock(), ASK_TIMEOUT).await.unwrap();
 
             let elapsed = time_sample_async(iters, |_| actor.ask_with_timeout(Echo::Ask, 0, cx.clock(), ASK_TIMEOUT)).await;
@@ -85,7 +85,7 @@ fn sample_actor_timeout(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
 fn sample_receive_loop(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
-            let actor: ActorRef<Echo> = ActorRuntime::new(&cx)
+            let actor: ActorRef<Echo> = ActorSystem::new(&cx)
                 .builder()
                 .capacity(INBOX_CAPACITY)
                 .spawn_with(async |inbox: &mut Inbox<Echo>, _ctx: &Context<Echo>| {

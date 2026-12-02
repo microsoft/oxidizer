@@ -3,7 +3,7 @@
 
 //! Actor spawning and execution on Arty.
 //!
-//! [`ActorRuntime`] owns the default spawn path, the worker choice, and the
+//! [`ActorSystem`] owns the default spawn path, the worker choice, and the
 //! actor loop used by Enactor.
 
 use std::num::NonZeroUsize;
@@ -15,20 +15,20 @@ use tick::Clock;
 
 use crate::exit::LoopExit;
 use crate::inbox::{Channel, MessageStream};
-use crate::spawn::{ActorSpawner, SpawnedActor};
+use crate::spawn::{ActorBuilder, SpawnedActor};
 use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message};
 
 /// Values moved into the task that runs one actor.
 ///
-/// The task gets a runtime, the actor's inbox, its behavior, and a handle to
-/// itself. The behavior is a boxed [`Actor`] or a receive-loop body. When the
-/// actor runs on another worker, Arty relocates the runtime there, so the
-/// actor's own spawns that set no thread stay on its worker.
+/// The task gets the actor system, the actor's inbox, its behavior, and a
+/// handle to itself. The behavior is a boxed [`Actor`] or a receive-loop body.
+/// When the actor runs on another worker, Arty relocates the system there, so
+/// the actor's own spawns that set no thread stay on its worker.
 ///
 /// An actor is boxed: every layer between the spawn call and the actor loop
 /// keeps its own slot for these values until the task ends, so an inline actor
 /// would be stored once per layer.
-pub(crate) type TaskData<M, B> = (ActorRuntime, Unaware<(Inbox<M>, B, ActorRef<M>)>);
+pub(crate) type TaskData<M, B> = (ActorSystem, Unaware<(Inbox<M>, B, ActorRef<M>)>);
 
 /// A spawned actor: its handle, its worker, and its task.
 pub(crate) type Dispatched<M> = (ActorRef<M>, Thread, JoinHandle<Unaware<LoopExit>>);
@@ -44,16 +44,18 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).expect("literal is 
 /// Spawns actors onto the workers of an Arty runtime.
 ///
 /// Create one from the [`Context`](arty::task::Context) of an Arty task, with
-/// [`new`](Self::new) or with `From`. A spawn that sets no thread runs the actor
-/// on the worker of that task.
+/// [`new`](Self::new) or with `From`. The system is bound to the worker of that
+/// task: a spawn that sets no thread runs the actor there. In another task, call
+/// [`bind`](Self::bind) to spawn on the worker of that task with the same
+/// settings.
 ///
 /// A clone is cheap and uses the same Arty runtime. Inside a handler,
-/// [`Context::runtime`] gives a runtime for the worker of the actor.
+/// [`Context::system`] gives the system, bound to the worker of the actor.
 ///
 /// # Examples
 ///
 /// ```
-/// use enactor::{Actor, ActorRuntime, Context};
+/// use enactor::{Actor, ActorSystem, Context};
 ///
 /// struct Printer;
 ///
@@ -67,24 +69,24 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).expect("literal is 
 ///
 /// #[arty::main]
 /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-///     let runtime = ActorRuntime::from(&cx);
-///     let printer = runtime.builder().spawn(Printer);
+///     let system = ActorSystem::from(&cx);
+///     let printer = system.builder().spawn(Printer);
 ///
 ///     printer.tell("hello".to_owned()).await?;
 ///     printer.drain().await?;
-///     // The runtime stops when `main` returns, so wait until the printer ends.
+///     // The Arty runtime stops when `main` returns, so wait until the printer ends.
 ///     printer.exit().await;
 ///     Ok(())
 /// }
 /// ```
 #[derive(Debug, Clone)]
-pub struct ActorRuntime {
+pub struct ActorSystem {
     cx: TaskContext,
     capacity: NonZeroUsize,
 }
 
-impl ActorRuntime {
-    /// Creates a runtime from the context of the current Arty task.
+impl ActorSystem {
+    /// Creates an actor system from the context of the current Arty task.
     ///
     /// Actors that you spawn without a thread run on the worker of `cx`.
     /// Mailboxes hold 64 messages until you call
@@ -97,22 +99,56 @@ impl ActorRuntime {
         }
     }
 
-    /// Sets the mailbox capacity for every later spawn from this runtime.
+    /// Returns this system, bound to the worker of `cx`.
     ///
-    /// Child actors that spawn through [`Context::runtime`] use the same
-    /// capacity. [`ActorSpawner::capacity`] changes it for one spawn.
+    /// A system that reaches another task in some other way, such as through
+    /// shared application state, still spawns on the worker that it came from.
+    /// Call `bind` in that task to spawn on its worker. The returned system
+    /// keeps the settings of this one, such as its mailbox capacity.
     ///
     /// # Examples
     ///
     /// ```
     /// # use std::num::NonZeroUsize;
-    /// # use enactor::ActorRuntime;
+    /// # use enactor::ActorSystem;
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) {
+    /// let capacity = NonZeroUsize::new(8).expect("8 is not zero");
+    /// let system = ActorSystem::new(&cx).with_capacity(capacity);
+    ///
+    /// let task = cx.scheduler().spawn(move |cx| async move {
+    ///     // Spawn on the worker of this task, with the same capacity.
+    ///     let here = system.bind(&cx);
+    ///     here.capacity()
+    /// });
+    ///
+    /// assert_eq!(task.await.expect("the task does not panic"), capacity);
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn bind(&self, cx: &TaskContext) -> Self {
+        Self {
+            cx: cx.clone(),
+            capacity: self.capacity,
+        }
+    }
+
+    /// Sets the mailbox capacity for every later spawn from this system.
+    ///
+    /// Child actors that spawn through [`Context::system`] use the same
+    /// capacity. [`ActorBuilder::capacity`] changes it for one spawn.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::num::NonZeroUsize;
+    /// # use enactor::ActorSystem;
     /// # #[arty::main]
     /// # async fn main(cx: arty::task::Context) {
     /// let capacity = NonZeroUsize::new(128).expect("128 is not zero");
-    /// let runtime = ActorRuntime::new(&cx).with_capacity(capacity);
+    /// let system = ActorSystem::new(&cx).with_capacity(capacity);
     ///
-    /// assert_eq!(runtime.capacity(), capacity);
+    /// assert_eq!(system.capacity(), capacity);
     /// # }
     /// ```
     #[must_use]
@@ -121,23 +157,23 @@ impl ActorRuntime {
         self
     }
 
-    /// Returns the mailbox capacity that spawns from this runtime use.
+    /// Returns the mailbox capacity that spawns from this system use.
     #[must_use]
     pub const fn capacity(&self) -> NonZeroUsize {
         self.capacity
     }
 
-    /// Returns the clock of the Arty worker of this runtime.
+    /// Returns the clock of the Arty worker that this system is bound to.
     pub(crate) fn clock(&self) -> &Clock {
         self.cx.clock()
     }
 
-    /// Spawns an actor on the worker of this runtime.
+    /// Spawns an actor on the worker that this system is bound to.
     ///
     /// The returned handle cannot wait for the actor to end. To wait, spawn
     /// with [`builder`](Self::builder), which returns a [`SpawnedActor`].
     ///
-    /// See the [`ActorRuntime`] example.
+    /// See the [`ActorSystem`] example.
     pub fn spawn<A>(&self, actor: A) -> ActorRef<A::Message>
     where
         A: Actor,
@@ -145,9 +181,10 @@ impl ActorRuntime {
         self.dispatch(None, self.capacity, actor, None).0
     }
 
-    /// Spawns an actor written as a receive loop on the worker of this runtime.
+    /// Spawns an actor written as a receive loop on the worker that this system
+    /// is bound to.
     ///
-    /// [`ActorSpawner::spawn_with`] describes how the body runs and how it
+    /// [`ActorBuilder::spawn_with`] describes how the body runs and how it
     /// ends. The [crate docs](crate#receive-loops) have an example.
     pub fn spawn_with<M, F>(&self, body: F) -> ActorRef<M>
     where
@@ -157,14 +194,14 @@ impl ActorRuntime {
         self.dispatch_with(None, self.capacity, body, None).0
     }
 
-    /// Starts an [`ActorSpawner`] to set spawn options.
+    /// Starts an [`ActorBuilder`] to set spawn options.
     ///
     /// Use it to set the worker thread, the mailbox capacity, or a message
     /// stream. A builder spawn returns a [`SpawnedActor`], which can also wait for
     /// the actor to end.
     #[must_use]
-    pub const fn builder(&self) -> ActorSpawner<'_> {
-        ActorSpawner::new(self)
+    pub const fn builder(&self) -> ActorBuilder<'_> {
+        ActorBuilder::new(self)
     }
 
     /// Spawns an actor with the selected thread, inbox capacity, and an
@@ -230,12 +267,12 @@ impl ActorRuntime {
     ///
     /// Each call sends exactly one notice, even when `actor` already ended.
     /// Two calls on the same actor send two notices. The monitor is a task on
-    /// the worker of this runtime, and it ends after it sends its notice.
+    /// the worker that this system is bound to, and it ends after it sends its notice.
     ///
     /// # Examples
     ///
     /// ```
-    /// # use enactor::{Actor, ActorExit, ActorRef, ActorRuntime, Context};
+    /// # use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context};
     /// # struct Worker;
     /// # impl Actor for Worker {
     /// #     type Message = u32;
@@ -256,9 +293,9 @@ impl ActorRuntime {
     ///         let Notice::WorkerEnded(exit) = notice;
     ///         if exit == ActorExit::Panicked {
     ///             // Start a new worker and watch it too.
-    ///             let runtime = ctx.runtime();
-    ///             let worker = runtime.builder().spawn(Worker);
-    ///             runtime.monitor(&worker, ctx.actor_ref(), Notice::WorkerEnded);
+    ///             let system = ctx.system();
+    ///             let worker = system.builder().spawn(Worker);
+    ///             system.monitor(&worker, ctx.actor_ref(), Notice::WorkerEnded);
     ///             self.worker = worker.into();
     ///         }
     ///     }
@@ -275,7 +312,7 @@ impl ActorRuntime {
         let _ = self.spawn_internal_task(None, data, Self::run_monitor);
     }
 
-    /// Spawns an internal runtime task on `thread`, or on the worker of this runtime.
+    /// Spawns an internal task on `thread`, or on the worker that this system is bound to.
     pub(crate) fn spawn_internal_task<D, F, R>(&self, thread: Option<Thread>, data: D, run: fn(D) -> F) -> (Thread, JoinHandle<R>)
     where
         D: ThreadAware + Send + 'static,
@@ -314,10 +351,10 @@ impl ActorRuntime {
     where
         A: Actor,
     {
-        let (runtime, local) = data;
+        let (system, local) = data;
         let (mut inbox, mut actor, actor_ref) = local.into_inner();
         let timers = inbox.timer_starter();
-        let mut ctx = Context::new(actor_ref, runtime, timers);
+        let mut ctx = Context::new(actor_ref, system, timers);
 
         while let Ok(message) = inbox.recv().await {
             actor.handle(message, &mut ctx).await;
@@ -336,10 +373,10 @@ impl ActorRuntime {
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>),
     {
-        let (runtime, local) = data;
+        let (system, local) = data;
         let (mut inbox, body, actor_ref) = local.into_inner();
         let timers = inbox.timer_starter();
-        let ctx = Context::new(actor_ref, runtime, timers);
+        let ctx = Context::new(actor_ref, system, timers);
 
         body(&mut inbox, &ctx).await;
 
@@ -347,14 +384,14 @@ impl ActorRuntime {
     }
 }
 
-impl From<&TaskContext> for ActorRuntime {
-    /// Creates a runtime from the context of an Arty task, as [`ActorRuntime::new`] does.
+impl From<&TaskContext> for ActorSystem {
+    /// Creates an actor system from the context of an Arty task, as [`ActorSystem::new`] does.
     fn from(cx: &TaskContext) -> Self {
         Self::new(cx)
     }
 }
 
-impl ThreadAware for ActorRuntime {
+impl ThreadAware for ActorSystem {
     // #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "arty::task::Context::relocate ignores its source argument.")]
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
         self.cx.relocate(source, destination);
@@ -364,7 +401,7 @@ impl ThreadAware for ActorRuntime {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use super::{ActorRuntime, TaskData};
+    use super::{ActorSystem, TaskData};
     use crate::{Actor, Context};
 
     /// State size that would dominate every task layer if it were stored inline.
@@ -391,7 +428,7 @@ mod tests {
         let data = size_of::<TaskData<(), Box<LargeActor>>>();
         assert!(data < LARGE_STATE / 8, "spawn data holds the actor inline: {data} bytes");
 
-        let run = returned_future_size(ActorRuntime::run::<LargeActor>);
+        let run = returned_future_size(ActorSystem::run::<LargeActor>);
         assert!(run < LARGE_STATE / 4, "the actor loop holds the actor inline: {run} bytes");
     }
 }

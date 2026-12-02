@@ -16,7 +16,7 @@ use tick::Clock;
 
 use crate::exit::LoopExit;
 use crate::inbox::MessageStream;
-use crate::runtime::{ActorRuntime, Dispatched};
+use crate::system::{ActorSystem, Dispatched};
 use crate::{
     Actor, ActorExit, ActorId, ActorRef, AskError, CompletionTimeoutError, Context, Inbox, Message, Reply, TellError, TryTellError,
 };
@@ -32,7 +32,7 @@ fn completion(task: JoinHandle<Unaware<LoopExit>>) -> Completion {
 /// Tells how an actor task ended from its join result.
 ///
 /// The panic payload is dropped here. Arty already gave it to the
-/// `TaskPanic` hook of the runtime.
+/// `TaskPanic` hook of the Arty runtime.
 fn exit_of(result: Result<Unaware<LoopExit>, JoinError>) -> ActorExit {
     match result {
         Ok(exit) => exit.into_inner().into(),
@@ -46,7 +46,7 @@ fn exit_of(result: Result<Unaware<LoopExit>, JoinError>) -> ActorExit {
 #[derive(Debug)]
 pub struct NoStream;
 
-/// Builder state: a message stream is set. See [`ActorSpawner::stream`].
+/// Builder state: a message stream is set. See [`ActorBuilder::stream`].
 pub struct WithStream<M: Message>(MessageStream<M>);
 
 impl<M: Message> fmt::Debug for WithStream<M> {
@@ -57,7 +57,7 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 
 /// An actor handle that also knows the worker and can wait for the end.
 ///
-/// Every spawn from [`ActorSpawner`] returns this handle. It has the same
+/// Every spawn from [`ActorBuilder`] returns this handle. It has the same
 /// messaging methods as [`ActorRef`], and each returns the same future as the
 /// [`ActorRef`] method, with no extra wrapper. It adds three things:
 ///
@@ -72,7 +72,7 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 /// ```
 /// use std::time::Duration;
 ///
-/// use enactor::{Actor, ActorExit, ActorRuntime, Context};
+/// use enactor::{Actor, ActorExit, ActorSystem, Context};
 ///
 /// struct Job;
 ///
@@ -84,7 +84,7 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 ///
 /// # #[arty::main]
 /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-/// let job = ActorRuntime::new(&cx).builder().spawn(Job);
+/// let job = ActorSystem::new(&cx).builder().spawn(Job);
 ///
 /// job.tell(1).await?;
 /// job.drain().await?;
@@ -261,7 +261,7 @@ impl<M: Message> SpawnedActor<M> {
 
     /// Returns the worker thread that runs the actor.
     ///
-    /// Pass a clone to [`ActorSpawner::thread`] to put another actor on the
+    /// Pass a clone to [`ActorBuilder::thread`] to put another actor on the
     /// same worker.
     #[must_use]
     pub const fn thread(&self) -> &Thread {
@@ -362,14 +362,14 @@ impl<M: Message> AsRef<ActorRef<M>> for SpawnedActor<M> {
 
 /// Sets spawn options for one actor.
 ///
-/// Get a builder from [`ActorRuntime::builder`]. Set the options you need,
+/// Get a builder from [`ActorSystem::builder`]. Set the options you need,
 /// then call `spawn` for an [`Actor`] or `spawn_with` for a receive loop.
 /// Each spawn returns a [`SpawnedActor`].
 ///
 /// | Option | Default |
 /// | --- | --- |
-/// | [`thread`](Self::thread) | The worker of the runtime |
-/// | [`capacity`](Self::capacity) | [`ActorRuntime::capacity`] |
+/// | [`thread`](Self::thread) | The worker that the system is bound to |
+/// | [`capacity`](Self::capacity) | [`ActorSystem::capacity`] |
 /// | [`stream`](Self::stream) | No stream |
 ///
 /// # Examples
@@ -377,7 +377,7 @@ impl<M: Message> AsRef<ActorRef<M>> for SpawnedActor<M> {
 /// ```
 /// use std::num::NonZeroUsize;
 ///
-/// use enactor::{Actor, ActorRuntime, Context};
+/// use enactor::{Actor, ActorSystem, Context};
 ///
 /// struct Indexer;
 ///
@@ -394,8 +394,8 @@ impl<M: Message> AsRef<ActorRef<M>> for SpawnedActor<M> {
 ///     .control()
 ///     .workers()
 ///     .last()
-///     .expect("a runtime has at least one worker");
-/// let indexer = ActorRuntime::new(&cx)
+///     .expect("an Arty runtime has at least one worker");
+/// let indexer = ActorSystem::new(&cx)
 ///     .builder()
 ///     .thread(worker)
 ///     .capacity(NonZeroUsize::new(1024).expect("1024 is not zero"))
@@ -405,16 +405,16 @@ impl<M: Message> AsRef<ActorRef<M>> for SpawnedActor<M> {
 /// ```
 // The `S` type parameter tracks whether a stream has been attached, so
 // [`stream`](Self::stream) is available only before one is set.
-pub struct ActorSpawner<'rt, S = NoStream> {
-    runtime: &'rt ActorRuntime,
+pub struct ActorBuilder<'sys, S = NoStream> {
+    system: &'sys ActorSystem,
     thread: Option<Thread>,
     capacity: NonZeroUsize,
     stream: S,
 }
 
-impl<S: fmt::Debug> fmt::Debug for ActorSpawner<'_, S> {
+impl<S: fmt::Debug> fmt::Debug for ActorBuilder<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ActorSpawner")
+        f.debug_struct("ActorBuilder")
             .field("thread", &self.thread)
             .field("capacity", &self.capacity)
             .field("stream", &self.stream)
@@ -422,13 +422,13 @@ impl<S: fmt::Debug> fmt::Debug for ActorSpawner<'_, S> {
     }
 }
 
-impl<'rt> ActorSpawner<'rt, NoStream> {
+impl<'sys> ActorBuilder<'sys, NoStream> {
     /// Initializes the builder.
-    pub(crate) const fn new(runtime: &'rt ActorRuntime) -> Self {
+    pub(crate) const fn new(system: &'sys ActorSystem) -> Self {
         Self {
-            runtime,
+            system,
             thread: None,
-            capacity: runtime.capacity(),
+            capacity: system.capacity(),
             stream: NoStream,
         }
     }
@@ -445,7 +445,7 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     /// # Examples
     ///
     /// ```
-    /// # use enactor::{Actor, ActorRuntime, Context};
+    /// # use enactor::{Actor, ActorSystem, Context};
     /// # struct Summer(u32);
     /// # impl Actor for Summer {
     /// #     type Message = u32;
@@ -453,7 +453,7 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     /// # }
     /// # #[arty::main]
     /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    /// let summer = ActorRuntime::new(&cx)
+    /// let summer = ActorSystem::new(&cx)
     ///     .builder()
     ///     .stream(futures::stream::iter([1_u32, 2, 3]))
     ///     .spawn(Summer(0));
@@ -464,13 +464,13 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     /// # }
     /// ```
     #[must_use]
-    pub fn stream<M, St>(self, stream: St) -> ActorSpawner<'rt, WithStream<M>>
+    pub fn stream<M, St>(self, stream: St) -> ActorBuilder<'sys, WithStream<M>>
     where
         M: Message,
         St: Stream<Item = M> + Send + 'static,
     {
-        ActorSpawner {
-            runtime: self.runtime,
+        ActorBuilder {
+            system: self.system,
             thread: self.thread,
             capacity: self.capacity,
             stream: WithStream(Box::pin(stream)),
@@ -479,12 +479,12 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
 
     /// Spawns `actor` with the options of this builder.
     ///
-    /// See the [`ActorSpawner`] example.
+    /// See the [`ActorBuilder`] example.
     pub fn spawn<A>(self, actor: A) -> SpawnedActor<A::Message>
     where
         A: Actor,
     {
-        SpawnedActor::new(self.runtime.dispatch(self.thread, self.capacity, actor, None))
+        SpawnedActor::new(self.system.dispatch(self.thread, self.capacity, actor, None))
     }
 
     /// Spawns an actor written as a receive loop.
@@ -516,7 +516,7 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     /// ```
     /// use std::rc::Rc;
     ///
-    /// use enactor::{ActorRuntime, Context, Inbox};
+    /// use enactor::{ActorSystem, Context, Inbox};
     ///
     /// enum Step {
     ///     Open(String),
@@ -526,7 +526,7 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
     ///
     /// # #[arty::main]
     /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    /// let session = ActorRuntime::new(&cx).builder().spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
+    /// let session = ActorSystem::new(&cx).builder().spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
     ///     // The first message must open the session.
     ///     let Ok(Step::Open(name)) = inbox.recv().await else { return };
     ///     // An `Rc` can live across `.await` in a receive loop.
@@ -552,37 +552,37 @@ impl<'rt> ActorSpawner<'rt, NoStream> {
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        SpawnedActor::new(self.runtime.dispatch_with(self.thread, self.capacity, body, None))
+        SpawnedActor::new(self.system.dispatch_with(self.thread, self.capacity, body, None))
     }
 }
 
-impl<M: Message> ActorSpawner<'_, WithStream<M>> {
+impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     /// Spawns `actor` with the options of this builder, including the stream.
     ///
-    /// See [`stream`](ActorSpawner::stream) for how stream items arrive.
+    /// See [`stream`](ActorBuilder::stream) for how stream items arrive.
     pub fn spawn<A>(self, actor: A) -> SpawnedActor<M>
     where
         A: Actor<Message = M>,
     {
-        SpawnedActor::new(self.runtime.dispatch(self.thread, self.capacity, actor, Some(self.stream.0)))
+        SpawnedActor::new(self.system.dispatch(self.thread, self.capacity, actor, Some(self.stream.0)))
     }
 
     /// Spawns a receive loop with the options of this builder, including the stream.
     ///
     /// [`Inbox::recv`] returns stream items like mailbox messages. The body
-    /// runs as described in [`ActorSpawner::spawn_with`].
+    /// runs as described in [`ActorBuilder::spawn_with`].
     pub fn spawn_with<F>(self, body: F) -> SpawnedActor<M>
     where
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        SpawnedActor::new(self.runtime.dispatch_with(self.thread, self.capacity, body, Some(self.stream.0)))
+        SpawnedActor::new(self.system.dispatch_with(self.thread, self.capacity, body, Some(self.stream.0)))
     }
 }
 
-impl<S> ActorSpawner<'_, S> {
+impl<S> ActorBuilder<'_, S> {
     /// Sets the mailbox capacity for this spawn.
     ///
-    /// The value replaces [`ActorRuntime::capacity`] for this actor only.
+    /// The value replaces [`ActorSystem::capacity`] for this actor only.
     /// A larger mailbox lets senders run further ahead of the actor. A smaller
     /// one makes [`ActorRef::tell`] wait sooner.
     #[must_use]
@@ -593,8 +593,8 @@ impl<S> ActorSpawner<'_, S> {
 
     /// Sets the worker thread for this spawn.
     ///
-    /// Without this setting, the actor runs on the worker of the runtime. The
-    /// thread must be a worker of the same Arty runtime, for example from
+    /// Without this setting, the actor runs on the worker that the system is
+    /// bound to. The thread must be a worker of the same Arty runtime, for example from
     /// [`SpawnedActor::thread`] of another actor, or from
     /// [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers).
     /// Otherwise Arty rejects the task, and messages to the actor fail.
@@ -612,24 +612,24 @@ mod tests {
 
     use arty::task::Context as TaskContext;
 
-    use super::ActorRuntime;
+    use super::ActorSystem;
 
     #[arty::test]
     async fn builder_uses_tuned_default_and_preserves_override(cx: TaskContext) {
-        let runtime = ActorRuntime::new(&cx);
+        let system = ActorSystem::new(&cx);
 
-        assert_eq!(runtime.builder().capacity.get(), 64);
-        let runtime = runtime.with_capacity(NonZeroUsize::new(63).unwrap());
-        assert_eq!(runtime.builder().capacity.get(), 63);
-        assert_eq!(runtime.builder().capacity(NonZeroUsize::new(7).unwrap()).capacity.get(), 7);
+        assert_eq!(system.builder().capacity.get(), 64);
+        let system = system.with_capacity(NonZeroUsize::new(63).unwrap());
+        assert_eq!(system.builder().capacity.get(), 63);
+        assert_eq!(system.builder().capacity(NonZeroUsize::new(7).unwrap()).capacity.get(), 7);
     }
 
     #[arty::test]
     async fn thread_sets_the_worker(cx: TaskContext) {
-        let runtime = ActorRuntime::new(&cx);
-        assert_eq!(runtime.builder().thread, None);
+        let system = ActorSystem::new(&cx);
+        assert_eq!(system.builder().thread, None);
 
-        let same_thread = runtime.builder().thread(cx.thread().clone());
+        let same_thread = system.builder().thread(cx.thread().clone());
         assert_eq!(same_thread.thread.as_ref(), Some(cx.thread()));
     }
 }

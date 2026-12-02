@@ -3,10 +3,12 @@
 
 //! Tests for actor pinning behavior.
 
+use std::num::NonZeroUsize;
 use std::thread;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorRuntime, Context, Inbox, Reply, SpawnedActor};
+use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox, Reply, SpawnedActor};
+use thread_aware::{Unaware, unaware};
 
 enum ThreadMessage {
     Ping(Reply<thread::ThreadId>),
@@ -34,14 +36,14 @@ impl Actor for ThreadActor {
     }
 }
 
-fn spawn_thread_actor(rt: &ActorRuntime) -> SpawnedActor<ThreadMessage> {
-    rt.builder().spawn(ThreadActor { thread_id: None })
+fn spawn_thread_actor(system: &ActorSystem) -> SpawnedActor<ThreadMessage> {
+    system.builder().spawn(ThreadActor { thread_id: None })
 }
 
 #[arty::test]
 async fn actor_is_pinned(cx: TaskContext) {
-    let rt = ActorRuntime::new(&cx);
-    let spawned = spawn_thread_actor(&rt);
+    let system = ActorSystem::new(&cx);
+    let spawned = spawn_thread_actor(&system);
     let actor = spawned.actor();
 
     let first = actor.ask(ThreadMessage::Ping).await.expect("first call failed");
@@ -54,10 +56,13 @@ async fn actor_is_pinned(cx: TaskContext) {
 
 #[arty::test(workers = 2)]
 async fn actor_can_share_thread_with_previously_spawned_actor(cx: TaskContext) {
-    let rt = ActorRuntime::new(&cx);
+    let system = ActorSystem::new(&cx);
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let first = rt.builder().thread(other).spawn(ThreadActor { thread_id: None });
-    let second = rt.builder().thread(first.thread().clone()).spawn(ThreadActor { thread_id: None });
+    let first = system.builder().thread(other).spawn(ThreadActor { thread_id: None });
+    let second = system
+        .builder()
+        .thread(first.thread().clone())
+        .spawn(ThreadActor { thread_id: None });
 
     let first_thread = first.actor().ask(ThreadMessage::Ping).await.expect("first actor call failed");
     let second_thread = second.actor().ask(ThreadMessage::Ping).await.expect("second actor call failed");
@@ -71,10 +76,10 @@ async fn actor_can_share_thread_with_previously_spawned_actor(cx: TaskContext) {
 
 #[arty::test]
 async fn spawn_return_types_are_consistent(cx: TaskContext) {
-    let rt = ActorRuntime::new(&cx);
-    let actor_ref: ActorRef<ThreadMessage> = rt.spawn(ThreadActor { thread_id: None });
-    let spawned: SpawnedActor<ThreadMessage> = rt.builder().spawn(ThreadActor { thread_id: None });
-    let spawned_from_builder: SpawnedActor<ThreadMessage> = rt.builder().spawn(ThreadActor { thread_id: None });
+    let system = ActorSystem::new(&cx);
+    let actor_ref: ActorRef<ThreadMessage> = system.spawn(ThreadActor { thread_id: None });
+    let spawned: SpawnedActor<ThreadMessage> = system.builder().spawn(ThreadActor { thread_id: None });
+    let spawned_from_builder: SpawnedActor<ThreadMessage> = system.builder().spawn(ThreadActor { thread_id: None });
     let builder_actor_ref: ActorRef<ThreadMessage> = spawned_from_builder.into();
     let borrowed: &ActorRef<ThreadMessage> = spawned.as_ref();
     assert_eq!(borrowed, spawned.actor());
@@ -86,10 +91,10 @@ async fn spawn_return_types_are_consistent(cx: TaskContext) {
 
 #[arty::test]
 async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
-    let rt = ActorRuntime::new(&cx);
+    let system = ActorSystem::new(&cx);
 
-    let plain = format!("{:?}", rt.builder());
-    let streamed = format!("{:?}", rt.builder().stream(futures::stream::empty::<ThreadMessage>()));
+    let plain = format!("{:?}", system.builder());
+    let streamed = format!("{:?}", system.builder().stream(futures::stream::empty::<ThreadMessage>()));
 
     assert!(plain.contains("stream: NoStream"), "{plain}");
     assert!(streamed.contains("stream: WithStream"), "{streamed}");
@@ -97,11 +102,11 @@ async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
 
 #[arty::test(workers = 2)]
 async fn receive_loop_runs_on_the_thread_that_the_spawn_sets(cx: TaskContext) {
-    let rt = ActorRuntime::new(&cx);
+    let system = ActorSystem::new(&cx);
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
     let (thread_tx, thread_rx) = oneshot::channel();
 
-    let _actor = rt
+    let _actor = system
         .builder()
         .thread(other.clone())
         .spawn_with(async move |_inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
@@ -112,9 +117,34 @@ async fn receive_loop_runs_on_the_thread_that_the_spawn_sets(cx: TaskContext) {
 }
 
 #[arty::test(workers = 2)]
-async fn runtime_from_a_task_context_spawns_on_the_worker_of_that_task(cx: TaskContext) {
-    let rt = ActorRuntime::from(&cx);
-    let actor: ActorRef<ThreadMessage> = rt.spawn(ThreadActor { thread_id: None });
+async fn system_from_a_task_context_spawns_on_the_worker_of_that_task(cx: TaskContext) {
+    let system = ActorSystem::from(&cx);
+    let actor: ActorRef<ThreadMessage> = system.spawn(ThreadActor { thread_id: None });
 
     assert_eq!(actor.ask(ThreadMessage::Ping).await.unwrap(), thread::current().id());
+}
+
+/// Runs on another worker. Arty relocates the task context to that worker, but
+/// not the system, which still belongs to the worker that sent it.
+async fn spawn_from_a_bound_system(data: (TaskContext, Unaware<ActorSystem>)) -> Unaware<(thread::ThreadId, NonZeroUsize)> {
+    let (cx, system) = data;
+    let system = system.into_inner().bind(&cx);
+    let actor: ActorRef<ThreadMessage> = system.spawn(ThreadActor { thread_id: None });
+    let thread = actor.ask(ThreadMessage::Ping).await.expect("the new actor answers");
+    unaware((thread, system.capacity()))
+}
+
+#[arty::test(workers = 2)]
+async fn bound_system_spawns_on_the_worker_of_the_new_task_with_the_same_capacity(cx: TaskContext) {
+    let capacity = NonZeroUsize::new(8).unwrap();
+    let system = ActorSystem::new(&cx).with_capacity(capacity);
+    let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
+
+    let result = cx
+        .scheduler()
+        .spawn_at(&other, (cx.clone(), unaware(system)), spawn_from_a_bound_system)
+        .await
+        .unwrap();
+
+    assert_eq!(result.into_inner(), (other.id(), capacity));
 }

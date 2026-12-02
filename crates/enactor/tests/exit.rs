@@ -13,7 +13,7 @@ use std::time::Duration;
 use arty::runtime::Runtime;
 use arty::runtime::policy::WorkersPolicy;
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorExit, ActorRuntime, Context};
+use enactor::{Actor, ActorExit, ActorSystem, Context};
 use thread_aware::unaware;
 
 use crate::support::within_turns;
@@ -92,7 +92,7 @@ fn single_worker_runtime() -> Runtime {
 
 #[arty::test]
 async fn external_stop_reports_stopped(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().stop().await.unwrap();
 
@@ -101,7 +101,7 @@ async fn external_stop_reports_stopped(cx: TaskContext) {
 
 #[arty::test]
 async fn external_drain_reports_drained(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().drain().await.unwrap();
 
@@ -110,7 +110,7 @@ async fn external_drain_reports_drained(cx: TaskContext) {
 
 #[arty::test]
 async fn context_stop_reports_stopped(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().tell(Command::Stop).await.unwrap();
 
@@ -119,7 +119,7 @@ async fn context_stop_reports_stopped(cx: TaskContext) {
 
 #[arty::test]
 async fn context_drain_reports_drained(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().tell(Command::Drain).await.unwrap();
 
@@ -128,7 +128,7 @@ async fn context_drain_reports_drained(cx: TaskContext) {
 
 #[arty::test]
 async fn context_drain_closes_the_mailbox_before_the_buffered_messages_run(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(ExitActor);
     let (wait, entered, release) = wait_command();
     spawned.actor().tell(Command::Drain).await.unwrap();
     spawned.actor().tell(wait).await.unwrap();
@@ -145,7 +145,7 @@ async fn context_drain_closes_the_mailbox_before_the_buffered_messages_run(cx: T
 
 #[arty::test(panic = ignore)]
 async fn context_stop_drops_the_messages_after_it(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().tell(Command::Stop).await.unwrap();
     spawned.actor().tell(Command::Panic).await.unwrap();
@@ -155,7 +155,7 @@ async fn context_stop_drops_the_messages_after_it(cx: TaskContext) {
 
 #[arty::test(panic = ignore)]
 async fn end_of_the_actor_wakes_a_send_that_waits_for_space(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().capacity(NonZeroUsize::MIN).spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().capacity(NonZeroUsize::MIN).spawn(ExitActor);
     let (entered_tx, entered) = oneshot::channel();
     let (release, release_rx) = oneshot::channel();
     spawned.actor().tell(Command::WaitThenPanic(entered_tx, release_rx)).await.unwrap();
@@ -176,7 +176,7 @@ async fn end_of_the_actor_wakes_a_send_that_waits_for_space(cx: TaskContext) {
 
 #[arty::test]
 async fn context_drain_after_stop_still_stops(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().tell(Command::StopThenDrain).await.unwrap();
 
@@ -200,7 +200,7 @@ fn display_says_how_the_actor_ended() {
 
 #[arty::test(panic = ignore)]
 async fn handler_panic_reports_panicked(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(ExitActor);
 
     spawned.actor().tell(Command::Panic).await.unwrap();
 
@@ -209,7 +209,7 @@ async fn handler_panic_reports_panicked(cx: TaskContext) {
 
 #[arty::test(panic = ignore)]
 async fn every_completion_waiter_sees_a_handler_panic(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(ExitActor);
     spawned.actor().tell(Command::Panic).await.unwrap();
     let clone = spawned.clone();
 
@@ -221,7 +221,7 @@ async fn every_completion_waiter_sees_a_handler_panic(cx: TaskContext) {
 
 #[arty::test]
 async fn clones_and_late_waiters_see_the_same_exit(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(ExitActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(ExitActor);
     let clone = spawned.clone();
     let early = clone.exit();
 
@@ -244,7 +244,7 @@ fn thread_of_another_runtime_reports_aborted() {
     let exit = home
         .scheduler()
         .block_on(async move |cx| {
-            let spawned = ActorRuntime::new(&cx).builder().thread(foreign).spawn(ExitActor);
+            let spawned = ActorSystem::new(&cx).builder().thread(foreign).spawn(ExitActor);
             spawned.exit().await
         })
         .unwrap();
@@ -259,7 +259,7 @@ fn runtime_stop_reports_aborted() {
     let runtime = single_worker_runtime();
     let spawned = runtime
         .scheduler()
-        .block_on(async |cx| ActorRuntime::new(&cx).builder().spawn(ExitActor))
+        .block_on(async |cx| ActorSystem::new(&cx).builder().spawn(ExitActor))
         .unwrap();
 
     runtime.stop().unwrap();
@@ -283,7 +283,7 @@ impl Actor for Recorder {
 #[arty::test(workers = 2)]
 async fn drain_handles_every_message_that_a_send_on_another_worker_admitted(cx: TaskContext) {
     let (handled_tx, handled) = flume::unbounded();
-    let recorder = ActorRuntime::new(&cx).builder().spawn(Recorder { handled: handled_tx });
+    let recorder = ActorSystem::new(&cx).builder().spawn(Recorder { handled: handled_tx });
     let other_worker = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
     let producer = cx
         .scheduler()

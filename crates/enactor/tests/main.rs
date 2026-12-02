@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Integration tests for the public actor runtime API.
+//! Integration tests for the public API of enactor.
 
 #![allow(clippy::renamed_function_params, reason = "test actors name the parameter after its message type")]
 

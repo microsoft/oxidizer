@@ -11,7 +11,7 @@ use futures::stream;
 use super::{ActorId, ActorRef};
 use crate::inbox::{Control, Signal};
 use crate::timer::{TimerHandle, TimerStarter};
-use crate::{ActorRuntime, Inbox, Message};
+use crate::{ActorSystem, Inbox, Message};
 
 /// The shortest delay of a timer. A shorter delay or period counts as this one.
 ///
@@ -22,7 +22,7 @@ const MIN_DELAY: Duration = Duration::from_millis(1);
 
 /// Gives a handler access to its own actor.
 ///
-/// The runtime passes a `Context` to every call of
+/// Enactor passes a `Context` to every call of
 /// [`Actor::handle`](crate::Actor::handle). Use it to get a handle to this
 /// actor, to spawn child actors on the same worker, to start timers, or to
 /// stop or drain this actor after the current message.
@@ -57,7 +57,7 @@ const MIN_DELAY: Duration = Duration::from_millis(1);
 /// ```
 pub struct Context<M: Message> {
     actor_ref: ActorRef<M>,
-    runtime: ActorRuntime,
+    system: ActorSystem,
     timers: TimerStarter<M>,
     control: Option<Control>,
 }
@@ -71,10 +71,10 @@ impl<M: Message> fmt::Debug for Context<M> {
 
 impl<M: Message> Context<M> {
     /// Initializes the context for a running actor.
-    pub(crate) const fn new(actor_ref: ActorRef<M>, runtime: ActorRuntime, timers: TimerStarter<M>) -> Self {
+    pub(crate) const fn new(actor_ref: ActorRef<M>, system: ActorSystem, timers: TimerStarter<M>) -> Self {
         Self {
             actor_ref,
-            runtime,
+            system,
             timers,
             control: None,
         }
@@ -130,11 +130,11 @@ impl<M: Message> Context<M> {
         self.actor_ref.id()
     }
 
-    /// Returns a runtime that spawns onto the worker of this actor.
+    /// Returns the actor system, bound to the worker of this actor.
     ///
-    /// A spawn that sets no thread, such as [`ActorRuntime::spawn`], runs the
+    /// A spawn that sets no thread, such as [`ActorSystem::spawn`], runs the
     /// new actor on the same worker as this actor. A spawn that sets a thread
-    /// works as it does on any [`ActorRuntime`].
+    /// works as it does on any [`ActorSystem`].
     ///
     /// # Examples
     ///
@@ -154,14 +154,14 @@ impl<M: Message> Context<M> {
     ///
     ///     async fn handle(&mut self, value: u32, ctx: &mut Context<u32>) {
     ///         // Start the child on first use, on the worker of the parent.
-    ///         let child = self.child.get_or_insert_with(|| ctx.runtime().spawn(Child));
+    ///         let child = self.child.get_or_insert_with(|| ctx.system().spawn(Child));
     ///         let _ = child.tell(value).await;
     ///     }
     /// }
     /// ```
     #[must_use]
-    pub const fn runtime(&self) -> &ActorRuntime {
-        &self.runtime
+    pub const fn system(&self) -> &ActorSystem {
+        &self.system
     }
 
     /// Sends `message` to this actor once, after `delay`.
@@ -214,7 +214,7 @@ impl<M: Message> Context<M> {
     /// }
     /// ```
     pub fn start_timer(&self, delay: Duration, message: M) -> TimerHandle {
-        let delay = self.runtime.clock().delay(delay.max(MIN_DELAY));
+        let delay = self.system.clock().delay(delay.max(MIN_DELAY));
         self.timers.start(stream::once(async move {
             delay.await;
             message
@@ -271,7 +271,7 @@ impl<M: Message> Context<M> {
     where
         F: FnMut() -> M + Send + 'static,
     {
-        let clock = self.runtime.clock().clone();
+        let clock = self.system.clock().clone();
         let period = period.max(MIN_DELAY);
         // Each period is a new delay that owns its clock. The future of one
         // item then holds no reference into the stream state across an await.

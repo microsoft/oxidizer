@@ -13,7 +13,7 @@
 //! Define a message enum and an actor, spawn the actor, then send it work.
 //!
 //! ```
-//! use enactor::{Actor, ActorRef, ActorRuntime, Context, Reply};
+//! use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
 //!
 //! enum Message {
 //!     Add(u64),
@@ -40,8 +40,8 @@
 //!
 //! #[arty::main]
 //! async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//!     let runtime = ActorRuntime::new(&cx);
-//!     let counter: ActorRef<Message> = runtime.spawn(Counter { total: 0 });
+//!     let system = ActorSystem::new(&cx);
+//!     let counter: ActorRef<Message> = system.spawn(Counter { total: 0 });
 //!
 //!     counter.tell(Message::Add(2)).await?;
 //!     counter.tell(Message::Add(3)).await?;
@@ -73,15 +73,15 @@
 //! ## Core types
 //!
 //! - [`Actor`] defines the message type and the handler of an actor.
-//! - [`ActorRuntime`] spawns actors onto Arty workers.
+//! - [`ActorSystem`] spawns actors onto Arty workers.
 //! - [`ActorRef`] sends messages and stop or drain requests to one actor.
 //!   Clones of a handle share the same mailbox.
 //! - [`SpawnedActor`] is the handle that a builder spawn returns. It also
 //!   knows the worker thread of the actor and can wait for the actor to end.
-//! - [`ActorSpawner`] sets the worker thread, the mailbox capacity, or an extra
+//! - [`ActorBuilder`] sets the worker thread, the mailbox capacity, or an extra
 //!   message stream before a spawn.
-//! - [`Context`] gives a handler its own handle, its [`ActorId`], a runtime for
-//!   child actors, timers, and stop and drain requests.
+//! - [`Context`] gives a handler its own handle, its [`ActorId`], the actor
+//!   system for child actors, timers, and stop and drain requests.
 //! - [`TimerHandle`] cancels a timer.
 //! - [`Reply`] sends one answer back to an ask.
 //! - [`Inbox`] is the mailbox that a receive-loop actor reads.
@@ -126,8 +126,8 @@
 //!
 //! A mailbox holds 64 messages unless you change it. It allocates room for
 //! messages only as they queue up, and it keeps that room after it empties.
-//! [`ActorRuntime::with_capacity`] sets the capacity for every later spawn
-//! from that runtime. [`ActorSpawner::capacity`] sets it for one spawn.
+//! [`ActorSystem::with_capacity`] sets the capacity for every later spawn
+//! from that system. [`ActorBuilder::capacity`] sets it for one spawn.
 //!
 //! The mailbox and the control queue are channels from `performables`. To
 //! record their activity as Seismograph telemetry, turn on the `seismograph`
@@ -148,14 +148,16 @@
 //!
 //! # Worker threads
 //!
-//! [`ActorRuntime::spawn`] runs the actor on the worker of the runtime.
-//! [`ActorSpawner::thread`] puts an actor on another worker of the same Arty
+//! [`ActorSystem::spawn`] runs the actor on the worker that the system is bound
+//! to: the worker of the task context that it came from. [`ActorSystem::bind`]
+//! binds a system to the worker of another task.
+//! [`ActorBuilder::thread`] puts an actor on another worker of the same Arty
 //! runtime. Pass it the [`SpawnedActor::thread`] of another actor, so the two
 //! can trade messages without a cross-thread wake-up, or a worker from Arty's
 //! [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers) to
 //! spread actors over the workers.
 //!
-//! Inside a handler, [`Context::runtime`] spawns child actors. A child that is
+//! Inside a handler, [`Context::system`] spawns child actors. A child that is
 //! spawned without a thread runs on the worker of its parent.
 //!
 //! # Lifecycle and supervision
@@ -174,7 +176,7 @@
 //! To wait for the end, use [`SpawnedActor::wait_for_completion`] or
 //! [`SpawnedActor::exit`].
 //!
-//! [`ActorRuntime::monitor`] sends the [`ActorExit`] of one actor to another
+//! [`ActorSystem::monitor`] sends the [`ActorExit`] of one actor to another
 //! actor as a message. A supervisor actor uses it to start a new actor after a
 //! panic.
 //!
@@ -197,21 +199,21 @@
 //! # Receive loops
 //!
 //! An actor can also be an async closure that reads its own [`Inbox`]. Spawn
-//! it with [`ActorRuntime::spawn_with`] or [`ActorSpawner::spawn_with`]. A
+//! it with [`ActorSystem::spawn_with`] or [`ActorBuilder::spawn_with`]. A
 //! protocol with several steps then reads as straight-line code. The closure
 //! can keep worker-local state, such as an `Rc`, across an `.await`. The actor
 //! ends when the closure returns.
 //!
 //! ```
-//! use enactor::{ActorRef, ActorRuntime, Context, Inbox};
+//! use enactor::{ActorRef, ActorSystem, Context, Inbox};
 //!
 //! # #[arty::main]
 //! # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//! let runtime = ActorRuntime::new(&cx);
+//! let system = ActorSystem::new(&cx);
 //! let (sum_tx, sum_rx) = oneshot::channel();
 //!
 //! // This actor adds the first three numbers it gets, then ends.
-//! let adder: ActorRef<u32> = runtime.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
+//! let adder: ActorRef<u32> = system.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
 //!     let mut sum = 0;
 //!     for _ in 0..3 {
 //!         let Ok(value) = inbox.recv().await else { return };
@@ -231,13 +233,13 @@
 //! # Testing
 //!
 //! Run actor tests with `#[arty::test]`, which gives the test an Arty task
-//! context for [`ActorRuntime::new`]. Methods that take a deadline also take a
+//! context for [`ActorSystem::new`]. Methods that take a deadline also take a
 //! [`Clock`](tick::Clock). In tests, pass a clock from the
 //! [`ClockControl`](https://docs.rs/tick/latest/tick/struct.ClockControl.html)
 //! type of `tick` (feature `test-util`) to move time forward without a real wait.
 //!
 //! Timers use the clock of the Arty runtime. If an `#[arty::test]` function
-//! takes a `ClockControl` as its second parameter, the runtime uses that
+//! takes a `ClockControl` as its second parameter, the Arty runtime uses that
 //! clock, and the test moves timers forward with `ClockControl::advance`.
 //!
 //! # Examples
@@ -262,8 +264,8 @@ mod inbox;
 mod macros;
 mod message;
 mod reply;
-mod runtime;
 mod spawn;
+mod system;
 mod timer;
 
 #[doc(inline)]
@@ -275,6 +277,6 @@ pub use inbox::{Inbox, RecvError, TryRecvError};
 pub use message::Message;
 #[doc(inline)]
 pub use reply::Reply;
-pub use runtime::ActorRuntime;
-pub use spawn::{ActorSpawner, NoStream, SpawnedActor, WithStream};
+pub use spawn::{ActorBuilder, NoStream, SpawnedActor, WithStream};
+pub use system::ActorSystem;
 pub use timer::TimerHandle;

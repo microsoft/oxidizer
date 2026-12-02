@@ -6,7 +6,7 @@
 use std::thread::{self, ThreadId};
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorRuntime, Context, Reply};
+use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
 
 struct Ack {
     ack: oneshot::Sender<()>,
@@ -70,8 +70,8 @@ impl Actor for ContextHandleActor {
 
 #[arty::test]
 async fn actor_context_can_stop_actor(cx: TaskContext) {
-    let rt = ActorRuntime::new(&cx);
-    let actor: ActorRef<ContextMessage> = rt.spawn(ContextActor);
+    let system = ActorSystem::new(&cx);
+    let actor: ActorRef<ContextMessage> = system.spawn(ContextActor);
 
     let (stop_ack_tx, stop_ack_rx) = oneshot::channel();
 
@@ -91,8 +91,8 @@ async fn actor_context_can_stop_actor(cx: TaskContext) {
 
 #[arty::test]
 async fn test_context_can_send_to_self(cx: TaskContext) {
-    let rt = ActorRuntime::new(&cx);
-    let actor: ActorRef<ContextHandleMessage> = rt.spawn(ContextHandleActor);
+    let system = ActorSystem::new(&cx);
+    let actor: ActorRef<ContextHandleMessage> = system.spawn(ContextHandleActor);
     let (ack_tx, ack_rx) = oneshot::channel();
 
     actor
@@ -130,7 +130,7 @@ impl Actor for ParentActor {
 
     async fn handle(&mut self, msg: ParentMessage, ctx: &mut Context<ParentMessage>) {
         let ParentMessage::SpawnChild(reply) = msg;
-        let child: ActorRef<WhereMessage> = ctx.runtime().spawn(WhereActor);
+        let child: ActorRef<WhereMessage> = ctx.system().spawn(WhereActor);
         let child_thread = child.ask(WhereMessage::Where).await.expect("the child answers");
         child.stop().await.expect("the child stops");
         let _ = reply.send((thread::current().id(), child_thread));
@@ -140,7 +140,7 @@ impl Actor for ParentActor {
 #[arty::test(workers = 2)]
 async fn child_spawned_from_an_actor_runs_on_the_parent_worker(cx: TaskContext) {
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let parent = ActorRuntime::new(&cx).builder().thread(other.clone()).spawn(ParentActor);
+    let parent = ActorSystem::new(&cx).builder().thread(other.clone()).spawn(ParentActor);
 
     let threads = parent.actor().ask(ParentMessage::SpawnChild).await.unwrap();
 

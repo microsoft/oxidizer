@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use arty::task::Context as TaskContext;
-use enactor::{ActorExit, ActorRef, ActorRuntime, Context, Inbox, RecvError, Reply, TryRecvError};
+use enactor::{ActorExit, ActorRef, ActorSystem, Context, Inbox, RecvError, Reply, TryRecvError};
 use futures::poll;
 
 use crate::support::within_turns;
@@ -50,7 +50,7 @@ enum Count {
 
 #[arty::test]
 async fn body_runs_a_two_step_protocol(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx)
+    let spawned = ActorSystem::new(&cx)
         .builder()
         .spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
             let Ok(Step::Hello(gate)) = inbox.recv().await else {
@@ -74,7 +74,7 @@ async fn body_runs_a_two_step_protocol(cx: TaskContext) {
 
 #[arty::test]
 async fn stop_while_the_body_waits_for_step_two_reports_stopped(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx)
+    let spawned = ActorSystem::new(&cx)
         .builder()
         .spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
             let Ok(Step::Hello(gate)) = inbox.recv().await else {
@@ -97,7 +97,7 @@ async fn stop_while_the_body_waits_for_step_two_reports_stopped(cx: TaskContext)
 
 #[arty::test]
 async fn drain_delivers_buffered_messages_to_the_body(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx)
+    let spawned = ActorSystem::new(&cx)
         .builder()
         .spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
             let Ok(Step::Hello(gate)) = inbox.recv().await else {
@@ -127,7 +127,7 @@ async fn drain_delivers_buffered_messages_to_the_body(cx: TaskContext) {
 
 #[arty::test]
 async fn body_keeps_worker_local_state_across_an_await(cx: TaskContext) {
-    let actor: ActorRef<Count> = ActorRuntime::new(&cx).spawn_with(async |inbox: &mut Inbox<Count>, _ctx: &Context<Count>| {
+    let actor: ActorRef<Count> = ActorSystem::new(&cx).spawn_with(async |inbox: &mut Inbox<Count>, _ctx: &Context<Count>| {
         // `Rc` is not `Send`, so this compiles only because the body's future may stay on its worker.
         let total = Rc::new(RefCell::new(0));
         while let Ok(message) = inbox.recv().await {
@@ -150,7 +150,7 @@ async fn body_keeps_worker_local_state_across_an_await(cx: TaskContext) {
 #[arty::test]
 async fn body_receives_stream_items(cx: TaskContext) {
     let (sum, summed) = oneshot::channel();
-    let spawned = ActorRuntime::new(&cx)
+    let spawned = ActorSystem::new(&cx)
         .builder()
         .stream(futures::stream::iter([1_u32, 2, 3]))
         .spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
@@ -166,7 +166,7 @@ async fn body_receives_stream_items(cx: TaskContext) {
 
 #[arty::test]
 async fn early_return_cancels_a_buffered_ask(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx)
+    let spawned = ActorSystem::new(&cx)
         .builder()
         .spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
             if let Ok(Step::Hello(gate)) = inbox.recv().await {
@@ -186,7 +186,7 @@ async fn early_return_cancels_a_buffered_ask(cx: TaskContext) {
 
 #[arty::test]
 async fn early_return_during_a_drain_reports_stopped(cx: TaskContext) {
-    let spawned = ActorRuntime::new(&cx)
+    let spawned = ActorSystem::new(&cx)
         .builder()
         .spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
             if let Ok(Step::Hello(gate)) = inbox.recv().await {
@@ -212,7 +212,7 @@ async fn early_return_during_a_drain_reports_stopped(cx: TaskContext) {
 #[arty::test]
 async fn try_recv_takes_ready_messages_without_waiting(cx: TaskContext) {
     let (results_tx, results) = oneshot::channel();
-    let actor: ActorRef<u32> = ActorRuntime::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
+    let actor: ActorRef<u32> = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
         let first = inbox.recv().await;
         let _ = results_tx.send((first, inbox.try_recv(), inbox.try_recv()));
     });

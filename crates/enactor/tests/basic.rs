@@ -1,14 +1,14 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Basic actor runtime tests.
+//! Basic actor tests.
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::time::Duration;
 
 use enactor::{
-    Actor, ActorExit, ActorId, ActorRef, ActorRuntime, AskError, CompletionTimeoutError, Context, Inbox, Reply, SpawnedActor, TellError,
+    Actor, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, Inbox, Reply, SpawnedActor, TellError,
     TimerHandle, TryTellError,
 };
 
@@ -50,8 +50,8 @@ impl Actor for PongActor {
 
 #[arty::test]
 async fn basic_ping_pong(cx: arty::task::Context) {
-    let rt = ActorRuntime::new(&cx);
-    let pong: ActorRef<Message> = rt.spawn(PongActor { count: 0 });
+    let system = ActorSystem::new(&cx);
+    let pong: ActorRef<Message> = system.spawn(PongActor { count: 0 });
 
     let reply: String = pong.ask(Message::Ping).await.expect("ping failed");
     assert_eq!(reply, "pong #1");
@@ -70,8 +70,8 @@ async fn basic_ping_pong(cx: arty::task::Context) {
 
 #[arty::test]
 async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
-    let runtime = ActorRuntime::new(&cx);
-    let pong = runtime.builder().spawn(PongActor { count: 0 });
+    let system = ActorSystem::new(&cx);
+    let pong = system.builder().spawn(PongActor { count: 0 });
 
     assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #1");
     assert_eq!(pong.actor().ask(Message::Ping).await.unwrap(), "pong #2");
@@ -127,7 +127,7 @@ fn assert_send<T: Send>(_: &T) {}
 fn handles_and_errors_can_move_between_threads() {
     assert_send_sync::<ActorRef<Message>>();
     assert_send_sync::<SpawnedActor<Message>>();
-    assert_send_sync::<ActorRuntime>();
+    assert_send_sync::<ActorSystem>();
     assert_send_sync::<TimerHandle>();
     assert_send_sync::<ActorId>();
     assert_send_sync::<ActorExit>();
@@ -140,7 +140,7 @@ fn handles_and_errors_can_move_between_threads() {
 
 #[arty::test]
 async fn handle_futures_can_move_between_threads(cx: arty::task::Context) {
-    let pong = ActorRuntime::new(&cx).builder().spawn(PongActor { count: 0 });
+    let pong = ActorSystem::new(&cx).builder().spawn(PongActor { count: 0 });
     let actor = pong.actor();
     let (ack, _acked) = oneshot::channel();
 
@@ -160,7 +160,7 @@ async fn handle_futures_can_move_between_threads(cx: arty::task::Context) {
 
 #[arty::test]
 async fn ask_takes_a_closure_that_captures_data(cx: arty::task::Context) {
-    let pong = ActorRuntime::new(&cx).builder().spawn(PongActor { count: 0 });
+    let pong = ActorSystem::new(&cx).builder().spawn(PongActor { count: 0 });
     let (ack, acked) = oneshot::channel();
     let reset = Reset { ack };
 
@@ -180,7 +180,7 @@ struct Opaque;
 #[arty::test]
 async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
     let (printed_tx, printed) = oneshot::channel();
-    let spawned = ActorRuntime::new(&cx)
+    let spawned = ActorSystem::new(&cx)
         .builder()
         .spawn_with(async move |inbox: &mut Inbox<Opaque>, ctx: &Context<Opaque>| {
             let _ = printed_tx.send((format!("{inbox:?}"), format!("{ctx:?}")));
@@ -241,8 +241,8 @@ fn retained_handle_futures_match_actor_ref_sizes() {
 
 #[arty::test]
 async fn retained_handle_requests_remain_lazy(cx: arty::task::Context) {
-    let runtime = ActorRuntime::new(&cx);
-    let pong = runtime.builder().spawn(PongActor { count: 0 });
+    let system = ActorSystem::new(&cx);
+    let pong = system.builder().spawn(PongActor { count: 0 });
     let stop = pong.stop();
     let drain = pong.drain();
     let ping = pong.ask(Message::Ping);
@@ -272,7 +272,7 @@ impl Actor for IdActor {
 
 #[arty::test]
 async fn clones_of_a_handle_are_equal(cx: arty::task::Context) {
-    let actor: ActorRef<Identify> = ActorRuntime::new(&cx).spawn(IdActor);
+    let actor: ActorRef<Identify> = ActorSystem::new(&cx).spawn(IdActor);
 
     let clone = actor.clone();
 
@@ -281,9 +281,9 @@ async fn clones_of_a_handle_are_equal(cx: arty::task::Context) {
 
 #[arty::test]
 async fn handles_of_different_actors_are_not_equal_and_hash_differently(cx: arty::task::Context) {
-    let runtime = ActorRuntime::new(&cx);
-    let first: ActorRef<Identify> = runtime.spawn(IdActor);
-    let second: ActorRef<Identify> = runtime.spawn(IdActor);
+    let system = ActorSystem::new(&cx);
+    let first: ActorRef<Identify> = system.spawn(IdActor);
+    let second: ActorRef<Identify> = system.spawn(IdActor);
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
 
     assert_ne!(first, second);
@@ -292,18 +292,18 @@ async fn handles_of_different_actors_are_not_equal_and_hash_differently(cx: arty
 }
 
 #[arty::test]
-async fn spawns_from_different_runtimes_get_different_ids(cx: arty::task::Context) {
-    let first: ActorRef<Identify> = ActorRuntime::new(&cx).spawn(IdActor);
-    let second: ActorRef<Identify> = ActorRuntime::new(&cx).spawn(IdActor);
+async fn spawns_from_different_systems_get_different_ids(cx: arty::task::Context) {
+    let first: ActorRef<Identify> = ActorSystem::new(&cx).spawn(IdActor);
+    let second: ActorRef<Identify> = ActorSystem::new(&cx).spawn(IdActor);
 
     assert_ne!(first.id(), second.id());
 }
 
 #[arty::test]
 async fn hash_set_keeps_one_handle_per_actor(cx: arty::task::Context) {
-    let runtime = ActorRuntime::new(&cx);
-    let first: ActorRef<Identify> = runtime.spawn(IdActor);
-    let second: ActorRef<Identify> = runtime.spawn(IdActor);
+    let system = ActorSystem::new(&cx);
+    let first: ActorRef<Identify> = system.spawn(IdActor);
+    let second: ActorRef<Identify> = system.spawn(IdActor);
 
     #[expect(
         clippy::mutable_key_type,
@@ -316,7 +316,7 @@ async fn hash_set_keeps_one_handle_per_actor(cx: arty::task::Context) {
 
 #[arty::test]
 async fn ask_macro_futures_do_not_borrow_a_borrowed_handle(cx: arty::task::Context) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(PongActor { count: 0 });
+    let spawned = ActorSystem::new(&cx).builder().spawn(PongActor { count: 0 });
     let (ack, _ack_rx) = oneshot::channel();
 
     let ping = enactor::ask!(spawned.actor(), Message::Ping);
@@ -329,7 +329,7 @@ async fn ask_macro_futures_do_not_borrow_a_borrowed_handle(cx: arty::task::Conte
 
 #[arty::test]
 async fn context_id_matches_the_spawned_id(cx: arty::task::Context) {
-    let spawned = ActorRuntime::new(&cx).builder().spawn(IdActor);
+    let spawned = ActorSystem::new(&cx).builder().spawn(IdActor);
 
     let id = spawned.actor().ask(Identify::Id).await.unwrap();
 

@@ -9,7 +9,7 @@ use std::fmt;
 ///
 /// Get it from [`SpawnedActor::exit`](crate::SpawnedActor::exit),
 /// or receive it in a supervisor through
-/// [`ActorRuntime::monitor`](crate::ActorRuntime::monitor). New variants can
+/// [`ActorSystem::monitor`](crate::ActorSystem::monitor). New variants can
 /// be added later, so a `match` needs a wildcard arm.
 ///
 /// # Examples
@@ -34,12 +34,12 @@ pub enum ActorExit {
     Drained,
     /// A message handler or a receive-loop body panicked.
     ///
-    /// The Arty `TaskPanic` policy decides whether the runtime also shuts down.
+    /// The Arty `TaskPanic` policy decides whether the Arty runtime also shuts down.
     Panicked,
-    /// The runtime canceled the actor task at shutdown, or rejected the task.
+    /// The Arty runtime canceled the actor task at shutdown, or rejected the task.
     ///
     /// For example, Arty rejects a task that is placed on a worker of another
-    /// runtime.
+    /// Arty runtime.
     Aborted,
 }
 

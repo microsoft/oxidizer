@@ -6,7 +6,7 @@
 //! The actor waits for `Hello`, then for `Data`. No state enum records which
 //! step comes next, because the position in the code is the state.
 
-use enactor::{ActorRuntime, Context, Inbox, Reply};
+use enactor::{ActorSystem, Context, Inbox, Reply};
 
 enum Handshake {
     Hello(String),
@@ -15,8 +15,8 @@ enum Handshake {
 
 #[arty::main]
 async fn main(cx: arty::task::Context) {
-    let runtime = ActorRuntime::new(&cx);
-    let spawned = runtime
+    let system = ActorSystem::new(&cx);
+    let spawned = system
         .builder()
         .spawn_with(async |inbox: &mut Inbox<Handshake>, _ctx: &Context<Handshake>| {
             let Ok(Handshake::Hello(name)) = inbox.recv().await else {

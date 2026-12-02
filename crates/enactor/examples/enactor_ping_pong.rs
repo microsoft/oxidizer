@@ -3,7 +3,7 @@
 
 //! Ask round trip with a single actor.
 
-use enactor::{Actor, ActorRef, ActorRuntime, Context, Reply};
+use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
 
 enum Message {
     Ping(Reply<String>),
@@ -24,8 +24,8 @@ impl Actor for PongActor {
 
 #[arty::main]
 async fn main(cx: arty::task::Context) {
-    let rt = ActorRuntime::new(&cx);
-    let pong: ActorRef<Message> = rt.spawn(PongActor);
+    let system = ActorSystem::new(&cx);
+    let pong: ActorRef<Message> = system.spawn(PongActor);
     let reply: String = enactor::ask!(pong, Message::Ping).await.expect("ask failed");
     assert_eq!(reply, "pong");
     pong.drain().await.expect("drain failed");
