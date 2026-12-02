@@ -67,7 +67,10 @@ fn archive_paths(directory: &TempDir, path: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "requires native filesystem access")]
+#[cfg_attr(
+    miri,
+    ignore = "the test uses the native file system, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
 fn native_files_append_and_flush_at_lifecycle_boundaries() {
     let directory = directory();
     let path = directory.path().join("application.log");
@@ -93,7 +96,10 @@ fn native_files_append_and_flush_at_lifecycle_boundaries() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "requires native filesystem access")]
+#[cfg_attr(
+    miri,
+    ignore = "the test uses the native file system, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
 fn native_rotation_retains_newest_archive_and_compresses_when_requested() {
     for compression in [false, true] {
         let directory = directory();
@@ -136,7 +142,10 @@ fn native_rotation_retains_newest_archive_and_compresses_when_requested() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "requires native filesystem access")]
+#[cfg_attr(
+    miri,
+    ignore = "the test uses the native file system, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
 fn native_rotation_starts_only_after_the_file_exceeds_its_size_limit() {
     let first_file = format!("{HEADER}{}", line("first record"));
     // A file at the limit keeps the next write; one byte over the limit rotates it.
@@ -169,7 +178,10 @@ fn native_rotation_starts_only_after_the_file_exceeds_its_size_limit() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "requires native filesystem access")]
+#[cfg_attr(
+    miri,
+    ignore = "the test uses the native file system, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
 fn native_rotation_keeps_all_archives_when_the_maximum_retention_age_set() {
     let directory = directory();
     let path = directory.path().join("application.log");
@@ -203,7 +215,10 @@ fn native_rotation_keeps_all_archives_when_the_maximum_retention_age_set() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "requires native filesystem access")]
+#[cfg_attr(
+    miri,
+    ignore = "the test uses the native file system, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
 fn native_rotation_applies_within_one_flush_of_many_records() {
     let directory = directory();
     let path = directory.path().join("application.log");
@@ -226,4 +241,36 @@ fn native_rotation_applies_within_one_flush_of_many_records() {
     assert!(!archive_paths(&directory, &path).is_empty());
     provider.shutdown().unwrap();
     directory.close().unwrap();
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the test uses the native file system, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
+fn native_rotation_keeps_oversized_records_whole() {
+    let oversized = format!("oversized record {}", "x".repeat(256));
+    // Cover direct writes, and a byte buffer smaller than the record.
+    for buffer_size in [0, 64] {
+        let directory = directory();
+        let path = directory.path().join("application.log");
+        let provider = provider_for(
+            rolling_file_logs(&path)
+                .max_file_size(128)
+                .buffer_size(buffer_size)
+                .format_config(LogFormatConfig::minimal()),
+        );
+
+        emit(&provider, oversized.clone());
+        emit(&provider, "next record".into());
+        provider.shutdown().unwrap();
+
+        // The formatter writes a record in several parts. The file must rotate only
+        // after the complete oversized record, before the next record starts.
+        let archives = archive_paths(&directory, &path);
+        assert_eq!(archives.len(), 1);
+        assert_eq!(fs::read_to_string(&archives[0]).unwrap(), format!("{HEADER}{}", line(&oversized)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), line("next record"));
+        directory.close().unwrap();
+    }
 }

@@ -38,8 +38,9 @@ in the destination output.
   exceeds the configured byte limit. Rotation retention can be based on
   file count ([`FileLimit::MaxFiles`][__link3]) or age ([`FileLimit::Age`][__link4]), and rotated
   files can be compressed.
-  Rotation is checked as buffered writes reach the rotating writer; a file
-  can exceed the limit by a write batch or an oversized write.
+  Rotation is checked as buffered writes reach the rotating writer. Each
+  write ends between records, so rotation never splits a record across two
+  files. A file can exceed the limit by a write batch or an oversized record.
   Known issue: `file-rotate` 0.9.0 ignores errors when it opens the active
   file, and it panics when it cannot create the parent directory. Thus,
   registration can succeed without a usable output file. A future
@@ -94,7 +95,7 @@ in the destination output.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_destination_file">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbMFJJpWKQyC0bwyBozbtrLcIbLjawIqOSrO8b3I5w2MWGVAlhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbivIP4OwidZMbjpy8CMK2R6cbRE0d8He-anQb1z19z9u4gpRhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
  [__link0]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=rolling_file_logs
  [__link1]: https://docs.rs/performables/
  [__link2]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=rolling_file_logs

@@ -126,7 +126,6 @@ fn flush_ack_result(result: Result<Result<(), String>, ChannelError>) -> OTelSdk
 #[cfg(test)]
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    #[cfg(not(miri))]
     use std::thread;
 
     use performables::sync::channel::{Receiver, bounded, unbounded};
@@ -234,7 +233,6 @@ mod tests {
         assert_eq!(processor.inner.dropped_event_count.load(Ordering::Relaxed), 1);
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn shutdown_reports_worker_panic_after_joining() {
         let processor = processor_without_worker(Duration::ZERO);

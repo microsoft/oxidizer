@@ -41,7 +41,7 @@ impl FileWriterOpener {
         file_limit: FileLimit,
         compression: bool,
     ) -> io::Result<Box<dyn Write + Send>> {
-        let suffix = AppendTimestamp::default(file_limit.into());
+        let suffix = AppendTimestamp::default(file_limit.to_rotation_limit());
         let limit = ContentLimit::BytesSurpassed(max_file_size);
         let compression = if compression { Compression::OnRotate(0) } else { Compression::None };
         Ok(Box::new(FileRotate::new(path, suffix, limit, compression, None)))

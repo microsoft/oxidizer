@@ -33,8 +33,9 @@
 //!   exceeds the configured byte limit. Rotation retention can be based on
 //!   file count ([`FileLimit::MaxFiles`]) or age ([`FileLimit::Age`]), and rotated
 //!   files can be compressed.
-//!   Rotation is checked as buffered writes reach the rotating writer; a file
-//!   can exceed the limit by a write batch or an oversized write.
+//!   Rotation is checked as buffered writes reach the rotating writer. Each
+//!   write ends between records, so rotation never splits a record across two
+//!   files. A file can exceed the limit by a write batch or an oversized record.
 //!   Known issue: `file-rotate` 0.9.0 ignores errors when it opens the active
 //!   file, and it panics when it cannot create the parent directory. Thus,
 //!   registration can succeed without a usable output file. A future

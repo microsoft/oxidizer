@@ -73,11 +73,11 @@ impl Default for FileLimit {
     }
 }
 
-impl From<FileLimit> for file_rotate::suffix::FileLimit {
-    fn from(value: FileLimit) -> Self {
-        match value {
-            FileLimit::MaxFiles(files) => Self::MaxFiles(files),
-            FileLimit::Age(age) => Self::Age(age),
+impl FileLimit {
+    pub(crate) fn to_rotation_limit(self) -> file_rotate::suffix::FileLimit {
+        match self {
+            Self::MaxFiles(files) => file_rotate::suffix::FileLimit::MaxFiles(files),
+            Self::Age(age) => file_rotate::suffix::FileLimit::Age(age),
         }
     }
 }
@@ -199,6 +199,7 @@ mod tests {
     use observed_destination_core::LoggerProviderBuilderExt;
     use ohno::ErrorExt as _;
     use opentelemetry::logs::{AnyValue, LogRecord as _, Logger as _, LoggerProvider as _, Severity};
+    use opentelemetry_sdk::Resource;
     use opentelemetry_sdk::logs::SdkLoggerProvider;
 
     use super::*;
@@ -208,15 +209,12 @@ mod tests {
     #[test]
     fn retention_limits_convert_to_the_rotating_writer() {
         assert_eq!(FileLimit::default(), FileLimit::Age(Duration::from_hours(24 * 30)));
-        assert!(matches!(
-            RotationFileLimit::from(FileLimit::MaxFiles(3)),
-            RotationFileLimit::MaxFiles(3)
-        ));
+        assert!(matches!(FileLimit::MaxFiles(3).to_rotation_limit(), RotationFileLimit::MaxFiles(3)));
 
         // The rotating writer handles ages beyond the representable date range, so
         // even the largest age stays an age limit.
         for age in [Duration::from_mins(1), Duration::MAX] {
-            let RotationFileLimit::Age(actual) = RotationFileLimit::from(FileLimit::Age(age)) else {
+            let RotationFileLimit::Age(actual) = FileLimit::Age(age).to_rotation_limit() else {
                 panic!("expected age-based retention");
             };
             assert_eq!(actual, age);
@@ -300,7 +298,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "OpenTelemetry default resource detection calls current_exe, unsupported in Miri isolation"
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
     )]
     fn registration_passes_rotation_options_and_applies_level_and_format() {
         let path = Path::new("application.log");
@@ -315,7 +313,11 @@ mod tests {
                     .format_config(LogFormatConfig::minimal())
                     .into_log_destination()
                     .writer_opener(factory.clone());
-                let provider = SdkLoggerProvider::builder().register(destination).unwrap().build();
+                let provider = SdkLoggerProvider::builder()
+                    .with_resource(Resource::builder_empty().build())
+                    .register(destination)
+                    .unwrap()
+                    .build();
                 let logger = provider.logger("test");
                 for severity in [Severity::Info, Severity::Warn] {
                     let mut record = logger.create_log_record();

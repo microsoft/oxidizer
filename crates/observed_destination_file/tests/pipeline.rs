@@ -15,7 +15,7 @@ use opentelemetry_sdk::logs::SdkLoggerProvider;
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OpenTelemetry default resource detection calls current_exe, unsupported in Miri isolation"
+    ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn force_flush_writes_records_with_resource_configured_after_registration() {
     let factory = FakeFileWriterOpener::new("");
@@ -52,7 +52,7 @@ fn force_flush_writes_records_with_resource_configured_after_registration() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OpenTelemetry default resource detection calls current_exe, unsupported in Miri isolation"
+    ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn shutdown_flushes_pending_records() {
     let factory = FakeFileWriterOpener::new("");
@@ -81,7 +81,7 @@ fn shutdown_flushes_pending_records() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OpenTelemetry default resource detection calls current_exe, unsupported in Miri isolation"
+    ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn custom_buffer_sizes_preserve_records_across_flush_and_shutdown() {
     let body = "x".repeat(1024);
@@ -122,7 +122,7 @@ fn custom_buffer_sizes_preserve_records_across_flush_and_shutdown() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OpenTelemetry default resource detection calls current_exe, unsupported in Miri isolation"
+    ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn rolling_registration_keeps_existing_contents() {
     let factory = FakeFileWriterOpener::new("existing contents\n");

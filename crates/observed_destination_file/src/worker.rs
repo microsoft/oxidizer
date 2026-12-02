@@ -117,6 +117,7 @@ struct Worker {
     last_flush: Instant,
     resource_header: ResourceHeader,
     resource_received: bool,
+    formatted: Vec<u8>,
     first_write_error: Option<String>,
     dropped_event_count: Arc<AtomicU64>,
     next_dropped_event_check: Instant,
@@ -149,6 +150,7 @@ impl Worker {
             last_flush: clock.instant(),
             resource_header: ResourceHeader::new(),
             resource_received: false,
+            formatted: Vec::new(),
             first_write_error: None,
             dropped_event_count,
             next_dropped_event_check: clock.instant() + DROPPED_EVENT_WARN_INTERVAL,
@@ -297,8 +299,16 @@ impl Worker {
     }
 
     fn write_log_result(&mut self, log: &QueuedLog) -> Result<(), String> {
-        self.resource_header.print_once(&mut self.writer).map_err(|err| err.to_string())?;
-        print_log_record(&mut self.writer, &log.record, &log.scope, self.format_config).map_err(|err| err.to_string())
+        let _ = self.resource_header.print_once(&mut self.formatted);
+        let _ = print_log_record(&mut self.formatted, &log.record, &log.scope, self.format_config);
+        self.write_formatted()
+    }
+
+    /// Writes the formatted entry in one call, then empties the buffer for the next entry.
+    fn write_formatted(&mut self) -> Result<(), String> {
+        let result = self.writer.write_all(&self.formatted).map_err(|err| err.to_string());
+        self.formatted.clear();
+        result
     }
 
     fn record_write_error(&mut self, err: String) {
@@ -323,8 +333,9 @@ impl Worker {
     }
 
     fn write_dropped_event_warning(&mut self, now: SystemTime, message: &str) -> Result<(), String> {
-        self.resource_header.print_once(&mut self.writer).map_err(|err| err.to_string())?;
-        write_warning_line(&mut self.writer, now, message).map_err(|err| err.to_string())
+        let _ = self.resource_header.print_once(&mut self.formatted);
+        let _ = write_warning_line(&mut self.formatted, now, message);
+        self.write_formatted()
     }
 
     /// Writes the records queued when the request starts and flushes the writer.
@@ -357,7 +368,6 @@ fn write_warning_line(writer: &mut (impl Write + ?Sized), timestamp: SystemTime,
 }
 
 #[cfg(test)]
-#[cfg(not(miri))]
 mod tests {
     use std::{io, str};
 
@@ -583,6 +593,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn idle_worker_reports_losses_when_the_report_is_due() {
         let control = tick::ClockControl::new();
         let output = Arc::new(Mutex::new(Vec::new()));
@@ -614,6 +628,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn idle_wait_deadlines_and_timeout_flush_use_the_controlled_clock() {
         let (_log_tx, log_rx) = unbounded();
         let stats = Arc::new(Mutex::new(WriteStats::default()));
@@ -654,6 +672,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn capacity_writes_keep_cadence_and_explicit_flush_restarts_it() {
         let (_log_tx, log_rx) = unbounded();
         let stats = Arc::new(Mutex::new(WriteStats::default()));
@@ -679,6 +701,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn automatic_flush_keeps_deadline_and_skips_empty_buffers() {
         let (_log_tx, log_rx) = unbounded();
         let stats = Arc::new(Mutex::new(WriteStats::default()));
@@ -719,6 +745,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn automatic_flush_reports_buffered_write_failure() {
         let (_log_tx, log_rx) = unbounded();
         let mut worker = worker_with_buffer(Box::new(FailWriter), log_rx, DEFAULT_BUFFER_SIZE);
@@ -753,6 +783,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn automatic_flush_error_is_reported_even_after_writer_recovers() {
         let (_log_tx, log_rx) = unbounded();
         let mut worker = worker_with_buffer(Box::new(TransientFlushFailWriter(true)), log_rx, DEFAULT_BUFFER_SIZE);
@@ -791,6 +825,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn automatic_flush_discards_failed_batch_and_reports_it_once() {
         let (_log_tx, log_rx) = unbounded();
         let output = Arc::new(Mutex::new(Vec::new()));
@@ -832,6 +870,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn shutdown_returns_final_write_flush_and_remembered_errors() {
         use opentelemetry_sdk::logs::LogProcessor as _;
         for (writer, buffer_size, error) in [
@@ -852,6 +894,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn shutdown_reports_a_writer_panic() {
         let processor = processor_with_writer(Box::new(PanicWriter), DEFAULT_BUFFER_SIZE, DEFAULT_QUEUE_CAPACITY);
         emit(&processor, "final record");
@@ -863,6 +909,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn buffered_records_reach_the_writer_in_one_write_when_flushed() {
         let stats = Arc::new(Mutex::new(WriteStats::default()));
         let processor = processor_with_writer(
@@ -911,6 +961,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn shutdown_timeout_does_not_join_blocked_writer_and_repeated_calls_are_noops() {
         use opentelemetry_sdk::logs::LogProcessor as _;
         let (entered_tx, entered_rx) = bounded(1);
@@ -932,6 +986,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn records_beyond_queue_capacity_are_dropped_and_reported() {
         let (entered_tx, entered_rx) = bounded(1);
         let (release_tx, release_rx) = bounded(1);
@@ -955,6 +1013,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn worker_exit_reports_a_remembered_error_even_after_recovery() {
         let (_log_tx, log_rx) = unbounded();
         let mut worker = worker_with_buffer(Box::new(io::sink()), log_rx, DEFAULT_BUFFER_SIZE);
@@ -964,6 +1026,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn shutdown_reports_remaining_losses() {
         let output = Arc::new(Mutex::new(Vec::new()));
         let (worker, inputs) = worker_with_inputs(Box::new(SharedWriter(Arc::clone(&output))), 0, SimpleClock::new_system());
@@ -982,6 +1048,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn flush_reports_the_first_of_several_write_errors() {
         let (_log_tx, log_rx) = unbounded();
         let mut worker = worker_with_writer(Box::new(NumberedFailWriter::default()), log_rx);
@@ -995,6 +1065,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn buffering_coalesces_writes_without_changing_output() {
         let mut log = queued_log("buffered record");
         log.record.set_timestamp(SystemTime::UNIX_EPOCH);
@@ -1033,6 +1107,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn buffered_write_failure_is_reported_by_flush() {
         let (_log_tx, log_rx) = unbounded();
         let mut worker = worker_with_buffer(Box::new(FailWriter), log_rx, DEFAULT_BUFFER_SIZE);
@@ -1044,6 +1122,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn direct_write_failure_is_recorded() {
         let (_log_tx, log_rx) = unbounded();
         let mut worker = worker_with_buffer(Box::new(FailWriter), log_rx, 0);
@@ -1051,13 +1133,17 @@ mod tests {
         worker.write_log(&queued_log("record"));
 
         if let Err(err) = worker.flush_pending() {
-            assert_eq!(err, "Operation failed: write failed");
+            assert_eq!(err, "write failed");
         } else {
             panic!("expected a write error to be returned");
         }
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn closing_the_log_input_stops_the_worker_without_waiting() {
         let output = Arc::new(Mutex::new(Vec::new()));
         let (mut worker, inputs) = worker_with_inputs(
@@ -1079,6 +1165,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn closing_the_control_input_stops_the_worker_without_waiting() {
         let output = Arc::new(Mutex::new(Vec::new()));
         let (mut worker, inputs) = worker_with_inputs(
@@ -1120,6 +1210,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn closing_the_wake_input_stops_the_worker_at_its_first_wait() {
         // The writer accepts output only after the first wait. Every clock read moves the time
         // forward, so a worker that polls instead of waiting reaches its flush deadline and
@@ -1184,6 +1278,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn due_drop_warning_write_failure_is_reported_by_flush() {
         // A frozen clock keeps the next deadline fixed between the checks below.
         let control = tick::ClockControl::new();
@@ -1227,6 +1325,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn flush_writes_only_records_queued_before_it_started() {
         let output = Arc::new(Mutex::new(Vec::new()));
         let (log_tx, log_rx) = unbounded();
@@ -1246,6 +1348,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn wake_timeout_keeps_worker_alive_until_channel_closes() {
         let (_log_tx, log_rx) = unbounded();
         let mut worker = worker_with_writer(Box::new(io::sink()), log_rx);
@@ -1292,6 +1398,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn buffered_body_and_warning_write_failures_are_reported_by_flush() {
         for warning in [false, true] {
             let (log_tx, log_rx) = unbounded();
@@ -1321,6 +1431,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn flush_reports_writer_flush_failure() {
         let (_log_tx, log_rx) = unbounded();
         let mut worker = worker_with_writer(Box::new(FlushFailWriter), log_rx);
@@ -1329,6 +1443,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn drain_ready_logs_stops_at_configured_batch_size() {
         let (log_tx, log_rx) = unbounded();
         for _ in 0..=MAX_LOG_DRAIN_PER_TICK {
@@ -1342,6 +1460,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn flush_pending_reports_previous_async_write_error() {
         let (log_tx, log_rx) = unbounded();
         let mut worker = worker_with_writer(Box::new(FailWriter), log_rx);
@@ -1354,6 +1476,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn dropped_event_warning_takes_counter_since_last_check() {
         let (_log_tx, log_rx) = unbounded();
         let dropped_event_count = Arc::new(AtomicU64::new(3));
@@ -1381,6 +1507,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the background writer reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+    )]
     fn dropped_event_warning_is_written_to_log_file() {
         let (_log_tx, log_rx) = unbounded();
         let writer = Arc::new(Mutex::new(Vec::new()));
