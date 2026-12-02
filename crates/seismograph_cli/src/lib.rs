@@ -45,23 +45,23 @@
 //! }
 //! ```
 
-#[cfg(all(test, feature = "monitor"))]
+#[cfg(test)]
 mod allocation_identities;
-#[cfg(all(test, feature = "monitor"))]
+#[cfg(test)]
 mod allocator_sources;
-#[cfg(all(test, feature = "monitor"))]
+#[cfg(test)]
 mod allocator_topology;
-#[cfg(all(test, feature = "monitor"))]
+#[cfg(test)]
 mod allocator_view;
 mod commands;
-#[cfg(feature = "monitor")]
+#[cfg(any(test, feature = "monitor"))]
 mod mimalloc_view;
-#[cfg(all(test, feature = "monitor"))]
+#[cfg(test)]
 mod snapshot_error;
-#[cfg(feature = "monitor")]
+#[cfg(any(test, feature = "monitor"))]
 mod snapshot_symbols;
 
-#[cfg(all(test, feature = "monitor"))]
+#[cfg(test)]
 mod native_view {
     pub(crate) mod fixture;
 }
@@ -81,10 +81,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Opens the live application monitor.
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     Monitor(commands::monitor::VerbArgs),
     /// Opens a saved native snapshot in the read-only interactive viewer.
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     View(commands::monitor::ViewArgs),
     /// Writes a Markdown hotspot report for a saved snapshot.
     Hotspot(commands::hotspot::VerbArgs),
@@ -127,9 +127,9 @@ fn exit_code(result: Result<(), Box<dyn std::error::Error>>, program: &str) -> u
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
-        #[cfg(feature = "monitor")]
+        #[cfg(any(test, feature = "monitor"))]
         Command::Monitor(args) => commands::monitor::verb(args).map_err(Into::into),
-        #[cfg(feature = "monitor")]
+        #[cfg(any(test, feature = "monitor"))]
         Command::View(args) => commands::monitor::view(args).map_err(Into::into),
         Command::Hotspot(args) => commands::hotspot::verb(args),
     }
@@ -137,7 +137,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use clap::{CommandFactory as _, Parser as _};
+    use clap::Parser as _;
 
     use super::Cli;
 
@@ -163,15 +163,6 @@ mod tests {
     }
 
     #[test]
-    fn command_list_matches_enabled_features() {
-        let command = Cli::command();
-        assert_eq!(command.find_subcommand("monitor").is_some(), cfg!(feature = "monitor"));
-        assert_eq!(command.find_subcommand("view").is_some(), cfg!(feature = "monitor"));
-        assert!(command.find_subcommand("hotspot").is_some());
-    }
-
-    #[cfg(feature = "monitor")]
-    #[test]
     fn view_requires_a_snapshot_path() {
         let error = Cli::try_parse_from(["seismograph", "view"]).err().unwrap();
         assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
@@ -189,10 +180,8 @@ mod tests {
             "analyzer.json",
         ])
         .unwrap();
-        let args = match cli.command {
-            super::Command::Hotspot(args) => args,
-            #[cfg(feature = "monitor")]
-            _ => panic!("expected hotspot command"),
+        let super::Command::Hotspot(args) = cli.command else {
+            panic!("expected hotspot command");
         };
         insta::assert_debug_snapshot!((args.snapshot_file, args.config), @r#"
         (

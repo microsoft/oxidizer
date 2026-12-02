@@ -44,10 +44,6 @@ monitor = [
     "dep:seismograph_runtime",
 ]
 
-[[test]]
-name = "cli"
-required-features = ["monitor"]
-
 [dependencies]
 clap = { workspace = true, features = ["color", "derive", "error-context", "help", "std", "suggestions", "usage"] }
 crossterm = { workspace = true, optional = true }
@@ -62,8 +58,14 @@ seismograph_runtime = { workspace = true, optional = true }
 serde_json = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+crossterm.workspace = true
 insta.workspace = true
+jiff = { workspace = true, default-features = true }
+performables = { path = "../performables", features = ["seismograph"] }
+ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
+seismograph_rallocator = { path = "../seismograph_rallocator" }
+seismograph_runtime = { path = "../seismograph_runtime" }
 
 # >>> anvil-managed: anvil-lints
 [lints]
