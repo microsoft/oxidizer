@@ -6,9 +6,12 @@ These fields take `bytesbuf::mem::OpaqueMemory`, which wraps any `MemoryShared` 
 Client request builders and custom transport factories use the selected provider.
 Transports can also accept request bodies that already own storage from another provider.
 
-`TokioDeps::new`, `TokioDeps::with_clock`, and fake clients use the global pool.
-These convenience defaults do not restrict clients built with explicit dependencies.
-The bundled Hyper transport also accepts a custom body builder.
+Production clients use `TokioDeps::new` and `HttpClient::builder_tokio`.
+This path requires an application-owned provider. `TokioDeps::default` and
+`TokioDeps::with_clock` are convenience APIs for examples and demos. They create a separate
+`GlobalPool` instead of using an application-selected provider. Fake clients can receive a provider
+through `FakeDeps::new`; `FakeDeps::default` and `FakeDeps::with_clock` use shared test memory.
+The bundled Hyper transport requires an application-owned body builder.
 
 Cloning client dependencies clones their provider.
 [Relocation](https://docs.rs/thread_aware/latest/thread_aware/#theory-of-operation) notifies the provider on its destination thread.

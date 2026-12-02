@@ -4,6 +4,12 @@
 //! Stream reads through public APIs.
 
 #![cfg(test)]
+use std::sync::LazyLock;
+
+use bytesbuf::mem::GlobalPool;
+
+#[cfg(feature = "futures-stream")]
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 #[cfg(feature = "futures-stream")]
 mod read_fixture;
@@ -17,7 +23,7 @@ mod read_futures {
     use std::{fmt, task};
 
     use bytesbuf::mem::testing::TransparentMemory;
-    use bytesbuf::mem::{GlobalPool, HasMemory, Memory, MemoryShared};
+    use bytesbuf::mem::{HasMemory, Memory, MemoryShared};
     use bytesbuf::{BytesBuf, BytesView};
     use bytesbuf_io::{Read, ReadAsFuturesStream, ReadExt};
     use futures::{Stream, StreamExt};
@@ -66,7 +72,7 @@ mod read_futures {
     #[test]
     fn smoke_test() {
         async_test(async || {
-            let memory = GlobalPool::new();
+            let memory = crate::MEMORY.clone();
             let contents = BytesView::copied_from_slice(b"Hello, w", &memory);
             let inner = FakeRead::builder().contents(contents).max_read_size(nz!(2)).build();
 
@@ -190,7 +196,7 @@ mod read_futures {
     #[test]
     fn pending_on_first_poll_then_returns_result() {
         async_test(async || {
-            let memory = GlobalPool::new();
+            let memory = crate::MEMORY.clone();
             let contents = BytesView::copied_from_slice(b"Hello", &memory);
             let inner = YieldThenRead {
                 inner: FakeRead::builder().contents(contents).build(),
