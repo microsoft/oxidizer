@@ -22,10 +22,6 @@ type CorrelationKey = (AllocationId, Address);
 pub struct LifetimeId(u64);
 
 impl LifetimeId {
-    pub(crate) const fn from_raw(value: u64) -> Self {
-        Self(value)
-    }
-
     /// Returns one plus the source position of the retained lifetime origin.
     #[must_use]
     pub const fn get(&self) -> u64 {

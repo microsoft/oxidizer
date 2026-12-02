@@ -11,7 +11,8 @@ use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, Even
 use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::{DecodedSnapshot, Symbol};
-use seismograph_model::{Filter, Match, Model, RuntimeStackMode, StackProvenance};
+use seismograph_model::Model;
+use seismograph_model::filter::{Filter, Match, RuntimeStackMode, StackProvenance};
 
 fn event(sequence: u64, kind: EventKind, payload: EventPayload, stack: &[u64]) -> Event {
     Event {
@@ -108,6 +109,11 @@ fn equal_count_noncontiguous_models_are_independent_and_share_source_storage() {
         .unwrap();
 
     assert_eq!(model.capture().events().len(), 4);
+    for event in model.capture().events().iter() {
+        let id = event.id();
+        let selected = one.capture().events().get(&id);
+        assert_eq!(selected.map(|event| event.id()), id.get().is_multiple_of(2).then_some(id));
+    }
     assert_eq!(
         one.capture().events().iter().map(|event| event.id().get()).collect::<Vec<_>>(),
         [0, 2]

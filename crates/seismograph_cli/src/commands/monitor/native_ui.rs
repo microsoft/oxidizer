@@ -9,7 +9,8 @@ use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
-use seismograph_model::heaps::{Freshness, NativeHeapModel, NativeObservation, NativeObservationSource, NativeOwner, NativeRanges};
+use seismograph_model::heaps::{NativeHeapModel, NativeObservation, NativeOwner};
+use seismograph_rallocator::native::{CLASS_COUNT, Freshness, ObservationSource, Ranges};
 
 use super::help::Context;
 use super::mouse::{ListTarget, MouseRows};
@@ -82,7 +83,7 @@ impl Navigation {
             Depth::Root => snapshot.map_or(2, |snapshot| snapshot.owners().len() + 2),
             Depth::Memory => MEMORY.len(),
             Depth::Subsystems => SUBSYSTEMS.len(),
-            Depth::Classes => seismograph_rallocator::native::CLASS_COUNT,
+            Depth::Classes => CLASS_COUNT,
             Depth::Class | Depth::Detail | Depth::MemoryDetail => 0,
         };
         if matches!(key, KeyCode::Esc | KeyCode::Backspace) {
@@ -232,11 +233,11 @@ pub(super) fn bytes(value: u128) -> String {
 
 pub(super) fn badge(owner: &NativeOwner) -> &'static str {
     match owner.source() {
-        NativeObservationSource::Busy => match owner.freshness() {
+        ObservationSource::Busy => match owner.freshness() {
             Freshness::Unknown | Freshness::Current | Freshness::IdleInspection => "Busy",
             _ => "Busy / Older",
         },
-        NativeObservationSource::Unavailable => "Unavailable",
+        ObservationSource::Unavailable => "Unavailable",
         _ => match owner.freshness() {
             Freshness::Unknown => "Unknown",
             Freshness::Current | Freshness::IdleInspection => "Observed",
@@ -390,8 +391,8 @@ fn observation_counts(snapshot: &NativeHeapModel) -> String {
     let mut counts = [0_usize; 5];
     for owner in snapshot.owners() {
         let index = match owner.source() {
-            NativeObservationSource::Busy => 3,
-            NativeObservationSource::Unavailable => 4,
+            ObservationSource::Busy => 3,
+            ObservationSource::Unavailable => 4,
             _ => match owner.freshness() {
                 Freshness::Current | Freshness::IdleInspection => 0,
                 Freshness::Unknown => 2,
@@ -412,13 +413,13 @@ fn draw_flow(terminal: &mut ratatui::Frame<'_>, area: Rect, snapshot: Option<&Na
         |snapshot| {
             let global = snapshot.global();
             let summary = snapshot.summary();
-            let total = u128::from(global.reserved_bytes()) + u128::from(global.pagemap_reserved_bytes());
+            let total = u128::from(global.reserved_bytes) + u128::from(global.pagemap_reserved_bytes);
             let mut lines = vec![
                 format!("OS reserved       {}", bytes(total)),
                 format!(
                     "Allocator ranges  {}    Page-map VA  {}",
-                    bytes(global.reserved_bytes().into()),
-                    bytes(global.pagemap_reserved_bytes().into())
+                    bytes(global.reserved_bytes.into()),
+                    bytes(global.pagemap_reserved_bytes.into())
                 ),
                 format!(
                     "Owners {} / {} [{}]   Active {}   Idle {}",
@@ -481,18 +482,18 @@ pub(super) fn detail(
 fn global_lines(snapshot: &NativeHeapModel) -> Vec<String> {
     let global = snapshot.global();
     let mut lines = vec![
-        format!("Allocator ranges   {}", bytes(global.reserved_bytes().into())),
-        format!("Page-map VA        {}", bytes(global.pagemap_reserved_bytes().into())),
+        format!("Allocator ranges   {}", bytes(global.reserved_bytes.into())),
+        format!("Page-map VA        {}", bytes(global.pagemap_reserved_bytes.into())),
         format!(
             "Cached capacity    {} [{}]",
-            bytes(global.ranges().observed_bytes()),
-            coverage(global.ranges().complete())
+            bytes(global.ranges.observed_bytes()),
+            coverage(global.ranges.complete)
         ),
-        format!("Local boundary     {}", bytes(global.local_limit_bytes().into())),
-        format!("Refill ceiling     {}", bytes(global.global_refill_bytes().into())),
+        format!("Local boundary     {}", bytes(global.local_limit_bytes.into())),
+        format!("Refill ceiling     {}", bytes(global.global_refill_bytes.into())),
         String::new(),
     ];
-    lines.extend(range_bins(global.ranges()));
+    lines.extend(range_bins(&global.ranges));
     lines
 }
 
@@ -513,19 +514,19 @@ fn draw_memory(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect,
     );
     let lines = if nav.memory == 0 {
         let global = snapshot.global();
-        let total = u128::from(global.reserved_bytes()) + u128::from(global.pagemap_reserved_bytes());
+        let total = u128::from(global.reserved_bytes) + u128::from(global.pagemap_reserved_bytes);
         vec![
             format!("OS reserved        {}", bytes(total)),
-            format!("Allocator ranges   {}", bytes(global.reserved_bytes().into())),
-            format!("Page-map VA        {}", bytes(global.pagemap_reserved_bytes().into())),
+            format!("Allocator ranges   {}", bytes(global.reserved_bytes.into())),
+            format!("Page-map VA        {}", bytes(global.pagemap_reserved_bytes.into())),
             String::new(),
             reservation_bar(snapshot),
             "▓ Allocator ranges   ░ Page-map VA".into(),
             String::new(),
             format!(
                 "Global cached      {} [{}]",
-                bytes(global.ranges().observed_bytes()),
-                coverage(global.ranges().complete())
+                bytes(global.ranges.observed_bytes()),
+                coverage(global.ranges.complete)
             ),
         ]
     } else {
@@ -543,8 +544,8 @@ fn draw_memory(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect,
 }
 
 fn reservation_bar(snapshot: &NativeHeapModel) -> String {
-    let allocator = u128::from(snapshot.global().reserved_bytes());
-    let total = allocator + u128::from(snapshot.global().pagemap_reserved_bytes());
+    let allocator = u128::from(snapshot.global().reserved_bytes);
+    let total = allocator + u128::from(snapshot.global().pagemap_reserved_bytes);
     if total == 0 {
         return "OS reserved  0 B".into();
     }
@@ -559,13 +560,13 @@ fn owner_overview(owner: &NativeOwner) -> Vec<String> {
     let slabs = observation
         .classes()
         .iter()
-        .map(|class| u128::from(class.observed_slabs()))
+        .map(|class| u128::from(class.observed_slabs))
         .sum::<u128>();
     let capacity = observation
         .classes()
         .iter()
         .try_fold(0_u128, |total, class| {
-            total.checked_add(u128::from(class.slab_bytes()) * u128::from(class.observed_slabs()))
+            total.checked_add(u128::from(class.slab_bytes) * u128::from(class.observed_slabs))
         })
         .map_or_else(|| "— [Unknown]".into(), bytes);
     vec![
@@ -579,19 +580,19 @@ fn owner_overview(owner: &NativeOwner) -> Vec<String> {
         format!(
             "Large ranges       {} [{}]",
             bytes(observation.large().observed_bytes()),
-            coverage(observation.large().complete())
+            coverage(observation.large().complete)
         ),
         format!(
             "Local ranges       {} [{}]",
-            bytes(observation.local().ranges().observed_bytes()),
-            coverage(observation.local().ranges().complete())
+            bytes(observation.local().ranges.observed_bytes()),
+            coverage(observation.local().ranges.complete)
         ),
         format!(
             "Metadata cache     {} [{}]",
-            bytes(observation.local().metadata().observed_bytes()),
-            coverage(observation.local().metadata().complete())
+            bytes(observation.local().metadata.observed_bytes()),
+            coverage(observation.local().metadata.complete)
         ),
-        format!("Open returns       {} objects", observation.remote().open_objects()),
+        format!("Open returns       {} objects", observation.remote().open_objects),
     ]
 }
 
@@ -664,9 +665,9 @@ fn draw_classes(
     let labels = (observation.classes().len(), |index: usize| {
         let class = &observation.classes()[index];
         Cow::Owned(if expanded {
-            format!("C{index:02} {} · {}", bytes(class.object_bytes().into()), class.observed_slabs())
+            format!("C{index:02} {} · {}", bytes(class.object_bytes.into()), class.observed_slabs)
         } else {
-            format!("C{index:02} {}", bytes(class.object_bytes().into()))
+            format!("C{index:02} {}", bytes(class.object_bytes.into()))
         })
     });
     list(
@@ -686,20 +687,20 @@ fn draw_classes(
         ),
     );
     let class = &observation.classes()[nav.class.min(observation.classes().len() - 1)];
-    let lines = if class.object_bytes() == 0 {
+    let lines = if class.object_bytes == 0 {
         vec!["Unknown".into()]
     } else {
         let mut lines = vec![
-            format!("Object size        {}", bytes(class.object_bytes().into())),
-            format!("Slab size          {}", bytes(class.slab_bytes().into())),
-            format!("Slots / slab       {}", class.capacity()),
-            format!("Slabs              {}", class.observed_slabs()),
-            format!("Available slabs    {}", class.available_slabs()),
-            format!("Empty slabs        {}", class.empty_slabs()),
-            format!("Fast list          {}", if class.fast_nonempty() { "Ready" } else { "Empty" }),
-            format!("Geometry           {} × {}", class.capacity(), bytes(class.object_bytes().into())),
+            format!("Object size        {}", bytes(class.object_bytes.into())),
+            format!("Slab size          {}", bytes(class.slab_bytes.into())),
+            format!("Slots / slab       {}", class.capacity),
+            format!("Slabs              {}", class.observed_slabs),
+            format!("Available slabs    {}", class.available_slabs),
+            format!("Empty slabs        {}", class.empty_slabs),
+            format!("Fast list          {}", if class.fast_nonempty { "Ready" } else { "Empty" }),
+            format!("Geometry           {} × {}", class.capacity, bytes(class.object_bytes.into())),
         ];
-        lines.extend(slab_geometry(class.slab_bytes(), class.capacity()));
+        lines.extend(slab_geometry(class.slab_bytes, class.capacity));
         lines
     };
     detail(
@@ -732,10 +733,10 @@ fn range_bar_width(count: u64, maximum: u64) -> usize {
     }
 }
 
-fn range_bins(ranges: &NativeRanges) -> Vec<String> {
-    let maximum = ranges.counts().iter().copied().max().unwrap_or(0);
+fn range_bins(ranges: &Ranges) -> Vec<String> {
+    let maximum = ranges.counts.iter().copied().max().unwrap_or(0);
     ranges
-        .counts()
+        .counts
         .iter()
         .enumerate()
         .filter(|(_, count)| **count != 0)
@@ -746,11 +747,11 @@ fn range_bins(ranges: &NativeRanges) -> Vec<String> {
         .collect()
 }
 
-fn ranges(title: &str, ranges: &NativeRanges) -> Vec<String> {
+fn ranges(title: &str, ranges: &Ranges) -> Vec<String> {
     let mut lines = vec![format!(
         "{title}  {} [{}]",
         bytes(ranges.observed_bytes()),
-        coverage(ranges.complete())
+        coverage(ranges.complete)
     )];
     lines.extend(range_bins(ranges));
     lines
@@ -765,11 +766,9 @@ fn subsystem_lines(owner: &NativeOwner, selected: usize) -> Vec<String> {
         if let Some(observation) = owner.observation() {
             lines.push(format!(
                 "Last contributor   {}",
-                if observation.thread_id() == 0 {
-                    "—".into()
-                } else {
-                    observation.thread_id().to_string()
-                }
+                observation
+                    .thread_id()
+                    .map_or_else(|| "—".into(), |thread| thread.get().to_string())
             ));
         }
         return lines;
@@ -779,19 +778,19 @@ fn subsystem_lines(owner: &NativeOwner, selected: usize) -> Vec<String> {
     };
     match selected {
         0 => vec![
-            format!("Classes            44 [{}]", coverage(observation.slabs_complete())),
+            format!("Classes            {CLASS_COUNT} [{}]", coverage(observation.slabs_complete())),
             format!(
                 "Slabs              {}",
                 observation
                     .classes()
                     .iter()
-                    .map(|class| u128::from(class.observed_slabs()))
+                    .map(|class| u128::from(class.observed_slabs))
                     .sum::<u128>()
             ),
         ],
         1 => ranges("Large ranges", observation.large()),
-        2 => ranges("Local ranges", observation.local().ranges()),
-        3 => ranges("Metadata cache", observation.local().metadata()),
+        2 => ranges("Local ranges", &observation.local().ranges),
+        3 => ranges("Metadata cache", &observation.local().metadata),
         _ => remote_lines(observation),
     }
 }
@@ -800,16 +799,16 @@ fn remote_lines(observation: &NativeObservation) -> Vec<String> {
     let remote = observation.remote();
     vec![
         "Frontend ──› Open rings ──› Messages ──› Owner inbox".into(),
-        format!("Open rings         {}", remote.open_rings()),
-        format!("Open objects       {}", remote.open_objects()),
-        format!("Message buckets    {}", remote.outgoing_lists()),
-        format!("Messages           {} [{}]", remote.messages(), coverage(remote.complete())),
-        format!("Message objects    {}", remote.message_objects()),
-        format!("Message capacity   {}", bytes(remote.message_bytes().into())),
-        format!("Batch budget       {}", remote.budget_remaining()),
+        format!("Open rings         {}", remote.open_rings),
+        format!("Open objects       {}", remote.open_objects),
+        format!("Message buckets    {}", remote.outgoing_lists),
+        format!("Messages           {} [{}]", remote.messages, coverage(remote.complete)),
+        format!("Message objects    {}", remote.message_objects),
+        format!("Message capacity   {}", bytes(remote.message_bytes.into())),
+        format!("Batch budget       {}", remote.budget_remaining),
         format!(
             "Inbox work         {}",
-            if remote.incoming_front() == remote.incoming_back() {
+            if remote.incoming_front == remote.incoming_back {
                 "Unknown"
             } else {
                 "Potential"

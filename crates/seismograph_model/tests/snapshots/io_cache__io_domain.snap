@@ -1,12 +1,11 @@
 ---
 source: crates/seismograph_model/tests/io_cache.rs
-expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource|\n(resource.id().get(), resource.kind(), resource.summary(),\nresource.operations().iter().map(|operation|\n(operation.id().get(), operation.kind(), operation.resource_id().get(),\noperation.outcome(), operation.buffer_id().map(BufferId::get),\noperation.started_at().map(EventTimestamp::ticks),\noperation.finished_at().map(EventTimestamp::ticks),\noperation.summary(),)).collect::<Vec<_>>(),)).collect::<Vec<_>>(),)"
+expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource|\n(resource.id().get(), resource.kind(), resource.summary(),\nresource.operations().iter().map(|operation|\n(operation.id().get(), operation.kind(), operation.resource_id().get(),\noperation.outcome(), operation.buffer_id().map(BufferId::get),\noperation.started_at().map(EventTimestamp::ticks),\noperation.finished_at().map(EventTimestamp::ticks),\noperation.events().len(), operation.duration(),)).collect::<Vec<_>>(),)).collect::<Vec<_>>(),)"
 ---
 (
     Summary {
-        resources: 3,
-        operations: 5,
         events: 12,
+        operations: 5,
         reads: 4,
         writes: 2,
         requested_bytes: 18446744073709551615,
@@ -18,7 +17,7 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
         (
             1,
             File,
-            ResourceSummary {
+            Summary {
                 events: 9,
                 operations: 4,
                 reads: 4,
@@ -41,10 +40,8 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
                     Some(
                         18446744073709551615,
                     ),
-                    OperationSummary {
-                        events: 1,
-                        duration: None,
-                    },
+                    1,
+                    None,
                 ),
                 (
                     3,
@@ -58,10 +55,8 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
                         0,
                     ),
                     None,
-                    OperationSummary {
-                        events: 1,
-                        duration: None,
-                    },
+                    1,
+                    None,
                 ),
                 (
                     4,
@@ -77,12 +72,10 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
                     Some(
                         13,
                     ),
-                    OperationSummary {
-                        events: 4,
-                        duration: Some(
-                            6ns,
-                        ),
-                    },
+                    4,
+                    Some(
+                        6ns,
+                    ),
                 ),
                 (
                     5,
@@ -98,19 +91,17 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
                     Some(
                         18446744073709551615,
                     ),
-                    OperationSummary {
-                        events: 2,
-                        duration: Some(
-                            18446744073.709551615s,
-                        ),
-                    },
+                    2,
+                    Some(
+                        18446744073.709551615s,
+                    ),
                 ),
             ],
         ),
         (
             2,
             File,
-            ResourceSummary {
+            Summary {
                 events: 1,
                 operations: 0,
                 reads: 0,
@@ -125,7 +116,7 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
         (
             18446744073709551615,
             NamedPipe,
-            ResourceSummary {
+            Summary {
                 events: 2,
                 operations: 1,
                 reads: 0,
@@ -148,12 +139,10 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
                     Some(
                         5,
                     ),
-                    OperationSummary {
-                        events: 4,
-                        duration: Some(
-                            0ns,
-                        ),
-                    },
+                    4,
+                    Some(
+                        0ns,
+                    ),
                 ),
             ],
         ),

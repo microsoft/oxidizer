@@ -151,6 +151,10 @@ fn complete_polls_are_shared_with_full_tasks_and_exact_actor_events() {
     assert_eq!(first.state(), &TaskState::Completed);
     assert_eq!(first.summary().poll_time.total, Duration::from_nanos(20));
     assert_eq!(first.summary().scheduling_time.total, Duration::from_nanos(10));
+    assert_eq!(first.polls()[0].duration(), Duration::from_nanos(10));
+    assert_eq!(first.polls()[0].scheduling_delay(), Some(Duration::from_nanos(10)));
+    assert_eq!(first.polls()[1].duration(), Duration::from_nanos(10));
+    assert_eq!(first.polls()[1].scheduling_delay(), None);
     assert_eq!(
         first.polls()[0].events().iter().map(|event| event.id().get()).collect::<Vec<_>>(),
         [3, 4, 5]
@@ -194,7 +198,15 @@ fn task_history_keeps_actor_occurrences_and_related_object_history_separate() {
     assert_eq!(second.events(), 1);
     assert_eq!(first_occurrence.history_id(), second_occurrence.history_id());
     let related = model.task_history().history(first_occurrence.history_id()).unwrap();
-    assert_eq!(related.object_id(), 42);
+    let identity = seismograph_model::ObjectIdentity::Address(ObjectId::new(42));
+    assert_eq!(related.identity(), &identity);
+    assert_eq!(first_occurrence.identity(), &identity);
+    let events = model.capture().events();
+    let (Some(start), Some(finish)) = related.events()[0].boundaries() else {
+        panic!("expected both boundaries of the first poll");
+    };
+    assert_eq!(events.get(start).unwrap().kind(), EventKind::TaskPollStarted);
+    assert_eq!(events.get(finish).unwrap().kind(), EventKind::TaskPollFinished);
     assert_eq!(
         related.events().iter().map(|event| event.actor()).collect::<Vec<_>>(),
         [Some(&first_key), Some(&second_key)],
@@ -358,8 +370,8 @@ fn blocking_execution_requires_both_consistent_boundaries() {
     assert_eq!(complete.kind(), &TaskKind::Blocking);
     assert_eq!(complete.body_size(), None);
     let execution = complete.execution().unwrap();
-    assert_eq!(execution.summary().queue_delay, Duration::from_nanos(4));
-    assert_eq!(execution.summary().duration, Duration::from_nanos(10));
+    assert_eq!(execution.queue_delay(), Duration::from_nanos(4));
+    assert_eq!(execution.duration(), Duration::from_nanos(10));
     assert_eq!(
         execution.events().iter().map(|event| event.id().get()).collect::<Vec<_>>(),
         [2, 3, 4]

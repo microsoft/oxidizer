@@ -92,7 +92,7 @@ const TIER_COLUMNS: &[Column<TierRow>] = &[
         width: 10,
         alignment: Alignment::Left,
         sortable: true,
-        format: |row| row.role.caption().into(),
+        format: |row| row.role.label().into(),
         target: ListTarget::CacheTierHeader(CacheTierSort::Role),
     },
     Column {
@@ -263,7 +263,7 @@ pub(super) fn draw(
             tier.outcomes()
                 .iter()
                 .map(|outcome| OutcomeRow {
-                    label: outcome.outcome().caption(),
+                    label: outcome.outcome().label(),
                     events: outcome.events(),
                 })
                 .collect()

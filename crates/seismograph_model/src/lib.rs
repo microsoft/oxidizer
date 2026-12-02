@@ -16,13 +16,14 @@
 //! Filtered models keep the original capture sources and immutable event
 //! storage. Their event collections and event-derived domains contain only the
 //! selected evidence.
+//! Use [`EventCollection::get`] to look up an event by its original capture ID.
 //! Event access uses normalized [`std::time::Instant`] values. The
 //! [`Capture::instant_anchor`] value is the first retained event instant.
 //! The [`runtime`] module owns runtime lifecycle reconstruction. The
 //! `seismograph_runtime` crate only records and decodes producer data.
 //!
-//! Model enums expose `caption()` methods with predefined display text.
-//! Producer enums use the checked [`EnumExt::caption`] method.
+//! Model enums expose `label()` methods with predefined display text.
+//! Use [`Label::label`] for recorder event kinds and I/O outcomes.
 //! The [`hotspot`] module analyzes retained evidence. Its [`hotspot::Config`]
 //! supports Serde and Jiff duration strings for saved analyzer configuration.
 
@@ -48,10 +49,19 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use capture::Capture;
-pub use enums::EnumExt;
+pub use enums::Label;
 pub use error::Error;
 pub use events::{EventCollection, EventId, EventRange, EventRef, EventSummary, StackId};
-pub use filter::{Filter, Match, ParseError as FilterParseError, RuntimeStackMode, SelectionCounts, SelectionSummary, StackProvenance};
+use filter::{Filter, SelectionSummary};
+
+/// An allocation lifetime or a primitive object address within one capture.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ObjectIdentity {
+    /// A correlated allocation lifetime.
+    Allocation(allocations::LifetimeId),
+    /// A primitive address. Interpret it within its operation family.
+    Address(seismograph::recorder::event::ObjectId),
+}
 
 /// An immutable logical model of one decoded snapshot.
 ///
@@ -167,7 +177,8 @@ impl Model {
     /// # Examples
     ///
     /// ```
-    /// use seismograph_model::{Filter, Model, RuntimeStackMode};
+    /// use seismograph_model::Model;
+    /// use seismograph_model::filter::{Filter, RuntimeStackMode};
     ///
     /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let model = Model::from_snapshot(Default::default())?;

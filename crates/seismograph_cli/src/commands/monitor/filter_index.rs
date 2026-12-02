@@ -28,21 +28,6 @@ use crate::allocator_view::Snapshot as AllocatorSource;
 #[path = "filter_index_test_support.rs"]
 mod test_support;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct FilterCounts {
-    pub(super) total: u64,
-    pub(super) shown: u64,
-    pub(super) unknown: u64,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct FilterSummary {
-    pub(super) active: bool,
-    pub(super) events: FilterCounts,
-    pub(super) allocations: FilterCounts,
-    pub(super) tasks: FilterCounts,
-}
-
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 struct StackId(usize);
@@ -152,32 +137,10 @@ impl FilterIndex {
             source.callers = Some(callers);
             source.addresses.clone_from(&addresses);
             let deallocated = super::data::deallocated_allocations(source);
-            return Self::with_test_inputs(model, allocator, addresses, deallocated, None);
+            Self::with_test_inputs(model, allocator, addresses, deallocated, None)
         }
         #[cfg(not(test))]
         Self { model, addresses }
-    }
-
-    pub(super) fn unfiltered_summary(&self) -> FilterSummary {
-        let summary = self.model.selection();
-        FilterSummary {
-            active: summary.active,
-            events: FilterCounts {
-                total: summary.events.reported,
-                shown: summary.events.selected,
-                unknown: summary.events.unknown,
-            },
-            allocations: FilterCounts {
-                total: summary.allocations.reported,
-                shown: summary.allocations.selected,
-                unknown: summary.allocations.unknown,
-            },
-            tasks: FilterCounts {
-                total: summary.tasks.reported,
-                shown: summary.tasks.selected,
-                unknown: summary.tasks.unknown,
-            },
-        }
     }
 
     pub(super) fn render(self: &Arc<Self>, filter: &FilterSpec) -> Box<CapturedSnapshot> {
@@ -185,25 +148,6 @@ impl FilterIndex {
             .model
             .filter(filter)
             .expect("the complete model validated every event used by a filtered model");
-        let model_summary = model.selection();
-        let summary = FilterSummary {
-            active: model_summary.active,
-            events: FilterCounts {
-                total: model_summary.events.reported,
-                shown: model_summary.events.selected,
-                unknown: model_summary.events.unknown,
-            },
-            allocations: FilterCounts {
-                total: model_summary.allocations.reported,
-                shown: model_summary.allocations.selected,
-                unknown: model_summary.allocations.unknown,
-            },
-            tasks: FilterCounts {
-                total: model_summary.tasks.reported,
-                shown: model_summary.tasks.selected,
-                unknown: model_summary.tasks.unknown,
-            },
-        };
         #[cfg(test)]
         let events = model
             .capture()
@@ -226,36 +170,29 @@ impl FilterIndex {
             .enumerate()
             .filter_map(|(index, allocation)| filter.accepts(&matches[allocation.stack.0]).then_some(index))
             .collect();
-        #[cfg(test)]
-        {
-            return self.capture_with_model(
-                model,
-                Some(Selection {
-                    events,
-                    allocations,
-                    active: filter.is_active(),
-                }),
-                summary,
-            );
-        }
-        #[cfg(not(test))]
-        self.capture_with_model(model, summary)
+        self.capture_with_model(
+            model,
+            #[cfg(test)]
+            Some(Selection {
+                events,
+                allocations,
+                active: filter.is_active(),
+            }),
+        )
     }
 
     pub(super) fn capture(self: &Arc<Self>) -> Box<CapturedSnapshot> {
-        #[cfg(test)]
-        {
-            return self.capture_with_model(self.model.clone(), None, self.unfiltered_summary());
-        }
-        #[cfg(not(test))]
-        self.capture_with_model(self.model.clone(), self.unfiltered_summary())
+        self.capture_with_model(
+            self.model.clone(),
+            #[cfg(test)]
+            None,
+        )
     }
 
     fn capture_with_model(
         self: &Arc<Self>,
         model: seismograph_model::Model,
         #[cfg(test)] selection: Option<Selection>,
-        filter_summary: FilterSummary,
     ) -> Box<CapturedSnapshot> {
         let metadata = Self::metadata(&model);
         let heap_error = super::snapshot::heap_error(&model);
@@ -278,7 +215,6 @@ impl FilterIndex {
             captured_at: None,
             captured_instant: None,
             filter_index: Some(Arc::clone(self)),
-            filter_summary,
             ui: super::data::UiQueries::default(),
         })
     }

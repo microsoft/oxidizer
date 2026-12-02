@@ -11,9 +11,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use seismograph::recorder::thread::ThreadId;
-use seismograph_model::StackId;
 use seismograph_model::operations::{Family, Operation};
-use seismograph_model::threads::ObjectIdentity;
+use seismograph_model::{ObjectIdentity, StackId};
 
 use super::app::{ThreadFocus, ThreadListSort, ThreadObjectSort, ThreadOperationSort, ThreadParticipantSort, ThreadViewState};
 use super::data::CapturedSnapshot;

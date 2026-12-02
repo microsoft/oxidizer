@@ -8,11 +8,9 @@
 //! Poison events have no known lock family. A family match alone does not prove
 //! that two events describe the same object or lifetime.
 
-use std::sync::LazyLock;
-
 use seismograph::recorder::event::EventKind;
 
-use crate::{EnumExt, Error};
+use crate::Error;
 
 /// An object family used to keep unrelated address histories separate.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -106,7 +104,7 @@ impl Family {
 
 /// A supported allocation or primitive operation.
 ///
-/// Construction from producer kinds or stored codes rejects other event kinds.
+/// Conversion from a producer kind rejects other event kinds.
 /// Ordering follows [`Self::ALL`], independently of producer numeric codes.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Operation {
@@ -188,55 +186,78 @@ pub enum Operation {
     LockPoisonCleared,
 }
 
+macro_rules! operation_catalog {
+    ($($kind:ident => $family:ident,)+) => {
+        impl Operation {
+            /// Supported operations in stable analysis order.
+            pub const ALL: [Self; 38] = [$(Self::$kind,)+];
+
+            /// Returns this operation's object family.
+            #[must_use]
+            pub const fn family(self) -> Family {
+                match self { $(Self::$kind => Family::$family,)+ }
+            }
+
+            /// Returns the corresponding producer event kind.
+            #[must_use]
+            pub const fn event_kind(self) -> EventKind {
+                match self { $(Self::$kind => EventKind::$kind,)+ }
+            }
+
+            /// Returns the operation for an allocation or primitive event.
+            #[must_use]
+            pub const fn from_event_kind(kind: EventKind) -> Option<Self> {
+                match kind {
+                    $(EventKind::$kind => Some(Self::$kind),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+operation_catalog!(
+    Allocation => Allocation,
+    Reallocation => Allocation,
+    Deallocation => Allocation,
+    ArcCreate => Arc,
+    ArcClone => Arc,
+    ArcDeref => Arc,
+    ArcDrop => Arc,
+    ArcRelocate => Arc,
+    MutexAccess => Mutex,
+    MutexContention => Mutex,
+    MutexRelease => Mutex,
+    RwLockReadAccess => RwLock,
+    RwLockReadContention => RwLock,
+    RwLockReadRelease => RwLock,
+    RwLockWriteAccess => RwLock,
+    RwLockWriteContention => RwLock,
+    RwLockWriteRelease => RwLock,
+    BarrierAccess => Barrier,
+    BarrierContention => Barrier,
+    BarrierRelease => Barrier,
+    CondvarAccess => Condvar,
+    CondvarContention => Condvar,
+    CondvarNotify => Condvar,
+    NotifyAccess => Notify,
+    NotifyContention => Notify,
+    NotifySignal => Notify,
+    OnceAccess => Once,
+    OnceContention => Once,
+    OnceInitialize => Once,
+    ChannelSend => Channel,
+    ChannelSendContention => Channel,
+    ChannelReceive => Channel,
+    ChannelReceiveContention => Channel,
+    ChannelClose => Channel,
+    ChannelHighWatermark => Channel,
+    LockPoisoned => UnknownLock,
+    LockPoisonObserved => UnknownLock,
+    LockPoisonCleared => UnknownLock,
+);
+
 impl Operation {
-    /// Supported operations in stable analysis order.
-    pub const ALL: [Self; 38] = [
-        Self::Allocation,
-        Self::Reallocation,
-        Self::Deallocation,
-        Self::ArcCreate,
-        Self::ArcClone,
-        Self::ArcDeref,
-        Self::ArcDrop,
-        Self::ArcRelocate,
-        Self::MutexAccess,
-        Self::MutexContention,
-        Self::MutexRelease,
-        Self::RwLockReadAccess,
-        Self::RwLockReadContention,
-        Self::RwLockReadRelease,
-        Self::RwLockWriteAccess,
-        Self::RwLockWriteContention,
-        Self::RwLockWriteRelease,
-        Self::BarrierAccess,
-        Self::BarrierContention,
-        Self::BarrierRelease,
-        Self::CondvarAccess,
-        Self::CondvarContention,
-        Self::CondvarNotify,
-        Self::NotifyAccess,
-        Self::NotifyContention,
-        Self::NotifySignal,
-        Self::OnceAccess,
-        Self::OnceContention,
-        Self::OnceInitialize,
-        Self::ChannelSend,
-        Self::ChannelSendContention,
-        Self::ChannelReceive,
-        Self::ChannelReceiveContention,
-        Self::ChannelClose,
-        Self::ChannelHighWatermark,
-        Self::LockPoisoned,
-        Self::LockPoisonObserved,
-        Self::LockPoisonCleared,
-    ];
-
-    /// Returns the family established by this operation.
-    #[must_use]
-    pub const fn family(self) -> Family {
-        self.definition().1
-    }
-
     /// Returns whether this operation records lock poison.
     #[must_use]
     pub const fn is_lock_poison(self) -> bool {
@@ -283,94 +304,13 @@ impl Operation {
             }
         }
     }
-
-    /// Returns the producer event kind, not a numeric Rust discriminant.
-    #[must_use]
-    pub const fn event_kind(self) -> EventKind {
-        self.definition().0
-    }
-
-    const fn definition(self) -> (EventKind, Family) {
-        match self {
-            Self::Allocation => (EventKind::Allocation, Family::Allocation),
-            Self::Reallocation => (EventKind::Reallocation, Family::Allocation),
-            Self::Deallocation => (EventKind::Deallocation, Family::Allocation),
-            Self::ArcCreate => (EventKind::ArcCreate, Family::Arc),
-            Self::ArcClone => (EventKind::ArcClone, Family::Arc),
-            Self::ArcDeref => (EventKind::ArcDeref, Family::Arc),
-            Self::ArcDrop => (EventKind::ArcDrop, Family::Arc),
-            Self::ArcRelocate => (EventKind::ArcRelocate, Family::Arc),
-            Self::MutexAccess => (EventKind::MutexAccess, Family::Mutex),
-            Self::MutexContention => (EventKind::MutexContention, Family::Mutex),
-            Self::MutexRelease => (EventKind::MutexRelease, Family::Mutex),
-            Self::RwLockReadAccess => (EventKind::RwLockReadAccess, Family::RwLock),
-            Self::RwLockReadContention => (EventKind::RwLockReadContention, Family::RwLock),
-            Self::RwLockReadRelease => (EventKind::RwLockReadRelease, Family::RwLock),
-            Self::RwLockWriteAccess => (EventKind::RwLockWriteAccess, Family::RwLock),
-            Self::RwLockWriteContention => (EventKind::RwLockWriteContention, Family::RwLock),
-            Self::RwLockWriteRelease => (EventKind::RwLockWriteRelease, Family::RwLock),
-            Self::BarrierAccess => (EventKind::BarrierAccess, Family::Barrier),
-            Self::BarrierContention => (EventKind::BarrierContention, Family::Barrier),
-            Self::BarrierRelease => (EventKind::BarrierRelease, Family::Barrier),
-            Self::CondvarAccess => (EventKind::CondvarAccess, Family::Condvar),
-            Self::CondvarContention => (EventKind::CondvarContention, Family::Condvar),
-            Self::CondvarNotify => (EventKind::CondvarNotify, Family::Condvar),
-            Self::NotifyAccess => (EventKind::NotifyAccess, Family::Notify),
-            Self::NotifyContention => (EventKind::NotifyContention, Family::Notify),
-            Self::NotifySignal => (EventKind::NotifySignal, Family::Notify),
-            Self::OnceAccess => (EventKind::OnceAccess, Family::Once),
-            Self::OnceContention => (EventKind::OnceContention, Family::Once),
-            Self::OnceInitialize => (EventKind::OnceInitialize, Family::Once),
-            Self::ChannelSend => (EventKind::ChannelSend, Family::Channel),
-            Self::ChannelSendContention => (EventKind::ChannelSendContention, Family::Channel),
-            Self::ChannelReceive => (EventKind::ChannelReceive, Family::Channel),
-            Self::ChannelReceiveContention => (EventKind::ChannelReceiveContention, Family::Channel),
-            Self::ChannelClose => (EventKind::ChannelClose, Family::Channel),
-            Self::ChannelHighWatermark => (EventKind::ChannelHighWatermark, Family::Channel),
-            Self::LockPoisoned => (EventKind::LockPoisoned, Family::UnknownLock),
-            Self::LockPoisonObserved => (EventKind::LockPoisonObserved, Family::UnknownLock),
-            Self::LockPoisonCleared => (EventKind::LockPoisonCleared, Family::UnknownLock),
-        }
-    }
-
-    /// Reconstructs an operation from its full producer code.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for unknown codes and non-operation event kinds.
-    pub fn from_code(code: u8) -> Result<Self, Error> {
-        Self::lookup(code).ok_or_else(|| Error::message(format!("unsupported operation code {code}")))
-    }
-
-    /// Selects supported allocation and primitive kinds without allocating.
-    ///
-    /// Other producer kinds, including runtime, cache, and I/O events, return `None`.
-    pub fn from_event_kind(kind: EventKind) -> Option<Self> {
-        kind.code().ok().and_then(Self::lookup)
-    }
-
-    fn lookup(code: u8) -> Option<Self> {
-        static BY_CODE: LazyLock<[Option<Operation>; 256]> = LazyLock::new(|| {
-            let mut operations = [None; 256];
-            for operation in Operation::ALL {
-                operations[usize::from(
-                    operation
-                        .event_kind()
-                        .code()
-                        .expect("every supported operation has an event-kind catalog code"),
-                )] = Some(operation);
-            }
-            operations
-        });
-        BY_CODE[usize::from(code)]
-    }
 }
 
 impl TryFrom<EventKind> for Operation {
     type Error = Error;
 
     fn try_from(kind: EventKind) -> Result<Self, Error> {
-        Self::from_code(kind.code()?)
+        Self::from_event_kind(kind).ok_or_else(|| Error::message(format!("{kind:?} is not an allocation or primitive operation")))
     }
 }
 

@@ -450,9 +450,7 @@ fn identifier(segment: &str) -> bool {
         && characters.all(|character| character == '_' || character.is_alphanumeric())
 }
 
-/// Returns the normalized owning Rust path for a symbol.
-#[must_use]
-pub fn symbol_path(symbol: &str) -> Option<String> {
+fn symbol_path(symbol: &str) -> Option<String> {
     let symbol = symbol.trim();
     if symbol.is_empty() {
         return None;

@@ -307,22 +307,22 @@ impl App {
                 " {state}... {:.1}s - current view remains available",
                 self.io.instant().saturating_duration_since(start).as_secs_f64()
             )));
-        } else if self.filter_capture().is_some_and(|capture| capture.filter_summary.active) {
+        } else if self.filter_capture().is_some_and(|capture| capture.model().selection().active) {
             lines.push(Line::from(" Stack filters active (F to edit)"));
         } else {
             lines.push(Line::from(" Stack filter rules retained - current view is unfiltered (F to retry)"));
         }
         if let Some(capture) = self.filter_capture() {
-            let summary = capture.filter_summary;
-            let count = |name, counts: super::filter_index::FilterCounts| {
-                format!("{name} {}/{} (unknown {})", counts.shown, counts.total, counts.unknown)
+            let summary = capture.model().selection();
+            let count = |name, counts: &seismograph_model::filter::SelectionCounts| {
+                format!("{name} {}/{} (unknown {})", counts.selected, counts.reported, counts.unknown)
             };
             lines.push(Line::from(format!(
                 " {} | {}",
-                count("Events", summary.events),
-                count("Allocations", summary.allocations)
+                count("Events", &summary.events),
+                count("Allocations", &summary.allocations)
             )));
-            lines.push(Line::from(format!(" {}", count("Tasks", summary.tasks))));
+            lines.push(Line::from(format!(" {}", count("Tasks", &summary.tasks))));
         } else {
             lines.push(Line::from(" Waiting for an indexed snapshot."));
             lines.push(Line::default());
@@ -370,7 +370,7 @@ impl App {
             ("Include", popup.includes.clone()),
             ("Exclude", popup.excludes.clone()),
             ("Unknown stacks", if popup.show_unknown { "show" } else { "hide" }.into()),
-            ("Runtime stack", format!("{} (left/right to change)", popup.runtime_stack.caption())),
+            ("Runtime stack", format!("{} (left/right to change)", popup.runtime_stack.label())),
         ];
         for (index, (label, value)) in rows.into_iter().enumerate() {
             let y = fields.y.saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
@@ -814,7 +814,7 @@ mod tests {
         assert!(app.filters.popup.is_none());
         wait_for_filter(&mut app);
         let filtered = app.filter_capture().unwrap();
-        assert_eq!(filtered.filter_summary.events.shown, 1);
+        assert_eq!(filtered.model().selection().events.selected, 1);
         assert_eq!((filtered.captured_at, filtered.captured_instant), times);
         app.handle_key(KeyCode::Char('F'));
         assert_eq!(app.filters.popup.as_ref().unwrap().includes, "crate:app");
@@ -823,7 +823,7 @@ mod tests {
         }
         app.handle_key(KeyCode::Enter);
         wait_for_filter(&mut app);
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
         assert!(!app.filters.applied.is_active());
     }
 
@@ -844,7 +844,7 @@ mod tests {
                 index,
                 spec: include_app(),
             });
-            assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+            assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
         }
         assert!(Arc::ptr_eq(
             app.filter_capture().unwrap().filter_index.as_ref().unwrap(),
@@ -879,7 +879,7 @@ mod tests {
             index,
             spec: include_app(),
         });
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
     }
 
     #[test]
@@ -893,7 +893,7 @@ mod tests {
             app.filter_capture().unwrap().filter_index.as_ref().unwrap(),
             &replacement
         ));
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 1);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
         app.screen = Screen::Connected {
             descriptor: MonitorDescriptor {
                 name: "test".into(),
@@ -917,7 +917,7 @@ mod tests {
         app.filter_snapshot_arrived();
         wait_for_filter(&mut app);
         assert_eq!(app.filters.applied, include_app());
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 1);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
     }
 
     #[test]
@@ -929,7 +929,7 @@ mod tests {
         app.finish_offline_load(capture());
         assert!(!app.filters.applied.is_active());
         wait_for_filter(&mut app);
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
     }
 
     #[test]
@@ -960,7 +960,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("queuing requests must retain the active worker receiver"));
         wait_for_filter(&mut app);
         assert_eq!(app.filters.applied, latest);
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 1);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
     }
 
     #[test]

@@ -5,6 +5,8 @@
 
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
+use std::time::Duration;
+
 use seismograph::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
@@ -120,7 +122,8 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
                             operation.buffer_id().map(BufferId::get),
                             operation.started_at().map(EventTimestamp::ticks),
                             operation.finished_at().map(EventTimestamp::ticks),
-                            operation.summary(),
+                            operation.events().len(),
+                            operation.duration(),
                         ))
                         .collect::<Vec<_>>(),
                 ))
@@ -130,7 +133,7 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     assert_eq!(model.capture().events().len(), 12);
     assert_eq!(
         (
-            model.io().summary().resources(),
+            model.io().resources().len(),
             model.io().summary().operations(),
             model.io().summary().events(),
             model.io().summary().requested_bytes(),
@@ -145,11 +148,7 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     assert_eq!(operation.buffer_id(), None);
     assert_eq!(operation.started_at(), Some(EventTimestamp::from_ticks(10)));
     assert_eq!(operation.finished_at(), Some(EventTimestamp::from_ticks(5)));
-    insta::assert_debug_snapshot!(operation.summary().duration(), @r"
-    Some(
-        0ns,
-    )
-    ");
+    assert_eq!(operation.duration(), Some(Duration::ZERO));
     let owner = model.io().get(IoResourceId::from_raw(u64::MAX).unwrap()).unwrap();
     assert!(std::ptr::eq(operation, &owner.operations()[0]));
 
@@ -158,18 +157,9 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     let repeated = model.io().operation(IoOperationId::from_raw(4).unwrap()).unwrap();
     assert_eq!(repeated.started_at(), Some(EventTimestamp::from_ticks(7)));
     assert_eq!(repeated.finished_at(), Some(EventTimestamp::from_ticks(13)));
-    insta::assert_debug_snapshot!(
-        (finish_only.summary().duration(), start_only.summary().duration(), repeated.summary().duration()),
-        @r"
-    (
-        None,
-        None,
-        Some(
-            6ns,
-        ),
-    )
-    "
-    );
+    assert_eq!(finish_only.duration(), None);
+    assert_eq!(start_only.duration(), None);
+    assert_eq!(repeated.duration(), Some(Duration::from_nanos(6)));
 }
 
 #[test]
@@ -186,11 +176,10 @@ fn io_duration_requires_a_known_clock() {
     })
     .unwrap();
     let operation = model.io().operation(IoOperationId::from_raw(1).unwrap()).unwrap();
-    insta::assert_debug_snapshot!(operation.summary().duration(), @"None");
+    assert_eq!(operation.duration(), None);
 }
 
-#[test]
-fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
+fn cache_with_all_outcomes() -> Model {
     let mut events = [
         EventKind::CacheHit,
         EventKind::CacheMiss,
@@ -223,15 +212,19 @@ fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
         cache_event(1, None, EventKind::CacheInserted),
         cache_event(u64::MAX - 1, Some(u64::MAX), EventKind::CacheMiss),
     ]);
-    let model = Model::from_snapshot(DecodedSnapshot {
+    Model::from_snapshot(DecodedSnapshot {
         events: Events {
             events,
             ..Events::default()
         },
         ..DecodedSnapshot::default()
     })
-    .unwrap();
+    .unwrap()
+}
 
+#[test]
+fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
+    let model = cache_with_all_outcomes();
     insta::assert_debug_snapshot!(
         "cache_domain",
         (
@@ -251,7 +244,10 @@ fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
                 .collect::<Vec<_>>(),
         )
     );
-    assert_eq!(model.cache().summary().tiers(), 4);
+    assert_eq!(model.cache().tiers().len(), 4);
+    assert_eq!(model.cache().summary().hit_ratio(), ExactRatio::new(4, 16));
+    assert_eq!(model.cache().summary().miss_ratio(), ExactRatio::new(5, 16));
+    assert_eq!(model.cache().summary().error_ratio(), ExactRatio::new(7, 16));
     let primary = model
         .cache()
         .get(&TierKey::new(ObjectId::new(u64::MAX), TierRole::Primary))
@@ -268,6 +264,8 @@ fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
         (23, 3, 4, 7, 14, 9)
     );
     assert_eq!(primary.summary().hit_ratio().unwrap(), ExactRatio::new(3, 14).unwrap());
+    assert_eq!(primary.summary().miss_ratio(), ExactRatio::new(4, 14));
+    assert_eq!(primary.summary().error_ratio(), ExactRatio::new(7, 14));
     assert_eq!(primary.operations().len(), 23);
     assert_eq!(primary.outcomes().len(), 22);
     assert_eq!(
@@ -293,4 +291,20 @@ fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
     let wide = ExactRatio::new(u64::MAX - 1, u64::MAX).unwrap();
     assert!(wide.is_at_least_percent(99));
     assert_eq!(wide.percent(), 99);
+}
+
+#[test]
+fn cache_global_ratios_require_lookup_outcomes() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![cache_event(1, None, EventKind::CacheInserted)],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    assert_eq!(model.cache().summary().hit_ratio(), None);
+    assert_eq!(model.cache().summary().miss_ratio(), None);
+    assert_eq!(model.cache().summary().error_ratio(), None);
 }

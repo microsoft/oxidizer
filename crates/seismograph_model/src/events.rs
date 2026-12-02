@@ -178,6 +178,7 @@ impl EventCollection {
     }
 
     pub(crate) fn new(storage: Arc<Storage>, source_order: Vec<usize>, summary: EventSummary) -> Self {
+        debug_assert!(source_order.is_sorted());
         let source_order = source_order
             .into_iter()
             .map(|index| EventIndex::from_usize(index).expect("event count was validated before collections were built"))
@@ -221,6 +222,17 @@ impl EventCollection {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.source_order.len() == 0
+    }
+
+    /// Looks up an event from this capture. Returns `None` if the collection excludes it.
+    #[must_use]
+    pub fn get(&self, id: &EventId) -> Option<EventRef<'_>> {
+        let index = EventIndex(u32::try_from(id.get()).ok()?);
+        let present = match &self.source_order {
+            SourceOrder::All(len) => index.as_usize() < *len,
+            SourceOrder::Selected(indices) => indices.binary_search(&index).is_ok(),
+        };
+        present.then(|| EventRef::new(index.as_usize(), &self.storage))
     }
 
     /// Iterates event occurrences in original source order.

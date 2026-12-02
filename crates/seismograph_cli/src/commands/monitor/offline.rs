@@ -327,21 +327,21 @@ mod tests {
         println!(
             "Filtered snapshot in {:.3}s: {} / {} events, {} unknown",
             filtering_started.elapsed().as_secs_f64(),
-            filtered.filter_summary.events.shown,
-            filtered.filter_summary.events.total,
-            filtered.filter_summary.events.unknown,
+            filtered.model().selection().events.selected,
+            filtered.model().selection().events.reported,
+            filtered.model().selection().events.unknown,
         );
-        assert!(filtered.filter_summary.events.shown <= filtered.filter_summary.events.total);
+        assert!(filtered.model().selection().events.selected <= filtered.model().selection().events.reported);
         drop(filtered);
         let restored = index.render(&super::super::filter::FilterSpec::default());
         assert_eq!(
             (
-                restored.filter_summary,
+                restored.model().selection(),
                 restored.primitives().total_events,
                 restored.primitives().lost_events
             ),
             (
-                snapshot.filter_summary,
+                snapshot.model().selection(),
                 snapshot.primitives().total_events,
                 snapshot.primitives().lost_events
             ),

@@ -7,14 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use foldhash::{HashMap, HashMapExt};
-use seismograph::recorder::event::ObjectId;
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 
-use crate::allocations::{self, LifetimeId};
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
 use crate::operations::Operation;
-use crate::{EventCollection, EventSummary, StackId, primitives};
+use crate::{EventCollection, EventSummary, ObjectIdentity, StackId, allocations, primitives};
 
 /// Summary of the complete thread model.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,15 +78,6 @@ pub struct Participant {
     is_self: bool,
     summary: RelationshipSummary,
     objects: Box<[RelatedObject]>,
-}
-
-/// Typed identity used by a thread relationship.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum ObjectIdentity {
-    /// Canonical allocation lifetime identity.
-    Allocation(LifetimeId),
-    /// Same-family observed primitive address.
-    Address(ObjectId),
 }
 
 /// One object shared between an owning thread and a related participant.
@@ -284,12 +273,6 @@ impl Thread {
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-enum RelationshipObject {
-    Allocation(u64),
-    Address(ObjectId),
-}
-
 struct RelationshipFact {
     thread_id: ThreadId,
     operation: Operation,
@@ -330,7 +313,7 @@ fn relationship_operations(
 ) -> BTreeMap<ThreadId, Box<[ThreadOperation]>> {
     let mut builders = BTreeMap::<ThreadId, BTreeMap<Operation, ThreadOperationBuilder>>::new();
     for (object, facts) in relationship_objects(allocations, primitives) {
-        add_relationship_object(object, facts, owner_threads, &mut builders);
+        add_relationship_object(&object, facts, owner_threads, &mut builders);
     }
     builders
         .into_iter()
@@ -370,15 +353,12 @@ fn relationship_operations(
         .collect()
 }
 
-fn relationship_objects(
-    allocations: &allocations::Model,
-    primitives: &primitives::Model,
-) -> Vec<(RelationshipObject, Vec<RelationshipFact>)> {
+fn relationship_objects(allocations: &allocations::Model, primitives: &primitives::Model) -> Vec<(ObjectIdentity, Vec<RelationshipFact>)> {
     let expected_facts = allocations.records().len().saturating_add(primitives.facts().len());
-    let mut objects = HashMap::<RelationshipObject, Vec<RelationshipFact>>::with_capacity(expected_facts / 2);
+    let mut objects = HashMap::<ObjectIdentity, Vec<RelationshipFact>>::with_capacity(expected_facts / 2);
     for record in allocations.records() {
         objects
-            .entry(RelationshipObject::Allocation(record.lifetime_id().get()))
+            .entry(ObjectIdentity::Allocation(record.lifetime_id()))
             .or_default()
             .push(RelationshipFact {
                 thread_id: record.recorder_thread_id(),
@@ -388,7 +368,7 @@ fn relationship_objects(
     }
     for fact in primitives.facts() {
         objects
-            .entry(RelationshipObject::Address(fact.object_id))
+            .entry(ObjectIdentity::Address(fact.object_id))
             .or_default()
             .push(RelationshipFact {
                 thread_id: fact.thread_id,
@@ -402,7 +382,7 @@ fn relationship_objects(
 }
 
 fn add_relationship_object(
-    object: RelationshipObject,
+    object: &ObjectIdentity,
     facts: Vec<RelationshipFact>,
     owner_threads: &BTreeSet<ThreadId>,
     builders: &mut BTreeMap<ThreadId, BTreeMap<Operation, ThreadOperationBuilder>>,
@@ -430,7 +410,7 @@ fn add_relationship_object(
                 let participant = operation_builder.participants.entry(history.thread_id).or_default();
                 participant.events = participant.events.saturating_add(history.events);
                 participant.objects.push(RelatedObject {
-                    identity: object.identity(),
+                    identity: object.clone(),
                     own_events,
                     related_events: history.events,
                     own_stacks: own_stacks.clone(),
@@ -506,15 +486,6 @@ fn stack_groups<'a>(groups: impl IntoIterator<Item = &'a FactGroup>) -> StackGro
         stacks.push(StackGroup { stack_id, events });
     }
     StackGroups::from_vec(stacks)
-}
-
-impl RelationshipObject {
-    fn identity(&self) -> ObjectIdentity {
-        match self {
-            Self::Allocation(id) => ObjectIdentity::Allocation(LifetimeId::from_raw(*id)),
-            Self::Address(id) => ObjectIdentity::Address(*id),
-        }
-    }
 }
 
 impl ThreadOperation {

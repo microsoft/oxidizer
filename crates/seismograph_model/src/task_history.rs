@@ -4,16 +4,14 @@
 //! Task-attributed operations and canonical related object histories.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 
 use seismograph::recorder::event::{EventKind, EventPayload, EventSequence, EventTimestamp, ObjectId};
 use seismograph::recorder::thread::ThreadId;
 
-use crate::allocations::{LifetimeId, Model as Allocations};
-use crate::capture::Storage;
+use crate::allocations::Model as Allocations;
 use crate::operations::{Family, Operation};
 use crate::runtime::{Model as RuntimeModel, PollId, TaskKey};
-use crate::{EventCollection, EventId, EventRef};
+use crate::{EventCollection, EventId, ObjectIdentity};
 
 /// Summary of task-attributed operation events.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -45,11 +43,9 @@ impl Summary {
 
 /// Eager task operation and related-history model.
 pub struct Model {
-    storage: Arc<Storage>,
     summary: Summary,
     tasks: BTreeMap<TaskKey, TaskHistory>,
     histories: Box<[ObjectHistory]>,
-    event_ids: Box<[bool]>,
 }
 
 /// Operations confidently attributed to one task.
@@ -72,7 +68,7 @@ pub struct TaskOperation {
 pub struct Occurrence {
     event_id: EventId,
     history_id: HistoryId,
-    object_id: u64,
+    identity: ObjectIdentity,
     poll_id: Option<PollId>,
 }
 
@@ -91,7 +87,7 @@ impl HistoryId {
 pub struct ObjectHistory {
     id: HistoryId,
     family: Family,
-    object_id: u64,
+    identity: ObjectIdentity,
     events: HistoryEvents,
 }
 
@@ -115,14 +111,8 @@ struct Actor {
     boundary_finish: Option<EventId>,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum ObjectKey {
-    Allocation(LifetimeId),
-    Object(Family, u64),
-}
-
 struct Draft {
-    key: ObjectKey,
+    key: (Family, ObjectIdentity),
     event_id: EventId,
     timestamp: EventTimestamp,
     thread_id: ThreadId,
@@ -152,7 +142,7 @@ impl Model {
         let mut allocation_lifetimes = vec![None; events.storage.events.len()];
         for record in allocations.records() {
             if let Ok(index) = usize::try_from(record.event_id().get()) {
-                allocation_lifetimes[index] = Some(record.lifetime_id().get());
+                allocation_lifetimes[index] = Some(record.lifetime_id());
             }
         }
         let concrete_lock_families = events
@@ -197,12 +187,11 @@ impl Model {
                 let Some(lifetime) = usize::try_from(event_id.get())
                     .ok()
                     .and_then(|index| allocation_lifetimes.get(index))
-                    .copied()
-                    .flatten()
+                    .and_then(Option::as_ref)
                 else {
                     continue;
                 };
-                ObjectKey::Allocation(LifetimeId::from_raw(lifetime))
+                (Family::Allocation, ObjectIdentity::Allocation(lifetime.clone()))
             } else {
                 let Some(object_id) = object_id(event.payload()) else {
                     continue;
@@ -212,7 +201,7 @@ impl Model {
                 } else {
                     operation.family()
                 };
-                ObjectKey::Object(family, object_id.get())
+                (family, ObjectIdentity::Address(object_id))
             };
             drafts.push(Draft {
                 key,
@@ -237,7 +226,6 @@ impl Model {
             })
         });
         let mut histories = Vec::with_capacity(drafts.len() / 2);
-        let mut event_ids = vec![false; events.storage.events.len()];
         let mut group_start = 0;
         while group_start < drafts.len() {
             let mut group_end = group_start + 1;
@@ -245,23 +233,11 @@ impl Model {
                 group_end += 1;
             }
             let group = &drafts[group_start..group_end];
-            let family = match &group[0].key {
-                ObjectKey::Allocation(_) => Family::Allocation,
-                ObjectKey::Object(family, _) => *family,
-            };
-            let object_id = match &group[0].key {
-                ObjectKey::Allocation(lifetime) => lifetime.get(),
-                ObjectKey::Object(_, object_id) => *object_id,
-            };
-            for range in history_ranges(family, group) {
+            let (family, identity) = &group[0].key;
+            for range in history_ranges(*family, group) {
                 let id = HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX));
                 let mut history_events = Vec::with_capacity(range.len());
                 for draft in &group[range] {
-                    if let Ok(index) = usize::try_from(draft.event_id.get())
-                        && let Some(selected) = event_ids.get_mut(index)
-                    {
-                        *selected = true;
-                    }
                     let actor = draft.actor.map(|actor| &actors.facts[actor]);
                     history_events.push(HistoryEvent {
                         event_id: draft.event_id.clone(),
@@ -275,8 +251,8 @@ impl Model {
                 }
                 histories.push(ObjectHistory {
                     id,
-                    family,
-                    object_id,
+                    family: *family,
+                    identity: identity.clone(),
                     events: HistoryEvents::from_vec(history_events),
                 });
             }
@@ -297,7 +273,7 @@ impl Model {
                     .push(Occurrence {
                         event_id: event.event_id.clone(),
                         history_id: history.id.clone(),
-                        object_id: history.object_id,
+                        identity: history.identity.clone(),
                         poll_id: event.poll_id.clone(),
                     });
             }
@@ -320,11 +296,9 @@ impl Model {
             })
             .collect();
         Self {
-            storage: Arc::clone(&events.storage),
             summary,
             tasks,
             histories: histories.into_boxed_slice(),
-            event_ids: event_ids.into_boxed_slice(),
         }
     }
 
@@ -350,17 +324,6 @@ impl Model {
     #[must_use]
     pub fn history(&self, id: &HistoryId) -> Option<&ObjectHistory> {
         id.index().and_then(|index| self.histories.get(index))
-    }
-
-    /// Finds one selected event by its original capture identity.
-    #[must_use]
-    pub fn event(&self, id: &EventId) -> Option<EventRef<'_>> {
-        let index = usize::try_from(id.get()).ok()?;
-        if !self.event_ids.get(index).copied().unwrap_or(false) {
-            return None;
-        }
-        self.storage.events.get(index)?;
-        Some(EventRef::new(index, &self.storage))
     }
 }
 
@@ -422,10 +385,10 @@ impl Occurrence {
         &self.history_id
     }
 
-    /// Returns the displayed object identity.
+    /// Returns the allocation lifetime or primitive address.
     #[must_use]
-    pub const fn object_id(&self) -> u64 {
-        self.object_id
+    pub const fn identity(&self) -> &ObjectIdentity {
+        &self.identity
     }
 
     /// Returns the complete poll identity, when the occurrence belongs to one.
@@ -450,8 +413,8 @@ impl ObjectHistory {
 
     /// Returns the canonical lifetime or object identity.
     #[must_use]
-    pub const fn object_id(&self) -> u64 {
-        self.object_id
+    pub const fn identity(&self) -> &ObjectIdentity {
+        &self.identity
     }
 
     /// Returns related events in chronological order.

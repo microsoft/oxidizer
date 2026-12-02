@@ -435,7 +435,7 @@ mod tests {
             .unwrap()
             .render(&FilterSpec::parse("crate:application", "", false, RuntimeStackMode::Event).unwrap());
 
-        assert_eq!(filtered.filter_summary.events.shown, 3);
+        assert_eq!(filtered.model().selection().events.selected, 3);
         assert_eq!(capture.allocations().unwrap().records.len(), 6);
         assert_eq!(filtered.allocations().unwrap().records.len(), 3);
         assert!(std::sync::Arc::ptr_eq(

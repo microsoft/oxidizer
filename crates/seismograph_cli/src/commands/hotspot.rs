@@ -59,8 +59,8 @@ fn write_report(report: &Report, output: &mut impl Write) -> io::Result<()> {
         write_text(output, &finding.title)?;
         writeln!(output, "\n")?;
         for (label, text) in [
-            ("Severity", finding.severity.caption()),
-            ("Category", finding.category.caption()),
+            ("Severity", finding.severity.label()),
+            ("Category", finding.category.label()),
             ("Location", finding.location.as_str()),
             ("Evidence", finding.evidence.as_str()),
             ("Explanation", finding.explanation.as_str()),

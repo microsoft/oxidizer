@@ -17,7 +17,7 @@ use seismograph_runtime::{TaskOutcome, WorkerRole};
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
-use crate::{EnumExt, EventCollection, EventId, EventSummary, StackId};
+use crate::{EventCollection, EventId, EventSummary, StackId};
 
 pub(crate) fn task_key(kind: EventKind, payload: EventPayload) -> Option<TaskKey> {
     let EventPayload::Runtime(payload) = payload else {
@@ -286,28 +286,6 @@ pub struct TaskSummary {
     pub wake_time: DurationSummary,
 }
 
-/// Summary of one complete poll.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PollSummary {
-    /// Confidently attributed event occurrences, including both boundaries.
-    pub events: u64,
-    /// Producer-reported poll duration.
-    pub duration: Duration,
-    /// Delay from a retained ready event or coherent producer fallback.
-    pub scheduling_delay: Option<Duration>,
-}
-
-/// Summary of one complete blocking execution.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ExecutionSummary {
-    /// Confidently attributed event occurrences, including both boundaries.
-    pub events: u64,
-    /// Producer-reported execution duration.
-    pub duration: Duration,
-    /// Producer-reported queue delay.
-    pub queue_delay: Duration,
-}
-
 /// Reason that retained lifecycle evidence was not exposed as a poll or execution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -518,7 +496,8 @@ pub struct Poll {
     started_at: EventTimestamp,
     finished_at: EventTimestamp,
     outcome: Option<TaskOutcome>,
-    summary: PollSummary,
+    duration: Duration,
+    scheduling_delay: Option<Duration>,
     events: EventCollection,
 }
 
@@ -528,7 +507,8 @@ pub struct Execution {
     started_at: EventTimestamp,
     finished_at: EventTimestamp,
     outcome: TaskOutcome,
-    summary: ExecutionSummary,
+    duration: Duration,
+    queue_delay: Duration,
     events: EventCollection,
 }
 
@@ -973,10 +953,18 @@ impl Poll {
         self.outcome.as_ref()
     }
 
-    /// Returns eager poll statistics.
+    /// Returns the producer-reported poll duration.
     #[must_use]
-    pub fn summary(&self) -> &PollSummary {
-        &self.summary
+    pub fn duration(&self) -> Duration {
+        self.duration
+    }
+
+    /// Returns the delay from a retained ready event or coherent producer fallback.
+    ///
+    /// Returns `None` when neither source establishes a scheduling delay.
+    #[must_use]
+    pub fn scheduling_delay(&self) -> Option<Duration> {
+        self.scheduling_delay
     }
 
     /// Returns events confidently attributed to this poll.
@@ -1011,10 +999,16 @@ impl Execution {
         &self.outcome
     }
 
-    /// Returns eager execution statistics.
+    /// Returns the producer-reported execution duration.
     #[must_use]
-    pub fn summary(&self) -> &ExecutionSummary {
-        &self.summary
+    pub fn duration(&self) -> Duration {
+        self.duration
+    }
+
+    /// Returns the producer-reported queue delay.
+    #[must_use]
+    pub fn queue_delay(&self) -> Duration {
+        self.queue_delay
     }
 
     /// Returns events confidently attributed to this execution.
@@ -1682,11 +1676,8 @@ impl<'a> Finalizer<'a> {
                 started_at: draft.started_at,
                 finished_at: draft.finished_at,
                 outcome: draft.outcome,
-                summary: PollSummary {
-                    events: count(events.len()),
-                    duration: Duration::from_nanos(draft.duration_nanos),
-                    scheduling_delay: draft.scheduling_delay_nanos.map(Duration::from_nanos),
-                },
+                duration: Duration::from_nanos(draft.duration_nanos),
+                scheduling_delay: draft.scheduling_delay_nanos.map(Duration::from_nanos),
                 events,
             });
         }
@@ -1699,17 +1690,14 @@ impl<'a> Finalizer<'a> {
                 started_at: draft.started_at,
                 finished_at: draft.finished_at,
                 outcome: draft.outcome,
-                summary: ExecutionSummary {
-                    events: count(events.len()),
-                    duration: Duration::from_nanos(draft.duration_nanos),
-                    queue_delay: Duration::from_nanos(draft.queue_duration_nanos),
-                },
+                duration: Duration::from_nanos(draft.duration_nanos),
+                queue_delay: Duration::from_nanos(draft.queue_duration_nanos),
                 events,
             }
         });
         let events = event_collection(self.storage, task_event_indices.into_iter().collect());
-        let poll_durations = polls.iter().map(|poll| poll.summary.duration).collect::<Vec<_>>();
-        let scheduling = polls.iter().filter_map(|poll| poll.summary.scheduling_delay).collect::<Vec<_>>();
+        let poll_durations = polls.iter().map(|poll| poll.duration).collect::<Vec<_>>();
+        let scheduling = polls.iter().filter_map(|poll| poll.scheduling_delay).collect::<Vec<_>>();
         let wake = self
             .wake_samples
             .get(&builder.key)
@@ -1788,10 +1776,7 @@ impl WorkerBuilder {
         }
         match kind {
             EventKind::WorkerStarted => {
-                self.role = u8::try_from(value_0)
-                    .ok()
-                    .and_then(|code| WorkerRole::from_code(code).ok())
-                    .or(self.role);
+                self.role = u8::try_from(value_0).ok().and_then(WorkerRole::from_wire_value).or(self.role);
                 self.processor_index = u32::try_from(value_1)
                     .ok()
                     .filter(|value| *value != u32::MAX)
@@ -1999,19 +1984,10 @@ impl TaskGroup {
             .filter_map(|task| task.execution.as_ref())
             .filter(|execution| Some(execution.worker) == worker)
             .collect::<Vec<_>>();
-        let poll_durations = local_polls.iter().map(|poll| poll.summary.duration).collect::<Vec<_>>();
-        let scheduling_delays = local_polls
-            .iter()
-            .filter_map(|poll| poll.summary.scheduling_delay)
-            .collect::<Vec<_>>();
-        let queue_delays = local_executions
-            .iter()
-            .map(|execution| execution.summary.queue_delay)
-            .collect::<Vec<_>>();
-        let execution_durations = local_executions
-            .iter()
-            .map(|execution| execution.summary.duration)
-            .collect::<Vec<_>>();
+        let poll_durations = local_polls.iter().map(|poll| poll.duration).collect::<Vec<_>>();
+        let scheduling_delays = local_polls.iter().filter_map(|poll| poll.scheduling_delay).collect::<Vec<_>>();
+        let queue_delays = local_executions.iter().map(|execution| execution.queue_delay).collect::<Vec<_>>();
+        let execution_durations = local_executions.iter().map(|execution| execution.duration).collect::<Vec<_>>();
         let summary = TaskGroupSummary {
             tasks: count(tasks.len()),
             polls: count(local_polls.len()),
@@ -2357,7 +2333,9 @@ impl std::fmt::Debug for Poll {
             .debug_struct("Poll")
             .field("id", &self.id)
             .field("worker", &self.worker)
-            .field("summary", &self.summary)
+            .field("duration", &self.duration)
+            .field("scheduling_delay", &self.scheduling_delay)
+            .field("events", &self.events.len())
             .finish_non_exhaustive()
     }
 }
@@ -2367,7 +2345,9 @@ impl std::fmt::Debug for Execution {
         formatter
             .debug_struct("Execution")
             .field("worker", &self.worker)
-            .field("summary", &self.summary)
+            .field("duration", &self.duration)
+            .field("queue_delay", &self.queue_delay)
+            .field("events", &self.events.len())
             .finish_non_exhaustive()
     }
 }

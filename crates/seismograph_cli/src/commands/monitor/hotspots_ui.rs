@@ -55,7 +55,7 @@ fn sorted_findings(report: &Report, view: HotspotViewState) -> Vec<&Finding> {
     findings.sort_unstable_by(|(left_index, left), (right_index, right)| {
         let ordering = match view.sort {
             HotspotSort::Severity => left.severity.cmp(&right.severity),
-            HotspotSort::Category => left.category.caption().cmp(right.category.caption()),
+            HotspotSort::Category => left.category.label().cmp(right.category.label()),
             HotspotSort::Finding => left.title.cmp(&right.title),
             HotspotSort::Location => left.location.cmp(&right.location),
         };
@@ -86,19 +86,19 @@ fn draw_findings(
     let rows = findings.iter().skip(first).take(visible).map(|finding| {
         let values = if area.width >= 76 {
             vec![
-                finding.severity.caption().to_owned(),
-                finding.category.caption().to_owned(),
+                finding.severity.label().to_owned(),
+                finding.category.label().to_owned(),
                 finding.title.clone(),
                 finding.location.clone(),
             ]
         } else if area.width >= 52 {
             vec![
-                finding.severity.caption().to_owned(),
-                finding.category.caption().to_owned(),
+                finding.severity.label().to_owned(),
+                finding.category.label().to_owned(),
                 finding.title.clone(),
             ]
         } else {
-            vec![finding.severity.caption().to_owned(), finding.title.clone()]
+            vec![finding.severity.label().to_owned(), finding.title.clone()]
         };
         Row::new(values.into_iter().enumerate().map(|(index, value)| {
             let cell = Cell::from(value);
@@ -189,10 +189,10 @@ fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, finding: Option<&Fin
             vec![
                 Line::from(vec![
                     Span::styled(
-                        finding.severity.caption(),
+                        finding.severity.label(),
                         severity_style(&finding.severity).add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(format!(" · {}", finding.category.caption())),
+                    Span::raw(format!(" · {}", finding.category.label())),
                 ]),
                 Line::from(Span::styled(&finding.title, Style::default().add_modifier(Modifier::BOLD))),
                 Line::from(format!("Location: {}", finding.location)),

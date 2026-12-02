@@ -68,18 +68,13 @@ fn slow_task_finding(task: &Task, config: &Config) -> Option<Finding> {
     let slow = task
         .polls()
         .iter()
-        .filter(|poll| signed(nanos(poll.summary().duration)) > config.slow_task_poll)
+        .filter(|poll| signed(nanos(poll.duration())) > config.slow_task_poll)
         .count();
     let slow = u64::try_from(slow).unwrap_or(u64::MAX);
     if !config.has_frequent_slow_polls(slow, tracked) {
         return None;
     }
-    let maximum = task
-        .polls()
-        .iter()
-        .map(|poll| nanos(poll.summary().duration))
-        .max()
-        .unwrap_or_default();
+    let maximum = task.polls().iter().map(|poll| nanos(poll.duration())).max().unwrap_or_default();
     let tenths = u128::from(slow) * 1_000 / u128::from(tracked);
     let location = task_location(task);
     let evidence = format!(

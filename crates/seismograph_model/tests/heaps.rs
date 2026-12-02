@@ -5,6 +5,7 @@
 
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
+use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot};
 use seismograph_model::Model;
 use seismograph_rallocator::snapshot::{self, BackendState, Header, Snapshot};
@@ -74,8 +75,6 @@ fn mimalloc_snapshot() -> Snapshot {
 #[test]
 fn missing_empty_and_distinct_backend_sources_remain_distinct() {
     let missing = Model::from_snapshot(DecodedSnapshot::default()).unwrap();
-    assert!(!missing.heaps().summary().native_available());
-    assert!(!missing.heaps().summary().mimalloc_available());
     assert!(missing.heaps().native().is_none());
     assert!(missing.heaps().mimalloc().is_none());
 
@@ -104,7 +103,6 @@ fn missing_empty_and_distinct_backend_sources_remain_distinct() {
     insta::assert_debug_snapshot!(
         "heap_domains",
         (
-            both.heaps().summary(),
             native.summary(),
             native.global(),
             native.owners(),
@@ -119,6 +117,94 @@ fn missing_empty_and_distinct_backend_sources_remain_distinct() {
     assert_eq!(mimalloc.summary().os_reserved_bytes(), u128::from(u64::MAX) * 2);
     assert_eq!(native.summary().cached_range_bytes(), u128::from(u64::MAX) << 63);
     assert_eq!(both.capture().sources().len(), 2);
+}
+
+#[test]
+fn owner_wrappers_keep_freshness_and_normalize_recorder_threads() {
+    let observation = |generation, thread_id| native::Observation {
+        generation,
+        thread_id,
+        ..native::Observation::EMPTY
+    };
+    let native = Snapshot {
+        header: Header {
+            owner_count: 2,
+            owners_complete: true,
+            ..Header::default()
+        },
+        backend: BackendState::Snmalloc(snmalloc::State {
+            owners: vec![
+                native::Owner {
+                    id: 1,
+                    generation: 2,
+                    leased: false,
+                    source: native::ObservationSource::IdleInspection,
+                    observation: Some(observation(2, 0)),
+                },
+                native::Owner {
+                    id: 2,
+                    generation: 3,
+                    leased: true,
+                    source: native::ObservationSource::Published,
+                    observation: Some(observation(3, 7)),
+                },
+            ],
+            global: native::GlobalState::default(),
+        }),
+    };
+    let mimalloc = Snapshot {
+        header: Header {
+            owner_count: 1,
+            owners_complete: true,
+            ..Header::default()
+        },
+        backend: BackendState::Mimalloc(mimalloc::State {
+            owners: vec![mimalloc::Owner {
+                id: 3,
+                active: false,
+                source: mimalloc::ObservationSource::Published,
+                observation: Some(mimalloc::Observation {
+                    thread_id: 9,
+                    ..mimalloc::Observation::EMPTY
+                }),
+            }],
+            global: mimalloc::GlobalState::default(),
+        }),
+    };
+    let model = Model::from_snapshot(DecodedSnapshot {
+        sources: vec![
+            source_snapshot(source::ID, &native),
+            source_snapshot(source::MIMALLOC_ID, &mimalloc),
+        ],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let native = model.heaps().native().unwrap();
+    let mimalloc = model.heaps().mimalloc().unwrap();
+
+    assert_eq!(
+        native
+            .owners()
+            .iter()
+            .map(|owner| (owner.freshness(), owner.observation().unwrap().thread_id()))
+            .collect::<Vec<_>>(),
+        [
+            (native::Freshness::IdleInspection, None),
+            (native::Freshness::Current, Some(ThreadId::new(7))),
+        ]
+    );
+    assert_eq!((native.summary().current_owners(), native.summary().stale_owners()), (1, 0));
+    assert_eq!(native.owners()[1].observation().unwrap().classes().len(), native::CLASS_COUNT);
+    let owner = &mimalloc.owners()[0];
+    assert_eq!(
+        (
+            owner.freshness(),
+            owner.observation().unwrap().thread_id(),
+            owner.observation().unwrap().classes().len(),
+            mimalloc.summary().exited_owners(),
+        ),
+        (native::Freshness::PreviousLease, Some(ThreadId::new(9)), mimalloc::CLASS_COUNT, 1)
+    );
 }
 
 #[test]

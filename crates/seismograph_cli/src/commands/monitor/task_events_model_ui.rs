@@ -11,7 +11,7 @@ use seismograph::recorder::event::{Address, EventPayload};
 use seismograph_model::operations::Operation;
 use seismograph_model::runtime::{PollId, TaskKey};
 use seismograph_model::task_history::HistoryId;
-use seismograph_model::{EnumExt, EventId, EventRef};
+use seismograph_model::{EventCollection, EventId, EventRef, ObjectIdentity};
 
 use super::app::{RuntimeDetailMode, RuntimeViewState, TaskEventOperationSort, TaskEventsFocus, TaskOccurrenceSort};
 use super::data::CapturedSnapshot;
@@ -60,6 +60,7 @@ pub(super) fn draw(
         seismograph::recorder::runtime::TaskId::from_raw(task.task_id).expect("task presentation identities originate from the model"),
     );
     let history_model = snapshot.model().task_history();
+    let events = snapshot.model().capture().events();
     let Some(history) = history_model.task(&key) else {
         frame.render_widget(
             Paragraph::new(format!(
@@ -163,7 +164,7 @@ pub(super) fn draw(
                 .operations()
                 .iter()
                 .flat_map(|operation| operation.occurrences())
-                .filter_map(|occurrence| history_model.event(occurrence.event_id()))
+                .filter_map(|occurrence| events.get(occurrence.event_id()))
                 .map(|event| event.timestamp().ticks())
                 .min()
         })
@@ -172,13 +173,7 @@ pub(super) fn draw(
         Source::values([
             task.runtime_id,
             task.task_id,
-            u64::from(
-                operation
-                    .operation()
-                    .event_kind()
-                    .code()
-                    .expect("every task-history operation has a producer code"),
-            ),
+            operation.operation() as u64,
             selected_poll.as_ref().map_or(u64::MAX, |poll| poll.finish_sequence().get()),
         ]),
         occurrence_sort_index(view.events.occurrence_sort),
@@ -189,11 +184,14 @@ pub(super) fn draw(
                 .iter()
                 .filter(|occurrence| poll_matches(occurrence.poll_id(), selected_poll.as_ref()))
                 .filter_map(|occurrence| {
-                    let event = history_model.event(occurrence.event_id())?;
+                    let event = events.get(occurrence.event_id())?;
                     Some(OccurrenceRow {
                         event_id: occurrence.event_id().clone(),
                         history_id: occurrence.history_id().clone(),
-                        object_id: occurrence.object_id(),
+                        object_id: match occurrence.identity() {
+                            ObjectIdentity::Allocation(id) => id.get(),
+                            ObjectIdentity::Address(id) => id.get(),
+                        },
                         timestamp: event.timestamp().ticks(),
                         thread_id: event.thread_id().get(),
                         sequence: event.sequence().get(),
@@ -443,9 +441,10 @@ fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Opt
     let model = snapshot.model().task_history();
     let history = model.history(&selected.history_id)?;
     let history_event = history.events().iter().find(|event| event.event_id() == &selected.event_id)?;
-    let event = model.event(&selected.event_id)?;
+    let events = snapshot.model().capture().events();
+    let event = events.get(&selected.event_id)?;
     let complete = event.stack().unwrap_or_default();
-    let boundary = boundary_stack(model, history_event.boundaries());
+    let boundary = boundary_stack(events, history_event.boundaries());
     let application = relative_stack(complete, boundary);
     Some(TaskEvent {
         thread_id: event.thread_id().get(),
@@ -460,17 +459,14 @@ fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Opt
     })
 }
 
-fn boundary_stack<'a>(
-    model: &'a seismograph_model::task_history::Model,
-    boundaries: (Option<&EventId>, Option<&EventId>),
-) -> &'a [Address] {
+fn boundary_stack<'a>(events: &'a EventCollection, boundaries: (Option<&EventId>, Option<&EventId>)) -> &'a [Address] {
     match boundaries {
         (Some(start), Some(finish)) => {
-            let start = model.event(start).and_then(|event| event.stack()).unwrap_or_default();
-            let finish = model.event(finish).and_then(|event| event.stack()).unwrap_or_default();
+            let start = events.get(start).and_then(|event| event.stack()).unwrap_or_default();
+            let finish = events.get(finish).and_then(|event| event.stack()).unwrap_or_default();
             common_suffix(start, finish)
         }
-        (Some(event), None) | (None, Some(event)) => model.event(event).and_then(|event| event.stack()).unwrap_or_default(),
+        (Some(event), None) | (None, Some(event)) => events.get(event).and_then(|event| event.stack()).unwrap_or_default(),
         (None, None) => &[],
     }
 }

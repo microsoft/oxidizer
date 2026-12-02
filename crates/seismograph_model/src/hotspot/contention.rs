@@ -106,11 +106,11 @@ fn contention_finding(
 }
 
 const fn family_label(operation: Operation) -> &'static str {
-    operation.family().caption()
+    operation.family().label()
 }
 
 const fn operation_label(operation: Operation) -> &'static str {
-    operation.caption()
+    operation.label()
 }
 
 const fn actionable_contention(operation: Operation) -> bool {

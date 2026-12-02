@@ -32,7 +32,6 @@ pub(super) struct CapturedSnapshot {
     pub(super) captured_at: Option<SystemTime>,
     pub(super) captured_instant: Option<Instant>,
     pub(super) filter_index: Option<Arc<super::filter_index::FilterIndex>>,
-    pub(super) filter_summary: super::filter_index::FilterSummary,
     pub(super) ui: UiQueries,
 }
 

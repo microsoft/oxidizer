@@ -9,7 +9,7 @@ use std::time::Duration;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
 use seismograph::recorder::io::{IoOutcome, IoResourceId};
-use seismograph_model::EnumExt;
+use seismograph_model::Label;
 
 use super::app::{IoFocus, IoOperationSort, IoResourceSort, IoViewState};
 use super::data::CapturedSnapshot;
@@ -52,8 +52,8 @@ struct OperationRow {
     resource_kind_label: &'static str,
 }
 
-fn caption<E: EnumExt>(value: E) -> &'static str {
-    value.caption().expect("typed model enums always have a catalog caption")
+fn label(value: &impl Label) -> &'static str {
+    value.label().expect("typed model enums always have a catalog label")
 }
 
 fn resource_sort(view: IoViewState) -> usize {
@@ -291,7 +291,7 @@ fn draw_capture(
                 .iter()
                 .map(|resource| ResourceRow {
                     id: resource.id(),
-                    kind_label: caption(resource.kind()),
+                    kind_label: label(&resource.kind()),
                     events: resource.summary().events(),
                     reads: resource.summary().reads(),
                     writes: resource.summary().writes(),
@@ -358,18 +358,18 @@ fn draw_capture(
                 .iter()
                 .map(|operation| OperationRow {
                     id: operation.id().get(),
-                    kind_label: operation.kind().caption(),
+                    kind_label: operation.kind().label(),
                     outcome: operation.outcome(),
-                    outcome_label: caption(operation.outcome()),
+                    outcome_label: label(&operation.outcome()),
                     thread: operation.thread_id().get(),
                     requested: operation.requested_bytes(),
                     completed: operation.completed_bytes(),
-                    duration: operation.summary().duration(),
+                    duration: operation.duration(),
                     timestamp: operation.timestamp().ticks(),
                     buffer: operation.buffer_id().map(seismograph::recorder::io::BufferId::get),
                     buffer_len: operation.buffer_len(),
                     buffer_spans: operation.buffer_span_count(),
-                    resource_kind_label: caption(operation.resource_kind()),
+                    resource_kind_label: label(&operation.resource_kind()),
                 })
                 .collect()
         },

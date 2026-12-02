@@ -226,8 +226,8 @@ fn filtering_real_container_events_preserves_both_original_typed_backend_snapsho
         (
             filtered.test.native.as_deref(),
             filtered.test.mimalloc.as_deref(),
-            filtered.filter_summary.events.total,
-            filtered.filter_summary.events.shown,
+            filtered.model().selection().events.reported,
+            filtered.model().selection().events.selected,
             filtered.heap_error.as_deref(),
         ),
         (Some(&native), Some(&mimalloc), 1, 0, None),

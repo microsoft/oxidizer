@@ -11,8 +11,9 @@ use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId,
 use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
+use seismograph_model::Model;
+use seismograph_model::filter::{Filter, RuntimeStackMode};
 use seismograph_model::hotspot::{Analysis, Analyzer, Category, Config, Finding, FindingKind, FindingSource, Severity};
-use seismograph_model::{Filter, Model, RuntimeStackMode};
 
 struct FixedAnalysis {
     findings: Vec<Finding>,

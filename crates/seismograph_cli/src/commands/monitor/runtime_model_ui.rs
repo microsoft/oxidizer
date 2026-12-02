@@ -502,10 +502,7 @@ fn load_tasks<'a>(
 
 fn task_row(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerId>) -> TaskRow {
     let local_polls = task.polls().iter().filter(|poll| poll.worker() == worker).collect::<Vec<_>>();
-    let execution = task
-        .execution()
-        .filter(|execution| Some(execution.worker()) == worker)
-        .map(|execution| execution.summary());
+    let execution = task.execution().filter(|execution| Some(execution.worker()) == worker);
     let first_worker = task.workers().first().copied().map(WorkerId::get);
     let origin = task.origin_worker().map(WorkerId::get);
     TaskRow {
@@ -523,9 +520,9 @@ fn task_row(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerId>) 
             .task(task.key())
             .map_or(0, |history| history.events()),
         polls: u64::try_from(local_polls.len()).unwrap_or(u64::MAX),
-        maximum_poll: local_polls.iter().map(|poll| duration_nanos(poll.summary().duration)).max(),
-        queue: execution.map(|summary| duration_nanos(summary.queue_delay)),
-        execution: execution.map(|summary| duration_nanos(summary.duration)),
+        maximum_poll: local_polls.iter().map(|poll| duration_nanos(poll.duration())).max(),
+        queue: execution.map(|execution| duration_nanos(execution.queue_delay())),
+        execution: execution.map(|execution| duration_nanos(execution.duration())),
     }
 }
 
@@ -1081,8 +1078,8 @@ fn task_summary(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerI
         kind: task_kind(task.kind()),
         blocking: BlockingTaskSummary {
             started: execution.is_some(),
-            queue_duration_nanos: execution.map(|execution| duration_nanos(execution.summary().queue_delay)),
-            execution_duration_nanos: execution.map(|execution| duration_nanos(execution.summary().duration)),
+            queue_duration_nanos: execution.map(|execution| duration_nanos(execution.queue_delay())),
+            execution_duration_nanos: execution.map(|execution| duration_nanos(execution.duration())),
         },
         spawned_at: task.location().map(location),
         spawn_stack: if hierarchy {
@@ -1131,9 +1128,9 @@ fn task_metrics(task: &Task, worker: Option<WorkerId>) -> ExecutionMetrics {
             start: poll.started_at().ticks(),
             end: poll.finished_at().ticks(),
         };
-        let scheduling = poll.summary().scheduling_delay.map(duration_nanos);
+        let scheduling = poll.scheduling_delay().map(duration_nanos);
         metrics.polls.push(interval);
-        metrics.poll_samples.push(duration_nanos(poll.summary().duration));
+        metrics.poll_samples.push(duration_nanos(poll.duration()));
         metrics.poll_executions.push(PollExecution {
             interval,
             scheduling_delay_nanos: scheduling,
@@ -1171,9 +1168,9 @@ fn worker_detail(snapshot: &CapturedSnapshot, runtime: &seismograph_model::runti
                     start: poll.started_at().ticks(),
                     end: poll.finished_at().ticks(),
                 };
-                let delay = poll.summary().scheduling_delay.map(duration_nanos);
+                let delay = poll.scheduling_delay().map(duration_nanos);
                 metrics.polls.push(interval);
-                metrics.poll_samples.push(duration_nanos(poll.summary().duration));
+                metrics.poll_samples.push(duration_nanos(poll.duration()));
                 metrics.poll_executions.push(PollExecution {
                     interval,
                     scheduling_delay_nanos: delay,
@@ -1318,7 +1315,7 @@ fn task_kind(kind: &TaskKind) -> RuntimeTaskKind {
 }
 
 fn task_state(state: &TaskState) -> &'static str {
-    state.caption()
+    state.label()
 }
 
 fn location(location: &seismograph_model::runtime::TaskLocation) -> String {

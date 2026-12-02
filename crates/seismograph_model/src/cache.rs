@@ -89,21 +89,9 @@ pub struct ExactRatio {
     denominator: u64,
 }
 
-/// Summary of all retained cache data.
+/// Summary of retained cache data across all tiers or within one tier.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Summary {
-    tiers: u64,
-    events: u64,
-    hits: u64,
-    misses: u64,
-    errors: u64,
-    lookups: u64,
-    non_lookup_events: u64,
-}
-
-/// Summary of one cache tier.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct TierSummary {
     events: u64,
     hits: u64,
     misses: u64,
@@ -131,7 +119,7 @@ pub struct Model {
 #[derive(Debug)]
 pub struct Tier {
     key: TierKey,
-    summary: TierSummary,
+    summary: Summary,
     operations: Box<[Operation]>,
     outcomes: Box<[OutcomeSummary]>,
 }
@@ -206,12 +194,6 @@ impl ExactRatio {
 }
 
 impl Summary {
-    /// Returns distinct composite tiers.
-    #[must_use]
-    pub const fn tiers(&self) -> u64 {
-        self.tiers
-    }
-
     /// Returns all retained cache events.
     #[must_use]
     pub const fn events(&self) -> u64 {
@@ -247,58 +229,20 @@ impl Summary {
     pub const fn non_lookup_events(&self) -> u64 {
         self.non_lookup_events
     }
-}
 
-impl TierSummary {
-    /// Returns all retained events for this tier.
-    #[must_use]
-    pub const fn events(&self) -> u64 {
-        self.events
-    }
-
-    /// Returns hit outcomes.
-    #[must_use]
-    pub const fn hits(&self) -> u64 {
-        self.hits
-    }
-
-    /// Returns miss outcomes.
-    #[must_use]
-    pub const fn misses(&self) -> u64 {
-        self.misses
-    }
-
-    /// Returns error outcomes.
-    #[must_use]
-    pub const fn errors(&self) -> u64 {
-        self.errors
-    }
-
-    /// Returns hits, misses, and errors.
-    #[must_use]
-    pub const fn lookups(&self) -> u64 {
-        self.lookups
-    }
-
-    /// Returns events that are not hit, miss, or error outcomes.
-    #[must_use]
-    pub const fn non_lookup_events(&self) -> u64 {
-        self.non_lookup_events
-    }
-
-    /// Returns the exact hit ratio when this tier has lookup outcomes.
+    /// Returns the exact hit ratio when lookup outcomes are present.
     #[must_use]
     pub const fn hit_ratio(&self) -> Option<ExactRatio> {
         ExactRatio::new(self.hits, self.lookups)
     }
 
-    /// Returns the exact miss ratio when this tier has lookup outcomes.
+    /// Returns the exact miss ratio when lookup outcomes are present.
     #[must_use]
     pub const fn miss_ratio(&self) -> Option<ExactRatio> {
         ExactRatio::new(self.misses, self.lookups)
     }
 
-    /// Returns the exact error ratio when this tier has lookup outcomes.
+    /// Returns the exact error ratio when lookup outcomes are present.
     #[must_use]
     pub const fn error_ratio(&self) -> Option<ExactRatio> {
         ExactRatio::new(self.errors, self.lookups)
@@ -348,7 +292,7 @@ impl Tier {
 
     /// Returns this tier's summary.
     #[must_use]
-    pub const fn summary(&self) -> &TierSummary {
+    pub const fn summary(&self) -> &Summary {
         &self.summary
     }
 
@@ -434,21 +378,15 @@ impl Builder {
                 outcomes,
             });
         }
-        let summary = tiers.iter().fold(
-            Summary {
-                tiers: u64::try_from(tiers.len()).unwrap_or(u64::MAX),
-                ..Summary::default()
-            },
-            |mut total, tier| {
-                total.events = total.events.saturating_add(tier.summary.events);
-                total.hits = total.hits.saturating_add(tier.summary.hits);
-                total.misses = total.misses.saturating_add(tier.summary.misses);
-                total.errors = total.errors.saturating_add(tier.summary.errors);
-                total.lookups = total.lookups.saturating_add(tier.summary.lookups);
-                total.non_lookup_events = total.non_lookup_events.saturating_add(tier.summary.non_lookup_events);
-                total
-            },
-        );
+        let summary = tiers.iter().fold(Summary::default(), |mut total, tier| {
+            total.events = total.events.saturating_add(tier.summary.events);
+            total.hits = total.hits.saturating_add(tier.summary.hits);
+            total.misses = total.misses.saturating_add(tier.summary.misses);
+            total.errors = total.errors.saturating_add(tier.summary.errors);
+            total.lookups = total.lookups.saturating_add(tier.summary.lookups);
+            total.non_lookup_events = total.non_lookup_events.saturating_add(tier.summary.non_lookup_events);
+            total
+        });
         Ok(Model {
             summary,
             tiers: tiers.into_boxed_slice(),
@@ -562,10 +500,10 @@ fn tier_key(payload: EventPayload) -> Option<TierKey> {
     }
 }
 
-fn tier_summary(operations: &[Operation]) -> TierSummary {
-    let mut summary = TierSummary {
+fn tier_summary(operations: &[Operation]) -> Summary {
+    let mut summary = Summary {
         events: u64::try_from(operations.len()).unwrap_or(u64::MAX),
-        ..TierSummary::default()
+        ..Summary::default()
     };
     for operation in operations {
         if operation.outcome.is_hit() {

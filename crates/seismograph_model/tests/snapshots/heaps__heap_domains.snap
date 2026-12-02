@@ -1,12 +1,8 @@
 ---
 source: crates/seismograph_model/tests/heaps.rs
-expression: "(both.heaps().summary(), native.summary(), native.global(), native.owners(),\nmimalloc.summary(), mimalloc.global(), mimalloc.owners(),)"
+expression: "(native.summary(), native.global(), native.owners(), mimalloc.summary(),\nmimalloc.global(), mimalloc.owners(),)"
 ---
 (
-    Summary {
-        native_available: true,
-        mimalloc_available: true,
-    },
     NativeHeapSummary {
         source: SourceSummary {
             captured_nanos: 0,
@@ -27,9 +23,9 @@ expression: "(both.heaps().summary(), native.summary(), native.global(), native.
         pagemap_reserved_bytes: 17,
         cached_range_bytes: 170141183460469231722463931679029329920,
     },
-    NativeGlobal {
+    GlobalState {
         reserved_bytes: 18446744073709551615,
-        ranges: NativeRanges {
+        ranges: Ranges {
             counts: [
                 0,
                 0,
@@ -97,7 +93,6 @@ expression: "(both.heaps().summary(), native.summary(), native.global(), native.
                 18446744073709551615,
             ],
             complete: true,
-            observed_bytes: 170141183460469231722463931679029329920,
         },
         pagemap_reserved_bytes: 17,
         local_limit_bytes: 0,
@@ -131,7 +126,7 @@ expression: "(both.heaps().summary(), native.summary(), native.global(), native.
         unavailable_owners: 0,
         os_reserved_bytes: 36893488147419103230,
     },
-    MimallocGlobal {
+    GlobalState {
         arena_count: 0,
         reserved_bytes: 18446744073709551615,
         committed_bytes: 0,

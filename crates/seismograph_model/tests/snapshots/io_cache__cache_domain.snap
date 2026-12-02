@@ -4,7 +4,6 @@ expression: "(model.cache().summary(),\nmodel.cache().tiers().iter().map(|tier|\
 ---
 (
     Summary {
-        tiers: 4,
         events: 26,
         hits: 4,
         misses: 5,
@@ -20,7 +19,7 @@ expression: "(model.cache().summary(),\nmodel.cache().tiers().iter().map(|tier|\
                 ),
                 role: Primary,
             },
-            TierSummary {
+            Summary {
                 events: 1,
                 hits: 0,
                 misses: 0,
@@ -42,7 +41,7 @@ expression: "(model.cache().summary(),\nmodel.cache().tiers().iter().map(|tier|\
                 ),
                 role: Fallback,
             },
-            TierSummary {
+            Summary {
                 events: 1,
                 hits: 0,
                 misses: 1,
@@ -64,7 +63,7 @@ expression: "(model.cache().summary(),\nmodel.cache().tiers().iter().map(|tier|\
                 ),
                 role: Primary,
             },
-            TierSummary {
+            Summary {
                 events: 23,
                 hits: 3,
                 misses: 4,
@@ -170,7 +169,7 @@ expression: "(model.cache().summary(),\nmodel.cache().tiers().iter().map(|tier|\
                 ),
                 role: Fallback,
             },
-            TierSummary {
+            Summary {
                 events: 1,
                 hits: 1,
                 misses: 0,

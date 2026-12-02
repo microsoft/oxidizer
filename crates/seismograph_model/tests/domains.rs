@@ -11,10 +11,33 @@ use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId,
 use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, Symbol};
-use seismograph_model::Model;
 use seismograph_model::hotspot::{Analyzer, Category, FindingKind};
 use seismograph_model::operations::{Family as FamilyKind, Operation};
-use seismograph_model::threads::ObjectIdentity;
+use seismograph_model::{Label, Model, ObjectIdentity};
+
+#[test]
+fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
+    let kinds = [
+        EventKind::BlockingTaskSpawned,
+        EventKind::BlockingTaskEnqueued,
+        EventKind::BlockingTaskStarted,
+        EventKind::BlockingTaskCompleted,
+        EventKind::BlockingTaskCanceled,
+        EventKind::BlockingTaskPanicked,
+    ];
+    assert_eq!(
+        kinds.map(|kind| kind.label().unwrap()),
+        [
+            "blocking task spawned",
+            "blocking task enqueued",
+            "blocking task started",
+            "blocking task completed",
+            "blocking task canceled",
+            "blocking task panicked",
+        ]
+    );
+    assert!(kinds.into_iter().all(|kind| Operation::from_event_kind(kind).is_none()));
+}
 
 fn event(thread: u64, sequence: u64, timestamp: u64, kind: EventKind, payload: EventPayload, stack: &[u64]) -> Event {
     Event {
@@ -165,6 +188,14 @@ fn allocations_preserve_full_lifetimes_source_order_aliases_and_saturation() {
     assert!(!records[5].allocation_recorded());
     assert!(records[5].deallocated());
     assert_eq!(records[5].lifetime_id(), records[6].lifetime_id());
+    let identity = ObjectIdentity::Allocation(records[0].lifetime_id());
+    let history = model
+        .task_history()
+        .histories()
+        .iter()
+        .find(|history| history.identity() == &identity)
+        .unwrap();
+    assert!(history.events().iter().any(|event| event.event_id() == &records[0].event_id()));
     assert_eq!(
         allocations
             .lifetime(&records[0].lifetime_id())

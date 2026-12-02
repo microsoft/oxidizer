@@ -8,7 +8,8 @@ use std::borrow::Cow;
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Paragraph;
-use seismograph_model::heaps::{MIMALLOC_CLASS_COUNT, MimallocModel};
+use seismograph_model::heaps::MimallocModel;
+use seismograph_rallocator::mimalloc::CLASS_COUNT;
 
 use super::help::Context;
 use super::mouse::{ListTarget, MouseRows};
@@ -90,7 +91,7 @@ impl Navigation {
         let (selected, count) = if self.depth == Depth::Root {
             (&mut self.root, state.map_or(1, |state| state.owners().len() + 1))
         } else {
-            (&mut self.class, MIMALLOC_CLASS_COUNT)
+            (&mut self.class, CLASS_COUNT)
         };
         *selected = match key {
             KeyCode::Up => selected.saturating_sub(1),
@@ -120,7 +121,7 @@ impl Navigation {
                 self.class = 0;
             }
             ListTarget::NativeClasses => {
-                self.class = index.min(MIMALLOC_CLASS_COUNT - 1);
+                self.class = index.min(CLASS_COUNT - 1);
                 self.depth = Depth::Classes;
             }
             _ => return,
@@ -222,7 +223,7 @@ pub(super) fn draw(
         terminal,
         mouse,
         classes,
-        (MIMALLOC_CLASS_COUNT, |index| Cow::Owned(mimalloc_view::class_label(owner, index))),
+        (CLASS_COUNT, |index| Cow::Owned(mimalloc_view::class_label(owner, index))),
         nav.class,
         ListTarget::NativeClasses,
         frame(" Classes ".into(), nav.depth == Depth::Classes),

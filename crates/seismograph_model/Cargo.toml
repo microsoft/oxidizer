@@ -20,9 +20,20 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
     "jiff::*",
-    "serde::*",
+    "serde_core::de::Deserialize",
+    "serde_core::ser::Serialize",
     "seismograph::recorder::*",
     "seismograph::snapshot::*",
+    "seismograph_rallocator::mimalloc::ClassState",
+    "seismograph_rallocator::mimalloc::GlobalState",
+    "seismograph_rallocator::mimalloc::ObservationSource",
+    "seismograph_rallocator::native::ClassState",
+    "seismograph_rallocator::native::Freshness",
+    "seismograph_rallocator::native::GlobalState",
+    "seismograph_rallocator::native::LocalState",
+    "seismograph_rallocator::native::ObservationSource",
+    "seismograph_rallocator::native::Ranges",
+    "seismograph_rallocator::native::RemoteState",
     "seismograph_runtime::*",
 ]
 

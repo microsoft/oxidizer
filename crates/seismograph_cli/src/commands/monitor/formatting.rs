@@ -5,22 +5,22 @@
 
 use jiff::fmt::friendly::{FractionalUnit, Spacing, SpanPrinter};
 use jiff::{SignedDuration, SignedDurationRound, Unit};
-use seismograph_model::EnumExt;
+use seismograph_model::Label;
 use seismograph_model::operations::{Family, Operation};
 
 pub(super) fn operation_label(operation: Operation) -> &'static str {
     operation
         .event_kind()
-        .caption()
-        .expect("every supported operation has an event-kind catalog caption")
+        .label()
+        .expect("every supported operation has an event-kind catalog label")
 }
 
 pub(super) const fn family_label(family: Family) -> &'static str {
-    family.caption()
+    family.label()
 }
 
 pub(super) const fn primitive_operation_label(operation: Operation) -> &'static str {
-    operation.caption()
+    operation.label()
 }
 
 pub(super) const fn identity_note(family: Family) -> &'static str {

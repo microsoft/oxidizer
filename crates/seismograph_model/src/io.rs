@@ -28,23 +28,9 @@ pub enum OperationKind {
     Write,
 }
 
-/// Summary of all retained I/O data.
+/// Summary of retained I/O data across all resources or within one resource.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Summary {
-    resources: u64,
-    operations: u64,
-    events: u64,
-    reads: u64,
-    writes: u64,
-    requested_bytes: u64,
-    completed_bytes: u64,
-    errors: u64,
-    failures: u64,
-}
-
-/// Summary of one I/O resource.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct ResourceSummary {
     events: u64,
     operations: u64,
     reads: u64,
@@ -53,13 +39,6 @@ pub struct ResourceSummary {
     completed_bytes: u64,
     errors: u64,
     failures: u64,
-}
-
-/// Summary of one paired I/O operation.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct OperationSummary {
-    events: u64,
-    duration: Option<Duration>,
 }
 
 /// Eager I/O domain for one capture.
@@ -76,7 +55,7 @@ pub struct Model {
 pub struct Resource {
     id: IoResourceId,
     kind: IoResourceKind,
-    summary: ResourceSummary,
+    summary: Summary,
     events: EventCollection,
     operations: Box<[Operation]>,
     last_failure_event_id: Option<EventId>,
@@ -87,7 +66,7 @@ pub struct Resource {
 pub struct Operation {
     id: IoOperationId,
     kind: OperationKind,
-    summary: OperationSummary,
+    duration: Option<Duration>,
     events: EventCollection,
     last_event_id: EventId,
     last_failure_event_id: Option<EventId>,
@@ -113,7 +92,7 @@ pub(crate) struct Builder {
 struct ResourceBuilder {
     event_indices: Vec<usize>,
     kind: Option<IoResourceKind>,
-    summary: ResourceSummary,
+    summary: Summary,
     last_failure_index: Option<usize>,
 }
 
@@ -128,13 +107,9 @@ struct OperationBuilder {
 }
 
 impl Summary {
-    /// Returns retained I/O resources.
-    #[must_use]
-    pub const fn resources(&self) -> u64 {
-        self.resources
-    }
-
-    /// Returns paired I/O operations.
+    /// Returns operations owned by the summarized resources.
+    ///
+    /// Each operation belongs to the resource named by its last retained event.
     #[must_use]
     pub const fn operations(&self) -> u64 {
         self.operations
@@ -180,73 +155,6 @@ impl Summary {
     #[must_use]
     pub const fn failures(&self) -> u64 {
         self.failures
-    }
-}
-
-impl ResourceSummary {
-    /// Returns retained events for this resource.
-    #[must_use]
-    pub const fn events(&self) -> u64 {
-        self.events
-    }
-
-    /// Returns operations whose last event identifies this resource.
-    #[must_use]
-    pub const fn operations(&self) -> u64 {
-        self.operations
-    }
-
-    /// Returns retained read starts.
-    #[must_use]
-    pub const fn reads(&self) -> u64 {
-        self.reads
-    }
-
-    /// Returns retained write starts.
-    #[must_use]
-    pub const fn writes(&self) -> u64 {
-        self.writes
-    }
-
-    /// Returns requested bytes from starts, saturated at [`u64::MAX`].
-    #[must_use]
-    pub const fn requested_bytes(&self) -> u64 {
-        self.requested_bytes
-    }
-
-    /// Returns completed bytes from finishes, saturated at [`u64::MAX`].
-    #[must_use]
-    pub const fn completed_bytes(&self) -> u64 {
-        self.completed_bytes
-    }
-
-    /// Returns canceled or failed finishes.
-    #[must_use]
-    pub const fn errors(&self) -> u64 {
-        self.errors
-    }
-
-    /// Returns finishes whose outcome is [`IoOutcome::Error`].
-    #[must_use]
-    pub const fn failures(&self) -> u64 {
-        self.failures
-    }
-}
-
-impl OperationSummary {
-    /// Returns retained events paired into this operation.
-    #[must_use]
-    pub const fn events(&self) -> u64 {
-        self.events
-    }
-
-    /// Returns elapsed time between the last retained start and finish.
-    ///
-    /// Reversed timestamps return zero. A missing boundary or an unavailable
-    /// timestamp clock returns `None`.
-    #[must_use]
-    pub const fn duration(&self) -> Option<Duration> {
-        self.duration
     }
 }
 
@@ -298,7 +206,7 @@ impl Resource {
 
     /// Returns this resource's summary.
     #[must_use]
-    pub const fn summary(&self) -> &ResourceSummary {
+    pub const fn summary(&self) -> &Summary {
         &self.summary
     }
 
@@ -334,10 +242,13 @@ impl Operation {
         &self.kind
     }
 
-    /// Returns this operation's summary.
+    /// Returns elapsed time between the last retained start and finish.
+    ///
+    /// Reversed timestamps return zero. A missing boundary or an unavailable
+    /// timestamp clock returns `None`.
     #[must_use]
-    pub const fn summary(&self) -> &OperationSummary {
-        &self.summary
+    pub const fn duration(&self) -> Option<Duration> {
+        self.duration
     }
 
     /// Returns all retained events paired into this operation.
@@ -530,10 +441,7 @@ impl Builder {
                 .push(Operation {
                     id,
                     kind: operation.kind,
-                    summary: OperationSummary {
-                        events: event_count,
-                        duration,
-                    },
+                    duration,
                     events,
                     last_event_id: event_id(operation.last_index),
                     last_failure_event_id: operation.last_failure_index.map(event_id),
@@ -586,7 +494,6 @@ impl Builder {
 
         let summary = model_resources.iter().fold(
             Summary {
-                resources: u64::try_from(model_resources.len()).unwrap_or(u64::MAX),
                 operations: u64::try_from(operations_by_id.len()).unwrap_or(u64::MAX),
                 ..Summary::default()
             },
