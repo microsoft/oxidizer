@@ -37,7 +37,7 @@ identifier!(TaskId, "Process-monotonic identity assigned to a runtime task.");
 identifier!(TransferId, "Process-monotonic identity assigned to an instance transfer.");
 identifier!(
     TypeDescriptorId,
-    "Process-monotonic identity assigned to a task or instance type descriptor."
+    "Process-local identity assigned to a task or instance type descriptor."
 );
 
 /// Fixed numeric context carried by a runtime event.
@@ -47,6 +47,8 @@ pub struct RuntimeEvent {
     pub runtime_id: RuntimeId,
     /// Worker associated with the event, when one exists.
     pub worker_id: Option<WorkerId>,
+    /// Task or instance type descriptor, when the event has one.
+    pub type_id: Option<TypeDescriptorId>,
     /// Primary task, transfer, type, or driver identity selected by the event kind.
     pub subject_id: u64,
     /// Related task, worker, transfer, or type identity selected by the event kind.

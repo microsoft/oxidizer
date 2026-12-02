@@ -678,6 +678,11 @@ mod tests {
         control.set_owner(MonitorOwner::UnixUser(0));
         runtime.open_directory(&directory, Some(&owner)).unwrap();
         runtime.entries(&directory).unwrap();
+        #[cfg(unix)]
+        for unrelated in [MonitorOwner::UnixUser(1), MonitorOwner::UnixUser(1000)] {
+            control.set_owner(unrelated);
+            assert_eq!(runtime.entries(&directory).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 
     #[test]
@@ -722,10 +727,17 @@ mod tests {
             },
         );
         assert!(runtime.registry_directories().into_iter().any(|entry| entry.is_err()));
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt as _;
+            root.join(std::ffi::OsString::from_vec(vec![0xff]))
+        };
         #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt as _;
+            root.join(std::ffi::OsString::from_wide(&[0xd800]))
+        };
         {
-            use std::os::windows::ffi::OsStringExt;
-            let invalid = root.join(std::ffi::OsString::from_wide(&[0xd800]));
             let owner = runtime.owner();
             runtime.state().entries.insert(
                 invalid,
@@ -735,7 +747,13 @@ mod tests {
                     data: None,
                 },
             );
-            assert!(runtime.registry_directories().into_iter().any(|entry| entry.is_err()));
+            let errors = runtime
+                .registry_directories()
+                .into_iter()
+                .filter_map(Result::err)
+                .collect::<Vec<_>>();
+            assert_eq!(errors.len(), 2);
+            assert!(errors.iter().all(|error| error.kind() == io::ErrorKind::InvalidData));
         }
         runtime.state().entries.remove(&root);
         assert_eq!(

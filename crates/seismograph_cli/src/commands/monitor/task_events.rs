@@ -25,6 +25,7 @@ use seismograph_rallocator::callers::AddressLookup;
 use seismograph_runtime::snapshot::Snapshot;
 
 use super::data::{AllocationStackFilter, ThreadOperationKind};
+use super::runtime_timeline::PollIdentity;
 
 type TaskKey = (u64, u64);
 
@@ -68,6 +69,7 @@ impl TaskOperation {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn occurrence(&self, index: usize) -> Option<(&TaskObject, &TaskEvent)> {
         let occurrence = self.occurrences.get(index)?;
         let object = &self.objects[occurrence.object];
@@ -97,6 +99,7 @@ pub(super) struct TaskEvent {
     pub(super) thread_id: u64,
     pub(super) sequence: u64,
     pub(super) timestamp: u64,
+    pub(super) poll: Option<PollIdentity>,
     /// Inferred actor, which may differ from the task browsing this history.
     pub(super) task: Option<TaskKey>,
     pub(super) kind: EventKind,
@@ -194,6 +197,7 @@ impl TaskEventsSnapshot {
         Self::from_events_with_identities(events, addresses, source, identities.as_ref())
     }
 
+    // #[gamma::skip(all, reason = "This private history projection combines event attribution, identities, stacks, and task summaries; focused history tests cover the resulting model")]
     pub(super) fn from_events_with_identities(
         events: &Events,
         addresses: &[AddressLookup],
@@ -235,6 +239,7 @@ impl TaskEventsSnapshot {
                 thread_id: event.thread_id.get(),
                 sequence: event.sequence.get(),
                 timestamp: event.timestamp.ticks(),
+                poll: actor.poll,
                 task: actor.task,
                 kind: event.kind,
                 detail: detail(event),
