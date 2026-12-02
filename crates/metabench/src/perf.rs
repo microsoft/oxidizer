@@ -1,9 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 #[cfg(target_os = "linux")]
-use std::os::fd::AsFd as _;
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -145,9 +146,10 @@ impl Control {
         if let Some(control) = TEST_PERF_CONTROL.with_borrow_mut(Option::take) {
             return Ok(control);
         }
-        let (control, acknowledgement) = Self::connect_with(required_path, |path, read, write| {
-            OpenOptions::new().read(read).write(write).open(path)
-        })?;
+        let (control, acknowledgement) = Self::connect_with(
+            |name| required_path(name, |name| env::var_os(name)),
+            |path, read, write| OpenOptions::new().read(read).write(write).open(path),
+        )?;
         Ok(Self::Native(NativeControl { control, acknowledgement }))
     }
 
@@ -172,19 +174,30 @@ impl Control {
         control_command(&mut native.control, &mut native.acknowledgement, command, |acknowledgement| {
             #[cfg(target_os = "linux")]
             {
-                let mut descriptors = [PollFd::new(acknowledgement.as_fd(), PollFlags::POLLIN)];
-                if poll(&mut descriptors, 30_000_u16).map_err(io::Error::other)? == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "timed out waiting for perf acknowledgement",
-                    ));
-                }
+                wait_for_acknowledgement(acknowledgement, poll)
             }
             #[cfg(not(target_os = "linux"))]
-            let _ = acknowledgement;
-            Ok(())
+            {
+                let _ = acknowledgement;
+                Ok(())
+            }
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_acknowledgement(
+    acknowledgement: &impl AsFd,
+    poll: impl FnOnce(&mut [PollFd<'_>], u16) -> nix::Result<libc::c_int>,
+) -> io::Result<()> {
+    let mut descriptors = [PollFd::new(acknowledgement.as_fd(), PollFlags::POLLIN)];
+    if poll(&mut descriptors, 30_000_u16).map_err(io::Error::other)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "timed out waiting for perf acknowledgement",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -213,8 +226,8 @@ fn control_command<R: io::Read>(
     Ok(())
 }
 
-fn required_path(name: &str) -> Result<PathBuf, io::Error> {
-    env::var_os(name)
+fn required_path(name: &str, environment: impl FnOnce(&str) -> Option<OsString>) -> Result<PathBuf, io::Error> {
+    environment(name)
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("missing {name}")))
 }
@@ -222,6 +235,25 @@ fn required_path(name: &str) -> Result<PathBuf, io::Error> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn control_path_preserves_the_configured_path_or_reports_the_missing_key() {
+        assert_eq!(
+            required_path(CONTROL_ENV, |name| {
+                assert_eq!(name, CONTROL_ENV);
+                Some("control-channel".into())
+            })
+            .unwrap(),
+            PathBuf::from("control-channel")
+        );
+        let error = required_path(ACK_ENV, |name| {
+            assert_eq!(name, ACK_ENV);
+            None
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(error.to_string(), format!("missing {ACK_ENV}"));
+    }
+
     #[test]
     fn november6_native_control_debug_names_both_distinct_channels() {
         let control = Control::Native(NativeControl {
@@ -540,6 +572,34 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert_eq!(reader.position(), 0);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore = "native poll descriptors are exercised by native and careful tests")]
+    fn acknowledgement_wait_distinguishes_ready_timeout_and_poll_error() {
+        let (acknowledgement, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        for result in [Ok(1), Ok(0), Err(nix::errno::Errno::EINTR)] {
+            let outcome = wait_for_acknowledgement(&acknowledgement, |descriptors, timeout| {
+                assert_eq!(descriptors.len(), 1);
+                assert_eq!(descriptors[0].events(), PollFlags::POLLIN);
+                assert_eq!(timeout, 30_000);
+                result
+            });
+            match result {
+                Ok(1) => outcome.unwrap(),
+                Ok(0) => {
+                    let error = outcome.unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                    assert!(error.to_string().contains("acknowledgement"));
+                }
+                Err(errno) => {
+                    let error = outcome.unwrap_err();
+                    assert_eq!(error.get_ref().unwrap().downcast_ref::<nix::errno::Errno>(), Some(&errno));
+                }
+                Ok(other) => panic!("unexpected poll result fixture {other}"),
+            }
+        }
     }
 
     #[test]

@@ -101,15 +101,17 @@ many_cpus = { workspace = true, features = ["test-util"] }
 metabench = { path = "../metabench" }
 nonempty = { workspace = true }
 observed = { path = "../observed" }
-ohno = { path = "../ohno", features = ["app-err"] }
+ohno = { workspace = true, features = ["app-err"] }
 performables = { path = "../performables", features = ["seismograph"] }
 pin-project = { workspace = true }
-plurality = { path = "../plurality", features = ["std"] }
+plurality = { workspace = true, features = ["std"] }
+rallocator = { path = "../rallocator" }
 seismograph = { path = "../seismograph", features = ["monitor"] }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 seismograph_runtime = { path = "../seismograph_runtime", features = ["test-util"] }
 smallvec = { workspace = true }
 static_assertions = { workspace = true }
+tempfile.workspace = true
 testing_aids = { path = "../testing_aids" }
 thread_aware = { path = "../thread_aware", features = ["std", "derive", "test-utils"] }
 tick = { path = "../tick", features = ["test-util"] }
@@ -157,6 +159,10 @@ required-features = ["macros"]
 
 [[example]]
 name = "arty_hooks"
+required-features = ["macros"]
+
+[[example]]
+name = "arty_monitoring"
 required-features = ["macros"]
 
 # >>> anvil-managed: anvil-lints

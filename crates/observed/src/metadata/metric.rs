@@ -62,6 +62,8 @@ pub struct MetricDescription {
     /// [UCUM]: https://ucum.org/ucum
     unit: &'static str,
     value_kind: MetricValueKind,
+    /// Bucket boundaries of a histogram. `None` if unset.
+    boundaries: Option<&'static [f64]>,
 }
 
 impl MetricDescription {
@@ -79,6 +81,7 @@ impl MetricDescription {
             description,
             unit,
             value_kind,
+            boundaries: None,
         }
     }
 
@@ -89,6 +92,23 @@ impl MetricDescription {
     #[must_use]
     pub const fn value_kind(&self) -> MetricValueKind {
         self.value_kind
+    }
+
+    /// Sets the bucket boundaries of a histogram. An empty list asks for a histogram without buckets.
+    ///
+    /// An exporter that creates an OpenTelemetry histogram for the instrument passes the
+    /// boundaries to it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a boundary is not finite or not greater than the boundary before it, which
+    /// OpenTelemetry requires. In a `const`, such as the one that `#[event]` generates, the build
+    /// fails instead.
+    #[must_use]
+    pub const fn with_boundaries(mut self, boundaries: &'static [f64]) -> Self {
+        check_boundaries(boundaries);
+        self.boundaries = Some(boundaries);
+        self
     }
 
     /// Returns the `OTel` instrument name.
@@ -113,6 +133,23 @@ impl MetricDescription {
     #[must_use]
     pub const fn unit(&self) -> &'static str {
         self.unit
+    }
+
+    /// Returns the bucket boundaries of a histogram, or `None` if unset.
+    #[must_use]
+    pub const fn boundaries(&self) -> Option<&'static [f64]> {
+        self.boundaries
+    }
+}
+
+/// Panics unless each boundary is finite and greater than the boundary before it.
+const fn check_boundaries(boundaries: &[f64]) {
+    if let [boundary, rest @ ..] = boundaries {
+        assert!(boundary.is_finite(), "a histogram boundary must be finite");
+        if let [next, ..] = rest {
+            assert!(*boundary < *next, "histogram boundaries must be in strictly increasing order");
+        }
+        check_boundaries(rest);
     }
 }
 
@@ -192,5 +229,31 @@ mod tests {
 
         assert_eq!(desc.description(), "server duration");
         assert_eq!(desc.unit(), "ms");
+    }
+
+    #[test]
+    fn metric_description_keeps_the_boundaries_it_is_given() {
+        let plain = MetricDescription::new("http.server.duration", InstrumentKind::Histogram, "", "s", MetricValueKind::F64);
+        let without_buckets = plain.with_boundaries(&[]);
+        let bucketed = plain.with_boundaries(&[0.5, 1.0]);
+
+        assert_eq!(
+            (plain.boundaries(), without_buckets.boundaries(), bucketed.boundaries()),
+            (None, Some(&[][..]), Some(&[0.5, 1.0][..]))
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a histogram boundary must be finite")]
+    fn boundary_that_is_not_finite_panics() {
+        let _ = MetricDescription::new("http.server.duration", InstrumentKind::Histogram, "", "s", MetricValueKind::F64)
+            .with_boundaries(&[0.5, f64::INFINITY]);
+    }
+
+    #[test]
+    #[should_panic(expected = "histogram boundaries must be in strictly increasing order")]
+    fn repeated_boundary_panics() {
+        let _ = MetricDescription::new("http.server.duration", InstrumentKind::Histogram, "", "s", MetricValueKind::F64)
+            .with_boundaries(&[0.5, 1.0, 1.0]);
     }
 }

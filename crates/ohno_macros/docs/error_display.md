@@ -74,8 +74,8 @@ the offending term for an argument error.
 An error covering more than one token has to be built with
 `syn::Error::new_spanned`, not from a node span. A node span covers the whole
 node only where `Span::join` exists, and shrinks to the first token elsewhere.
-The same error would then underline different amounts of code on different
-toolchains, and no single `.stderr` snapshot could match both.
+This would make the diagnostic underline different amounts of source on
+different toolchains.
 
 ## What gets rejected
 

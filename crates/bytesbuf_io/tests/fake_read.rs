@@ -9,8 +9,8 @@
 mod testing_fake_read {
     use bytesbuf::BytesView;
     use bytesbuf::mem::{GlobalPool, Memory};
-    use bytesbuf_io::ReadExt;
     use bytesbuf_io::testing::FakeRead;
+    use bytesbuf_io::{Read, ReadExt};
     use new_zealand::nz;
     use testing_aids::async_test;
 
@@ -50,7 +50,7 @@ mod testing_fake_read {
             let mut read_stream = FakeRead::builder().contents(test_data).max_read_size(nz!(2)).build();
 
             // He
-            let mut payload = read_stream.read_any().await.unwrap().consume_all();
+            let mut payload = Read::read_any(&mut read_stream).await.unwrap().consume_all();
             assert_eq!(payload.len(), 2);
             assert_eq!(payload.get_byte(), b'H');
             assert_eq!(payload.get_byte(), b'e');

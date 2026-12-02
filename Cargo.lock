@@ -177,7 +177,7 @@ dependencies = [
  "many_cpus",
  "observed",
  "observed_testing",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "static_assertions",
  "testing_aids",
  "thread_aware",
@@ -270,16 +270,18 @@ dependencies = [
  "metabench",
  "nonempty",
  "observed",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "performables",
  "pin-project",
- "plurality 0.2.5",
+ "plurality 0.2.4",
+ "rallocator",
  "scopeguard",
  "seismograph",
  "seismograph_protocol",
  "seismograph_runtime",
  "smallvec",
  "static_assertions",
+ "tempfile",
  "testing_aids",
  "thread_aware",
  "thread_aware_core",
@@ -297,10 +299,12 @@ dependencies = [
  "gungraun",
  "metabench",
  "nm",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "performables",
  "pin-project",
- "plurality 0.2.5",
+ "plurality 0.2.4",
+ "seismograph",
+ "seismograph_runtime",
  "static_assertions",
  "thread_aware",
  "thread_aware_core",
@@ -895,7 +899,7 @@ dependencies = [
  "new_zealand",
  "nm",
  "performables",
- "plurality 0.2.5",
+ "plurality 0.2.4",
  "seismograph",
  "seismograph_io",
  "smallvec",
@@ -914,7 +918,7 @@ dependencies = [
  "futures",
  "futures-core",
  "new_zealand",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "testing_aids",
  "trait-variant",
 ]
@@ -961,7 +965,7 @@ dependencies = [
  "criterion",
  "foldhash 0.2.0",
  "moka",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "performables",
  "thread_aware",
  "tokio",
@@ -981,7 +985,7 @@ name = "cachet_tier"
 version = "0.6.2"
 dependencies = [
  "dynosaur",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "parking_lot 0.13.0",
  "recoverable",
  "tick",
@@ -1790,20 +1794,19 @@ dependencies = [
  "fetch_options",
  "fetch_tls",
  "fundle",
+ "future_assert",
  "futures",
  "http",
  "http_compression",
  "http_extensions",
+ "http_telemetry",
  "hyper-util",
  "insta",
  "layered",
  "native-tls",
- "observed_destination_core",
- "observed_destination_stdout",
- "ohno 0.5.5",
- "opentelemetry",
- "opentelemetry-semantic-conventions",
- "opentelemetry_sdk",
+ "observed",
+ "observed_testing",
+ "ohno 0.5.4",
  "performables",
  "rustls",
  "rustls-platform-verifier",
@@ -1811,7 +1814,6 @@ dependencies = [
  "seatbelt_http",
  "serde",
  "serde_json",
- "smallvec",
  "static_assertions",
  "tempfile",
  "templated_uri",
@@ -1852,9 +1854,9 @@ dependencies = [
  "anyspawn",
  "bytes",
  "bytesbuf",
- "ctor",
  "fetch_options",
  "fetch_tls",
+ "future_assert",
  "futures",
  "http",
  "http-body-util",
@@ -1865,22 +1867,19 @@ dependencies = [
  "insta",
  "layered",
  "native-tls",
- "ohno 0.5.5",
- "opentelemetry",
- "opentelemetry-semantic-conventions",
- "opentelemetry_sdk",
+ "observed",
+ "observed_testing",
+ "ohno 0.5.4",
  "pin-project",
  "rcgen",
  "rustls",
  "seatbelt",
  "templated_uri",
- "testing_aids",
  "tick",
  "tokio",
  "tokio-native-tls",
  "tokio-rustls",
  "tower",
- "tracing",
  "wiremock",
 ]
 
@@ -1901,7 +1900,7 @@ dependencies = [
  "http",
  "insta",
  "native-tls",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "rstest",
  "rustls",
  "rustls-pki-types",
@@ -1926,7 +1925,7 @@ dependencies = [
  "http-body-util",
  "http_extensions",
  "observed",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "tick",
  "tokio",
 ]
@@ -1954,9 +1953,9 @@ dependencies = [
  "mockall",
  "observed",
  "observed_testing",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "performables",
- "plurality 0.2.5",
+ "plurality 0.2.4",
  "quinn",
  "rcgen",
  "recoverable",
@@ -2079,7 +2078,6 @@ name = "fundle"
 version = "0.4.2"
 dependencies = [
  "fundle_macros",
- "trybuild",
 ]
 
 [[package]]
@@ -2517,7 +2515,7 @@ dependencies = [
  "http_extensions",
  "layered",
  "mime",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "seatbelt",
  "smallvec",
  "tokio",
@@ -2543,7 +2541,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "layered",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "pin-project",
  "recoverable",
  "serde",
@@ -2624,7 +2622,7 @@ dependencies = [
  "metabench",
  "observed",
  "observed_testing",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "parking_lot 0.13.0",
  "routerama",
  "smallvec",
@@ -2889,10 +2887,10 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "static_assertions",
  "string-interner",
  "string_cache",
  "symbol_table",
- "trybuild",
  "ustr",
 ]
 
@@ -3104,7 +3102,7 @@ dependencies = [
  "criterion",
  "futures",
  "pin-project-lite",
- "plurality 0.2.5",
+ "plurality 0.2.4",
  "static_assertions",
  "tokio",
  "tower",
@@ -3328,7 +3326,7 @@ dependencies = [
  "libc",
  "metabench_macros",
  "nix 0.32.0",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "regex",
  "serde",
  "serde_json",
@@ -3479,7 +3477,7 @@ name = "msvc_spectre_libs_build"
 version = "0.1.4"
 dependencies = [
  "cc",
- "ohno 0.5.5",
+ "ohno 0.5.4",
 ]
 
 [[package]]
@@ -3709,7 +3707,7 @@ dependencies = [
  "data_privacy",
  "metabench",
  "observed_macros",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "opentelemetry",
  "opentelemetry_sdk",
  "performables",
@@ -3790,7 +3788,7 @@ dependencies = [
  "alloc_tracker",
  "ctor",
  "observed",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "performables",
  "quick-xml",
  "static_assertions",
@@ -3845,7 +3843,6 @@ dependencies = [
  "regex",
  "testing_aids",
  "tokio",
- "trybuild",
  "typeid",
 ]
 
@@ -3863,6 +3860,8 @@ name = "ohno_macros"
 version = "0.5.5"
 dependencies = [
  "ohno_macros_impl 0.5.5",
+ "proc-macro2",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -3969,12 +3968,6 @@ dependencies = [
  "pin-project-lite",
  "thiserror",
 ]
-
-[[package]]
-name = "opentelemetry-semantic-conventions"
-version = "0.33.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a3cf639fefd3e852869114f9925b578da6dd8e99281a2089bb0e773ead46962"
 
 [[package]]
 name = "opentelemetry_sdk"
@@ -4157,7 +4150,6 @@ dependencies = [
  "thread_aware",
  "thread_aware_core",
  "tokio",
- "trybuild",
  "windows-sys 0.61.2",
 ]
 
@@ -4401,6 +4393,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process_health"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "data_privacy",
+ "foldhash 0.2.0",
+ "future_assert",
+ "futures",
+ "observed",
+ "observed_testing",
+ "performables",
+ "static_assertions",
+ "testing_aids",
+ "thread_aware",
+ "tick",
 ]
 
 [[package]]
@@ -4770,7 +4780,7 @@ name = "recoverable"
 version = "0.3.1"
 dependencies = [
  "insta",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "static_assertions",
  "testing_aids",
 ]
@@ -5189,7 +5199,7 @@ dependencies = [
  "layered",
  "observed_destination_core",
  "observed_destination_stdout",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "opentelemetry",
  "opentelemetry_sdk",
  "recoverable",
@@ -5215,7 +5225,7 @@ dependencies = [
  "http",
  "http_extensions",
  "layered",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "seatbelt",
  "templated_uri",
  "tick",
@@ -5300,8 +5310,6 @@ name = "seismograph_runtime"
 version = "0.6.0"
 dependencies = [
  "seismograph",
- "static_assertions",
- "tick",
 ]
 
 [[package]]
@@ -5374,15 +5382,6 @@ checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
 dependencies = [
  "itoa",
  "serde",
- "serde_core",
-]
-
-[[package]]
-name = "serde_spanned"
-version = "1.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c"
-dependencies = [
  "serde_core",
 ]
 
@@ -5683,12 +5682,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
-name = "target-tuple"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "876fef147edbcbddc8ac5cbbba92c7b86519e314e86638596c09673b2ed01e7f"
-
-[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5709,13 +5702,12 @@ dependencies = [
  "data_privacy",
  "gungraun",
  "http",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "serde",
  "serde_json",
  "static_assertions",
  "templated_uri_macros",
  "tokio",
- "trybuild",
  "uuid",
 ]
 
@@ -5733,20 +5725,11 @@ dependencies = [
  "chumsky",
  "darling",
  "insta",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "prettyplease 0.3.0",
  "proc-macro2",
  "quote",
  "syn 3.0.9",
-]
-
-[[package]]
-name = "termcolor"
-version = "1.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
-dependencies = [
- "winapi-util",
 ]
 
 [[package]]
@@ -5867,7 +5850,7 @@ dependencies = [
  "jiff",
  "libc",
  "metabench",
- "ohno 0.5.5",
+ "ohno 0.5.4",
  "performables",
  "pin-project-lite",
  "static_assertions",
@@ -6007,21 +5990,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "toml"
-version = "1.1.8+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20489e00e4d8741d6be680764cc12e270655e375a20d1011e844a9c3379e678d"
-dependencies = [
- "indexmap",
- "serde_core",
- "serde_spanned",
- "toml_datetime 1.1.2+spec-1.1.0",
- "toml_parser",
- "toml_writer",
- "winnow 1.0.4",
-]
-
-[[package]]
 name = "toml_datetime"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6067,12 +6035,6 @@ checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
 dependencies = [
  "winnow 1.0.4",
 ]
-
-[[package]]
-name = "toml_writer"
-version = "1.1.3+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
 
 [[package]]
 name = "tonic"
@@ -6264,21 +6226,6 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
-
-[[package]]
-name = "trybuild"
-version = "1.0.122"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62db9c92d704393fbf2132041720cc80b689f2d3f28521015c2ac866223c11b8"
-dependencies = [
- "glob",
- "serde",
- "serde_derive",
- "serde_json",
- "target-tuple",
- "termcolor",
- "toml",
-]
 
 [[package]]
 name = "typeid"

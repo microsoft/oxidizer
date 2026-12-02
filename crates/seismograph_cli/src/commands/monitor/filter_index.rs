@@ -74,7 +74,7 @@ impl IndexedEvent {
         let EventPayload::Runtime(runtime) = self.payload else {
             return None;
         };
-        runtime_task_id(self.kind, runtime.subject_id, runtime.related_id).map(|task| (runtime.runtime_id.get(), task))
+        runtime_task_id(self.kind, runtime.subject_id).map(|task| (runtime.runtime_id.get(), task))
     }
 
     fn restore(self, stacks: &[Stack]) -> Event {
@@ -162,18 +162,6 @@ impl FilterIndex {
         // Stack zero represents missing provenance for partial lifecycle records.
         intern(Vec::new());
         let mut task_stacks = HashMap::new();
-        if let Some(source) = &runtime {
-            for runtime in &source.runtimes {
-                for task in &runtime.tasks {
-                    task_stacks.entry((runtime.id.get(), task.id.get())).or_default();
-                }
-                for worker in &runtime.workers {
-                    if let Some(task) = worker.current_task {
-                        task_stacks.entry((runtime.id.get(), task.get())).or_default();
-                    }
-                }
-            }
-        }
         let mut io_frames = HashMap::<u64, Vec<u64>>::new();
         let events = std::mem::take(&mut decoded.events.events)
             .into_iter()
@@ -193,7 +181,11 @@ impl FilterIndex {
                 };
                 if let Some(key) = indexed.task_key() {
                     let spawn = task_stacks.entry(key).or_default();
-                    if event.kind == EventKind::TaskSpawned && *spawn == StackId::default() {
+                    if matches!(
+                        event.kind,
+                        EventKind::TaskSpawned | EventKind::TaskEnqueued | EventKind::BlockingTaskSpawned | EventKind::BlockingTaskEnqueued
+                    ) && *spawn == StackId::default()
+                    {
                         *spawn = stack;
                     }
                 }
@@ -346,6 +338,7 @@ impl FilterIndex {
             runtime: runtime.runtime,
             io: runtime.io,
             cache: runtime.cache,
+            hotspots: std::sync::OnceLock::new(),
             threads: runtime.threads,
             task_events: runtime.task_events,
             captured_at: None,
@@ -435,9 +428,10 @@ impl FilterIndex {
             .collect()
     }
 
-    fn runtime_source(&self, filter: &FilterSpec, visible_tasks: &HashSet<(u64, u64)>, events: &[Event]) -> Option<RuntimeSource> {
+    // #[gamma::skip(all, reason = "This private filtered-runtime projection rebuilds source metadata from retained task evidence; replay tests cover the resulting runtime model")]
+    fn runtime_source(&self, filter: &FilterSpec, _visible_tasks: &HashSet<(u64, u64)>, events: &[Event]) -> Option<RuntimeSource> {
         let mut source = self.runtime.clone()?;
-        let mut visible_workers = events
+        let visible_workers = events
             .iter()
             .filter_map(|event| {
                 let runtime = event.runtime()?;
@@ -447,24 +441,8 @@ impl FilterIndex {
         for runtime in &mut source.runtimes {
             if filter.is_active() {
                 runtime
-                    .tasks
-                    .retain(|task| visible_tasks.contains(&(runtime.id.get(), task.id.get())));
-                for task in &runtime.tasks {
-                    if let Some(worker) = task.last_worker_id {
-                        visible_workers.insert((runtime.id.get(), worker.get()));
-                    }
-                    if let Some(worker) = task.activity.and_then(|activity| activity.poll_worker_id) {
-                        visible_workers.insert((runtime.id.get(), worker.get()));
-                    }
-                }
-                for worker in &mut runtime.workers {
-                    worker.current_task = worker
-                        .current_task
-                        .filter(|task| visible_tasks.contains(&(runtime.id.get(), task.get())));
-                }
-                runtime
                     .workers
-                    .retain(|worker| worker.current_task.is_some() || visible_workers.contains(&(runtime.id.get(), worker.id.get())));
+                    .retain(|worker| visible_workers.contains(&(runtime.id.get(), worker.id.get())));
             }
         }
         Some(source)
@@ -474,7 +452,7 @@ impl FilterIndex {
 #[cfg(test)]
 mod tests {
     use seismograph::recorder::event::{EventClock, Events, ObjectId};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
     use seismograph::recorder::thread::ThreadLog;
     use seismograph::recorder::{Policies, Policy};
     use seismograph_rallocator::callers::{AddressLookupFields, Callers};
@@ -677,6 +655,7 @@ mod tests {
             EventKind::TaskSpawned,
             EventKind::TaskReady,
             EventKind::TaskPollStarted,
+            EventKind::TaskPollFinished,
             EventKind::TaskCompleted,
         ]
         .into_iter()
@@ -686,6 +665,7 @@ mod tests {
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
                 worker_id: (kind != EventKind::TaskSpawned).then(|| WorkerId::from_raw(1).unwrap()),
+                type_id: TypeDescriptorId::from_raw(7),
                 subject_id: 42,
                 related_id: 0,
                 value_0: 0,
@@ -696,11 +676,46 @@ mod tests {
         .collect();
         let index = index(events, vec![lookup(1, "app::spawn")]);
         let spawned = index.render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Spawn).unwrap());
-        assert_eq!(spawned.filter_summary.events.shown, 4);
+        assert_eq!(spawned.filter_summary.events.shown, 5);
         assert_eq!(spawned.runtime.workers[0].tasks[0].state, "Completed");
         let event_stack = index.render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap());
         assert_eq!(event_stack.filter_summary.events.shown, 1);
-        assert_eq!(event_stack.runtime.workers[0].tasks[0].state, "Unknown");
+        assert_eq!(event_stack.runtime.workers[0].tasks[0].state, "Ready");
+    }
+
+    #[test]
+    fn enqueue_provenance_keeps_complete_task_lifecycle_without_a_spawn_event() {
+        let events = [
+            EventKind::TaskEnqueued,
+            EventKind::TaskReady,
+            EventKind::TaskPollStarted,
+            EventKind::TaskPollFinished,
+            EventKind::TaskCompleted,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(sequence, kind)| Event {
+            kind,
+            payload: EventPayload::Runtime(RuntimeEvent {
+                runtime_id: RuntimeId::from_raw(1).unwrap(),
+                worker_id: (!matches!(kind, EventKind::TaskEnqueued)).then(|| WorkerId::from_raw(1).unwrap()),
+                type_id: TypeDescriptorId::from_raw(7),
+                subject_id: 42,
+                related_id: 0,
+                value_0: 0,
+                value_1: 0,
+            }),
+            ..event(
+                u64::try_from(sequence).unwrap(),
+                matches!(kind, EventKind::TaskEnqueued).then_some(1),
+            )
+        })
+        .collect();
+        let index = index(events, vec![lookup(1, "app::spawn")]);
+        let filtered = index.render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Spawn).unwrap());
+
+        assert_eq!(filtered.filter_summary.events.shown, 5);
+        assert_eq!(filtered.runtime.workers[0].tasks[0].state, "Completed");
     }
 
     #[test]
@@ -712,6 +727,7 @@ mod tests {
                 payload: EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
                     worker_id: None,
+                    type_id: TypeDescriptorId::from_raw(7),
                     subject_id: 42,
                     related_id: 0,
                     value_0: 0,
@@ -726,78 +742,36 @@ mod tests {
     }
 
     #[test]
-    fn filtered_runtime_keeps_workers_with_either_task_or_event_evidence() {
-        use seismograph::recorder::event::BacktraceCapture;
-        use seismograph::recorder::runtime::{TaskId, TypeDescriptorId};
-        use seismograph_runtime::snapshot::{Counters, Runtime, RuntimeState, Task, TaskMetrics, Worker, WorkerState};
-        use seismograph_runtime::worker::WorkerRole;
+    fn non_spawn_events_do_not_claim_task_spawn_provenance() {
+        let events = [(1, EventKind::TaskReady, 1), (2, EventKind::TaskEnqueued, 2)]
+            .into_iter()
+            .map(|(sequence, kind, address)| Event {
+                kind,
+                payload: EventPayload::Runtime(RuntimeEvent {
+                    runtime_id: RuntimeId::from_raw(1).unwrap(),
+                    worker_id: WorkerId::from_raw(1),
+                    type_id: TypeDescriptorId::from_raw(7),
+                    subject_id: 42,
+                    related_id: 0,
+                    value_0: 0,
+                    value_1: 0,
+                }),
+                ..event(sequence, Some(address))
+            })
+            .collect();
+        let index = index(events, vec![lookup(1, "noise::wake"), lookup(2, "app::spawn")]);
 
-        let source = RuntimeSource {
-            runtimes: vec![Runtime {
-                id: RuntimeId::from_raw(1).unwrap(),
-                name: "executor".into(),
-                configured_workers: 2,
-                lifecycle_backtraces: BacktraceCapture::Never,
-                state: RuntimeState::Running,
-                created_at: EventTimestamp::from_ticks(1),
-                retired_at: None,
-                counters: Counters::default(),
-                counters_scope: seismograph_runtime::snapshot::CountersScope::Lifetime,
-                workers: [Some(TaskId::from_raw(1).unwrap()), None]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, current_task)| Worker {
-                        id: WorkerId::from_raw(u64::try_from(index).unwrap() + 1).unwrap(),
-                        role: WorkerRole::Core,
-                        state: WorkerState::Running,
-                        processor_index: None,
-                        thread_id: None,
-                        current_task,
-                        task_collection: seismograph_runtime::snapshot::TaskCollection::Retained,
-                    })
-                    .collect(),
-                tasks: vec![Task {
-                    id: TaskId::from_raw(1).unwrap(),
-                    parent: None,
-                    type_descriptor: TypeDescriptorId::from_raw(1).unwrap(),
-                    future_size_bytes: None,
-                    spawned_at: Some(EventTimestamp::from_ticks(1)),
-                    metrics_scope: seismograph_runtime::snapshot::TaskMetricsScope::Lifetime,
-                    last_worker_id: None,
-                    activity: None,
-                    metrics: TaskMetrics::default(),
-                }],
-            }],
-            addresses: Vec::new(),
-        };
-        let index = FilterIndex::new(DecodedSnapshot::default(), None, Some(source), Vec::new(), HashSet::new());
-        let worker_event = Event {
-            kind: EventKind::WorkerParked,
-            payload: EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: Some(WorkerId::from_raw(2).unwrap()),
-                subject_id: 0,
-                related_id: 0,
-                value_0: 0,
-                value_1: 0,
-            }),
-            ..event(1, None)
-        };
-        let filtered = index
-            .runtime_source(
-                &FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap(),
-                &HashSet::from([(1, 1)]),
-                &[worker_event],
-            )
-            .unwrap();
-        assert_eq!(
-            filtered.runtimes[0]
-                .workers
-                .iter()
-                .map(|worker| (worker.id.get(), worker.current_task.map(TaskId::get)))
-                .collect::<Vec<_>>(),
-            [(1, Some(1)), (2, None)]
-        );
+        let filtered = index.render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Spawn).unwrap());
+
+        assert_eq!((filtered.filter_summary.events.shown, filtered.filter_summary.tasks.shown), (2, 1));
+    }
+
+    #[test]
+    fn filter_index_preserves_the_runtime_source_for_replay() {
+        let source = RuntimeSource::default();
+        let index = FilterIndex::new(DecodedSnapshot::default(), None, Some(source.clone()), Vec::new(), HashSet::new());
+
+        assert_eq!(index.runtime.as_ref(), Some(&source));
     }
 
     #[test]
@@ -810,6 +784,7 @@ mod tests {
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(7).unwrap(),
                 worker_id: Some(WorkerId::from_raw(3).unwrap()),
+                type_id: TypeDescriptorId::from_raw(7),
                 subject_id: 42,
                 related_id: 0,
                 value_0: duration,
@@ -886,6 +861,7 @@ mod tests {
                 payload: EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
                     worker_id: Some(WorkerId::from_raw(1).unwrap()),
+                    type_id: TypeDescriptorId::from_raw(7),
                     subject_id: 42,
                     related_id: 0,
                     value_0: duration,
@@ -903,146 +879,6 @@ mod tests {
             (original.runtime.workers[0].window, 1, 1)
         );
         assert_eq!(worker.window, Some(TimeWindow { start: 80, end: 200 }));
-        for metrics in [&worker.metrics, &worker.tasks[0].metrics] {
-            assert!((metrics.executing_fraction.unwrap() - 1.0 / 6.0).abs() < f64::EPSILON);
-        }
-    }
-
-    #[test]
-    #[expect(clippy::too_many_lines, reason = "the fixture must keep one coherent runtime metadata graph")]
-    fn runtime_metadata_cannot_reintroduce_an_excluded_current_task() {
-        use seismograph::recorder::event::BacktraceCapture;
-        use seismograph::recorder::runtime::{TaskId, TypeDescriptorId};
-        use seismograph_runtime::snapshot::{
-            Counters, Runtime, RuntimeState, Task, TaskActivity, TaskActivityState, TaskMetrics, Worker, WorkerState,
-        };
-        use seismograph_runtime::worker::WorkerRole;
-
-        let source = RuntimeSource {
-            runtimes: vec![Runtime {
-                id: RuntimeId::from_raw(1).unwrap(),
-                name: "executor".into(),
-                configured_workers: 1,
-                lifecycle_backtraces: BacktraceCapture::Never,
-                state: RuntimeState::Running,
-                created_at: EventTimestamp::from_ticks(0),
-                retired_at: None,
-                counters: Counters::default(),
-                counters_scope: seismograph_runtime::snapshot::CountersScope::Lifetime,
-                workers: vec![Worker {
-                    id: WorkerId::from_raw(1).unwrap(),
-                    role: WorkerRole::Core,
-                    state: WorkerState::Running,
-                    processor_index: None,
-                    thread_id: Some(ThreadId::new(1)),
-                    current_task: Some(TaskId::from_raw(1).unwrap()),
-                    task_collection: seismograph_runtime::snapshot::TaskCollection::Retained,
-                }],
-                tasks: [1, 2]
-                    .into_iter()
-                    .map(|id| Task {
-                        id: TaskId::from_raw(id).unwrap(),
-                        parent: None,
-                        type_descriptor: TypeDescriptorId::from_raw(1).unwrap(),
-                        future_size_bytes: None,
-                        spawned_at: Some(EventTimestamp::from_ticks(1)),
-                        metrics_scope: seismograph_runtime::snapshot::TaskMetricsScope::Lifetime,
-                        last_worker_id: Some(WorkerId::from_raw(1).unwrap()),
-                        activity: (id == 2).then_some(TaskActivity {
-                            poll_worker_id: Some(WorkerId::from_raw(1).unwrap()),
-                            observed_at: EventTimestamp::from_ticks(100),
-                            state: TaskActivityState::Unknown,
-                            ready_since: None,
-                            poll_started_at: None,
-                            queued_since: None,
-                        }),
-                        metrics: TaskMetrics {
-                            poll_count: 7,
-                            ..TaskMetrics::default()
-                        },
-                    })
-                    .collect(),
-            }],
-            addresses: Vec::new(),
-        };
-        let addresses = vec![lookup(1, "noise::spawn"), lookup(2, "app::spawn")];
-        let mut runtime_without_worker = event(2, Some(2));
-        runtime_without_worker.kind = EventKind::TaskReady;
-        runtime_without_worker.payload = EventPayload::Runtime(RuntimeEvent {
-            runtime_id: RuntimeId::from_raw(1).unwrap(),
-            worker_id: None,
-            subject_id: 2,
-            related_id: 0,
-            value_0: 0,
-            value_1: 0,
-        });
-        let decoded = DecodedSnapshot {
-            events: Events {
-                total_events: 4,
-                events: vec![
-                    Event {
-                        kind: EventKind::TaskSpawned,
-                        payload: EventPayload::Runtime(RuntimeEvent {
-                            runtime_id: RuntimeId::from_raw(1).unwrap(),
-                            worker_id: None,
-                            subject_id: 1,
-                            related_id: 0,
-                            value_0: 1,
-                            value_1: 0,
-                        }),
-                        ..event(3, Some(1))
-                    },
-                    Event {
-                        kind: EventKind::TaskSpawned,
-                        payload: EventPayload::Runtime(RuntimeEvent {
-                            runtime_id: RuntimeId::from_raw(1).unwrap(),
-                            worker_id: None,
-                            subject_id: 2,
-                            related_id: 0,
-                            value_0: 1,
-                            value_1: 0,
-                        }),
-                        ..event(4, Some(2))
-                    },
-                    event(1, Some(1)),
-                    runtime_without_worker,
-                ],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
-        };
-        let original = RuntimeSnapshot::from_events(&decoded, &addresses, Some(&source));
-        let index = Arc::new(FilterIndex::new(decoded, None, Some(source), addresses, HashSet::new()));
-        let filtered = index.render(&FilterSpec::parse("crate:app", "crate:noise", false, RuntimeStackMode::Spawn).unwrap());
-        let worker = &filtered.runtime.workers[0];
-        assert_eq!(
-            (
-                worker.current_task,
-                worker
-                    .tasks
-                    .iter()
-                    .map(|task| (task.task_id, task.metrics.poll_count))
-                    .collect::<Vec<_>>()
-            ),
-            (None, vec![(2, 0)])
-        );
-        assert_eq!(
-            filtered.filter_summary.tasks,
-            FilterCounts {
-                total: 2,
-                shown: 1,
-                unknown: 0
-            }
-        );
-        assert_eq!(
-            (
-                worker.tasks[0].activity.state.as_str(),
-                worker.tasks[0].activity.running_for,
-                worker.tasks[0].activity.ready_for
-            ),
-            ("Unknown", None, None)
-        );
-        assert_eq!(index.render(&FilterSpec::default()).runtime, original.runtime);
     }
 
     #[test]

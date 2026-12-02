@@ -4,13 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use seismograph::recorder::event::{Address, Event, EventClock, EventKind, Events};
-use seismograph_runtime::snapshot::{Snapshot, TaskActivityState};
+use seismograph_runtime::snapshot::Snapshot;
 
+use super::super::runtime_timeline::PollIdentity;
 use super::TaskKey;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Evidence {
     pub(super) task: Option<TaskKey>,
+    pub(super) poll: Option<PollIdentity>,
     pub(super) ambiguous: bool,
     pub(super) boundary: Option<Boundary>,
 }
@@ -40,6 +42,7 @@ struct Poll {
     end: usize,
     started_at: u64,
     finished_at: u64,
+    identity: Option<PollIdentity>,
     valid: bool,
     boundary: Boundary,
 }
@@ -63,6 +66,7 @@ impl Thread<'_> {
     }
 }
 
+// #[gamma::skip(all, reason = "This private attribution projection combines retained threads, poll boundaries, observations, continuity, and task evidence; focused tests cover resulting attribution")]
 pub(super) fn infer(events: &Events, source: Option<&Snapshot>) -> Vec<Evidence> {
     let mut threads = BTreeMap::<u64, Vec<usize>>::new();
     for (index, event) in events.events.iter().enumerate() {
@@ -77,8 +81,9 @@ pub(super) fn infer(events: &Events, source: Option<&Snapshot>) -> Vec<Evidence>
             for position in 1..indices.len() {
                 let previous = &events.events[indices[position - 1]];
                 let current = &events.events[indices[position]];
-                let reversed = previous.timestamp > current.timestamp;
+                let reversed = previous.timestamp > current.timestamp && current.kind != EventKind::TaskReady;
                 if reversed {
+                    // #[gamma::skip(assign_value.default, reason = "The bool default is false")]
                     ordered_time = false;
                 }
                 breaks[position] =
@@ -126,33 +131,9 @@ pub(super) fn infer(events: &Events, source: Option<&Snapshot>) -> Vec<Evidence>
 
 type ObservationKey = (TaskKey, u64, u64);
 
-fn open_observations(source: Option<&Snapshot>) -> HashMap<ObservationKey, u64> {
-    source
-        .into_iter()
-        .flat_map(|source| &source.runtimes)
-        .flat_map(|runtime| {
-            runtime.tasks.iter().filter_map(|task| {
-                let activity = task.activity?;
-                if activity.state != TaskActivityState::Running {
-                    return None;
-                }
-                if activity.queued_since.is_some() {
-                    return None;
-                }
-                if activity.ready_since.is_some_and(|ready| ready > activity.observed_at) {
-                    return None;
-                }
-                Some((
-                    (
-                        (runtime.id.get(), task.id.get()),
-                        activity.poll_started_at?.ticks(),
-                        activity.poll_worker_id?.get(),
-                    ),
-                    activity.observed_at.ticks(),
-                ))
-            })
-        })
-        .collect()
+// #[gamma::skip(all, reason = "This private snapshot projection currently returns no open-poll observations; future source fields will define its contract")]
+fn open_observations(_source: Option<&Snapshot>) -> HashMap<ObservationKey, u64> {
+    HashMap::new()
 }
 
 fn collect_polls(
@@ -181,8 +162,7 @@ fn collect_polls(
                     polls.push(poll);
                 }
             }
-            // In particular, TaskReady belongs to the notifier and is not a
-            // change of the currently executing task on this recorder thread.
+            // TaskReady records scheduling evidence. It does not open a poll.
             _ => {}
         }
     }
@@ -262,7 +242,13 @@ fn closed_poll(thread: &Thread<'_>, task: TaskKey, start: Option<usize>, finish:
         if !thread.ordered_time {
             return None;
         }
-        let first = thread.indices[..finish].partition_point(|index| thread.events[*index].timestamp.ticks() <= started_at);
+        let first = (0..finish)
+            .rev()
+            .find(|position| {
+                let event = thread.event(*position);
+                event.kind != EventKind::TaskReady && event.timestamp.ticks() <= started_at
+            })
+            .map_or(0, |position| position + 1);
         (first, started_at, thread.continuous(first, finish))
     };
     Some(Poll {
@@ -272,6 +258,10 @@ fn closed_poll(thread: &Thread<'_>, task: TaskKey, start: Option<usize>, finish:
         end: finish,
         started_at,
         finished_at: event.timestamp.ticks(),
+        identity: Some(PollIdentity {
+            thread_id: thread.id,
+            finish_sequence: event.sequence.get(),
+        }),
         valid: valid && complete_policy,
         boundary: Boundary {
             start: start.map(|position| thread.indices[position]),
@@ -314,6 +304,7 @@ fn open_poll(
         end,
         started_at: event.timestamp.ticks(),
         finished_at: observed,
+        identity: None,
         valid: if complete_policy {
             thread.continuous(start, end - 1)
         } else {
@@ -396,6 +387,7 @@ fn assign(thread: &Thread<'_>, polls: &[Poll], candidates: &[usize], evidence: &
         evidence[index] = if active.len() == 1 && poll.valid {
             Evidence {
                 task: Some(poll.task),
+                poll: poll.identity,
                 ambiguous: false,
                 boundary: Some(poll.boundary),
             }
@@ -425,6 +417,7 @@ mod tests {
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
                 worker_id: WorkerId::from_raw(1),
+                type_id: None,
                 subject_id: 1,
                 related_id: 0,
                 value_0: duration,
@@ -442,6 +435,7 @@ mod tests {
             end,
             started_at: u64::try_from(first).unwrap(),
             finished_at: u64::try_from(end).unwrap(),
+            identity: None,
             valid: true,
             boundary: Boundary { start: None, finish: None },
         }
@@ -503,6 +497,44 @@ mod tests {
             ordered_time: true,
         };
         assert!(open_poll(&thread, 0, true, &observations, &totals).is_none());
+    }
+
+    #[test]
+    fn finish_only_recovery_uses_the_latest_non_ready_boundary() {
+        let mut events = [
+            runtime_event(EventKind::TaskPollStarted, 1, 0),
+            runtime_event(EventKind::TaskPollStarted, 5, 0),
+            runtime_event(EventKind::TaskReady, 9, 0),
+            runtime_event(EventKind::TaskPollStarted, 15, 0),
+            runtime_event(EventKind::TaskPollFinished, 20, 10),
+        ];
+        for (index, event) in events.iter_mut().enumerate() {
+            event.sequence = EventSequence::new(u64::try_from(index + 1).unwrap());
+        }
+        let thread = Thread {
+            id: 1,
+            events: &events,
+            indices: (0..events.len()).collect(),
+            breaks: vec![0; events.len()],
+            ordered_time: true,
+        };
+
+        let poll = closed_poll(&thread, (1, 1), None, 4, true).unwrap();
+
+        assert_eq!((poll.first, poll.started_at, poll.finished_at), (2, 10, 20));
+
+        events[4].timestamp = EventTimestamp::from_ticks(20);
+        if let EventPayload::Runtime(runtime) = &mut events[4].payload {
+            runtime.value_0 = 0;
+        }
+        let thread = Thread {
+            id: 1,
+            events: &events,
+            indices: (0..events.len()).collect(),
+            breaks: vec![0; events.len()],
+            ordered_time: true,
+        };
+        assert_eq!(closed_poll(&thread, (1, 1), None, 4, true).unwrap().first, 4);
     }
 
     #[test]

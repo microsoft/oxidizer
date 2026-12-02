@@ -293,38 +293,102 @@ pub enum EventKind {
     WorkerParked,
     /// A runtime worker unparked.
     WorkerUnparked,
-    /// A task was assigned its process identity.
+    /// An asynchronous task was assigned its process identity.
     ///
-    /// In the fixed runtime payload, `value_0` is the type descriptor and
-    /// `value_1` is the concrete future or synchronous task body's inline size
-    /// plus one. Zero means unknown (including older producers); one means a
-    /// known zero-byte body. Excludes runtime wrappers and separate allocations.
+    /// Values:
+    ///
+    /// - `worker_id`: Origin worker, when the runtime creates the task on a
+    ///   worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Parent task identity, or zero.
+    /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
+    ///   The size excludes runtime wrappers and separate allocations.
+    /// - `value_1`: Zero.
     TaskSpawned,
-    /// A task was enqueued for execution.
+    /// An asynchronous task was enqueued for execution.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Origin worker, when one exists.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Queue length before the runtime adds the task.
+    /// - `value_1`: Zero.
     TaskEnqueued,
-    /// A task instance was materialized.
+    /// An asynchronous task began its first execution.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Execution worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Queue duration in nanoseconds.
+    /// - `value_1`: Inline body size in bytes. Zero means unknown or zero-byte.
     TaskMaterialized,
     /// A task poll began.
     ///
-    /// In the fixed runtime payload, `value_1` identifies the nanosecond sample
-    /// in `value_0`: `0` means unavailable, `1` is legacy raw wake-to-poll
-    /// latency, and `2` is a coherent scheduler queue wait. Value `2` excludes
-    /// time spent in a preceding poll when that poll requested another wake.
-    /// These are discriminator values, not combinable flag bits.
+    /// Values:
+    ///
+    /// - `worker_id`: Execution worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Scheduler queue wait in nanoseconds. Zero means unavailable
+    ///   or below the clock resolution.
+    /// - `value_1`: Zero.
     TaskPollStarted,
     /// A task poll finished.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Execution worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Poll duration in nanoseconds.
+    /// - `value_1`: Zero.
     TaskPollFinished,
-    /// A task completed successfully.
+    /// An asynchronous task completed successfully.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Execution worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Zero.
+    /// - `value_1`: Zero.
     TaskCompleted,
-    /// A task was canceled.
+    /// An asynchronous task was canceled.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Last execution worker, when one exists.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Zero.
+    /// - `value_1`: Zero.
     TaskCanceled,
-    /// A task panicked.
+    /// An asynchronous task panicked.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Execution worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Zero.
+    /// - `value_1`: Zero.
     TaskPanicked,
-    /// A task instance transfer began.
+    /// Reserved legacy instance-transfer event.
     TransferStarted,
-    /// A task instance changed worker ownership.
+    /// Reserved legacy instance-relocation event.
     InstanceRelocated,
-    /// A task instance transfer finished.
+    /// Reserved legacy instance-transfer completion event.
     TransferFinished,
     /// An exclusive lock guard poisoned its lock during panic unwinding.
     LockPoisoned,
@@ -390,12 +454,20 @@ pub enum EventKind {
     CachePromotionFailed,
     /// A background refresh was already in progress.
     CacheRefreshSuppressed,
-    /// First outstanding wake notification for a task (coalesced until its next poll).
+    /// First outstanding wake notification for a task. Later notifications merge until the next poll.
     ///
-    /// Uses the fixed runtime payload: `subject_id` is the task, `worker_id` is
-    /// absent, and `related_id`, `value_0`, and `value_1` are zero. The timestamp
-    /// is the raw wake time, including notifications during a poll. The event's
-    /// thread is the notifier, not evidence of a polling worker. No stack is captured.
+    /// Values:
+    ///
+    /// - `worker_id`: No worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Zero.
+    /// - `value_1`: Zero.
+    ///
+    /// The timestamp is the wake time, including notifications during a poll.
+    /// The producer writes this event immediately before the next poll. No
+    /// stack is captured.
     TaskReady,
     /// A retained notification was consumed.
     NotifyAccess,
@@ -403,6 +475,74 @@ pub enum EventKind {
     NotifyContention,
     /// A notification was delivered or coalesced into a stored permit.
     NotifySignal,
+    /// A blocking task was assigned its process identity.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Origin worker, when the runtime creates the task on a
+    ///   worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Parent task identity, or zero.
+    /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
+    /// - `value_1`: Zero.
+    BlockingTaskSpawned,
+    /// A blocking task was enqueued for execution.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Origin worker, when one exists.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Queue length before the runtime adds the task.
+    /// - `value_1`: Zero.
+    BlockingTaskEnqueued,
+    /// A blocking task began execution.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Execution worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Queue duration in nanoseconds.
+    /// - `value_1`: Inline body size in bytes. Zero means unknown or zero-byte.
+    BlockingTaskStarted,
+    /// A blocking task completed successfully.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Execution worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Execution duration in nanoseconds.
+    /// - `value_1`: Zero.
+    BlockingTaskCompleted,
+    /// A blocking task was canceled.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Execution worker, when execution started.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Execution duration in nanoseconds, or zero if execution did
+    ///   not start.
+    /// - `value_1`: Zero.
+    BlockingTaskCanceled,
+    /// A blocking task panicked.
+    ///
+    /// Values:
+    ///
+    /// - `worker_id`: Execution worker.
+    /// - `type_id`: Task type descriptor.
+    /// - `subject_id`: Task identity.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Execution duration in nanoseconds.
+    /// - `value_1`: Zero.
+    BlockingTaskPanicked,
 }
 
 impl EventKind {
@@ -492,6 +632,12 @@ impl EventKind {
             Self::NotifyAccess => 84,
             Self::NotifyContention => 85,
             Self::NotifySignal => 86,
+            Self::BlockingTaskSpawned => 88,
+            Self::BlockingTaskEnqueued => 89,
+            Self::BlockingTaskStarted => 90,
+            Self::BlockingTaskCompleted => 91,
+            Self::BlockingTaskCanceled => 92,
+            Self::BlockingTaskPanicked => 93,
         }
     }
 
@@ -581,6 +727,12 @@ impl EventKind {
             82 => Some(Self::CacheRefreshSuppressed),
             83 => Some(Self::TaskReady),
             87 => Some(Self::Reallocation),
+            88 => Some(Self::BlockingTaskSpawned),
+            89 => Some(Self::BlockingTaskEnqueued),
+            90 => Some(Self::BlockingTaskStarted),
+            91 => Some(Self::BlockingTaskCompleted),
+            92 => Some(Self::BlockingTaskCanceled),
+            93 => Some(Self::BlockingTaskPanicked),
             _ => None,
         }
     }
@@ -606,6 +758,12 @@ impl EventKind {
                 | Self::TaskCompleted
                 | Self::TaskCanceled
                 | Self::TaskPanicked
+                | Self::BlockingTaskSpawned
+                | Self::BlockingTaskEnqueued
+                | Self::BlockingTaskStarted
+                | Self::BlockingTaskCompleted
+                | Self::BlockingTaskCanceled
+                | Self::BlockingTaskPanicked
                 | Self::TransferStarted
                 | Self::InstanceRelocated
                 | Self::TransferFinished
@@ -751,6 +909,12 @@ impl EventKind {
             | Self::TaskCompleted
             | Self::TaskCanceled
             | Self::TaskPanicked
+            | Self::BlockingTaskSpawned
+            | Self::BlockingTaskEnqueued
+            | Self::BlockingTaskStarted
+            | Self::BlockingTaskCompleted
+            | Self::BlockingTaskCanceled
+            | Self::BlockingTaskPanicked
             | Self::TransferStarted
             | Self::InstanceRelocated
             | Self::TransferFinished => EventClass::RuntimeTask,
@@ -1011,7 +1175,7 @@ mod tests {
 
     #[test]
     fn every_event_kind_round_trips_its_stable_wire_value() {
-        for value in (1..=49).chain(54..=87) {
+        for value in (1..=49).chain(54..=93) {
             let kind = EventKind::from_wire_value(value).unwrap();
             assert_eq!(kind.wire_value(), value);
         }
@@ -1026,6 +1190,7 @@ mod tests {
         let runtime = RuntimeEvent {
             runtime_id: RuntimeId::from_raw(1).unwrap(),
             worker_id: None,
+            type_id: None,
             subject_id: 2,
             related_id: 3,
             value_0: 4,
@@ -1123,6 +1288,7 @@ mod tests {
             RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
                 worker_id: None,
+                type_id: None,
                 subject_id: 7,
                 related_id: 0,
                 value_0: 0,
