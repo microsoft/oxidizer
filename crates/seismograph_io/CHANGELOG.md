@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.0] - 2026-12-02
+
+- Breaking: Update crates that exchange types from `seismograph` together. This release uses incompatible dependency versions.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Update I/O recording to the new Seismograph contracts.

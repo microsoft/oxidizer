@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.4] - 2026-12-02
+
+- Align the version with the `http_headers` package family.
+- Update the local requirement for `metabench` from `^0.3.1` to `^0.3.2` in development dependencies.
+
 ## [0.1.3] - 2026-11-24
 
 - Expand scalar, SIMD, portable-dispatch, and URI validation regression coverage.

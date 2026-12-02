@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.2] - 2026-12-02
+
+- Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.3.1] - 2026-11-02
 
 - Simplify recovery documentation. Error classifications, recovery signatures, and behavior do not

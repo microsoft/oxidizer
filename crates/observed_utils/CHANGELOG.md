@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.1] - 2026-12-02
+
+- Update the local requirement for `observed` from `^0.31.0` to `^0.31.1`.
+
 ## [0.7.0] - 2026-11-24
 
 - Breaking: Update event formatting utilities for the new Observed field-visitation and timing contracts.

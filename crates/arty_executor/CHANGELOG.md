@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.0] - 2026-12-02
+
+- Replace private task collection on request with always-assigned task identities, lifecycle tokens, and `TaskObserver` callbacks.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.5.1`.
+- Use published `plurality` `^0.2.4` instead of local `^0.2.5`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
+
 ## [0.7.0] - 2026-11-24
 
 - Update private task building, instrumentation, cancellation, and panic handoff for Arty runtime hooks.

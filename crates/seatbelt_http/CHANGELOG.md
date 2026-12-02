@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.0] - 2026-12-02
+
+- Breaking: Update crates that exchange types from `http_extensions` together. This release uses incompatible dependency versions.
+- Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0`.
+- Update the local requirement for `seatbelt` from `^0.13.0` to `^0.13.1`.
+- Update the local requirement for `templated_uri` from `^0.7.2` to `^0.7.3`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
+- Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.14.0] - 2026-11-24
 
 - Breaking: Update HTTP resilience middleware to the new body and timing contracts.

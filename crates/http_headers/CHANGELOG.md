@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.4] - 2026-12-02
+
+- Align the version with the `http_headers` package family.
+- Update the local requirement for `http_headers_simd` from `=0.1.3` to `=0.1.4`.
+- Update the local requirement for `metabench` from `^0.3.1` to `^0.3.2` in development dependencies.
+
 ## [0.1.3] - 2026-11-24
 
 - Update the SIMD scanner and benchmark requirements to their resolved releases.

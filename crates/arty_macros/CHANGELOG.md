@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.0] - 2026-12-02
+
+- Allow `main` and `test` functions without a context argument. Existing functions with a context argument remain supported.
+- Update the local requirement for `arty_macros_impl` from `=0.7.0` to `=0.8.0`.
+
 ## [0.7.0] - 2026-11-24
 
 - Update entry-point expansion for runtime policies and panic hooks.

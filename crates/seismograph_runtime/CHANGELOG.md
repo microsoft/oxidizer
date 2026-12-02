@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.0] - 2026-12-02
+
+- Breaking: Replace `register_runtime` and `RuntimeMetadata` with `RuntimeBuilder` and `Runtime`.
+- Breaking: Replace the old `task` and `worker` modules with task lifecycle tokens and `TaskIdentity`.
+- Breaking: Reconstruct task state from retained events instead of collecting current task snapshots.
+- Handle partial task lifecycles recorded after task creation without inventing creation events.
+- Keep task paths lightweight when recording is disabled.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Read only wire version 1 and runtime source schema 9.

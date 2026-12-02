@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.3] - 2026-12-02
+
+- Replace compiler-output fixtures with static `Escape` trait assertions and direct macro diagnostics without changing template syntax or escaping behavior.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+- Update the local requirement for `templated_uri_macros` from `=0.7.2` to `=0.7.3`.
+
 ## [0.7.2] - 2026-11-24
 
 - Update the URI macro parser dependency.
