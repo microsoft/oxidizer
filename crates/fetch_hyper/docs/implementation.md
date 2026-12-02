@@ -4,8 +4,8 @@
 Its `build` method clones that value and passes it to `build_hyper_handler`.
 No constructor fallback allocates a memory provider.
 
-The builder's `body_builder` method can replace the supplied value before
-construction. It does not create a provider.
+Construct the body builder with the required provider and body options before
+passing it to `HyperTransportBuilder::new`.
 
 The `fetch` Tokio transport builds one body builder from `TokioDeps::memory`
 and passes it to this constructor. This keeps one application-selected
