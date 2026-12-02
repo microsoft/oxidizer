@@ -148,7 +148,7 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     })
 }
 
-pub(crate) fn view(full: &ModelData, requested: &Filter) -> Result<ModelData, Error> {
+pub(crate) fn filtered_model(full: &ModelData, requested: &Filter) -> Result<ModelData, Error> {
     debug_assert!(requested.is_active());
     let storage = &full.capture.storage;
     let selected = full.filter.select(storage, requested);

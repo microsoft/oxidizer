@@ -14,14 +14,14 @@ use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
 use seismograph_model::hotspot::{
     Analysis, Analyzer, Category, Config, Finding, FindingKind, FindingSource, Report, ReportFormat, Severity,
 };
-use seismograph_model::{Model, View};
+use seismograph_model::{Filter, Model, RuntimeStackMode};
 
 struct FixedAnalysis {
     findings: Vec<Finding>,
 }
 
 impl Analysis for FixedAnalysis {
-    fn analyze(&self, _model: &View, _config: &Config) -> Vec<Finding> {
+    fn analyze(&self, _model: &Model, _config: &Config) -> Vec<Finding> {
         self.findings.clone()
     }
 }
@@ -135,6 +135,24 @@ fn built_in_contention_uses_retained_model_evidence_and_customer_thresholds() {
     assert_eq!(finding.location, "app::lock (lib.rs:42)");
     assert!(finding.evidence.contains("49 retained Contention events"));
     assert!(matches!(finding.source, Some(FindingSource::Stack(_))));
+}
+
+#[test]
+fn analyzer_accepts_complete_and_filtered_models() {
+    let model = contention_model(50);
+    let filtered = model
+        .filter(&Filter::parse("function:std::sync::mutex::lock", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    let mut config = Config::default();
+    config.contention_events = 40;
+    let analyzer = Analyzer::standard(config);
+
+    assert_eq!(model.capture().events().len(), 100);
+    assert_eq!(filtered.capture().events().len(), 50);
+    assert_eq!(analyzer.analyze(&model).findings.len(), 1);
+    let filtered_report = analyzer.analyze(&filtered);
+    assert_eq!(filtered_report.findings.len(), 1);
+    assert_eq!(filtered_report.findings[0].title, "Mutex contention");
 }
 
 #[test]

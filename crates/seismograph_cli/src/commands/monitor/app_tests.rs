@@ -1835,7 +1835,7 @@ fn live_capture_prepares_a_queryable_model_and_preserves_capture_time_and_saved_
     );
     assert_eq!(outcome.snapshot.test.mimalloc.as_deref(), Some(&payload));
     assert!(outcome.snapshot.heap_error.is_none());
-    assert_eq!(outcome.snapshot.model_view().capture().sources()[0].data, source.data);
+    assert_eq!(outcome.snapshot.model().capture().sources()[0].data, source.data);
     assert_eq!(
         control.file_bytes(&std::path::Path::new(".").join(format!("model-{process_id}-3000000000.seismograph"))),
         Some(bytes),

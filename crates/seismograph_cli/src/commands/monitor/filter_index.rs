@@ -114,7 +114,7 @@ pub(super) struct Selection {
     active: bool,
 }
 
-/// Shared capture model used to build filtered views.
+/// Shared capture model used to build filtered models.
 pub(super) struct FilterIndex {
     model: seismograph_model::Model,
     addresses: Vec<AddressLookup>,
@@ -158,7 +158,7 @@ impl FilterIndex {
     }
 
     pub(super) fn unfiltered_summary(&self) -> FilterSummary {
-        let summary = self.model.view().selection().clone();
+        let summary = self.model.selection();
         FilterSummary {
             active: summary.active,
             events: FilterCounts {
@@ -180,11 +180,11 @@ impl FilterIndex {
     }
 
     pub(super) fn render(self: &Arc<Self>, filter: &FilterSpec) -> Box<CapturedSnapshot> {
-        let view = self
+        let model = self
             .model
             .filter(filter)
-            .expect("the complete model validated every event used by a filtered view");
-        let model_summary = view.selection();
+            .expect("the complete model validated every event used by a filtered model");
+        let model_summary = model.selection();
         let summary = FilterSummary {
             active: model_summary.active,
             events: FilterCounts {
@@ -204,7 +204,7 @@ impl FilterIndex {
             },
         };
         #[cfg(test)]
-        let events = view
+        let events = model
             .capture()
             .events()
             .iter()
@@ -227,8 +227,8 @@ impl FilterIndex {
             .collect();
         #[cfg(test)]
         {
-            return self.capture_with_view(
-                view.clone(),
+            return self.capture_with_model(
+                model,
                 Some(Selection {
                     events,
                     allocations,
@@ -238,28 +238,28 @@ impl FilterIndex {
             );
         }
         #[cfg(not(test))]
-        self.capture_with_view(view, summary)
+        self.capture_with_model(model, summary)
     }
 
     pub(super) fn capture(self: &Arc<Self>) -> Box<CapturedSnapshot> {
         #[cfg(test)]
         {
-            return self.capture_with_view(self.model.view(), None, self.unfiltered_summary());
+            return self.capture_with_model(self.model.clone(), None, self.unfiltered_summary());
         }
         #[cfg(not(test))]
-        self.capture_with_view(self.model.view(), self.unfiltered_summary())
+        self.capture_with_model(self.model.clone(), self.unfiltered_summary())
     }
 
-    fn capture_with_view(
+    fn capture_with_model(
         self: &Arc<Self>,
-        view: seismograph_model::View,
+        model: seismograph_model::Model,
         #[cfg(test)] selection: Option<Selection>,
         filter_summary: FilterSummary,
     ) -> Box<CapturedSnapshot> {
-        let metadata = Self::metadata(&view);
-        let heap_error = super::snapshot::heap_error(&view);
+        let metadata = Self::metadata(&model);
+        let heap_error = super::snapshot::heap_error(&model);
         Box::new(CapturedSnapshot {
-            view,
+            model,
             #[cfg(test)]
             test: TestState {
                 native: self.test.allocator.as_ref().and_then(|source| source.native.clone()),
@@ -282,13 +282,13 @@ impl FilterIndex {
         })
     }
 
-    fn metadata(view: &seismograph_model::View) -> CaptureMetadata {
+    fn metadata(model: &seismograph_model::Model) -> CaptureMetadata {
         CaptureMetadata {
             allocation_counters: Some(AllocationCounters {
-                thread_count: u64::try_from(view.allocations().owners().len()).unwrap_or(u64::MAX),
-                total_events: view.capture().total_events(),
-                retained_events: u64::try_from(view.allocations().records().len()).unwrap_or(u64::MAX),
-                lost_events: view.capture().lost_events(),
+                thread_count: u64::try_from(model.allocations().owners().len()).unwrap_or(u64::MAX),
+                total_events: model.capture().total_events(),
+                retained_events: u64::try_from(model.allocations().records().len()).unwrap_or(u64::MAX),
+                lost_events: model.capture().lost_events(),
             }),
         }
     }

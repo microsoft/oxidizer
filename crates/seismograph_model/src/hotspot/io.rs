@@ -2,14 +2,14 @@
 // Licensed under the MIT License.
 
 use super::{Analysis, Category, Config, Finding, FindingKind, FindingSource, Severity};
-use crate::View;
+use crate::Model;
 
 /// Finds retained I/O failures.
 #[derive(Clone, Debug, Default)]
 pub struct IoAnalysis;
 
 impl Analysis for IoAnalysis {
-    fn analyze(&self, model: &View, _config: &Config) -> Vec<Finding> {
+    fn analyze(&self, model: &Model, _config: &Config) -> Vec<Finding> {
         model
             .io()
             .resources()

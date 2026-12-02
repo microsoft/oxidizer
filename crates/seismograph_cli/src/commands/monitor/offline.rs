@@ -135,7 +135,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            snapshot.model_view().capture().sources()[0].data,
+            snapshot.model().capture().sources()[0].data,
             seismograph::snapshot::decode(&bytes).unwrap().sources[0].data,
         );
         assert_eq!(
@@ -160,7 +160,7 @@ mod tests {
         let path = write("native file with spaces", &bytes);
         let loader = Loader::start(path.clone(), File::open(&path).unwrap()).unwrap();
         let snapshot = loader.receiver.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
-        assert_eq!(snapshot.model_view().capture().sources()[0].data, data);
+        assert_eq!(snapshot.model().capture().sources()[0].data, data);
         assert_eq!(
             (
                 snapshot.native_heaps().is_some(),

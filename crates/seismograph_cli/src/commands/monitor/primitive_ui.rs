@@ -69,7 +69,7 @@ struct HotspotRow {
 
 pub(super) fn selected_frames(snapshot: &CapturedSnapshot, selected: Option<&StackId>, allocation: bool) -> Result<StackDetail, String> {
     let addresses = selected
-        .and_then(|stack| snapshot.model_view().capture().stack(stack))
+        .and_then(|stack| snapshot.model().capture().stack(stack))
         .unwrap_or_default()
         .iter()
         .map(|address| address.get())
@@ -261,7 +261,7 @@ fn hotspot_columns(width: u16) -> [Column<HotspotRow>; 2] {
 }
 
 pub(super) fn total(snapshot: &CapturedSnapshot, view: PrimitiveViewState) -> usize {
-    let model = snapshot.model_view().primitives();
+    let model = snapshot.model().primitives();
     let Some(family) = model.families().get(view.primitive_selected) else {
         return model.families().len();
     };
@@ -313,7 +313,7 @@ fn draw_capture(
         .primitives
         .lock()
         .map_err(|error| format!("The primitive cache is unavailable after a panic: {error}"))?;
-    let model = snapshot.model_view().primitives();
+    let model = snapshot.model().primitives();
     let types = queries.types.load(
         Source::single(0),
         type_sort(view),

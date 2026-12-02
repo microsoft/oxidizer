@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use seismograph::recorder::thread::ThreadId;
 use seismograph_model::StackId;
-use seismograph_model::operations::Operation;
+use seismograph_model::operations::{Family, Operation};
 use seismograph_model::threads::ObjectIdentity;
 
 use super::app::{ThreadFocus, ThreadListSort, ThreadObjectSort, ThreadOperationSort, ThreadParticipantSort, ThreadViewState};
@@ -59,6 +59,25 @@ struct OperationRow {
     objects: u64,
     threads: u64,
     contention: bool,
+}
+
+pub(super) const fn relationship_label(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Allocation => "Threads that resized or deallocated these allocations",
+        Operation::Deallocation => "Threads that created or resized these allocations",
+        _ => match operation.family() {
+            Family::Allocation => "Threads observed on these allocation lifetimes",
+            Family::Arc => "Threads (including self) observed on the same Arc objects",
+            Family::Mutex => "Threads (including self) observed on the same Mutex objects",
+            Family::RwLock => "Threads (including self) observed on the same RwLock objects",
+            Family::Barrier => "Threads (including self) observed on the same Barrier objects",
+            Family::Condvar => "Threads (including self) observed on the same Condvar objects",
+            Family::Notify => "Threads (including self) observed on the same Notify objects",
+            Family::Once => "Threads (including self) observed on the same once-initialized objects",
+            Family::Channel => "Threads (including self) observed on the same Channel objects",
+            Family::UnknownLock => "Threads (including self) observed on the same Mutex or RwLock objects",
+        },
+    }
 }
 
 struct ParticipantRow {
@@ -160,7 +179,7 @@ fn compare_objects(left: &ObjectRow, right: &ObjectRow, view: ThreadViewState) -
 
 fn thread_names(snapshot: &CapturedSnapshot) -> BTreeMap<ThreadId, String> {
     snapshot
-        .model_view()
+        .model()
         .capture()
         .thread_logs()
         .iter()
@@ -388,7 +407,7 @@ fn draw_capture(
         .threads
         .lock()
         .map_err(|error| format!("The thread cache is unavailable after a panic: {error}"))?;
-    let model = snapshot.model_view().threads();
+    let model = snapshot.model().threads();
     let names = thread_names(snapshot);
     let hidden = model
         .threads()
@@ -542,7 +561,7 @@ fn draw_capture(
         areas[2],
         &participants,
         Presentation {
-            title: format!(" {} ", operation_kind.relationship_label()),
+            title: format!(" {} ", relationship_label(operation_kind)),
             context: String::new(),
             detail: None,
             empty: "No related retained thread activity for these objects.",

@@ -94,7 +94,7 @@ impl RecordRow {
             |(address, size)| format!("{size} -> {} B @ 0x{address:x} -> 0x{:x}", self.size, self.address),
         );
         format!(
-            "{} · {} #{} · {storage} · view #{} · {}",
+            "{} · {} #{} · {storage} · selection #{} · {}",
             self.operation, self.actor_name, self.actor_thread, self.lifetime, self.correlation
         )
     }
@@ -106,7 +106,7 @@ impl RecordRow {
                 self.operation, self.actor_thread, self.actor_name, self.sequence
             ),
             format!(
-                "View-local lifetime #{} · origin recorder log {} · {}",
+                "Selection lifetime #{} · origin recorder log {} · {}",
                 self.lifetime, self.origin, self.correlation
             ),
             format!(
@@ -147,7 +147,7 @@ fn first_location(snapshot: &CapturedSnapshot, stack_id: Option<&StackId>, filte
     let Some(stack_id) = stack_id else {
         return "Backtraces disabled".into();
     };
-    let Some(addresses) = snapshot.model_view().capture().stack(stack_id) else {
+    let Some(addresses) = snapshot.model().capture().stack(stack_id) else {
         return "Backtraces disabled".into();
     };
     let Some(index) = snapshot.filter_index.as_ref() else {
@@ -245,15 +245,15 @@ fn sort_index(sort: AllocationSort) -> usize {
 
 pub(super) fn total(snapshot: &CapturedSnapshot, events: bool) -> usize {
     if events {
-        snapshot.model_view().allocations().records().len()
+        snapshot.model().allocations().records().len()
     } else {
-        snapshot.model_view().allocations().hotspots().len()
+        snapshot.model().allocations().hotspots().len()
     }
 }
 
 pub(super) fn find_address(snapshot: &CapturedSnapshot, address: u64) -> Result<usize, String> {
     snapshot
-        .model_view()
+        .model()
         .allocations()
         .records()
         .position(|record| record.address().get() == address || record.previous_address().is_some_and(|previous| previous.get() == address))
@@ -296,7 +296,7 @@ fn draw_capture(
         .lock()
         .map_err(|error| format!("The allocation cache is unavailable after a panic: {error}"))?;
     let Queries { records, hotspots, detail } = &mut *queries;
-    let model = snapshot.model_view().allocations();
+    let model = snapshot.model().allocations();
     if view.events {
         let page = records.load(
             Source::single(0),
@@ -358,7 +358,7 @@ fn presentation<'a, T>(snapshot: &CapturedSnapshot, columns: &'a [Column<T>], vi
         ),
         detail: Some(
             if view.events {
-                "View IDs correlate retained evidence only; orphan frees/resizes remain explicit"
+                "Selection IDs correlate retained evidence only; orphan frees/resizes remain explicit"
             } else {
                 "Unmatched retained allocations are not proven live allocations or leaks, even with zero overwrites"
             }

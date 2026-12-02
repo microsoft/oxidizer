@@ -9,14 +9,14 @@ use seismograph::snapshot::Symbol;
 
 use super::{Analysis, Category, Config, Finding, FindingKind, FindingSource, Severity};
 use crate::operations::Operation;
-use crate::{StackId, View};
+use crate::{Model, StackId};
 
 /// Finds actionable synchronization contention from retained events.
 #[derive(Clone, Debug, Default)]
 pub struct ContentionAnalysis;
 
 impl Analysis for ContentionAnalysis {
-    fn analyze(&self, model: &View, config: &Config) -> Vec<Finding> {
+    fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {
         let mut groups = BTreeMap::<Operation, ContentionGroup>::new();
         for event in model.capture().events().iter() {
             let Some(operation) = Operation::from_event_kind(event.kind()).filter(|operation| actionable_contention(*operation)) else {
@@ -54,7 +54,7 @@ struct ContentionGroup {
 }
 
 fn contention_finding(
-    model: &View,
+    model: &Model,
     symbols: &HashMap<u64, &Symbol>,
     operation: Operation,
     group: ContentionGroup,

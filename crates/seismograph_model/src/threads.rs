@@ -115,17 +115,6 @@ pub enum ObjectIdentity {
     Address(ObjectId),
 }
 
-impl ObjectIdentity {
-    /// Returns the evidence limit for this identity.
-    #[must_use]
-    pub const fn evidence_note(&self) -> &'static str {
-        match self {
-            Self::Allocation(_) => "Retained allocation lifetime; missing endpoints can hide the full lifetime",
-            Self::Address(_) => "Same-family address observations; address reuse can represent multiple object lifetimes",
-        }
-    }
-}
-
 /// One object shared between an owning thread and a related participant.
 #[derive(Debug)]
 pub struct RelatedObject {

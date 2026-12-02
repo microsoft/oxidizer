@@ -2336,7 +2336,7 @@ mod tests {
         for label in [
             "Retained allocation/resize/free records",
             "actor recorder thread",
-            "View-local lifetime",
+            "Selection lifetime",
             "Captured operation stack",
         ] {
             assert!(output.contains(label), "missing {label}");
@@ -3202,7 +3202,7 @@ mod tests {
                 unreachable!()
             };
             capture
-                .model_view()
+                .model()
                 .allocations()
                 .hotspots()
                 .iter()

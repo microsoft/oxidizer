@@ -3,7 +3,7 @@
 
 //! Finds evidence-backed performance hotspots in a completed model.
 //!
-//! An [`Analysis`] reads an immutable [`View`](crate::View) and returns zero or
+//! An [`Analysis`] reads an immutable [`Model`](crate::Model) and returns zero or
 //! more [`Finding`] values. [`Analyzer`] combines analyses and applies the
 //! shared ordering, deduplication, category caps, and report limit. It does not
 //! query SQL or format terminal widgets.

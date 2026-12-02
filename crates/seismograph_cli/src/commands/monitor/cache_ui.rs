@@ -197,7 +197,7 @@ pub(super) fn draw(
             return;
         }
     };
-    let model = snapshot.model_view().cache();
+    let model = snapshot.model().cache();
     let tiers = queries.tiers.load(
         Source::single(0),
         tier_sort(view.tier_sort),

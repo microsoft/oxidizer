@@ -10,9 +10,12 @@
 //! source event once. The constructor interns ordered stacks, builds thread
 //! membership, allocation lifetimes, primitive groups, I/O operations, cache
 //! tiers, thread relationships, and chronological indexes in one source-event
-//! pass. It also decodes each known runtime and allocator source once. The
-//! returned model and its [`View`] expose read-only domain data with eager
-//! summaries.
+//! pass. It also decodes each known runtime and allocator source once.
+//! A [`Model`] can represent the complete snapshot or a filtered logical
+//! selection. Each model exposes read-only domain data with eager summaries.
+//! Filtered models keep the original capture sources and immutable event
+//! storage. Their event collections and event-derived domains contain only the
+//! selected evidence.
 //! Event access uses normalized [`std::time::Instant`] values. The
 //! [`Capture::instant_anchor`] value is the first retained event instant.
 //! The [`runtime`] module owns runtime lifecycle reconstruction. The
@@ -45,17 +48,13 @@ pub use error::Error;
 pub use events::{EventCollection, EventId, EventRange, EventRef, EventSummary, StackId};
 pub use filter::{Filter, Match, ParseError as FilterParseError, RuntimeStackMode, SelectionCounts, SelectionSummary, StackProvenance};
 
-/// A complete immutable model of one decoded snapshot.
-pub struct Model {
-    data: Arc<ModelData>,
-}
-
-/// An owned read-only handle to one complete model.
+/// An immutable logical model of one decoded snapshot.
 ///
-/// A view shares immutable storage with its originating [`Model`]. It does not
-/// borrow the model and can be stored independently.
+/// [`Self::from_snapshot`] creates the complete model. [`Self::filter`] creates
+/// another model for a selected set of evidence. Clones and filtered models can
+/// be stored independently.
 #[derive(Clone)]
-pub struct View {
+pub struct Model {
     data: Arc<ModelData>,
 }
 
@@ -107,13 +106,16 @@ impl Model {
         build::model(snapshot).map(|data| Self { data: Arc::new(data) })
     }
 
-    /// Returns the capture-wide summary.
+    /// Returns the capture summary for this logical model.
     #[must_use]
     pub fn summary(&self) -> &CaptureSummary {
         &self.data.summary
     }
 
-    /// Returns the lossless retained capture data.
+    /// Returns capture data for this logical model.
+    ///
+    /// Source payloads, stacks, and symbols remain from the original snapshot.
+    /// The event collection contains this model's selected events.
     #[must_use]
     pub fn capture(&self) -> &Capture {
         &self.data.capture
@@ -176,116 +178,49 @@ impl Model {
         &self.data.diagnostics
     }
 
-    /// Creates an owned view that shares this model's immutable storage.
+    /// Returns filter selection counts for this model.
     #[must_use]
-    pub fn view(&self) -> View {
-        View {
-            data: Arc::clone(&self.data),
-        }
+    pub fn selection(&self) -> &SelectionSummary {
+        &self.data.selection
     }
 
-    /// Builds an eager immutable view selected by stack provenance.
+    /// Builds an eager immutable model selected by stack provenance.
     ///
-    /// The view shares raw capture storage with this model. It rebuilds all
-    /// event-derived domains from one pass over selected event identities.
+    /// The returned model shares source data, stacks, symbols, heap inventories,
+    /// and immutable event storage with this model. It rebuilds event-derived
+    /// domains from one pass over selected event identities. The original model
+    /// does not change.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use seismograph_model::{Filter, Model, RuntimeStackMode};
+    ///
+    /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let model = Model::from_snapshot(Default::default())?;
+    /// let filter = Filter::parse("crate:app", "", false, RuntimeStackMode::Event)?;
+    /// let selected = model.filter(&filter)?;
+    ///
+    /// assert!(selected.selection().active);
+    /// assert!(!model.selection().active);
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
     ///
     /// Returns an error if selected retained evidence violates a domain
     /// invariant that the complete model accepted.
-    pub fn filter(&self, filter: &Filter) -> Result<View, Error> {
+    pub fn filter(&self, filter: &Filter) -> Result<Self, Error> {
         if !filter.is_active() {
-            return Ok(self.view());
+            return Ok(self.clone());
         }
-        build::view(&self.data, filter).map(|data| View { data: Arc::new(data) })
-    }
-}
-
-impl View {
-    /// Returns the capture-wide summary.
-    #[must_use]
-    pub fn summary(&self) -> &CaptureSummary {
-        &self.data.summary
-    }
-
-    /// Returns the lossless retained capture data.
-    #[must_use]
-    pub fn capture(&self) -> &Capture {
-        &self.data.capture
-    }
-
-    /// Returns the eager allocation domain.
-    #[must_use]
-    pub fn allocations(&self) -> &allocations::Model {
-        &self.data.allocations
-    }
-
-    /// Returns the eager cache domain.
-    #[must_use]
-    pub fn cache(&self) -> &cache::Model {
-        &self.data.cache
-    }
-
-    /// Returns the eager backend-specific heap inventories.
-    ///
-    /// Heap inventories are point-in-time source data. Event filters do not
-    /// change them.
-    #[must_use]
-    pub fn heaps(&self) -> &heaps::Model {
-        self.data.heaps.as_ref()
-    }
-
-    /// Returns the eager I/O domain.
-    #[must_use]
-    pub fn io(&self) -> &io::Model {
-        &self.data.io
-    }
-
-    /// Returns the eager primitive domain.
-    #[must_use]
-    pub fn primitives(&self) -> &primitives::Model {
-        &self.data.primitives
-    }
-
-    /// Returns the thread model.
-    #[must_use]
-    pub fn threads(&self) -> &threads::Model {
-        &self.data.threads
-    }
-
-    /// Returns the eager runtime hierarchy.
-    #[must_use]
-    pub fn runtime(&self) -> &runtime::Model {
-        &self.data.runtime
-    }
-
-    /// Returns task-attributed operations and related object histories.
-    #[must_use]
-    pub fn task_history(&self) -> &task_history::Model {
-        &self.data.task_history
-    }
-
-    /// Returns model-construction diagnostics.
-    #[must_use]
-    pub fn diagnostics(&self) -> &Diagnostics {
-        &self.data.diagnostics
-    }
-
-    /// Returns filter selection counts for this view.
-    #[must_use]
-    pub fn selection(&self) -> &SelectionSummary {
-        &self.data.selection
+        build::filtered_model(&self.data, filter).map(|data| Self { data: Arc::new(data) })
     }
 }
 
 impl fmt::Debug for Model {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Model").finish_non_exhaustive()
-    }
-}
-
-impl fmt::Debug for View {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("View").finish_non_exhaustive()
     }
 }

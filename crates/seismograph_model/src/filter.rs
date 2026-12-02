@@ -185,7 +185,7 @@ impl StackProvenance {
 pub struct SelectionCounts {
     /// Records considered by the filter.
     pub reported: u64,
-    /// Records included in the view.
+    /// Records included in the model.
     pub selected: u64,
     /// Records whose stack provenance was incomplete.
     pub unknown: u64,
@@ -210,7 +210,7 @@ impl SelectionCounts {
     }
 }
 
-/// Selection counts attached to one immutable view.
+/// Selection counts attached to one immutable model.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SelectionSummary {
     /// Whether include or exclude rules are active.

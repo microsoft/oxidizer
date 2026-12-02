@@ -299,11 +299,11 @@ const ALLOCATIONS: &Section = section!("ALLOCATION HOTSPOTS";
     "Column headers / [ / ] / r" => "Click a metric header or use the keys to change the sort column and direction.",
     "f / PgUp/PgDn" => "Toggle application/all frames / scroll the stack.",
     "Home/End" => "Select the first or last allocation record or hotspot.",
-    "e" => "Switch hotspots / individual allocation-free records. Records include actor names, requested sizes, addresses, operation stacks and view-local lifetime IDs.",
+    "e" => "Switch hotspots / individual allocation-free records. Records include actor names, requested sizes, addresses, operation stacks and selection lifetime IDs.",
     "Ctrl+F" => "Find the first retained record at an exact address or resize endpoint. Enter decimal or 0x hexadecimal. The search uses the current filters.",
     "Pages" => "Tables load 25 rows at a time and show the exact matching total. Up/Down reaches all pages. Full stacks load for the selected row only.",
     "Orphan free" => "No retained allocation origin in the original capture. Filtering does not create orphan status or recompute lifetime IDs.",
-    "Repeated addresses" => "View-local IDs distinguish each retained lifetime. Source keys/addresses may repeat and missing events prevent global lifetime reconstruction.",
+    "Repeated addresses" => "Selection IDs distinguish each retained lifetime. Source keys/addresses may repeat and missing events prevent global lifetime reconstruction.",
 );
 
 const STACK: &Section = section!("STACK TRACE";

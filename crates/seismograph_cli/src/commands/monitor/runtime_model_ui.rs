@@ -111,7 +111,7 @@ enum GroupDetail {
 }
 
 pub(super) fn runtime_count(snapshot: &CapturedSnapshot) -> usize {
-    snapshot.model_view().runtime().runtimes().len()
+    snapshot.model().runtime().runtimes().len()
 }
 
 pub(super) fn total(snapshot: &CapturedSnapshot, view: RuntimeViewState, section: RuntimeSectionFocus) -> usize {
@@ -240,7 +240,7 @@ fn draw_capture(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, areas: [Rect;
 }
 
 fn selected_runtime(snapshot: &CapturedSnapshot, view: RuntimeViewState) -> Option<&seismograph_model::runtime::Runtime> {
-    let runtimes = snapshot.model_view().runtime().runtimes();
+    let runtimes = snapshot.model().runtime().runtimes();
     runtimes.get(view.runtime_selected.min(runtimes.len().saturating_sub(1)))
 }
 
@@ -518,7 +518,7 @@ fn task_row(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerId>) 
             (Some(origin), Some(first)) => (2, origin, first),
         },
         operations: snapshot
-            .model_view()
+            .model()
             .task_history()
             .task(task.key())
             .map_or(0, |history| history.events()),
@@ -553,7 +553,7 @@ fn draw_workers(
     view: RuntimeViewState,
 ) {
     let [tabs, table] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-    let runtimes = snapshot.model_view().runtime().runtimes();
+    let runtimes = snapshot.model().runtime().runtimes();
     let label = if runtimes.len() > 1 {
         format!(
             "Runtime: {} (#{}) [{}/{}] · [/] select",
@@ -985,7 +985,7 @@ fn selected(queries: &mut Queries, snapshot: &CapturedSnapshot, view: RuntimeVie
 }
 
 pub(super) fn find_task(snapshot: &CapturedSnapshot, mut view: RuntimeViewState, task_id: u64) -> Result<RuntimeViewState, String> {
-    let model = snapshot.model_view().runtime();
+    let model = snapshot.model().runtime();
     let mut found = None;
     let mut unknown = false;
     for (runtime_index, runtime) in model.runtimes().iter().enumerate() {
@@ -1072,7 +1072,7 @@ fn task_summary(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerI
         type_descriptor_id: task.type_descriptor().map(TypeDescriptorId::get),
         future_size_bytes: task.body_size(),
         operations: snapshot
-            .model_view()
+            .model()
             .task_history()
             .task(task.key())
             .map_or(0, |history| history.events()),
@@ -1087,7 +1087,7 @@ fn task_summary(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerI
         spawned_at: task.location().map(location),
         spawn_stack: if hierarchy {
             task.spawn_stack()
-                .map(|stack| format_stack(snapshot.model_view().capture(), &stack))
+                .map(|stack| format_stack(snapshot.model().capture(), &stack))
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -1217,7 +1217,7 @@ fn worker_detail(snapshot: &CapturedSnapshot, runtime: &seismograph_model::runti
     blocking.execution_time = duration_summary(worker.task_groups().iter().flat_map(TaskGroup::execution_durations).copied());
     let thread_name = worker
         .thread_id()
-        .and_then(|thread| snapshot.model_view().threads().get(thread))
+        .and_then(|thread| snapshot.model().threads().get(thread))
         .and_then(seismograph_model::threads::Thread::name)
         .unwrap_or_default()
         .to_owned();

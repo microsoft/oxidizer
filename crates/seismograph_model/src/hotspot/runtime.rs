@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::{Analysis, Category, Config, Finding, FindingKind, FindingSource, Severity};
-use crate::View;
+use crate::Model;
 use crate::runtime::{Task, TaskGroup, TaskKind, TaskLocation};
 
 /// Finds long polls, frequent slow polls, and scheduling delays.
@@ -16,7 +16,7 @@ pub struct AsyncRuntimeAnalysis;
 pub struct BlockingRuntimeAnalysis;
 
 impl Analysis for AsyncRuntimeAnalysis {
-    fn analyze(&self, model: &View, config: &Config) -> Vec<Finding> {
+    fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {
         let mut findings = Vec::new();
         for runtime in model.runtime().runtimes() {
             for task in runtime.tasks() {
@@ -45,7 +45,7 @@ impl Analysis for AsyncRuntimeAnalysis {
 }
 
 impl Analysis for BlockingRuntimeAnalysis {
-    fn analyze(&self, model: &View, config: &Config) -> Vec<Finding> {
+    fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {
         model
             .runtime()
             .runtimes()

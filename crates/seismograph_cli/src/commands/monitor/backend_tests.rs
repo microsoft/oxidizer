@@ -118,7 +118,7 @@ fn preparation_and_info_leave_legacy_analyses_uninitialized() {
     assert!(cache.contains("1 retained cache events"), "{cache}");
     assert!(cache.contains("9 accepted, 6 overwritten"), "{cache}");
     assert_eq!(analyses(loaded(&app)), [false; 6]);
-    assert_eq!(loaded(&app).model_view().cache().tiers().len(), 1);
+    assert_eq!(loaded(&app).model().cache().tiers().len(), 1);
     assert_eq!(render(&app, 180, 60), cache);
     assert_eq!(analyses(loaded(&app)), [false; 6]);
 }
@@ -168,7 +168,7 @@ fn filters_and_new_captures_get_independent_views_and_demand_caches() {
     assert_eq!(analyses(&filtered), [false; 6]);
     assert_eq!(
         filtered
-            .model_view()
+            .model()
             .capture()
             .events()
             .iter()
@@ -185,7 +185,7 @@ fn filters_and_new_captures_get_independent_views_and_demand_caches() {
     let first = render(&app, 180, 60);
     assert!(first.contains("Arc"));
     assert_eq!(analyses(loaded(&app)), [false; 6]);
-    assert_eq!(loaded(&app).model_view().primitives().families().len(), 1);
+    assert_eq!(loaded(&app).model().primitives().families().len(), 1);
     let primitives = std::ptr::from_ref(loaded(&app).primitives());
     assert_eq!(loaded(&app).primitives().groups.len(), 1);
     assert_eq!(render(&app, 180, 60), first);
@@ -195,7 +195,7 @@ fn filters_and_new_captures_get_independent_views_and_demand_caches() {
     assert_eq!(analyses(&other), [false; 6]);
     assert_eq!(
         other
-            .model_view()
+            .model()
             .capture()
             .events()
             .iter()

@@ -4,8 +4,8 @@
 use super::data::CapturedSnapshot;
 use super::filter_index::FilterIndex;
 
-pub(super) fn heap_error(view: &seismograph_model::View) -> Option<String> {
-    (view.heaps().native().is_none() && view.heaps().mimalloc().is_none())
+pub(super) fn heap_error(model: &seismograph_model::Model) -> Option<String> {
+    (model.heaps().native().is_none() && model.heaps().mimalloc().is_none())
         .then(|| "Native allocator source unavailable; container allocation events remain available.".into())
 }
 
@@ -221,7 +221,7 @@ mod tests {
         let original = prepare(decoded).unwrap();
         let participants = |snapshot: &super::super::data::CapturedSnapshot| {
             snapshot
-                .model_view()
+                .model()
                 .threads()
                 .threads()
                 .iter()
@@ -445,35 +445,35 @@ mod tests {
         drop(capture);
         assert_eq!(
             filtered
-                .model_view()
+                .model()
                 .allocations()
                 .records()
                 .map(|record| record.event_id().get())
                 .collect::<Vec<_>>(),
             [0, 2, 5],
         );
-        assert_eq!(filtered.model_view().capture().sources(), expected_sources);
+        assert_eq!(filtered.model().capture().sources(), expected_sources);
         assert_eq!(
             (
-                filtered.model_view().capture().capture_duration_nanos(),
-                filtered.model_view().capture().total_events(),
-                filtered.model_view().capture().lost_events(),
+                filtered.model().capture().capture_duration_nanos(),
+                filtered.model().capture().total_events(),
+                filtered.model().capture().lost_events(),
             ),
             (123, 6, 7),
         );
         assert_eq!(
             filtered
-                .model_view()
+                .model()
                 .threads()
                 .get(ThreadId::new(2))
                 .and_then(seismograph_model::threads::Thread::name),
             Some("remote"),
         );
-        let first = filtered.model_view().capture().events().iter().next().unwrap();
+        let first = filtered.model().capture().events().iter().next().unwrap();
         assert_eq!(first.stack().unwrap(), [Address::new(16)]);
         assert_eq!(
             filtered
-                .model_view()
+                .model()
                 .capture()
                 .symbols()
                 .iter()
@@ -510,13 +510,13 @@ mod tests {
         assert_eq!(allocations.records.len(), 6);
         assert!(allocations.records[0].label().contains("owner #1"));
         assert!(allocations.records[1].label().contains("remote #2"));
-        assert!(allocations.records[0].label().contains("view #1"));
-        assert!(allocations.records[1].label().contains("view #1"));
-        assert!(allocations.records[2].label().contains("view #3"));
-        assert!(allocations.records[3].label().contains("view #3"));
-        assert!(allocations.records[4].label().contains("view #5"));
+        assert!(allocations.records[0].label().contains("selection #1"));
+        assert!(allocations.records[1].label().contains("selection #1"));
+        assert!(allocations.records[2].label().contains("selection #3"));
+        assert!(allocations.records[3].label().contains("selection #3"));
+        assert!(allocations.records[4].label().contains("selection #5"));
         assert!(allocations.records[4].label().contains("orphan free"));
-        assert!(allocations.records[5].label().contains("view #6"));
+        assert!(allocations.records[5].label().contains("selection #6"));
         assert_eq!(
             allocations.records[0].stack(super::super::data::AllocationStackFilter::All),
             ["application::runtime"]
@@ -611,9 +611,9 @@ mod tests {
         let allocations = index.render(&FilterSpec::parse("crate:application", "", false, RuntimeStackMode::Event).unwrap());
         let records = &allocations.allocations().unwrap().records;
         assert_eq!(records.len(), 3);
-        assert!(records[0].label().contains("view #1") && records[0].label().contains("matched"));
-        assert!(records[1].label().contains("view #3") && records[1].label().contains("matched"));
-        assert!(records[2].label().contains("view #6") && records[2].label().contains("unmatched"));
+        assert!(records[0].label().contains("selection #1") && records[0].label().contains("matched"));
+        assert!(records[1].label().contains("selection #3") && records[1].label().contains("matched"));
+        assert!(records[2].label().contains("selection #6") && records[2].label().contains("unmatched"));
         assert_eq!(allocations.test.native.as_deref(), Some(&native));
         let frees = index.render(&FilterSpec::parse("", "crate:application", true, RuntimeStackMode::Event).unwrap());
         let records = &frees.allocations().unwrap().records;

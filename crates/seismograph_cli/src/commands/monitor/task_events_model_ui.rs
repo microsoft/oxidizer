@@ -59,7 +59,7 @@ pub(super) fn draw(
             .expect("runtime presentation identities originate from the model"),
         seismograph::recorder::runtime::TaskId::from_raw(task.task_id).expect("task presentation identities originate from the model"),
     );
-    let history_model = snapshot.model_view().task_history();
+    let history_model = snapshot.model().task_history();
     let Some(history) = history_model.task(&key) else {
         frame.render_widget(
             Paragraph::new(format!(
@@ -439,7 +439,7 @@ fn draw_occurrences(
 }
 
 fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Option<TaskEvent> {
-    let model = snapshot.model_view().task_history();
+    let model = snapshot.model().task_history();
     let history = model.history(&selected.history_id)?;
     let history_event = history.events().iter().find(|event| event.event_id() == &selected.event_id)?;
     let event = model.event(&selected.event_id)?;
@@ -454,8 +454,8 @@ fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Opt
         detail: detail(&event),
         relative_stack_known: application.len() != complete.len(),
         identity_note: history.family().identity_note(),
-        application_frames: format_frames(snapshot.model_view().capture(), application),
-        complete_frames: format_frames(snapshot.model_view().capture(), complete),
+        application_frames: format_frames(snapshot.model().capture(), application),
+        complete_frames: format_frames(snapshot.model().capture(), complete),
     })
 }
 

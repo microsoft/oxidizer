@@ -7,14 +7,14 @@ use seismograph::recorder::event::Address;
 use seismograph::snapshot::Symbol;
 
 use super::{Analysis, Category, Config, Finding, FindingKind, FindingSource, Severity};
-use crate::View;
+use crate::Model;
 
 /// Finds large allocation and allocation-churn hotspots.
 #[derive(Clone, Debug, Default)]
 pub struct AllocationAnalysis;
 
 impl Analysis for AllocationAnalysis {
-    fn analyze(&self, model: &View, config: &Config) -> Vec<Finding> {
+    fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {
         let symbols = model
             .capture()
             .symbols()

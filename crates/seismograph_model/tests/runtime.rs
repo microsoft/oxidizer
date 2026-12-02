@@ -164,7 +164,7 @@ fn complete_polls_are_shared_with_full_tasks_and_exact_actor_events() {
         [1, 2, 3, 4, 5, 7, 8, 9]
     );
     assert_eq!(runtime.tasks().count(), 1);
-    assert_eq!(model.view().runtime().summary(), model.runtime().summary());
+    assert_eq!(model.clone().runtime().summary(), model.runtime().summary());
 }
 
 #[test]

@@ -2,14 +2,14 @@
 // Licensed under the MIT License.
 
 use super::{Analysis, Category, Config, Finding, FindingKind, FindingSource, Severity};
-use crate::View;
+use crate::Model;
 
 /// Finds cache errors and low hit rates.
 #[derive(Clone, Debug, Default)]
 pub struct CacheAnalysis;
 
 impl Analysis for CacheAnalysis {
-    fn analyze(&self, model: &View, config: &Config) -> Vec<Finding> {
+    fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {
         let mut findings = Vec::new();
         for tier in model.cache().tiers() {
             let summary = tier.summary();

@@ -19,9 +19,12 @@ Immutable in-memory models for one Seismograph snapshot.
 source event once. The constructor interns ordered stacks, builds thread
 membership, allocation lifetimes, primitive groups, I/O operations, cache
 tiers, thread relationships, and chronological indexes in one source-event
-pass. It also decodes each known runtime and allocator source once. The
-returned model and its [`View`][__link1] expose read-only domain data with eager
-summaries.
+pass. It also decodes each known runtime and allocator source once.
+A [`Model`][__link1] can represent the complete snapshot or a filtered logical
+selection. Each model exposes read-only domain data with eager summaries.
+Filtered models keep the original capture sources and immutable event
+storage. Their event collections and event-derived domains contain only the
+selected evidence.
 Event access uses normalized [`std::time::Instant`][__link2] values. The
 [`Capture::instant_anchor`][__link3] value is the first retained event instant.
 The [`runtime`][__link4] module owns runtime lifecycle reconstruction. The
@@ -33,9 +36,9 @@ The [`runtime`][__link4] module owns runtime lifecycle reconstruction. The
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_model">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbVQzHFlWiL7gbjFb5uodwNoobApDJjOK00aEboEMbqYyp40hhZIGCcXNlaXNtb2dyYXBoX21vZGVsZTAuMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb9LufvHob1BwbOkHxEUNtH44b05LUjKV5ekUbqfPATt4tjbxhZIGCcXNlaXNtb2dyYXBoX21vZGVsZTAuMS4w
  [__link0]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Model::from_snapshot
- [__link1]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/struct.View.html
+ [__link1]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/struct.Model.html
  [__link2]: https://doc.rust-lang.org/stable/std/?search=time::Instant
  [__link3]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Capture::instant_anchor
  [__link4]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/runtime/index.html

@@ -9,12 +9,12 @@ use super::{
     AllocationAnalysis, AsyncRuntimeAnalysis, BlockingRuntimeAnalysis, CacheAnalysis, Category, Config, ContentionAnalysis, Finding,
     FindingKind, IoAnalysis, Report,
 };
-use crate::{Model, View};
+use crate::Model;
 
-/// One hotspot analysis over an immutable model view.
+/// One hotspot analysis over an immutable model.
 pub trait Analysis: Send + Sync {
     /// Returns zero or more unranked findings.
-    fn analyze(&self, model: &View, config: &Config) -> Vec<Finding>;
+    fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding>;
 }
 
 /// Runs hotspot analyses and applies the shared report policy.
@@ -64,15 +64,9 @@ impl Analyzer {
         &self.config
     }
 
-    /// Analyzes a complete model through its cheap full view.
+    /// Analyzes one complete or filtered model.
     #[must_use]
     pub fn analyze(&self, model: &Model) -> Report {
-        self.analyze_view(&model.view())
-    }
-
-    /// Analyzes one immutable view.
-    #[must_use]
-    pub fn analyze_view(&self, model: &View) -> Report {
         let mut ordinal = 0_usize;
         let mut findings = self
             .analyses

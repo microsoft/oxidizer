@@ -23,7 +23,7 @@ pub(super) use super::runtime::RuntimeTaskSummary;
 mod test_support;
 
 pub(super) struct CapturedSnapshot {
-    pub(super) view: seismograph_model::View,
+    pub(super) model: seismograph_model::Model,
     #[cfg(test)]
     pub(super) test: TestState,
     pub(super) heap_error: Option<String>,
@@ -72,36 +72,36 @@ pub(super) struct AllocationCounters {
 }
 
 impl CapturedSnapshot {
-    pub(super) const fn model_view(&self) -> &seismograph_model::View {
-        &self.view
+    pub(super) const fn model(&self) -> &seismograph_model::Model {
+        &self.model
     }
 
     pub(super) fn native_heaps(&self) -> Option<&seismograph_model::heaps::NativeHeapModel> {
-        self.view.heaps().native()
+        self.model.heaps().native()
     }
 
     pub(super) fn mimalloc_heaps(&self) -> Option<&seismograph_model::heaps::MimallocModel> {
-        self.view.heaps().mimalloc()
+        self.model.heaps().mimalloc()
     }
 
     pub(super) fn source_total_events(&self) -> u64 {
-        self.view.capture().total_events()
+        self.model.capture().total_events()
     }
 
     pub(super) fn source_lost_events(&self) -> u64 {
-        self.view.capture().lost_events()
+        self.model.capture().lost_events()
     }
 
     pub(super) fn visible_thread_count(&self) -> usize {
         let hidden = self
-            .view
+            .model
             .capture()
             .thread_logs()
             .iter()
             .filter(|thread| thread.name.starts_with("seismograph-monitor"))
             .map(|thread| thread.thread_id)
             .collect::<HashSet<_>>();
-        self.view
+        self.model
             .threads()
             .threads()
             .iter()
@@ -111,7 +111,7 @@ impl CapturedSnapshot {
 
     pub(super) fn hotspots(&self) -> Result<&seismograph_model::hotspot::Report, &str> {
         self.hotspots
-            .get_or_init(|| Ok(seismograph_model::hotspot::Analyzer::default().analyze_view(self.model_view())))
+            .get_or_init(|| Ok(seismograph_model::hotspot::Analyzer::default().analyze(self.model())))
             .as_ref()
             .map_err(String::as_str)
     }
@@ -529,7 +529,7 @@ impl AllocationRecord {
             },
         );
         format!(
-            "{} · {} #{} · {} · view #{} · {}",
+            "{} · {} #{} · {} · selection #{} · {}",
             self.operation, self.actor_name, self.actor_id, storage, self.lifetime_id, self.correlation
         )
     }
@@ -541,7 +541,7 @@ impl AllocationRecord {
                 self.operation, self.actor_id, self.actor_name, self.sequence
             ),
             format!(
-                "View-local lifetime #{} · origin recorder log {} · {}",
+                "Selection lifetime #{} · origin recorder log {} · {}",
                 self.lifetime_id, self.origin_log, self.correlation
             ),
             format!(

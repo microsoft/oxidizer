@@ -275,7 +275,7 @@ fn draw_capture(
         .io
         .lock()
         .map_err(|error| format!("The I/O cache is unavailable after a panic: {error}"))?;
-    let model = snapshot.model_view().io();
+    let model = snapshot.model().io();
     let resources = queries.resources.load(
         Source::single(0),
         resource_sort(view),

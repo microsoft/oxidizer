@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Public filtered-view contracts.
+//! Public filtered-model contracts.
 
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
@@ -88,7 +88,7 @@ fn parser_and_classification_preserve_original_text_and_unknown_policy() {
 }
 
 #[test]
-fn equal_count_noncontiguous_views_are_independent_and_keep_original_ids() {
+fn equal_count_noncontiguous_models_are_independent_and_share_source_storage() {
     let model = Model::from_snapshot(snapshot(
         vec![
             event(1, EventKind::ArcClone, EventPayload::Object(ObjectId::new(1)), &[10]),
@@ -107,6 +107,7 @@ fn equal_count_noncontiguous_views_are_independent_and_keep_original_ids() {
         .filter(&Filter::parse("crate:two", "", false, RuntimeStackMode::Event).unwrap())
         .unwrap();
 
+    assert_eq!(model.capture().events().len(), 4);
     assert_eq!(
         one.capture().events().iter().map(|event| event.id().get()).collect::<Vec<_>>(),
         [0, 2]
@@ -115,6 +116,8 @@ fn equal_count_noncontiguous_views_are_independent_and_keep_original_ids() {
         two.capture().events().iter().map(|event| event.id().get()).collect::<Vec<_>>(),
         [1, 3]
     );
+    assert!(std::ptr::eq(model.capture().symbols(), one.capture().symbols()));
+    assert!(std::ptr::eq(model.capture().symbols(), two.capture().symbols()));
     assert_eq!(one.selection().events.selected, two.selection().events.selected);
     assert_eq!(one.primitives().summary().events(), 2);
     assert_eq!(two.primitives().summary().events(), 2);

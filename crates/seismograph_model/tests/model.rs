@@ -170,6 +170,7 @@ fn runtime() -> EventPayload {
     EventPayload::Runtime(RuntimeEvent {
         runtime_id: RuntimeId::from_raw(u64::MAX).unwrap(),
         worker_id: None,
+        type_id: None,
         subject_id: u64::MAX,
         related_id: u64::MAX - 1,
         value_0: u64::MAX - 2,
@@ -369,10 +370,11 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
     assert_eq!(event_only.summary().events.reported, None);
     assert_eq!(event_only.events().len(), 1);
 
-    let view = model.view();
+    let stored = model.clone();
+    assert!(std::ptr::eq(model.capture().symbols(), stored.capture().symbols()));
     drop(model);
-    assert_eq!(view.capture().events().len(), 5);
-    assert_eq!(view.threads().get(ThreadId::new(7)).unwrap().events().len(), 4);
+    assert_eq!(stored.capture().events().len(), 5);
+    assert_eq!(stored.threads().get(ThreadId::new(7)).unwrap().events().len(), 4);
 }
 
 #[test]

@@ -332,27 +332,6 @@ impl Operation {
         }
     }
 
-    /// Returns the caption for related threads.
-    #[must_use]
-    pub const fn relationship_label(self) -> &'static str {
-        match self {
-            Self::Allocation => "Threads that resized or deallocated these allocations",
-            Self::Deallocation => "Threads that created or resized these allocations",
-            _ => match self.family() {
-                Family::Allocation => "Threads observed on these allocation lifetimes",
-                Family::Arc => "Threads (including self) observed on the same Arc objects",
-                Family::Mutex => "Threads (including self) observed on the same Mutex objects",
-                Family::RwLock => "Threads (including self) observed on the same RwLock objects",
-                Family::Barrier => "Threads (including self) observed on the same Barrier objects",
-                Family::Condvar => "Threads (including self) observed on the same Condvar objects",
-                Family::Notify => "Threads (including self) observed on the same Notify objects",
-                Family::Once => "Threads (including self) observed on the same once-initialized objects",
-                Family::Channel => "Threads (including self) observed on the same Channel objects",
-                Family::UnknownLock => "Threads (including self) observed on the same Mutex or RwLock objects",
-            },
-        }
-    }
-
     /// Returns the producer event kind, not a numeric Rust discriminant.
     #[must_use]
     pub const fn event_kind(self) -> EventKind {
