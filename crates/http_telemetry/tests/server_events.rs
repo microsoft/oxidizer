@@ -50,6 +50,7 @@ fn server_complete_event_reports_method_scheme_status_version_and_duration() {
                 logs: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
@@ -59,6 +60,7 @@ fn server_complete_event_reports_method_scheme_status_version_and_duration() {
                 dimensions: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
@@ -93,6 +95,7 @@ fn server_dropped_future_reports_abandoned_without_status() {
             logs: vec![
                 ("http.request.method", Value::from("GET")),
                 ("url.scheme", Value::from("https")),
+                ("network.protocol.name", Value::from("http")),
                 ("network.protocol.version", Value::from("1.1")),
                 ("server.address", Value::from("example.com")),
                 ("server.port", Value::I64(443)),
@@ -102,6 +105,7 @@ fn server_dropped_future_reports_abandoned_without_status() {
             dimensions: vec![
                 ("http.request.method", Value::from("GET")),
                 ("url.scheme", Value::from("https")),
+                ("network.protocol.name", Value::from("http")),
                 ("network.protocol.version", Value::from("1.1")),
                 ("server.address", Value::from("example.com")),
                 ("server.port", Value::I64(443)),
@@ -181,12 +185,14 @@ fn unknown_method_meters_other_and_logs_original() {
                 sorted(&[
                     ("http.request.method", Value::from("_OTHER")),
                     ("http.request.method_original", Value::from("PURGE")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("http.response.status_code", Value::I64(200)),
                     (DURATION, Value::F64(0.0)),
                 ]),
                 sorted(&[
                     ("http.request.method", Value::from("_OTHER")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("http.response.status_code", Value::I64(200)),
                 ]),

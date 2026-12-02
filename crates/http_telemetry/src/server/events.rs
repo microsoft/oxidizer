@@ -37,6 +37,9 @@ pub(crate) struct RequestComplete<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) scheme: Option<&'static str>,
+    #[dimension(log = "network.protocol.name", metric = "network.protocol.name")]
+    #[unredacted]
+    pub(crate) protocol_name: &'static str,
     #[dimension(log = "network.protocol.version", metric = "network.protocol.version")]
     #[unredacted]
     pub(crate) protocol_version: &'static str,
@@ -101,6 +104,9 @@ pub(crate) struct RequestError<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) scheme: Option<&'static str>,
+    #[dimension(log = "network.protocol.name", metric = "network.protocol.name")]
+    #[unredacted]
+    pub(crate) protocol_name: &'static str,
     #[dimension(log = "network.protocol.version", metric = "network.protocol.version")]
     #[unredacted]
     pub(crate) protocol_version: &'static str,
@@ -165,6 +171,9 @@ pub(crate) struct RequestAbandoned<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) scheme: Option<&'static str>,
+    #[dimension(log = "network.protocol.name", metric = "network.protocol.name")]
+    #[unredacted]
+    pub(crate) protocol_name: &'static str,
     #[dimension(log = "network.protocol.version", metric = "network.protocol.version")]
     #[unredacted]
     pub(crate) protocol_version: &'static str,

@@ -104,6 +104,7 @@ Its bucket boundaries are 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75,
 |---------|----|-----------|--------|--------|
 |`http.request.method`|string|HTTP request method. `_OTHER` for any method other than `CONNECT`, `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST`, `PUT` and `TRACE`.|`GET`; `POST`; `_OTHER`|Always|
 |`url.scheme`|string|The scheme of the request URI. `_OTHER` for a scheme other than `http` and `https`.|`http`; `https`; `_OTHER`|If the request URI has a scheme.|
+|`network.protocol.name`|string|The protocol of the request.|`http`|Always|
 |`network.protocol.version`|string|Version of the HTTP protocol. `_OTHER` for a version other than 1.0, 1.1, 2 and 3.|`1.1`; `2`|Always|
 |`server.address`|string|Host of the server, from the request URI, else from the `Host` header. An IPv6 address keeps its brackets.|`example.com`; `[2001:db8::1]`|If the request URI or the `Host` header names a host.|
 |`server.port`|int|Port of the server, from the request URI, else 80 for `http` and 443 for `https`. A request URI without a host takes the port from the `Host` header.|`443`; `8080`|If the port is known.|
@@ -346,7 +347,7 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbdBTK-jSt0yAbbL1R7UiVWgAbF_qoBdFYh7MbfoleOyVBjhZhZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb9Qoz8BpgdBcbGN0QLAwR8VYbTpsjCvoNsT8b1N5ZxnjGLMthZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
  [__link0]: https://crates.io/crates/observed/0.31.0
  [__link1]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer

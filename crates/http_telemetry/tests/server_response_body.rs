@@ -246,6 +246,7 @@ fn body_dropped_before_end_reports_abandoned_with_status() {
             message: Some("HTTP server request abandoned".into()),
             logs: vec![
                 ("http.request.method", Value::from("GET")),
+                ("network.protocol.name", Value::from("http")),
                 ("network.protocol.version", Value::from("1.1")),
                 ("http.response.status_code", Value::I64(503)),
                 ("error.type", Value::from("abandoned")),
@@ -253,6 +254,7 @@ fn body_dropped_before_end_reports_abandoned_with_status() {
             ],
             dimensions: vec![
                 ("http.request.method", Value::from("GET")),
+                ("network.protocol.name", Value::from("http")),
                 ("network.protocol.version", Value::from("1.1")),
                 ("http.response.status_code", Value::I64(503)),
                 ("error.type", Value::from("abandoned")),
@@ -312,6 +314,7 @@ fn body_error_reports_error_event_with_status() {
                 message: Some("HTTP server request failed".into()),
                 logs: vec![
                     ("http.request.method", Value::from("GET")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("http.response.status_code", Value::I64(503)),
                     ("error.type", Value::from("validation")),
@@ -319,6 +322,7 @@ fn body_error_reports_error_event_with_status() {
                 ],
                 dimensions: vec![
                     ("http.request.method", Value::from("GET")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("http.response.status_code", Value::I64(503)),
                     ("error.type", Value::from("validation")),

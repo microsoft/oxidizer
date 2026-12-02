@@ -66,6 +66,7 @@ fn matched_route_event_has_route_and_parameters() {
     let dimensions = vec![
         ("http.request.method", Value::from("GET")),
         ("url.scheme", Value::from("http")),
+        ("network.protocol.name", Value::from("http")),
         ("network.protocol.version", Value::from("1.1")),
         ("server.address", Value::from("example.com")),
         ("server.port", Value::I64(80)),

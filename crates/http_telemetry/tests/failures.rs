@@ -76,6 +76,7 @@ fn server_handler_error_reports_error_event_without_status() {
                 logs: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
@@ -85,6 +86,7 @@ fn server_handler_error_reports_error_event_without_status() {
                 dimensions: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
