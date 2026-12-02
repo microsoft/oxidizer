@@ -226,6 +226,7 @@ pub struct SelectionSummary {
 
 pub(crate) struct Index {
     pub(crate) capture_allocations: Arc<crate::allocations::Model>,
+    pub(crate) capture_task_history: Arc<crate::task_history::Model>,
     provenances: Box<[StackProvenance]>,
     event_provenance: Box<[u32]>,
     spawn_provenance: HashMap<TaskKey, u32>,
@@ -243,6 +244,7 @@ impl Index {
     pub(crate) fn new(
         storage: &Storage,
         capture_allocations: Arc<crate::allocations::Model>,
+        capture_task_history: Arc<crate::task_history::Model>,
         runtime_source: Option<seismograph_runtime::snapshot::Snapshot>,
         runtime_model: &runtime::Model,
     ) -> Result<Self, crate::Error> {
@@ -310,6 +312,7 @@ impl Index {
 
         Ok(Self {
             capture_allocations,
+            capture_task_history,
             provenances: provenances.into_boxed_slice(),
             event_provenance: event_provenance.into_boxed_slice(),
             spawn_provenance,

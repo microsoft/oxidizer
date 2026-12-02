@@ -9,7 +9,7 @@ use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Style;
 use ratatui::widgets::{Block, Borders};
 use seismograph_model::StackId;
-use seismograph_model::allocations::{Hotspot, Record};
+use seismograph_model::allocations::{Hotspot, Model as AllocationModel, Record};
 
 use super::app::AllocationViewState;
 use super::data::{self, AllocationSort, AllocationStackFilter, CapturedSnapshot};
@@ -56,7 +56,7 @@ struct HotspotRow {
 }
 
 impl RecordRow {
-    fn new(record: &Record) -> Self {
+    fn new(allocations: &AllocationModel, record: &Record) -> Self {
         let operation = match record.operation() {
             seismograph_model::operations::Operation::Allocation => "alloc",
             seismograph_model::operations::Operation::Reallocation => "resize",
@@ -69,6 +69,12 @@ impl RecordRow {
             (true, true, _) => "matched retained allocation/free pair (source capture)",
             (true, false, _) => "unmatched allocation evidence (NOT proven live)",
         };
+        let lifetime_id = record.lifetime_id();
+        let origin = allocations
+            .lifetime(&lifetime_id)
+            .expect("allocation records are constructed from retained lifetimes in the same model")
+            .origin_thread_id()
+            .get();
         Self {
             stack_id: record.stack_id(),
             ordinal: record.event_id().get(),
@@ -77,8 +83,8 @@ impl RecordRow {
             actor_thread: record.actor_thread_id().get(),
             actor_name: record.actor_name().unwrap_or("-").to_owned(),
             sequence: record.sequence().get(),
-            lifetime: record.lifetime_id().get(),
-            origin: record.lifetime_id().get().saturating_sub(1),
+            lifetime: lifetime_id.get(),
+            origin,
             address: record.address().get(),
             size: record.size(),
             alignment: record.alignment(),
@@ -302,7 +308,7 @@ fn draw_capture(
             Source::single(0),
             0,
             false,
-            || model.records().map(RecordRow::new).collect(),
+            || model.records().map(|record| RecordRow::new(model, record)).collect(),
             |left, right| left.ordinal.cmp(&right.ordinal),
             view.selected,
         );
@@ -471,4 +477,45 @@ fn draw_hotspot_detail(
         area,
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
+    use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
+    use seismograph::recorder::thread::ThreadId;
+
+    use super::*;
+
+    #[test]
+    fn allocation_origin_uses_the_lifetime_recorder_thread() {
+        let snapshot = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
+            events: Events {
+                events: vec![Event {
+                    thread_id: ThreadId::new(11),
+                    sequence: EventSequence::new(1),
+                    timestamp: EventTimestamp::from_ticks(1),
+                    kind: EventKind::Allocation,
+                    payload: EventPayload::Allocation(Allocation {
+                        allocation_id: AllocationId::new(5),
+                        event_thread_id: EventThreadId::new(22),
+                        heap_id: HeapId::new(9),
+                        heap_kind: HeapKind::General,
+                        freed_after_heap_release: false,
+                        address: Address::new(0x1000),
+                        size: 64,
+                        alignment: 16,
+                    }),
+                    call_stack: Vec::new(),
+                }],
+                ..Events::default()
+            },
+            ..seismograph::snapshot::DecodedSnapshot::default()
+        })
+        .unwrap();
+        let allocations = snapshot.model().allocations();
+        let row = RecordRow::new(allocations, allocations.records().next().unwrap());
+        assert_eq!((row.actor_thread, row.origin), (22, 11));
+        assert!(row.details()[1].contains("origin recorder log 11"));
+    }
 }

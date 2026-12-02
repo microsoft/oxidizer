@@ -47,7 +47,7 @@ pub(super) struct SelectedDetail {
     pub(super) ancestors: Vec<RuntimeTaskSummary>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct WorkerRow {
     worker_index: usize,
     worker_id: Option<u64>,
@@ -72,7 +72,7 @@ struct WorkerRow {
     maximum_execution: Option<u64>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct GroupRow {
     group_index: usize,
     descriptor: Option<u64>,
@@ -474,12 +474,12 @@ fn load_tasks<'a>(
     group: &TaskGroup,
     view: RuntimeViewState,
 ) -> Page<'a, TaskRow> {
-    let source = Source::values([
+    let source = Source::with_options(
         runtime.id().get(),
-        worker.key().worker_id().map_or(u64::MAX, WorkerId::get),
-        group.type_descriptor().map_or(u64::MAX, TypeDescriptorId::get),
+        worker.key().worker_id().map(WorkerId::get),
+        group.type_descriptor().map(TypeDescriptorId::get),
         u64::from(group.kind() == &TaskKind::Blocking),
-    ]);
+    );
     grid.load(
         source,
         task_sort_index(view.task_sort),
@@ -623,7 +623,7 @@ fn draw_workers(
                 RuntimeWorkersFocus::Asynchronous => ListTarget::AsynchronousWorkers,
                 RuntimeWorkersFocus::Blocking => ListTarget::BlockingWorkers,
             },
-            style: worker_style,
+            style: worker_style(view.focus, table.width),
         },
     );
 }
@@ -761,7 +761,7 @@ fn draw_groups(
             } else {
                 ListTarget::AsynchronousTaskGroups
             },
-            style: group_style,
+            style: group_style(blocking, area.width >= 145),
         },
     );
 }
@@ -810,6 +810,14 @@ fn group_columns(blocking: bool, wide: bool) -> Vec<Column<GroupRow>> {
                 Alignment::Right,
             ),
         ]);
+    } else if blocking {
+        columns.push(group_column(
+            "Max queue",
+            12,
+            RuntimeTaskTypeSort::MaximumReadyOrQueue,
+            group_maximum_wait,
+            Alignment::Right,
+        ));
     }
     columns.push(group_column(
         if blocking { "Max exec" } else { "Max poll" },
@@ -1423,28 +1431,67 @@ fn worker_average_execution(row: &WorkerRow) -> String {
 fn worker_maximum_execution(row: &WorkerRow) -> String {
     optional_duration(row.maximum_execution)
 }
-fn worker_style(row: &WorkerRow, column: usize) -> Style {
-    let config = seismograph_model::hotspot::Config::default();
-    let hot = (column == 8
-        && row
-            .maximum_poll
-            .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls)))
-        || (column == 10
-            && row
-                .maximum_scheduling
-                .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.scheduling_samples)))
-        || (column == 10
-            && row
-                .maximum_queue
-                .is_some_and(|value| config.is_long_blocking_queue(signed_duration(value), row.runs)))
-        || (column == 12
-            && row
-                .maximum_execution
-                .is_some_and(|value| config.is_long_blocking_execution(signed_duration(value))));
+fn worker_style(focus: RuntimeWorkersFocus, width: u16) -> fn(&WorkerRow, usize) -> Style {
+    match (focus, width >= 145, width >= 95) {
+        (RuntimeWorkersFocus::Asynchronous, true, _) => async_worker_style_wide,
+        (RuntimeWorkersFocus::Asynchronous, false, true) => async_worker_style_medium,
+        (RuntimeWorkersFocus::Asynchronous, false, false) => async_worker_style_narrow,
+        (RuntimeWorkersFocus::Blocking, true, _) => blocking_worker_style_wide,
+        (RuntimeWorkersFocus::Blocking, false, _) => blocking_worker_style_narrow,
+    }
+}
+
+fn async_worker_style_wide(row: &WorkerRow, column: usize) -> Style {
+    worker_hotspot_style(row, column, RuntimeWorkersFocus::Asynchronous, 145)
+}
+
+fn async_worker_style_medium(row: &WorkerRow, column: usize) -> Style {
+    worker_hotspot_style(row, column, RuntimeWorkersFocus::Asynchronous, 95)
+}
+
+fn async_worker_style_narrow(row: &WorkerRow, column: usize) -> Style {
+    worker_hotspot_style(row, column, RuntimeWorkersFocus::Asynchronous, 0)
+}
+
+fn blocking_worker_style_wide(row: &WorkerRow, column: usize) -> Style {
+    worker_hotspot_style(row, column, RuntimeWorkersFocus::Blocking, 145)
+}
+
+fn blocking_worker_style_narrow(row: &WorkerRow, column: usize) -> Style {
+    worker_hotspot_style(row, column, RuntimeWorkersFocus::Blocking, 0)
+}
+
+fn worker_hotspot_style(row: &WorkerRow, column: usize, focus: RuntimeWorkersFocus, width: u16) -> Style {
+    let hot = worker_hotspot_columns(row, focus, width)
+        .into_iter()
+        .any(|(hotspot_column, active)| active && column == hotspot_column);
     if hot {
         Style::default().fg(Color::Yellow)
     } else {
         Style::default()
+    }
+}
+
+fn worker_hotspot_columns(row: &WorkerRow, focus: RuntimeWorkersFocus, width: u16) -> [(usize, bool); 2] {
+    let config = seismograph_model::hotspot::Config::default();
+    let async_poll = row
+        .maximum_poll
+        .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls));
+    let scheduling = row
+        .maximum_scheduling
+        .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.scheduling_samples));
+    let blocking_queue = row
+        .maximum_queue
+        .is_some_and(|value| config.is_long_blocking_queue(signed_duration(value), row.runs));
+    let blocking_execution = row
+        .maximum_execution
+        .is_some_and(|value| config.is_long_blocking_execution(signed_duration(value)));
+    match (focus, width >= 145, width >= 95) {
+        (RuntimeWorkersFocus::Asynchronous, true, _) => [(8, async_poll), (10, scheduling)],
+        (RuntimeWorkersFocus::Asynchronous, false, true) => [(5, async_poll), (7, scheduling)],
+        (RuntimeWorkersFocus::Asynchronous, false, false) => [(3, scheduling), (usize::MAX, false)],
+        (RuntimeWorkersFocus::Blocking, true, _) => [(10, blocking_queue), (12, blocking_execution)],
+        (RuntimeWorkersFocus::Blocking, false, _) => [(4, blocking_queue), (5, blocking_execution)],
     }
 }
 
@@ -1477,23 +1524,64 @@ fn group_average_duration(row: &GroupRow) -> String {
 fn group_maximum_duration(row: &GroupRow) -> String {
     optional_duration(row.maximum_duration)
 }
-fn group_style(row: &GroupRow, column: usize) -> Style {
-    let config = seismograph_model::hotspot::Config::default();
-    let hot = match column {
-        6 => row.maximum_wait.is_some_and(|value| {
-            let duration = signed_duration(value);
-            config.is_long_async_poll(duration, row.wait_samples) || config.is_long_blocking_queue(duration, row.wait_samples)
-        }),
-        8 => row.maximum_duration.is_some_and(|value| {
-            let duration = signed_duration(value);
-            config.is_long_async_poll(duration, row.polls_or_runs) || config.is_long_blocking_execution(duration)
-        }),
-        _ => false,
-    };
+fn group_style(blocking: bool, wide: bool) -> fn(&GroupRow, usize) -> Style {
+    match (blocking, wide) {
+        (false, true) => async_group_style_wide,
+        (false, false) => async_group_style_narrow,
+        (true, true) => blocking_group_style_wide,
+        (true, false) => blocking_group_style_narrow,
+    }
+}
+
+fn async_group_style_wide(row: &GroupRow, column: usize) -> Style {
+    group_hotspot_style(row, column, false, true)
+}
+
+fn async_group_style_narrow(row: &GroupRow, column: usize) -> Style {
+    group_hotspot_style(row, column, false, false)
+}
+
+fn blocking_group_style_wide(row: &GroupRow, column: usize) -> Style {
+    group_hotspot_style(row, column, true, true)
+}
+
+fn blocking_group_style_narrow(row: &GroupRow, column: usize) -> Style {
+    group_hotspot_style(row, column, true, false)
+}
+
+fn group_hotspot_style(row: &GroupRow, column: usize, blocking: bool, wide: bool) -> Style {
+    let hot = group_hotspot_columns(row, blocking, wide)
+        .into_iter()
+        .any(|(hotspot_column, active)| active && column == hotspot_column);
     if hot {
         Style::default().fg(Color::Yellow)
     } else {
         Style::default()
+    }
+}
+
+fn group_hotspot_columns(row: &GroupRow, blocking: bool, wide: bool) -> [(usize, bool); 2] {
+    let config = seismograph_model::hotspot::Config::default();
+    let wait = row.maximum_wait.is_some_and(|value| {
+        let duration = signed_duration(value);
+        if blocking {
+            config.is_long_blocking_queue(duration, row.polls_or_runs)
+        } else {
+            config.is_long_async_poll(duration, row.wait_samples)
+        }
+    });
+    let duration = row.maximum_duration.is_some_and(|value| {
+        let duration = signed_duration(value);
+        if blocking {
+            config.is_long_blocking_execution(duration)
+        } else {
+            config.is_long_async_poll(duration, row.polls_or_runs)
+        }
+    });
+    match (blocking, wide) {
+        (_, true) => [(6, wait), (8, duration)],
+        (false, false) => [(usize::MAX, false), (5, duration)],
+        (true, false) => [(5, wait), (6, duration)],
     }
 }
 
@@ -1723,8 +1811,11 @@ mod tests {
             })
         );
         // Three waits cross the highlight threshold even though only two polls finished.
-        assert_eq!(worker_style(&worker_row(0, worker), 10).fg, Some(Color::Yellow));
-        assert_eq!(group_style(&group_row(0, group), 6).fg, Some(Color::Yellow));
+        assert_eq!(
+            worker_style(RuntimeWorkersFocus::Asynchronous, 145)(&worker_row(0, worker), 10).fg,
+            Some(Color::Yellow)
+        );
+        assert_eq!(group_style(false, true)(&group_row(0, group), 6).fg, Some(Color::Yellow));
     }
 
     #[test]
@@ -1761,5 +1852,114 @@ mod tests {
         assert_eq!(found.task_selected, 29);
         assert!(found.task_selected_explicitly);
         assert_eq!(found.section, RuntimeSectionFocus::GroupTasks);
+    }
+
+    #[test]
+    fn task_grid_cache_distinguishes_absent_and_maximum_type_descriptors() {
+        let typed_event = |sequence, kind, task, worker, type_id: Option<u64>| {
+            let mut event = event(sequence, kind, task, worker, 0);
+            if let EventPayload::Runtime(runtime) = &mut event.payload {
+                runtime.type_id = type_id.and_then(TypeDescriptorId::from_raw);
+                runtime.related_id = 0;
+            }
+            event
+        };
+        let snapshot = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
+            events: Events {
+                clock: EventClock::ProcessMonotonic,
+                recording: Policies {
+                    runtime_tasks: Policy::all(false),
+                    ..Policies::default()
+                },
+                events: vec![
+                    event(1, EventKind::WorkerStarted, 1, Some(1), 1),
+                    typed_event(2, EventKind::TaskSpawned, 1, None, None),
+                    typed_event(3, EventKind::TaskPollStarted, 1, Some(1), None),
+                    typed_event(4, EventKind::TaskPollFinished, 1, Some(1), None),
+                    typed_event(5, EventKind::TaskSpawned, 2, None, Some(u64::MAX)),
+                    typed_event(6, EventKind::TaskPollStarted, 2, Some(1), Some(u64::MAX)),
+                    typed_event(7, EventKind::TaskPollFinished, 2, Some(1), Some(u64::MAX)),
+                ],
+                ..Events::default()
+            },
+            ..seismograph::snapshot::DecodedSnapshot::default()
+        })
+        .unwrap();
+        let runtime = &snapshot.model().runtime().runtimes()[0];
+        let worker = runtime
+            .workers()
+            .iter()
+            .find(|worker| worker.key().worker_id().is_some_and(|id| id.get() == 1))
+            .unwrap();
+        let mut grid = Grid::default();
+        let view = RuntimeViewState::new();
+        for (descriptor, task_id) in [(None, 1), (Some(u64::MAX), 2), (None, 1)] {
+            let group = worker
+                .task_groups()
+                .iter()
+                .find(|group| group.type_descriptor().map(TypeDescriptorId::get) == descriptor)
+                .unwrap();
+            let page = load_tasks(&mut grid, &snapshot, runtime, worker, group, view);
+            assert_eq!(page.selected(0).unwrap().key.task_id().get(), task_id);
+        }
+    }
+
+    #[test]
+    fn responsive_hotspot_styles_follow_the_visible_metrics() {
+        let asynchronous = WorkerRow {
+            maximum_scheduling: Some(10_000_000),
+            scheduling_samples: 3,
+            ..WorkerRow::default()
+        };
+        let blocking = WorkerRow {
+            maximum_queue: Some(50_000_000),
+            runs: 3,
+            ..WorkerRow::default()
+        };
+        let blocking_group = GroupRow {
+            maximum_wait: Some(50_000_000),
+            polls_or_runs: 3,
+            wait_samples: 3,
+            ..GroupRow::default()
+        };
+        for width in [80, 105, 150] {
+            let asynchronous_columns = worker_columns(RuntimeWorkersFocus::Asynchronous, width >= 145, width);
+            let scheduling = asynchronous_columns
+                .iter()
+                .position(|column| {
+                    column.target
+                        == ListTarget::RuntimeWorkerHeader(RuntimeWorkersFocus::Asynchronous, RuntimeWorkerSort::MaximumScheduling)
+                })
+                .unwrap();
+            assert_eq!(
+                worker_style(RuntimeWorkersFocus::Asynchronous, width)(&asynchronous, scheduling).fg,
+                Some(Color::Yellow),
+                "async scheduling at width {width}"
+            );
+
+            let blocking_columns = worker_columns(RuntimeWorkersFocus::Blocking, width >= 145, width);
+            let queue = blocking_columns
+                .iter()
+                .position(|column| {
+                    column.target == ListTarget::RuntimeWorkerHeader(RuntimeWorkersFocus::Blocking, RuntimeWorkerSort::MaximumQueue)
+                })
+                .unwrap();
+            assert_eq!(
+                worker_style(RuntimeWorkersFocus::Blocking, width)(&blocking, queue).fg,
+                Some(Color::Yellow),
+                "blocking worker queue at width {width}"
+            );
+
+            let blocking_group_columns = group_columns(true, width >= 145);
+            let queue = blocking_group_columns
+                .iter()
+                .position(|column| column.target == ListTarget::RuntimeTaskTypeHeader(RuntimeTaskTypeSort::MaximumReadyOrQueue))
+                .unwrap();
+            assert_eq!(
+                group_style(true, width >= 145)(&blocking_group, queue).fg,
+                Some(Color::Yellow),
+                "blocking group queue at width {width}"
+            );
+        }
     }
 }

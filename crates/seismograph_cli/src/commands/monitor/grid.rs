@@ -16,19 +16,31 @@ use super::table_ui;
 pub(super) const PAGE_SIZE: usize = 25;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) struct Source([u64; 4]);
+pub(super) struct Source([u64; 6]);
 
 impl Source {
     pub(super) const fn single(value: u64) -> Self {
-        Self([value, 0, 0, 0])
+        Self([value, 0, 0, 0, 0, 0])
     }
 
     pub(super) const fn pair(first: u64, second: u64) -> Self {
-        Self([first, second, 0, 0])
+        Self([first, second, 0, 0, 0, 0])
     }
 
     pub(super) const fn values(values: [u64; 4]) -> Self {
-        Self(values)
+        Self([values[0], values[1], values[2], values[3], 0, 0])
+    }
+
+    pub(super) const fn with_options(first: u64, second: Option<u64>, third: Option<u64>, fourth: u64) -> Self {
+        let (second_present, second) = match second {
+            Some(value) => (1, value),
+            None => (0, 0),
+        };
+        let (third_present, third) = match third {
+            Some(value) => (1, value),
+            None => (0, 0),
+        };
+        Self([first, second_present, second, third_present, third, fourth])
     }
 }
 

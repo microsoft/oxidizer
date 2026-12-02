@@ -3,11 +3,14 @@
 
 //! Chronological operations attributed to one selected task poll.
 
+use std::sync::OnceLock;
+
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::widgets::Paragraph;
 use seismograph::recorder::event::{Address, EventClock, EventPayload};
+use seismograph_model::filter::{Filter, Match, RuntimeStackMode, StackProvenance};
 use seismograph_model::operations::Operation;
 use seismograph_model::runtime::TaskKey;
 use seismograph_model::task_history::HistoryId;
@@ -239,7 +242,7 @@ fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Opt
     let event = events.get(&selected.event_id)?;
     let complete = event.stack().unwrap_or_default();
     let boundary = boundary_stack(events, history_event.boundaries());
-    let application = relative_stack(complete, boundary);
+    let application = relative_stack(snapshot.model().capture(), complete, boundary);
     Some(TaskEvent {
         kind: event.kind(),
         detail: detail(&event),
@@ -262,13 +265,33 @@ fn boundary_stack<'a>(events: &'a EventCollection, boundaries: (Option<&EventId>
     }
 }
 
-fn relative_stack<'a>(raw: &'a [Address], boundary: &[Address]) -> &'a [Address] {
+fn relative_stack<'a>(capture: &seismograph_model::Capture, raw: &'a [Address], boundary: &[Address]) -> &'a [Address] {
     let common = common_suffix(raw, boundary).len();
-    if common >= 2 && common < raw.len() {
-        &raw[..raw.len() - common]
-    } else {
-        raw
-    }
+    let root = (common >= 2 && common < raw.len())
+        .then_some(raw.len() - common)
+        .or_else(|| instrumentation_root(capture, raw));
+    root.map_or(raw, |root| &raw[..root])
+}
+
+fn instrumentation_root(capture: &seismograph_model::Capture, raw: &[Address]) -> Option<usize> {
+    static ROOTS: OnceLock<Filter> = OnceLock::new();
+    let roots = ROOTS.get_or_init(|| {
+        Filter::parse(
+            "function:oxidizer_rt::seismograph::TaskTelemetryFuture::poll \
+             module:oxidizer_rt::seismograph::TaskTelemetryFuture::poll \
+             function:oxidizer_rt::tasks::remote_task_future::RemoteTaskFuture::poll \
+             module:oxidizer_rt::tasks::remote_task_future::RemoteTaskFuture::poll",
+            "",
+            false,
+            RuntimeStackMode::Event,
+        )
+        .expect("hard-coded runtime wrapper roots are valid filter paths")
+    });
+    raw.iter().enumerate().skip(1).find_map(|(index, address)| {
+        let symbol = capture.symbols().iter().find(|symbol| symbol.address == *address)?;
+        let provenance = StackProvenance::from_symbols([symbol.name.as_deref()]);
+        (roots.classify(&provenance) == Match::Included).then_some(index)
+    })
 }
 
 fn common_suffix<'a>(left: &'a [Address], right: &[Address]) -> &'a [Address] {
@@ -330,5 +353,75 @@ fn detail(event: &EventRef<'_>) -> String {
         ),
         EventPayload::Numeric(value) => format!("value={}", value.value),
         _ => "address observation (lifetime not recorded)".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use seismograph::recorder::event::{Event, EventKind, EventSequence, EventTimestamp, Events, ObjectId};
+    use seismograph::recorder::thread::ThreadId;
+    use seismograph::snapshot::{DecodedSnapshot, Symbol};
+
+    use super::*;
+
+    fn capture(stack: &[u64], symbols: &[(u64, &str)]) -> Box<CapturedSnapshot> {
+        super::super::snapshot::prepare(DecodedSnapshot {
+            events: Events {
+                events: vec![Event {
+                    thread_id: ThreadId::new(1),
+                    sequence: EventSequence::new(1),
+                    timestamp: EventTimestamp::from_ticks(1),
+                    kind: EventKind::MutexAccess,
+                    payload: EventPayload::Object(ObjectId::new(1)),
+                    call_stack: stack.iter().copied().map(Address::new).collect(),
+                }],
+                ..Events::default()
+            },
+            symbols: symbols
+                .iter()
+                .map(|(address, name)| Symbol {
+                    address: Address::new(*address),
+                    name: Some((*name).into()),
+                    filename: None,
+                    line: None,
+                    column: None,
+                })
+                .collect(),
+            ..DecodedSnapshot::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn instrumented_future_wrappers_supply_a_relative_root_without_boundary_stacks() {
+        let raw = [Address::new(1), Address::new(2), Address::new(3), Address::new(4)];
+        for wrapper in [
+            "<oxidizer_rt::seismograph::TaskTelemetryFuture<app::Task> as core::future::future::Future>::poll::{{closure}}",
+            "<oxidizer_rt::tasks::remote_task_future::RemoteTaskFuture<app::Task, ()> as core::future::Future>::poll",
+        ] {
+            let snapshot = capture(
+                &[1, 2, 3, 4],
+                &[
+                    (1, "app::inner_future"),
+                    (2, "app::outer_future"),
+                    (3, wrapper),
+                    (4, "oxidizer_executor::ExecutorCore::poll"),
+                ],
+            );
+            assert_eq!(relative_stack(snapshot.model().capture(), &raw, &[]), &raw[..2]);
+        }
+    }
+
+    #[test]
+    fn wrapper_names_inside_user_generic_arguments_do_not_supply_a_root() {
+        let raw = [Address::new(1), Address::new(2)];
+        let snapshot = capture(
+            &[1, 2],
+            &[
+                (1, "app::work"),
+                (2, "app::consume<oxidizer_rt::seismograph::TaskTelemetryFuture<app::Task>>::poll"),
+            ],
+        );
+        assert_eq!(relative_stack(snapshot.model().capture(), &raw, &[]), raw);
     }
 }

@@ -558,6 +558,38 @@ fn io_failure_evidence_identifies_write_operations() {
 }
 
 #[test]
+fn io_failure_analysis_survives_operation_resource_reassignment() {
+    let mut failure = io_event(EventKind::IoReadFinished, 1, IoOutcome::Error);
+    let mut reassigned = io_event(EventKind::IoWriteStarted, 1, IoOutcome::Pending);
+    let EventPayload::Io(failure_payload) = &mut failure.payload else {
+        unreachable!("the fixture creates I/O payloads")
+    };
+    failure_payload.resource_id = IoResourceId::from_raw(1).unwrap();
+    let EventPayload::Io(reassigned_payload) = &mut reassigned.payload else {
+        unreachable!("the fixture creates I/O payloads")
+    };
+    reassigned_payload.resource_id = IoResourceId::from_raw(2).unwrap();
+    reassigned.sequence = EventSequence::new(2);
+    reassigned.timestamp = EventTimestamp::from_ticks(2);
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![failure, reassigned],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    let report = Analyzer::default().analyze(&model);
+
+    let [finding] = report.findings.as_slice() else {
+        panic!("expected one retained failure finding")
+    };
+    assert_eq!(finding.location, "File resource #1");
+    assert!(finding.evidence.contains("Last failure: read operation #1"));
+}
+
+#[test]
 fn detector_specific_contention_advice_and_zero_lookup_caches_remain_distinct() {
     let mut events = Vec::new();
     events.push(Event {

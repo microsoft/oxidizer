@@ -2219,11 +2219,23 @@ fn duration_summary(mut samples: Vec<Duration>) -> DurationSummary {
     samples.sort_unstable();
     let total = samples.iter().copied().fold(Duration::ZERO, Duration::saturating_add);
     let count = count(samples.len());
+    let middle = samples.len() / 2;
+    let median = if samples.len().is_multiple_of(2) {
+        let lower = samples[middle - 1];
+        let span = samples[middle]
+            .checked_sub(lower)
+            .expect("sorted samples make the upper middle duration at least the lower middle duration");
+        lower
+            .checked_add(span / 2)
+            .expect("the midpoint cannot exceed the upper middle duration")
+    } else {
+        samples[middle]
+    };
     DurationSummary {
         samples: count,
         total,
         mean: divide_duration(total, count),
-        median: Some(samples[(samples.len() - 1) / 2]),
+        median: Some(median),
         maximum: samples.last().copied(),
     }
 }

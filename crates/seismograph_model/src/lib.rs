@@ -82,7 +82,7 @@ pub(crate) struct ModelData {
     pub(crate) primitives: primitives::Model,
     pub(crate) threads: threads::Model,
     pub(crate) runtime: runtime::Model,
-    pub(crate) task_history: task_history::Model,
+    pub(crate) task_history: Arc<task_history::Model>,
     pub(crate) selection: SelectionSummary,
     pub(crate) filter: Arc<filter::Index>,
 }

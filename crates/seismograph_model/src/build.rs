@@ -118,8 +118,14 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     let primitives = builders.primitives.finish(&storage);
     let threads = builders.threads.finish(&storage, events_summary, &allocations, &primitives);
     let runtime = builders.runtime.finish(&storage, storage.events.len());
-    let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
-    let filter = Arc::new(filter::Index::new(&storage, Arc::clone(&allocations), runtime_source, &runtime)?);
+    let task_history = Arc::new(task_history::Model::new(capture.events(), &runtime, &allocations));
+    let filter = Arc::new(filter::Index::new(
+        &storage,
+        Arc::clone(&allocations),
+        Arc::clone(&task_history),
+        runtime_source,
+        &runtime,
+    )?);
     let selection = filter.full_summary(&storage);
     Ok(ModelData {
         capture,
@@ -170,7 +176,7 @@ pub(crate) fn filtered_model(base: &ModelData, requested: &Filter) -> Result<Mod
         Arc::clone(storage),
         EventCollection::new(Arc::clone(storage), selected.events, event_summary),
     );
-    let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
+    let task_history = Arc::new(task_history::Model::project(capture.events(), &base.filter.capture_task_history));
     Ok(ModelData {
         capture,
         allocations,

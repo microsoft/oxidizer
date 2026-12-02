@@ -141,7 +141,52 @@ impl Model {
         let actors = actors(runtime, events.storage.events.len());
         let (mut drafts, summary) = collect_drafts(events, allocations, &actors);
         let histories = object_histories(&mut drafts, &actors);
-        let tasks = task_histories(&histories);
+        let tasks = task_histories(&histories, events);
+        Self {
+            summary,
+            tasks,
+            histories: histories.into_boxed_slice(),
+        }
+    }
+
+    pub(crate) fn project(events: &EventCollection, capture: &Self) -> Self {
+        let mut summary = Summary::default();
+        let mut histories = Vec::new();
+        for history in &capture.histories {
+            let projected = history
+                .events()
+                .iter()
+                .filter(|event| events.get(&event.event_id).is_some())
+                .map(|event| {
+                    if event.ambiguous {
+                        summary.ambiguous = summary.ambiguous.saturating_add(1);
+                    } else if event.actor.is_some() {
+                        summary.attributed = summary.attributed.saturating_add(1);
+                    } else {
+                        summary.unassigned = summary.unassigned.saturating_add(1);
+                    }
+                    HistoryEvent {
+                        event_id: event.event_id.clone(),
+                        operation: event.operation,
+                        actor: event.actor.clone(),
+                        poll_id: event.poll_id.clone(),
+                        ambiguous: event.ambiguous,
+                        boundary_start: event.boundary_start.as_ref().filter(|id| events.get(id).is_some()).cloned(),
+                        boundary_finish: event.boundary_finish.as_ref().filter(|id| events.get(id).is_some()).cloned(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            if projected.is_empty() {
+                continue;
+            }
+            histories.push(ObjectHistory {
+                id: HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX)),
+                family: history.family,
+                identity: history.identity.clone(),
+                events: HistoryEvents::from_vec(projected),
+            });
+        }
+        let tasks = task_histories(&histories, events);
         Self {
             summary,
             tasks,
@@ -425,7 +470,7 @@ fn object_histories(drafts: &mut [Draft], actors: &ActorIndex) -> Vec<ObjectHist
     histories
 }
 
-fn task_histories(histories: &[ObjectHistory]) -> BTreeMap<TaskKey, TaskHistory> {
+fn task_histories(histories: &[ObjectHistory], events: &EventCollection) -> BTreeMap<TaskKey, TaskHistory> {
     let mut tasks = BTreeMap::<TaskKey, BTreeMap<Operation, Vec<Occurrence>>>::new();
     for history in histories {
         for event in history.events.as_slice() {
@@ -450,9 +495,16 @@ fn task_histories(histories: &[ObjectHistory]) -> BTreeMap<TaskKey, TaskHistory>
         .map(|(key, operations)| {
             let operations = operations
                 .into_iter()
-                .map(|(operation, occurrences)| TaskOperation {
-                    operation,
-                    occurrences: occurrences.into_boxed_slice(),
+                .map(|(operation, mut occurrences)| {
+                    occurrences.sort_unstable_by_key(|occurrence| {
+                        let index = usize::try_from(occurrence.event_id.get()).expect("validated event identities fit the platform index");
+                        let event = &events.storage.events[index];
+                        (event.timestamp, event.thread_id, event.sequence, occurrence.event_id.get())
+                    });
+                    TaskOperation {
+                        operation,
+                        occurrences: occurrences.into_boxed_slice(),
+                    }
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice();

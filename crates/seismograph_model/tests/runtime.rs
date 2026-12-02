@@ -15,10 +15,12 @@ use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescri
 use seismograph::recorder::thread::ThreadId;
 use seismograph::recorder::{Policies, Policy};
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
-use seismograph_model::Model;
 use seismograph_model::filter::{Filter, RuntimeStackMode};
 use seismograph_model::hotspot::{Analyzer, FindingKind};
+use seismograph_model::operations::Operation;
 use seismograph_model::runtime::{DiagnosticKind, Poll, PollId, Task, TaskKey, TaskKind, TaskState, WorkerKind};
+use seismograph_model::task_history::Occurrence;
+use seismograph_model::{Model, ObjectIdentity};
 use seismograph_runtime::snapshot::{Runtime, RuntimeState, Snapshot, TaskLocation, Worker, WorkerState, source};
 use seismograph_runtime::{TaskOutcome, WorkerRole};
 
@@ -107,6 +109,40 @@ fn operation_event(thread: u64, sequence: u64, timestamp: u64, kind: EventKind, 
         payload: EventPayload::Object(ObjectId::new(object)),
         call_stack: vec![],
     }
+}
+
+fn poll_events(thread: u64, task: u64, durations: &[u64]) -> Vec<Event> {
+    let mut events = Vec::with_capacity(durations.len() * 2);
+    let mut timestamp = 0;
+    for (index, &duration) in durations.iter().enumerate() {
+        let sequence = u64::try_from(index).unwrap() * 2 + 1;
+        events.push(runtime_event(
+            thread,
+            sequence,
+            timestamp,
+            1,
+            EventKind::TaskPollStarted,
+            Some(1),
+            task,
+            17,
+            0,
+            0,
+        ));
+        timestamp = timestamp.saturating_add(duration);
+        events.push(runtime_event(
+            thread,
+            sequence + 1,
+            timestamp,
+            1,
+            EventKind::TaskPollFinished,
+            Some(1),
+            task,
+            17,
+            duration,
+            0,
+        ));
+    }
+    events
 }
 
 fn snapshot(events: Vec<Event>) -> DecodedSnapshot {
@@ -435,6 +471,27 @@ fn complete_polls_are_shared_with_full_tasks_and_exact_actor_events() {
 }
 
 #[test]
+fn duration_summaries_use_the_floor_midpoint_for_even_samples() {
+    let mut events = vec![runtime_event(1, 1, 1, 1, EventKind::TaskEnqueued, None, 1, 17, 0, 0)];
+    events.extend(poll_events(2, 2, &[1, 9, 5]));
+    events.extend(poll_events(3, 3, &[200, 400]));
+    events.extend(poll_events(4, 4, &[0, 0]));
+    events.extend(poll_events(5, 5, &[0, u64::MAX]));
+    let model = Model::from_snapshot(snapshot(events)).unwrap();
+
+    let empty = &task(&model, 1).summary().poll_time;
+    assert_eq!(empty.samples, 0);
+    assert_eq!(empty.total, Duration::ZERO);
+    assert_eq!(empty.mean, None);
+    assert_eq!(empty.median, None);
+    assert_eq!(empty.maximum, None);
+    assert_eq!(task(&model, 2).summary().poll_time.median, Some(Duration::from_nanos(5)));
+    assert_eq!(task(&model, 3).summary().poll_time.median, Some(Duration::from_nanos(300)));
+    assert_eq!(task(&model, 4).summary().poll_time.median, Some(Duration::ZERO));
+    assert_eq!(task(&model, 5).summary().poll_time.median, Some(Duration::from_nanos(u64::MAX / 2)));
+}
+
+#[test]
 fn task_history_keeps_actor_occurrences_and_related_object_history_separate() {
     let model = Model::from_snapshot(snapshot(vec![
         runtime_event(1, 1, 0, 1, EventKind::WorkerStarted, Some(1), 1, 0, 1, u64::from(u32::MAX)),
@@ -479,6 +536,42 @@ fn task_history_keeps_actor_occurrences_and_related_object_history_separate() {
         [Some(&first_key), Some(&second_key)],
     );
     assert!(related.events().iter().all(|event| event.poll_id().is_some()));
+}
+
+#[test]
+fn task_operation_occurrences_follow_captured_time_before_object_identity() {
+    let model = Model::from_snapshot(snapshot(vec![
+        runtime_event(1, 1, 10, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
+        operation_event(1, 2, 15, EventKind::MutexAccess, 9),
+        operation_event(1, 3, 20, EventKind::MutexAccess, 1),
+        runtime_event(1, 4, 25, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 15, 0),
+    ]))
+    .unwrap();
+    let key = TaskKey::new(RuntimeId::from_raw(1).unwrap(), TaskId::from_raw(7).unwrap());
+    let operation = model
+        .task_history()
+        .task(&key)
+        .unwrap()
+        .operations()
+        .iter()
+        .find(|operation| operation.operation() == Operation::MutexAccess)
+        .unwrap();
+
+    assert_eq!(
+        operation
+            .occurrences()
+            .iter()
+            .map(|occurrence| occurrence.event_id().get())
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(
+        operation.occurrences().iter().map(Occurrence::identity).collect::<Vec<_>>(),
+        [
+            &ObjectIdentity::Address(ObjectId::new(9)),
+            &ObjectIdentity::Address(ObjectId::new(1))
+        ]
+    );
 }
 
 #[test]
