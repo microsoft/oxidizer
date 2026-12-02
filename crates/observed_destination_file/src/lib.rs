@@ -8,17 +8,14 @@
 )]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
-//! File-based log destinations with a background writer thread.
+//! Rotating file log destination with a background writer thread.
 //!
-//! This crate provides two destination flavors:
-//!
-//! * [`file_logs`] — append-only logging to a single file.
-//! * `rolling_file_logs` — logging with automatic file rotation by size,
-//!   with configurable retention (age or count) and optional compression.
-//!   Requires the `rolling_file` feature.
+//! [`rolling_file_logs`] creates a destination that writes logs to a file and
+//! rotates that file by size. The destination keeps rotated files by age or by
+//! count, and it can compress them with gzip.
 //!
 //! The `test-util` feature adds the `fakes` module. Its fake writer replaces
-//! the native file system in tests, through the `writer_opener` method of each
+//! the native file system in tests, through the `writer_opener` method of the
 //! destination.
 //!
 //! Internally, log records pass through a bounded
@@ -30,15 +27,12 @@
 //!
 //! # Behavior and quirks
 //!
-//! * [`file_logs`] opens the target file only when the destination is
-//!   registered (when `FileLogDestination::register`
-//!   is called). By default, it appends to existing contents; call
-//!   [`FileLogDestinationBuilder::overwrite`] to truncate the file on open.
-//! * `rolling_file_logs` also opens on its
-//!   `RollingFileLogDestination::register` and rotates when the active file
-//!   size exceeds the configured byte limit. Rotation retention can be based on
-//!   file count (`FileLimit::MaxFiles`) or age (`FileLimit::Age`), and rotated
-//!   files can be compressed when the `rolling_file` feature is enabled.
+//! * [`rolling_file_logs`] opens the active file only when the destination is
+//!   registered (when `RollingFileLogDestination::register` is called). It
+//!   appends to existing contents, and it rotates the file when its size
+//!   exceeds the configured byte limit. Rotation retention can be based on
+//!   file count ([`FileLimit::MaxFiles`]) or age ([`FileLimit::Age`]), and rotated
+//!   files can be compressed.
 //!   Rotation is checked as buffered writes reach the rotating writer; a file
 //!   can exceed the limit by a write batch or an oversized write.
 //!   Known issue: `file-rotate` 0.9.0 ignores errors when it opens the active
@@ -56,7 +50,7 @@
 //!   returning to control messages, so `force_flush`, `shutdown`, and resource
 //!   updates stay responsive under sustained logging. A `force_flush` writes only
 //!   the records queued when the worker starts it.
-//! * Both destinations buffer formatted bytes on the worker thread to coalesce
+//! * The destination buffers formatted bytes on the worker thread to coalesce
 //!   small writes. Use the `buffer_size` builder option to change it,
 //!   or zero to disable buffering. Pending
 //!   bytes reach the file when the buffer fills, at `flush_interval`,
@@ -95,18 +89,14 @@
 //! for ownership, failure policy, and testing boundaries.
 
 mod buffered_writer;
-mod file_dest;
 mod file_writer;
 mod messages;
 mod processor;
-#[cfg(any(test, feature = "rolling_file"))]
 mod rolling_file_dest;
 mod worker;
 
-pub use file_dest::{FileLogDestination, FileLogDestinationBuilder, file_logs};
 #[cfg(any(test, feature = "test-util"))]
 pub use file_writer::fakes;
-#[cfg(any(test, feature = "rolling_file"))]
 pub use rolling_file_dest::{FileLimit, RollingFileLogDestination, RollingFileLogDestinationBuilder, rolling_file_logs};
 pub(crate) use worker::{DEFAULT_BUFFER_SIZE, DEFAULT_FLUSH_ACK_TIMEOUT, DEFAULT_FLUSH_INTERVAL, DEFAULT_QUEUE_CAPACITY};
 

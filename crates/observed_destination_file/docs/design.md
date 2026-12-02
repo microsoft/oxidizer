@@ -1,15 +1,15 @@
 # File log destination design
 
-`observed_destination_file` writes Observed logs to a single local file or
-rotating files, with formatting and file writes on a background thread.
+`observed_destination_file` writes Observed logs to local files that rotate by
+size, with formatting and file writes on a background thread.
 Application threads send accepted records through a queue with a fixed capacity.
-One worker thread owns formatting, byte buffering, and output through a common writer
-interface for both file types. A separate control channel carries resource
+One worker thread owns formatting, byte buffering, and output through a writer
+interface that tests can replace. A separate control channel carries resource
 updates, flush requests, and shutdown requests.
 
 ```mermaid
 flowchart TD
-    Destination["observed_destination_file::FileLogDestination<br/>or observed_destination_file::RollingFileLogDestination"]
+    Destination["observed_destination_file::RollingFileLogDestination"]
     Destination -.->|"Registration installs processor and filter"| Filter
     Destination -.->|"Registration opens writer and starts thread"| Worker
 
@@ -39,36 +39,27 @@ flowchart TD
         Worker["observed_destination_file::worker::Worker<br/>Owns formatting state and writer<br/>Schedules flushes and loss warnings"]
         Format["observed_destination_core::ResourceHeader<br/>observed_destination_core::LogFormatConfig<br/>observed_destination_core::print_log_record"]
         Buffer["observed_destination_file::buffered_writer::BufferedWriter<br/>Wraps std::io::BufWriter"]
-        File["std::fs::File<br/>Single-file output"]
         Rolling["file_rotate::FileRotate<br/>Size-based rotation, archive retention<br/>and optional gzip compression"]
         Worker -->|"Format records and resource header"| Format
         Format -->|"Formatted bytes"| Buffer
         Worker -->|"Flush pending bytes"| Buffer
-        Buffer -->|"std::io::Write + std::marker::Send"| File
         Buffer -->|"std::io::Write + std::marker::Send"| Rolling
     end
 ```
 
 ## Construction and registration
 
-`file_logs(path)` returns a builder for `FileLogDestination`.
-`rolling_file_logs(path)` returns a builder for `RollingFileLogDestination` and
-requires the `rolling_file` feature. Calling `FileLogDestinationBuilder::build`
-or `RollingFileLogDestinationBuilder::build` completes building a destination.
+`rolling_file_logs(path)` returns a builder for `RollingFileLogDestination`.
+Calling `RollingFileLogDestinationBuilder::build` completes building a destination.
 Creating and building a *destination* does
 not open the file or start the worker thread.
 
-For single-file output, [`FileWriterOpener::open_file`](../src/file_writer.rs)
-registration opens `path` for writing. It creates the file if it is missing.
-By default, it opens the file in append mode. Each write then goes to the
-current end of the file, also when other writers use the same file. With
-`FileLogDestinationBuilder::overwrite(true)`, it truncates the file to zero bytes.
-An error from this opener returns as `FileLogInitError` before the background
-writer thread starts.
-
-For rolling output, `FileWriterOpener::open_rolling` calls
-`file_rotate::FileRotate::new` with the path, size limit, retention limit, and
-compression choice. Registration first rejects a zero `max_file_size` with
+During registration, [`FileWriterOpener::open_rolling`](../src/file_writer.rs)
+calls `file_rotate::FileRotate::new` with the path, size limit, retention limit,
+and compression choice. `file-rotate` creates the parent directory and the active
+file if they are missing. It opens the active file in append mode, so new records
+follow the existing contents.
+Registration first rejects a zero `max_file_size` with
 `FileLogInitError`, because `file-rotate` asserts a positive limit.
 `FileLimit::Age` maps directly to `file_rotate::suffix::FileLimit::Age`.
 `file-rotate` keeps an archive when its age limit reaches past the earliest
@@ -207,17 +198,16 @@ handle bytes that remain buffered. `Worker` uses the same buffer for all these o
 
 ## File writers and rotation
 
-Both destination types supply a writer that implements `Write + Send`.
-`Write` supplies the output operations, and `Send` permits transfer to the worker
-thread. This common interface lets both destinations use the same
+`Worker` writes through a `Box<dyn Write + Send>`. `Write` supplies the output
+operations, and `Send` permits transfer to the worker thread. Outside tests,
+`FileWriterOpener` supplies a `file_rotate::FileRotate`. Tests supply
+memory-backed writers through the same interface. Thus, they exercise the
 `BackgroundLogProcessor` implementation, formatting, buffering, and error
-handling.
+handling without files.
 
-For a single file, `FileWriterOpener` creates a `std::fs::File` in append mode. `FileLogDestinationBuilder::overwrite(true)`
-truncates the file during registration. For rotating files, the opener creates a
-`file_rotate::FileRotate`. That writer uses archive names with timestamps,
-age or count retention, and optional gzip compression. Retention limits which
-archives the writer keeps.
+`file_rotate::FileRotate` uses archive names with timestamps, age or count
+retention, and optional gzip compression. Retention limits which archives the
+writer keeps.
 
 Rotation acts on bytes that the file writer receives. A write can take the
 active file past `max_file_size` before rotation occurs. Thus, this value is a
@@ -319,7 +309,7 @@ The file can contain incomplete records, and unwritten output can be lost.
 After a write error, `Worker` continues to process later records and attempts
 to write them to the file.
 
-A failure in `std::fs::File::flush` or `file_rotate::FileRotate::flush` can occur
+A failure in `file_rotate::FileRotate::flush` can occur
 after all buffered bytes were written. That failure follows the same first-error and acknowledgment-timeout
 rules described in this section.
 The buffer is already empty, so a later flush does not send those bytes again.

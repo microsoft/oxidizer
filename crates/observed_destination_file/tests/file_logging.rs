@@ -6,22 +6,13 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 use std::fs;
-#[cfg(feature = "rolling_file")]
 use std::io::Read as _;
-use std::io::{Error, ErrorKind};
-#[cfg(feature = "rolling_file")]
 use std::path::{Path, PathBuf};
-#[cfg(feature = "rolling_file")]
-use std::time::Duration;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-#[cfg(feature = "rolling_file")]
 use flate2::read::GzDecoder;
 use observed_destination_core::{IntoLogDestination, LogFormatConfig, LoggerProviderBuilderExt};
-#[cfg(feature = "rolling_file")]
 use observed_destination_file::{FileLimit, rolling_file_logs};
-use observed_destination_file::{FileLogInitError, file_logs};
-use ohno::ErrorExt as _;
 use opentelemetry::logs::{AnyValue, LogRecord as _, Logger as _, LoggerProvider as _, Severity};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
@@ -67,7 +58,6 @@ fn line(body: &str) -> String {
 }
 
 #[cfg(test)]
-#[cfg(feature = "rolling_file")]
 fn archive_paths(directory: &TempDir, path: &Path) -> Vec<PathBuf> {
     fs::read_dir(directory.path())
         .unwrap()
@@ -78,86 +68,31 @@ fn archive_paths(directory: &TempDir, path: &Path) -> Vec<PathBuf> {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires native filesystem access")]
-fn native_files_append_or_overwrite_and_flush_at_lifecycle_boundaries() {
-    for overwrite in [false, true] {
-        let directory = directory();
-        let path = directory.path().join("application.log");
-        // An earlier destination lifetime produces the existing contents.
-        let earlier = provider_for(file_logs(&path).format_config(LogFormatConfig::minimal()));
-        emit(&earlier, "earlier record".into());
-        earlier.shutdown().unwrap();
-        let existing = fs::read_to_string(&path).unwrap();
-
-        let provider = provider_for(file_logs(&path).overwrite(overwrite).format_config(LogFormatConfig::minimal()));
-        emit(&provider, "explicit flush record".into());
-        provider.force_flush().unwrap();
-        // Appended output starts directly after the existing contents.
-        let mut expected = if overwrite { String::new() } else { existing };
-        expected.push_str(HEADER);
-        expected.push_str(&line("explicit flush record"));
-        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
-        emit(&provider, "shutdown record".into());
-        provider.shutdown().unwrap();
-        expected.push_str(&line("shutdown record"));
-        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
-        directory.close().unwrap();
-    }
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires native filesystem access")]
-fn native_destinations_sharing_a_file_append_without_overwriting_each_other() {
+fn native_files_append_and_flush_at_lifecycle_boundaries() {
     let directory = directory();
     let path = directory.path().join("application.log");
-    // Both destinations open the empty file before either one writes.
-    let first = provider_for(file_logs(&path).format_config(LogFormatConfig::minimal()));
-    let second = provider_for(file_logs(&path).format_config(LogFormatConfig::minimal()));
+    // An earlier destination lifetime produces the existing contents.
+    let earlier = provider_for(rolling_file_logs(&path).format_config(LogFormatConfig::minimal()));
+    emit(&earlier, "earlier record".into());
+    earlier.shutdown().unwrap();
+    let existing = fs::read_to_string(&path).unwrap();
 
-    emit(&first, "first destination".into());
-    first.force_flush().unwrap();
-    // The second write must follow the first, not start at the offset from opening.
-    emit(&second, "second destination".into());
-    second.force_flush().unwrap();
-
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        format!("{HEADER}{}{HEADER}{}", line("first destination"), line("second destination"))
-    );
-    first.shutdown().unwrap();
-    second.shutdown().unwrap();
-    directory.close().unwrap();
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires native filesystem access")]
-fn native_registration_creates_a_missing_file() {
-    let directory = directory();
-    let path = directory.path().join("application.log");
-
-    let provider = provider_for(file_logs(&path).format_config(LogFormatConfig::minimal()));
-    emit(&provider, "first record".into());
+    let provider = provider_for(rolling_file_logs(&path).format_config(LogFormatConfig::minimal()));
+    emit(&provider, "explicit flush record".into());
+    provider.force_flush().unwrap();
+    // Appended output starts directly after the existing contents.
+    let mut expected = existing;
+    expected.push_str(HEADER);
+    expected.push_str(&line("explicit flush record"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    emit(&provider, "shutdown record".into());
     provider.shutdown().unwrap();
-
-    assert_eq!(fs::read_to_string(&path).unwrap(), format!("{HEADER}{}", line("first record")));
+    expected.push_str(&line("shutdown record"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
     directory.close().unwrap();
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "requires native filesystem access")]
-fn native_registration_reports_file_open_errors() {
-    let directory = directory();
-    // Registration creates a missing file, but not its missing parent directory.
-    let path = directory.path().join("missing").join("application.log");
-
-    let error = SdkLoggerProvider::builder().register(file_logs(&path)).unwrap_err();
-
-    let init_error = error.downcast_ref::<FileLogInitError>().unwrap();
-    assert_eq!(init_error.find_source::<Error>().unwrap().kind(), ErrorKind::NotFound);
-    directory.close().unwrap();
-}
-
-#[test]
-#[cfg(feature = "rolling_file")]
 #[cfg_attr(miri, ignore = "requires native filesystem access")]
 fn native_rotation_retains_newest_archive_and_compresses_when_requested() {
     for compression in [false, true] {
@@ -201,7 +136,6 @@ fn native_rotation_retains_newest_archive_and_compresses_when_requested() {
 }
 
 #[test]
-#[cfg(feature = "rolling_file")]
 #[cfg_attr(miri, ignore = "requires native filesystem access")]
 fn native_rotation_starts_only_after_the_file_exceeds_its_size_limit() {
     let first_file = format!("{HEADER}{}", line("first record"));
@@ -235,7 +169,6 @@ fn native_rotation_starts_only_after_the_file_exceeds_its_size_limit() {
 }
 
 #[test]
-#[cfg(feature = "rolling_file")]
 #[cfg_attr(miri, ignore = "requires native filesystem access")]
 fn native_rotation_keeps_all_archives_when_the_maximum_retention_age_set() {
     let directory = directory();
@@ -270,7 +203,6 @@ fn native_rotation_keeps_all_archives_when_the_maximum_retention_age_set() {
 }
 
 #[test]
-#[cfg(feature = "rolling_file")]
 #[cfg_attr(miri, ignore = "requires native filesystem access")]
 fn native_rotation_applies_within_one_flush_of_many_records() {
     let directory = directory();

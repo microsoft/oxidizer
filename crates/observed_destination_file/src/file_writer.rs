@@ -3,11 +3,13 @@
 
 //! Native writer creation boundary, replaced by memory-backed writers in tests.
 
-use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
-#[cfg(any(test, feature = "rolling_file"))]
+use file_rotate::compression::Compression;
+use file_rotate::suffix::AppendTimestamp;
+use file_rotate::{ContentLimit, FileRotate};
+
 use crate::FileLimit;
 
 /// Opens native output writers; tests substitute the registration/I/O boundary.
@@ -28,21 +30,6 @@ impl FileWriterOpener {
         clippy::unused_self,
         reason = "Instance methods allow fakeable to substitute writer creation in tests"
     )]
-    pub(crate) fn open_file(&self, path: &Path, overwrite: bool) -> io::Result<Box<dyn Write + Send>> {
-        let file = File::options()
-            .create(true)
-            .write(true)
-            .append(!overwrite)
-            .truncate(overwrite)
-            .open(path)?;
-        Ok(Box::new(file))
-    }
-
-    #[cfg(any(test, feature = "rolling_file"))]
-    #[expect(
-        clippy::unused_self,
-        reason = "Instance methods allow fakeable to substitute writer creation in tests"
-    )]
     #[expect(
         clippy::unnecessary_wraps,
         reason = "Matches the fallible writer-open boundary, including injected open failures"
@@ -54,10 +41,6 @@ impl FileWriterOpener {
         file_limit: FileLimit,
         compression: bool,
     ) -> io::Result<Box<dyn Write + Send>> {
-        use file_rotate::compression::Compression;
-        use file_rotate::suffix::AppendTimestamp;
-        use file_rotate::{ContentLimit, FileRotate};
-
         let suffix = AppendTimestamp::default(file_limit.into());
         let limit = ContentLimit::BytesSurpassed(max_file_size);
         let compression = if compression { Compression::OnRotate(0) } else { Compression::None };
@@ -74,7 +57,6 @@ pub mod fakes {
     use performables::arc::Arc;
     use performables::sync::mutex::Mutex;
 
-    #[cfg(any(test, feature = "rolling_file"))]
     use crate::FileLimit;
 
     /// Records how a destination opens its output and keeps that output in memory.
@@ -123,15 +105,6 @@ pub mod fakes {
             self.calls.lock().clone()
         }
 
-        pub(crate) fn open_file(&self, path: &Path, overwrite: bool) -> io::Result<Box<dyn Write + Send>> {
-            self.calls.lock().push(OpenCall::File {
-                path: path.to_path_buf(),
-                overwrite,
-            });
-            self.open_writer(overwrite)
-        }
-
-        #[cfg(any(test, feature = "rolling_file"))]
         pub(crate) fn open_rolling(
             &self,
             path: &Path,
@@ -139,21 +112,14 @@ pub mod fakes {
             file_limit: FileLimit,
             compression: bool,
         ) -> io::Result<Box<dyn Write + Send>> {
-            self.calls.lock().push(OpenCall::Rolling {
+            self.calls.lock().push(OpenCall {
                 path: path.to_path_buf(),
                 max_file_size,
                 file_limit,
                 compression,
             });
-            self.open_writer(false)
-        }
-
-        fn open_writer(&self, overwrite: bool) -> io::Result<Box<dyn Write + Send>> {
             if let Some(error) = self.open_error {
                 return Err(error.into());
-            }
-            if overwrite {
-                self.contents.lock().clear();
             }
             Ok(Box::new(MemoryWriter(Arc::clone(&self.contents))))
         }
@@ -164,26 +130,15 @@ pub mod fakes {
     /// The fake records these options but does not apply rotation or compression.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[non_exhaustive]
-    pub enum OpenCall {
-        /// A single-file destination opened `path`.
-        File {
-            /// The configured log file path.
-            path: PathBuf,
-            /// Whether the destination truncates existing contents.
-            overwrite: bool,
-        },
-        /// A rolling destination opened `path`.
-        #[cfg(any(test, feature = "rolling_file"))]
-        Rolling {
-            /// The configured active log file path.
-            path: PathBuf,
-            /// The configured rotation size limit in bytes.
-            max_file_size: usize,
-            /// The configured retention limit for rotated files.
-            file_limit: FileLimit,
-            /// Whether the destination compresses rotated files.
-            compression: bool,
-        },
+    pub struct OpenCall {
+        /// The configured active log file path.
+        pub path: PathBuf,
+        /// The configured rotation size limit in bytes.
+        pub max_file_size: usize,
+        /// The configured retention limit for rotated files.
+        pub file_limit: FileLimit,
+        /// Whether the destination compresses rotated files.
+        pub compression: bool,
     }
 
     /// Appends every write to the shared output of the opener. Flushing has no effect.

@@ -32,7 +32,6 @@ allowed_external_types = [
 all-features = true
 
 [features]
-rolling_file = ["dep:file-rotate"]
 test-util = ["dep:fakeable"]
 
 [dependencies]
@@ -40,7 +39,7 @@ test-util = ["dep:fakeable"]
 # 3rd-party
 bon = { workspace = true }
 fakeable = { workspace = true, optional = true }
-file-rotate = { workspace = true, optional = true }
+file-rotate = { workspace = true }
 log = { workspace = true }
 # ox-sdk
 observed_destination_core = { workspace = true }
@@ -52,7 +51,6 @@ tick = { workspace = true }
 
 [dev-dependencies]
 fakeable = { path = "../fakeable" }
-file-rotate = { workspace = true }
 flate2 = { workspace = true, features = ["rust_backend"] }
 tempfile = { workspace = true }
 tick = { path = "../tick", features = ["test-util"] }

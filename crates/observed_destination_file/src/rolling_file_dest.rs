@@ -3,7 +3,6 @@
 
 //! Rolling file log destination with automatic rotation.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,10 +10,9 @@ use log::LevelFilter;
 use observed_destination_core::{
     DestinationResult, IntoLogDestination, LogDestination, LogFormatConfig, SeverityFilter, severity_of_level,
 };
-use performables::arc::Arc;
 
 use crate::file_writer::FileWriterOpener;
-use crate::worker::{WriterOpener, background_processor};
+use crate::worker::background_processor;
 use crate::{DEFAULT_BUFFER_SIZE, DEFAULT_FLUSH_ACK_TIMEOUT, DEFAULT_FLUSH_INTERVAL, DEFAULT_QUEUE_CAPACITY, FileLogInitError};
 
 /// The rotation size limit must be nonzero.
@@ -23,13 +21,9 @@ pub(crate) struct InvalidMaxFileSize;
 
 /// Creates a rolling file log destination builder for the given path.
 ///
-/// Requires the `rolling_file` feature.
-///
 /// # Examples
 ///
 /// ```no_run
-/// # #[cfg(feature = "rolling_file")]
-/// # {
 /// use std::time::Duration;
 ///
 /// use log::LevelFilter;
@@ -57,7 +51,6 @@ pub(crate) struct InvalidMaxFileSize;
 ///     .flush_ack_timeout(Duration::from_secs(30))
 ///     // Builds the destination.
 ///     .build();
-/// # }
 /// ```
 pub fn rolling_file_logs(path: impl AsRef<Path>) -> RollingFileLogDestinationBuilder<rolling_file_log_destination_builder::SetPath> {
     RollingFileLogDestination::builder().path(path.as_ref().to_path_buf())
@@ -155,19 +148,16 @@ impl LogDestination for RollingFileLogDestination {
         self,
         builder: opentelemetry_sdk::logs::LoggerProviderBuilder,
     ) -> DestinationResult<opentelemetry_sdk::logs::LoggerProviderBuilder> {
-        fn rolling_opener(opener: FileWriterOpener, max_file_size: usize, file_limit: FileLimit, compression: bool) -> WriterOpener {
-            Arc::new(move |path: &Path| opener.open_rolling(path, max_file_size, file_limit, compression))
-                .coerce::<dyn Fn(&Path) -> std::io::Result<Box<dyn Write + Send>> + Send + Sync>(|arc| arc)
-        }
-
         if self.max_file_size == 0 {
             return Err(FileLogInitError::caused_by(InvalidMaxFileSize::new()).into());
         }
 
         background_processor(
             self.format_config,
-            &rolling_opener(self.writer_opener, self.max_file_size, self.file_limit, self.compression),
-            &self.path,
+            || {
+                self.writer_opener
+                    .open_rolling(&self.path, self.max_file_size, self.file_limit, self.compression)
+            },
             self.queue_capacity,
             self.buffer_size.min(self.max_file_size),
             self.flush_interval,
@@ -213,7 +203,7 @@ mod tests {
 
     use super::*;
     use crate::file_writer::fakes::{FakeFileWriterOpener, OpenCall};
-    use crate::worker::InvalidFlushInterval;
+    use crate::worker::{InvalidFlushInterval, InvalidQueueCapacity};
 
     #[test]
     fn retention_limits_convert_to_the_rotating_writer() {
@@ -270,6 +260,25 @@ mod tests {
     }
 
     #[test]
+    fn registration_rejects_zero_queue_capacity_before_opening_file() {
+        let factory = FakeFileWriterOpener::new("");
+
+        let error = SdkLoggerProvider::builder()
+            .register(
+                rolling_file_logs("application.log")
+                    .queue_capacity(0)
+                    .build()
+                    .writer_opener(factory.clone()),
+            )
+            .unwrap_err();
+
+        // Opening creates the file, so the rejected configuration must not reach the opener.
+        let init_error = error.downcast_ref::<FileLogInitError>().unwrap();
+        assert!(init_error.find_source::<InvalidQueueCapacity>().is_some());
+        assert!(factory.calls().is_empty());
+    }
+
+    #[test]
     fn registration_rejects_zero_max_file_size_before_opening_file() {
         let factory = FakeFileWriterOpener::new("");
 
@@ -319,7 +328,7 @@ mod tests {
 
                 assert_eq!(
                     factory.calls(),
-                    [OpenCall::Rolling {
+                    [OpenCall {
                         path: path.to_path_buf(),
                         max_file_size: 128,
                         file_limit,

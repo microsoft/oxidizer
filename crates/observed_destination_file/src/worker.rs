@@ -2,10 +2,9 @@
 // Licensed under the MIT License.
 
 //! Background writer thread that drains a bounded log channel and writes to a
-//! [`Write`] sink. Shared by both the file and rolling-file destinations.
+//! [`Write`] sink.
 
 use std::io::Write;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -22,8 +21,6 @@ use crate::FileLogInitError;
 use crate::buffered_writer::BufferedWriter;
 use crate::messages::{ControlMessage, QueuedLog};
 use crate::processor::{BackgroundLogProcessor, BackgroundWriterInner, DROPPED_EVENT_WARN_INTERVAL};
-
-pub(crate) type WriterOpener = Arc<dyn Fn(&Path) -> std::io::Result<Box<dyn Write + Send>> + Send + Sync>;
 
 /// Default number of log records buffered before the channel starts dropping.
 pub(crate) const DEFAULT_QUEUE_CAPACITY: usize = 4_096;
@@ -52,24 +49,24 @@ pub(crate) struct InvalidFlushInterval;
 #[ohno::error]
 pub(crate) struct InvalidQueueCapacity;
 
-/// Opens the writer eagerly and spawns the background worker thread.
+/// Validates the configuration, opens the writer with `open`, and spawns the
+/// background worker thread.
 pub(crate) fn background_processor(
     format_config: LogFormatConfig,
-    opener: &WriterOpener,
-    path: &Path,
+    open: impl FnOnce() -> std::io::Result<Box<dyn Write + Send>>,
     queue_capacity: usize,
     buffer_size: usize,
     flush_interval: Duration,
     flush_ack_timeout: std::time::Duration,
 ) -> DestinationResult<BackgroundLogProcessor> {
-    // Validate before opening, because opening can truncate the file.
+    // Validate before opening, because opening creates the file and its directory.
     if flush_interval.is_zero() {
         return Err(FileLogInitError::caused_by(InvalidFlushInterval::new()).into());
     }
     if queue_capacity == 0 {
         return Err(FileLogInitError::caused_by(InvalidQueueCapacity::new()).into());
     }
-    let writer = opener(path).map_err(FileLogInitError::caused_by)?;
+    let writer = open().map_err(FileLogInitError::caused_by)?;
     let writer = BufferedWriter::with_capacity(buffer_size, writer);
 
     let (log_tx, log_rx) = bounded(queue_capacity);
@@ -819,13 +816,9 @@ mod tests {
     }
 
     fn processor_with_writer(writer: Box<dyn Write + Send>, buffer_size: usize, queue_capacity: usize) -> BackgroundLogProcessor {
-        let writer = Arc::new(Mutex::<_>::new(Some(writer)));
-        let opener: WriterOpener = Arc::new(move |_: &Path| Ok(writer.lock().take().unwrap()))
-            .coerce::<dyn Fn(&Path) -> io::Result<Box<dyn Write + Send>> + Send + Sync>(|arc| arc);
         let mut processor = background_processor(
             LogFormatConfig::minimal(),
-            &opener,
-            Path::new("unused"),
+            || Ok(writer),
             queue_capacity,
             buffer_size,
             // Bytes reach the writer only when a test flushes or the buffer fills.

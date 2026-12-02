@@ -13,17 +13,14 @@
 
 </div>
 
-File-based log destinations with a background writer thread.
+Rotating file log destination with a background writer thread.
 
-This crate provides two destination flavors:
-
-* [`file_logs`][__link0] — append-only logging to a single file.
-* `rolling_file_logs` — logging with automatic file rotation by size,
-  with configurable retention (age or count) and optional compression.
-  Requires the `rolling_file` feature.
+[`rolling_file_logs`][__link0] creates a destination that writes logs to a file and
+rotates that file by size. The destination keeps rotated files by age or by
+count, and it can compress them with gzip.
 
 The `test-util` feature adds the `fakes` module. Its fake writer replaces
-the native file system in tests, through the `writer_opener` method of each
+the native file system in tests, through the `writer_opener` method of the
 destination.
 
 Internally, log records pass through a bounded
@@ -35,15 +32,12 @@ in the destination output.
 
 ## Behavior and quirks
 
-* [`file_logs`][__link2] opens the target file only when the destination is
-  registered (when `FileLogDestination::register`
-  is called). By default, it appends to existing contents; call
-  [`FileLogDestinationBuilder::overwrite`][__link3] to truncate the file on open.
-* `rolling_file_logs` also opens on its
-  `RollingFileLogDestination::register` and rotates when the active file
-  size exceeds the configured byte limit. Rotation retention can be based on
-  file count (`FileLimit::MaxFiles`) or age (`FileLimit::Age`), and rotated
-  files can be compressed when the `rolling_file` feature is enabled.
+* [`rolling_file_logs`][__link2] opens the active file only when the destination is
+  registered (when `RollingFileLogDestination::register` is called). It
+  appends to existing contents, and it rotates the file when its size
+  exceeds the configured byte limit. Rotation retention can be based on
+  file count ([`FileLimit::MaxFiles`][__link3]) or age ([`FileLimit::Age`][__link4]), and rotated
+  files can be compressed.
   Rotation is checked as buffered writes reach the rotating writer; a file
   can exceed the limit by a write batch or an oversized write.
   Known issue: `file-rotate` 0.9.0 ignores errors when it opens the active
@@ -61,7 +55,7 @@ in the destination output.
   returning to control messages, so `force_flush`, `shutdown`, and resource
   updates stay responsive under sustained logging. A `force_flush` writes only
   the records queued when the worker starts it.
-* Both destinations buffer formatted bytes on the worker thread to coalesce
+* The destination buffers formatted bytes on the worker thread to coalesce
   small writes. Use the `buffer_size` builder option to change it,
   or zero to disable buffering. Pending
   bytes reach the file when the buffer fills, at `flush_interval`,
@@ -70,7 +64,7 @@ in the destination output.
   Automatic flushes skip empty buffers and do not add work to the emit path.
   Timing depends on worker scheduling and I/O; flushing makes bytes visible
   to the operating system but does not guarantee durable storage.
-* [`LogProcessor::force_flush`][__link4]
+* [`LogProcessor::force_flush`][__link5]
   sends a control message to the worker and waits for an acknowledgement.
   The wait is bounded by the `flush_ack_timeout` builder option.
   A timeout, stopped worker, or write/flush failure is returned
@@ -96,7 +90,7 @@ in the destination output.
 
 ## Maintainer guide
 
-See the design and implementation guide in [`docs/design.md`][__link5]
+See the design and implementation guide in [`docs/design.md`][__link6]
 for ownership, failure policy, and testing boundaries.
 
 
@@ -105,10 +99,11 @@ for ownership, failure policy, and testing boundaries.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_destination_file">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbNOEphcA5pb0bX4L0mH4z2xgb__zoqB90Zxgb51PiS4zABRdhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
- [__link0]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=file_logs
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbu7Y0YAYH69Ib8n642vFzzWQbAPBvuSh1jtIb9HoTTQyA8XdhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
+ [__link0]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=rolling_file_logs
  [__link1]: https://docs.rs/performables/
- [__link2]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=file_logs
- [__link3]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=FileLogDestinationBuilder::overwrite
- [__link4]: https://docs.rs/opentelemetry_sdk/0.33.1/opentelemetry_sdk/?search=logs::LogProcessor::force_flush
- [__link5]: https://o365exchange.visualstudio.com/O365%20Core/_git/ox-sdk?path=/crates/observed_destination_file/docs/design.md
+ [__link2]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=rolling_file_logs
+ [__link3]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=FileLimit::MaxFiles
+ [__link4]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=FileLimit::Age
+ [__link5]: https://docs.rs/opentelemetry_sdk/0.33.1/opentelemetry_sdk/?search=logs::LogProcessor::force_flush
+ [__link6]: https://o365exchange.visualstudio.com/O365%20Core/_git/ox-sdk?path=/crates/observed_destination_file/docs/design.md

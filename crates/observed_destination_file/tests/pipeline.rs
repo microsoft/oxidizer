@@ -7,8 +7,6 @@ use std::time::Duration;
 
 use observed_destination_core::{LogFormatConfig, LoggerProviderBuilderExt};
 use observed_destination_file::fakes::FakeFileWriterOpener;
-use observed_destination_file::file_logs;
-#[cfg(feature = "rolling_file")]
 use observed_destination_file::rolling_file_logs;
 use opentelemetry::logs::{AnyValue, LogRecord as _, Logger as _, LoggerProvider as _, Severity};
 use opentelemetry_sdk::Resource;
@@ -24,7 +22,7 @@ fn force_flush_writes_records_with_resource_configured_after_registration() {
 
     let provider = SdkLoggerProvider::builder()
         .register(
-            file_logs("application.log")
+            rolling_file_logs("application.log")
                 .format_config(LogFormatConfig::minimal())
                 .flush_ack_timeout(Duration::from_secs(12))
                 .build()
@@ -61,7 +59,7 @@ fn shutdown_flushes_pending_records() {
 
     let provider = SdkLoggerProvider::builder()
         .register(
-            file_logs("application.log")
+            rolling_file_logs("application.log")
                 .format_config(LogFormatConfig::minimal())
                 .build()
                 .writer_opener(factory.clone()),
@@ -92,7 +90,7 @@ fn custom_buffer_sizes_preserve_records_across_flush_and_shutdown() {
         let factory = FakeFileWriterOpener::new("");
         let provider = SdkLoggerProvider::builder()
             .register(
-                file_logs("application.log")
+                rolling_file_logs("application.log")
                     .buffer_size(buffer_size)
                     .format_config(LogFormatConfig::minimal())
                     .build()
@@ -121,7 +119,6 @@ fn custom_buffer_sizes_preserve_records_across_flush_and_shutdown() {
     }
 }
 
-#[cfg(feature = "rolling_file")]
 #[test]
 #[cfg_attr(
     miri,
