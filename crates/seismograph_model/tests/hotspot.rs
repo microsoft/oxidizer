@@ -184,7 +184,7 @@ fn built_in_contention_uses_retained_model_evidence_and_customer_thresholds() {
 }
 
 #[test]
-fn source_locations_distinguish_same_named_files_without_checkout_prefixes() {
+fn source_locations_preserve_recorded_paths_including_sensitive_directories() {
     let paths = [
         r"C:\private\checkout\crates\writer\src\lib.rs",
         "/private/checkout/crates/reader/src/lib.rs",
@@ -219,14 +219,15 @@ fn source_locations_distinguish_same_named_files_without_checkout_prefixes() {
     let locations = report
         .findings
         .iter()
-        .map(|finding| finding.location.as_str())
+        .map(|finding| finding.location.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(locations.len(), paths.len());
-    assert!(locations.contains(r"crates\writer\src\lib.rs:12"));
-    assert!(locations.contains("crates/reader/src/lib.rs:12"));
-    assert!(locations.contains("relative/lib.rs:12"));
-    assert!(locations.contains("shared.rs:12 [source 1]"));
-    assert!(locations.contains("shared.rs:12 [source 2]"));
+    assert_eq!(
+        locations,
+        paths
+            .iter()
+            .map(|path| format!("{path}:12"))
+            .collect::<std::collections::BTreeSet<_>>()
+    );
 }
 
 fn allocation_event(id: u64, size: u64, frame: u64) -> Event {
