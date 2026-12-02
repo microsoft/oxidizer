@@ -92,7 +92,7 @@ fn active_hint_and_debug_identify_heap() {
         (active.id(), Kind::General(options), Kind::General(options))
     );
     let debug = format!("{heap:?}");
-    assert!(debug.contains(&heap.id().get().to_string()));
+    assert!(debug.contains(&format!("id: {:?}", heap.id())));
     assert!(debug.contains("General"));
 }
 
