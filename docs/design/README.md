@@ -69,6 +69,12 @@ test-only features in published dependencies and unused or misplaced dependency
 declarations. Formatting runs once per workspace package through Cargo Each
 to stay within the Windows command-line length limit.
 
+Loom runs declared model-test targets through Nextest in release mode.
+Matching target flags enable `cfg(loom)` alongside target-specific compiler flags.
+An empty declared test target fails instead of passing without model execution.
+If callers override `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS`, those flags must also
+enable `cfg(loom)`.
+
 Coverage collection uses `cargo coverage-gate run` on the pinned nightly toolchain.
 It runs both `--all-features` and `--no-default-features` configurations.
 The local gate and CI uploads use the same filtered LCOV files, which contain
