@@ -431,11 +431,13 @@ fn fact_groups(mut facts: Vec<RelationshipFact>) -> Vec<FactGroup> {
     });
     let mut groups = Vec::<FactGroup>::with_capacity(facts.len());
     for fact in facts {
-        if let Some(group) = groups.last_mut() {
-            if group.thread_id == fact.thread_id && group.operation == fact.operation && group.stack_id == fact.stack_id {
-                group.events = group.events.saturating_add(1);
-                continue;
-            }
+        if let Some(group) = groups.last_mut()
+            && group.thread_id == fact.thread_id
+            && group.operation == fact.operation
+            && group.stack_id == fact.stack_id
+        {
+            group.events = group.events.saturating_add(1);
+            continue;
         }
         groups.push(FactGroup {
             thread_id: fact.thread_id,
@@ -477,11 +479,11 @@ fn stack_groups<'a>(groups: impl IntoIterator<Item = &'a FactGroup>) -> StackGro
     counts.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     let mut stacks = Vec::<StackGroup>::with_capacity(counts.len());
     for (stack_id, events) in counts {
-        if let Some(stack) = stacks.last_mut() {
-            if stack.stack_id == stack_id {
-                stack.events = stack.events.saturating_add(events);
-                continue;
-            }
+        if let Some(stack) = stacks.last_mut()
+            && stack.stack_id == stack_id
+        {
+            stack.events = stack.events.saturating_add(events);
+            continue;
         }
         stacks.push(StackGroup { stack_id, events });
     }

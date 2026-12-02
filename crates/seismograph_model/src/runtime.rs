@@ -1511,25 +1511,9 @@ impl<'a> Finalizer<'a> {
                         });
                     }
                     EventKind::TaskPollFinished => {
-                        let Some(matching) = open.iter().rposition(|poll| poll.key == key) else {
-                            self.skipped_polls = self.skipped_polls.saturating_add(1);
-                            self.push_diagnostic(payload.runtime_id, Some(task_id), Some(index), DiagnosticKind::MissingPollStart);
+                        let Some(start) = self.take_poll_start(&mut open, &key, index) else {
                             continue;
                         };
-                        if matching + 1 != open.len() {
-                            let rejected = open.split_off(matching);
-                            for poll in rejected {
-                                self.skipped_polls = self.skipped_polls.saturating_add(1);
-                                self.push_diagnostic(
-                                    poll.key.runtime_id,
-                                    Some(poll.key.task_id),
-                                    Some(poll.index),
-                                    DiagnosticKind::ConflictingPoll,
-                                );
-                            }
-                            continue;
-                        }
-                        let start = open.pop().expect("matching top poll exists");
                         let event_indices = indices[start.position..=position].to_vec();
                         let mut rejection = policy_rejection.clone();
                         if start.nested {
@@ -1585,6 +1569,32 @@ impl<'a> Finalizer<'a> {
         }
     }
 
+    fn take_poll_start(&mut self, open: &mut Vec<OpenPoll>, key: &TaskKey, finish_index: usize) -> Option<OpenPoll> {
+        let Some(matching) = open.iter().rposition(|poll| &poll.key == key) else {
+            self.skipped_polls = self.skipped_polls.saturating_add(1);
+            self.push_diagnostic(
+                key.runtime_id,
+                Some(key.task_id),
+                Some(finish_index),
+                DiagnosticKind::MissingPollStart,
+            );
+            return None;
+        };
+        if matching + 1 == open.len() {
+            return open.pop();
+        }
+        for poll in open.split_off(matching) {
+            self.skipped_polls = self.skipped_polls.saturating_add(1);
+            self.push_diagnostic(
+                poll.key.runtime_id,
+                Some(poll.key.task_id),
+                Some(poll.index),
+                DiagnosticKind::ConflictingPoll,
+            );
+        }
+        None
+    }
+
     fn continuous_thread_range(&self, thread: ThreadId, start: usize, finish: usize) -> Option<Vec<usize>> {
         let mut indices = self.event_indices_by_thread.get(&thread)?.clone();
         indices.sort_by_key(|&index| (self.storage.events[index].sequence, index));
@@ -1629,7 +1639,7 @@ impl<'a> Finalizer<'a> {
                 }
             }
             groups.sort_by_key(|group| (TaskKindKey::from(&group.kind), group.type_descriptor));
-            workers.push(Worker::new(runtime_id, worker_id, worker_builder, groups));
+            workers.push(Worker::new(runtime_id, worker_id, &worker_builder, groups));
         }
         let summary = RuntimeSummary {
             workers: count(workers.len()),
@@ -1934,7 +1944,7 @@ impl TaskBuilder {
 }
 
 impl Worker {
-    fn new(runtime_id: RuntimeId, worker_id: Option<WorkerId>, builder: WorkerBuilder, task_groups: Vec<TaskGroup>) -> Self {
+    fn new(runtime_id: RuntimeId, worker_id: Option<WorkerId>, builder: &WorkerBuilder, task_groups: Vec<TaskGroup>) -> Self {
         let kind = match builder.role {
             Some(WorkerRole::Blocking) => WorkerKind::Blocking,
             Some(WorkerRole::Core | WorkerRole::Io) => WorkerKind::Asynchronous,
@@ -2278,18 +2288,14 @@ fn count(value: usize) -> u64 {
 }
 
 impl std::fmt::Debug for Model {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Model")
-            .field("summary", &self.summary)
-            .finish_non_exhaustive()
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Model").field("summary", &self.summary).finish_non_exhaustive()
     }
 }
 
 impl std::fmt::Debug for Runtime {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Runtime")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runtime")
             .field("id", &self.id)
             .field("name", &self.name)
             .field("summary", &self.summary)
@@ -2298,9 +2304,8 @@ impl std::fmt::Debug for Runtime {
 }
 
 impl std::fmt::Debug for Worker {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Worker")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Worker")
             .field("key", &self.key)
             .field("kind", &self.kind)
             .field("summary", &self.summary)
@@ -2309,9 +2314,8 @@ impl std::fmt::Debug for Worker {
 }
 
 impl std::fmt::Debug for TaskGroup {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("TaskGroup")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskGroup")
             .field("kind", &self.kind)
             .field("type_descriptor", &self.type_descriptor)
             .field("summary", &self.summary)
@@ -2320,9 +2324,8 @@ impl std::fmt::Debug for TaskGroup {
 }
 
 impl std::fmt::Debug for Task {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Task")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Task")
             .field("key", &self.key)
             .field("state", &self.state)
             .field("kind", &self.kind)
@@ -2332,9 +2335,8 @@ impl std::fmt::Debug for Task {
 }
 
 impl std::fmt::Debug for Poll {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Poll")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Poll")
             .field("id", &self.id)
             .field("worker", &self.worker)
             .field("duration", &self.duration)
@@ -2345,9 +2347,8 @@ impl std::fmt::Debug for Poll {
 }
 
 impl std::fmt::Debug for Execution {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Execution")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Execution")
             .field("worker", &self.worker)
             .field("duration", &self.duration)
             .field("queue_delay", &self.queue_delay)

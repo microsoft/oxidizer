@@ -193,10 +193,10 @@ pub struct SelectionCounts {
 }
 
 impl SelectionCounts {
-    pub(crate) fn observe(&mut self, filter: &Filter, classification: &Match) -> bool {
+    pub(crate) fn observe(&mut self, filter: &Filter, classification: Match) -> bool {
         self.reported = self.reported.saturating_add(1);
-        self.unknown = self.unknown.saturating_add(u64::from(*classification == Match::Unknown));
-        let selected = filter.accepts(classification);
+        self.unknown = self.unknown.saturating_add(u64::from(classification == Match::Unknown));
+        let selected = filter.accepts(&classification);
         self.selected = self.selected.saturating_add(u64::from(selected));
         selected
     }
@@ -342,7 +342,7 @@ impl Index {
             .filter_map(|(key, &provenance)| {
                 summary
                     .tasks
-                    .observe(filter, &classifications[usize::try_from(provenance).expect("u32 fits in usize")])
+                    .observe(filter, classifications[usize::try_from(provenance).expect("u32 fits in usize")])
                     .then_some(key.clone())
             })
             .collect::<HashSet<_>>();
@@ -358,9 +358,9 @@ impl Index {
                 self.event_provenance[index]
             };
             let provenance = usize::try_from(provenance).expect("u32 fits in usize");
-            let selected = summary.events.observe(filter, &classifications[provenance]);
+            let selected = summary.events.observe(filter, classifications[provenance]);
             if event.kind == EventKind::Allocation {
-                summary.allocations.observe(filter, &classifications[provenance]);
+                summary.allocations.observe(filter, classifications[provenance]);
             }
             if !selected {
                 continue;
@@ -413,8 +413,8 @@ pub struct ParseError {
 }
 
 impl fmt::Display for ParseError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "invalid filter rule {:?}: {}", self.rule, self.reason)
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid filter rule {:?}: {}", self.rule, self.reason)
     }
 }
 

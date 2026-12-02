@@ -178,7 +178,6 @@ impl Model {
     }
 
     /// Iterates all operations through their owning resources.
-    #[must_use]
     pub fn operations(&self) -> impl Iterator<Item = &Operation> {
         self.resources.iter().flat_map(|resource| resource.operations.iter())
     }
@@ -365,31 +364,10 @@ impl Builder {
                 return Err(Error::message("retained I/O event does not contain an I/O payload"));
             };
             let kind = operation_kind(event.kind).ok_or_else(|| Error::message("retained I/O event has an unsupported operation kind"))?;
-            let resource = resources.entry(payload.resource_id).or_default();
-            resource.event_indices.push(index);
-            resource.kind = Some(payload.resource_kind);
-            resource.summary.events = resource.summary.events.saturating_add(1);
-            match event.kind {
-                EventKind::IoReadStarted => {
-                    resource.summary.reads = resource.summary.reads.saturating_add(1);
-                    resource.summary.requested_bytes = resource.summary.requested_bytes.saturating_add(payload.requested_bytes);
-                }
-                EventKind::IoWriteStarted => {
-                    resource.summary.writes = resource.summary.writes.saturating_add(1);
-                    resource.summary.requested_bytes = resource.summary.requested_bytes.saturating_add(payload.requested_bytes);
-                }
-                EventKind::IoReadFinished | EventKind::IoWriteFinished => {
-                    resource.summary.completed_bytes = resource.summary.completed_bytes.saturating_add(payload.completed_bytes);
-                    if matches!(payload.outcome, IoOutcome::Canceled | IoOutcome::Error) {
-                        resource.summary.errors = resource.summary.errors.saturating_add(1);
-                    }
-                    if payload.outcome == IoOutcome::Error {
-                        resource.summary.failures = resource.summary.failures.saturating_add(1);
-                        resource.last_failure_index = Some(index);
-                    }
-                }
-                _ => {}
-            }
+            resources
+                .entry(payload.resource_id)
+                .or_default()
+                .record(index, event.kind, &payload);
 
             let operation = operations.entry(payload.operation_id).or_insert_with(|| OperationBuilder {
                 event_indices: Vec::new(),
@@ -416,48 +394,8 @@ impl Builder {
 
         let mut operations_by_resource = BTreeMap::<IoResourceId, Vec<Operation>>::new();
         for (id, operation) in operations {
-            let last = &storage.events[operation.last_index];
-            let duration = operation
-                .started_at
-                .zip(operation.finished_at)
-                .zip(storage.clock.ticks_per_second())
-                .map(|((start, finish), ticks_per_second)| {
-                    crate::build::ticks_to_duration(finish.ticks().saturating_sub(start.ticks()), ticks_per_second)
-                });
-            let event_count = u64::try_from(operation.event_indices.len()).unwrap_or(u64::MAX);
-            let events = EventCollection::new(
-                Arc::clone(storage),
-                operation.event_indices,
-                EventSummary {
-                    reported: None,
-                    retained: event_count,
-                    lost: None,
-                    selected: event_count,
-                },
-            );
-            operations_by_resource
-                .entry(operation.payload.resource_id)
-                .or_default()
-                .push(Operation {
-                    id,
-                    kind: operation.kind,
-                    duration,
-                    events,
-                    last_event_id: event_id(operation.last_index),
-                    last_failure_event_id: operation.last_failure_index.map(event_id),
-                    thread_id: last.thread_id,
-                    outcome: operation.payload.outcome,
-                    requested_bytes: operation.payload.requested_bytes,
-                    completed_bytes: operation.payload.completed_bytes,
-                    buffer_id: operation.payload.buffer_id,
-                    buffer_len: operation.payload.buffer_len,
-                    buffer_span_count: operation.payload.buffer_span_count,
-                    resource_kind: operation.payload.resource_kind,
-                    resource_id: operation.payload.resource_id,
-                    started_at: operation.started_at,
-                    finished_at: operation.finished_at,
-                    stack_id: last.stack.clone(),
-                });
+            let operation = operation.finish(id, storage);
+            operations_by_resource.entry(operation.resource_id).or_default().push(operation);
         }
 
         let mut model_resources = Vec::with_capacity(resources.len());
@@ -466,17 +404,7 @@ impl Builder {
         for (id, mut resource) in resources {
             let operations = operations_by_resource.remove(&id).unwrap_or_default();
             resource.summary.operations = u64::try_from(operations.len()).unwrap_or(u64::MAX);
-            let event_count = u64::try_from(resource.event_indices.len()).unwrap_or(u64::MAX);
-            let events = EventCollection::new(
-                Arc::clone(storage),
-                resource.event_indices,
-                EventSummary {
-                    reported: None,
-                    retained: event_count,
-                    lost: None,
-                    selected: event_count,
-                },
-            );
+            let events = event_collection(storage, resource.event_indices);
             let resource_index = model_resources.len();
             resources_by_id.insert(id, resource_index);
             for (operation_index, operation) in operations.iter().enumerate() {
@@ -523,6 +451,82 @@ impl EventObserver for Builder {
             self.event_indices.push(event.index);
         }
     }
+}
+
+impl ResourceBuilder {
+    fn record(&mut self, index: usize, kind: EventKind, payload: &IoEvent) {
+        self.event_indices.push(index);
+        self.kind = Some(payload.resource_kind);
+        self.summary.events = self.summary.events.saturating_add(1);
+        match kind {
+            EventKind::IoReadStarted => {
+                self.summary.reads = self.summary.reads.saturating_add(1);
+                self.summary.requested_bytes = self.summary.requested_bytes.saturating_add(payload.requested_bytes);
+            }
+            EventKind::IoWriteStarted => {
+                self.summary.writes = self.summary.writes.saturating_add(1);
+                self.summary.requested_bytes = self.summary.requested_bytes.saturating_add(payload.requested_bytes);
+            }
+            EventKind::IoReadFinished | EventKind::IoWriteFinished => {
+                self.summary.completed_bytes = self.summary.completed_bytes.saturating_add(payload.completed_bytes);
+                if matches!(payload.outcome, IoOutcome::Canceled | IoOutcome::Error) {
+                    self.summary.errors = self.summary.errors.saturating_add(1);
+                }
+                if payload.outcome == IoOutcome::Error {
+                    self.summary.failures = self.summary.failures.saturating_add(1);
+                    self.last_failure_index = Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl OperationBuilder {
+    fn finish(self, id: IoOperationId, storage: &Arc<Storage>) -> Operation {
+        let last = &storage.events[self.last_index];
+        let duration =
+            self.started_at
+                .zip(self.finished_at)
+                .zip(storage.clock.ticks_per_second())
+                .map(|((start, finish), ticks_per_second)| {
+                    crate::build::ticks_to_duration(finish.ticks().saturating_sub(start.ticks()), ticks_per_second)
+                });
+        Operation {
+            id,
+            kind: self.kind,
+            duration,
+            events: event_collection(storage, self.event_indices),
+            last_event_id: event_id(self.last_index),
+            last_failure_event_id: self.last_failure_index.map(event_id),
+            thread_id: last.thread_id,
+            outcome: self.payload.outcome,
+            requested_bytes: self.payload.requested_bytes,
+            completed_bytes: self.payload.completed_bytes,
+            buffer_id: self.payload.buffer_id,
+            buffer_len: self.payload.buffer_len,
+            buffer_span_count: self.payload.buffer_span_count,
+            resource_kind: self.payload.resource_kind,
+            resource_id: self.payload.resource_id,
+            started_at: self.started_at,
+            finished_at: self.finished_at,
+            stack_id: last.stack.clone(),
+        }
+    }
+}
+
+fn event_collection(storage: &Arc<Storage>, indices: Vec<usize>) -> EventCollection {
+    let event_count = u64::try_from(indices.len()).unwrap_or(u64::MAX);
+    EventCollection::new(
+        Arc::clone(storage),
+        indices,
+        EventSummary {
+            reported: None,
+            retained: event_count,
+            lost: None,
+            selected: event_count,
+        },
+    )
 }
 
 fn operation_kind(kind: EventKind) -> Option<OperationKind> {

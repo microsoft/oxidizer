@@ -163,7 +163,6 @@ fn object_id(payload: EventPayload) -> Option<ObjectId> {
     match payload {
         EventPayload::Object(object) => Some(object),
         EventPayload::Numeric(event) => Some(event.object_id),
-        EventPayload::Allocation(_) | EventPayload::Reallocation(_) | EventPayload::Runtime(_) | EventPayload::Io(_) => None,
         _ => None,
     }
 }
@@ -207,7 +206,7 @@ fn operation_group(operation: Operation, facts: &[&Fact]) -> Option<OperationGro
         .into_boxed_slice();
     Some(OperationGroup {
         operation,
-        summary: aggregate_summary(facts.into_iter()),
+        summary: aggregate_summary(facts),
         hotspots,
     })
 }

@@ -298,7 +298,7 @@ fn incomplete_nested_conflicting_and_sampled_polls_are_skipped_without_losing_ra
         .diagnostics()
         .entries()
         .iter()
-        .map(|entry| entry.kind())
+        .map(seismograph_model::runtime::Diagnostic::kind)
         .collect::<Vec<_>>();
     assert!(kinds.contains(&&DiagnosticKind::MissingPollStart));
     assert!(kinds.contains(&&DiagnosticKind::MissingPollFinish));
@@ -350,7 +350,7 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
         runtime_event(11, 3, 6, 1, EventKind::TaskPollFinished, None, 9, 17, 0, 0),
         runtime_event(12, 1, 7, 2, EventKind::RuntimeCreated, None, 0, 0, 3, 0),
     ]);
-    input.sources.push(encode_source(&source_snapshot));
+    input.sources.push(encode_source(&source_snapshot).unwrap());
 
     let model = Model::from_snapshot(input).unwrap();
 
@@ -426,7 +426,7 @@ fn blocking_execution_requires_both_consistent_boundaries() {
     );
 }
 
-fn encode_source(snapshot: &Snapshot) -> SourceSnapshot {
+fn encode_source(snapshot: &Snapshot) -> Result<SourceSnapshot, &'static str> {
     let mut data = b"SEISRUNT".to_vec();
     data.extend(1_u16.to_le_bytes());
     data.extend(source::SCHEMA_VERSION.to_le_bytes());
@@ -445,7 +445,7 @@ fn encode_source(snapshot: &Snapshot) -> SourceSnapshot {
             RuntimeState::Running => 1,
             RuntimeState::Stopping => 2,
             RuntimeState::Stopped => 3,
-            _ => panic!("test fixture does not support future runtime states"),
+            _ => return Err("unsupported runtime state in fixture"),
         });
         data.extend(runtime.created_at.ticks().to_le_bytes());
         data.extend(runtime.retired_at.map_or(u64::MAX, EventTimestamp::ticks).to_le_bytes());
@@ -458,13 +458,13 @@ fn encode_source(snapshot: &Snapshot) -> SourceSnapshot {
                 WorkerRole::Core => 1,
                 WorkerRole::Blocking => 2,
                 WorkerRole::Io => 3,
-                _ => panic!("test fixture does not support future worker roles"),
+                _ => return Err("unsupported worker role in fixture"),
             });
             data.push(match worker.state {
                 WorkerState::Running => 1,
                 WorkerState::Parked => 2,
                 WorkerState::Stopped => 3,
-                _ => panic!("test fixture does not support future worker states"),
+                _ => return Err("unsupported worker state in fixture"),
             });
             data.extend(worker.processor_index.unwrap_or(u32::MAX).to_le_bytes());
             data.extend(worker.thread_id.map_or(u64::MAX, ThreadId::get).to_le_bytes());
@@ -472,12 +472,12 @@ fn encode_source(snapshot: &Snapshot) -> SourceSnapshot {
         encode_locations(&mut data, &runtime.task_locations);
     }
     encode_locations(&mut data, &snapshot.task_locations);
-    SourceSnapshot {
+    Ok(SourceSnapshot {
         id: source::ID,
         name: "runtime".into(),
         schema_version: source::SCHEMA_VERSION,
         data,
-    }
+    })
 }
 
 fn encode_locations(data: &mut Vec<u8>, locations: &[TaskLocation]) {

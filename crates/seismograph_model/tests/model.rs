@@ -6,6 +6,8 @@
 #![expect(clippy::too_many_lines, reason = "one end-to-end fixture snapshots the complete public model")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
+mod snapshots;
+
 use std::fmt;
 use std::time::Duration;
 
@@ -286,7 +288,7 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
     };
 
     let model = Model::from_snapshot(snapshot).unwrap();
-    insta::assert_debug_snapshot!("final_model", final_model(&model));
+    snapshots::assert_debug_snapshot!("final_model", final_model(&model));
     let capture = model.capture();
     let summary = capture.events().summary();
     assert_eq!(

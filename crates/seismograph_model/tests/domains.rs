@@ -3,8 +3,6 @@
 
 //! Public allocation, primitive, and thread relationship contracts.
 
-#![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
-
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
@@ -76,9 +74,8 @@ fn resize(id: u64, old_address: u64, new_address: u64, old_size: u64, new_size: 
     })
 }
 
-#[test]
-fn allocations_preserve_full_lifetimes_source_order_aliases_and_saturation() {
-    let snapshot = DecodedSnapshot {
+fn allocation_lifetime_snapshot() -> DecodedSnapshot {
+    DecodedSnapshot {
         events: Events {
             threads: vec![
                 ThreadLog {
@@ -152,9 +149,12 @@ fn allocations_preserve_full_lifetimes_source_order_aliases_and_saturation() {
             },
         ],
         ..DecodedSnapshot::default()
-    };
+    }
+}
 
-    let model = Model::from_snapshot(snapshot).unwrap();
+#[test]
+fn allocations_preserve_full_lifetimes_source_order_aliases_and_saturation() {
+    let model = Model::from_snapshot(allocation_lifetime_snapshot()).unwrap();
     let allocations = model.allocations();
     assert_eq!(
         (
@@ -206,7 +206,14 @@ fn allocations_preserve_full_lifetimes_source_order_aliases_and_saturation() {
         [0, 1, 2, 3]
     );
     assert!(allocations.hotspots().iter().any(|hotspot| hotspot.stack_id().is_none()));
-    assert_eq!(allocations.hotspots().iter().filter_map(|hotspot| hotspot.stack_id()).count(), 2);
+    assert_eq!(
+        allocations
+            .hotspots()
+            .iter()
+            .filter_map(seismograph_model::allocations::Hotspot::stack_id)
+            .count(),
+        2
+    );
     assert_eq!(
         allocations
             .hotspots()
@@ -264,7 +271,11 @@ fn primitives_classify_poison_by_selected_object_and_keep_raw_stack_groups() {
     .unwrap();
 
     let primitives = model.primitives();
-    let kinds = primitives.families().iter().map(|family| family.kind()).collect::<Vec<_>>();
+    let kinds = primitives
+        .families()
+        .iter()
+        .map(seismograph_model::primitives::Family::kind)
+        .collect::<Vec<_>>();
     assert_eq!(
         kinds,
         [
@@ -309,9 +320,8 @@ fn primitives_classify_poison_by_selected_object_and_keep_raw_stack_groups() {
     assert_eq!((standalone.summary().events(), standalone.summary().threads()), (1, 1));
 }
 
-#[test]
-fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
-    let events = vec![
+fn participant_events() -> Option<Vec<Event>> {
+    Some(vec![
         event(1, 1, 1, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(77)), &[1]),
         event(1, 2, 2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(77)), &[1]),
         event(2, 1, 3, EventKind::MutexContention, EventPayload::Object(ObjectId::new(77)), &[2]),
@@ -325,7 +335,7 @@ fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
             8,
             EventKind::TaskReady,
             EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
+                runtime_id: RuntimeId::from_raw(1)?,
                 worker_id: None,
                 type_id: None,
                 subject_id: 1,
@@ -341,8 +351,8 @@ fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
             9,
             EventKind::IoReadFinished,
             EventPayload::Io(IoEvent {
-                operation_id: IoOperationId::from_raw(1).unwrap(),
-                resource_id: IoResourceId::from_raw(1).unwrap(),
+                operation_id: IoOperationId::from_raw(1)?,
+                resource_id: IoResourceId::from_raw(1)?,
                 buffer_id: None,
                 requested_bytes: 1,
                 completed_bytes: 1,
@@ -354,7 +364,11 @@ fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
             &[],
         ),
         event(88, 1, 8, EventKind::CacheHit, EventPayload::Object(ObjectId::new(1)), &[]),
-    ];
+    ])
+}
+
+#[test]
+fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
     let model = Model::from_snapshot(DecodedSnapshot {
         events: Events {
             threads: vec![
@@ -371,7 +385,7 @@ fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
                     name: "metadata only".into(),
                 },
             ],
-            events,
+            events: participant_events().unwrap(),
             ..Events::default()
         },
         ..DecodedSnapshot::default()
@@ -426,9 +440,8 @@ fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
     );
 }
 
-#[test]
-fn thread_relationships_preserve_family_order_stack_multiplicity_and_standalone_poison() {
-    let model = Model::from_snapshot(DecodedSnapshot {
+fn lock_relationship_snapshot() -> DecodedSnapshot {
+    DecodedSnapshot {
         events: Events {
             threads: vec![
                 ThreadLog {
@@ -465,9 +478,12 @@ fn thread_relationships_preserve_family_order_stack_multiplicity_and_standalone_
             ..Events::default()
         },
         ..DecodedSnapshot::default()
-    })
-    .unwrap();
+    }
+}
 
+#[test]
+fn thread_relationships_preserve_family_order_stack_multiplicity_and_standalone_poison() {
+    let model = Model::from_snapshot(lock_relationship_snapshot()).unwrap();
     let mutex = model
         .threads()
         .get(ThreadId::new(1))
@@ -627,4 +643,34 @@ fn allocation_hotspots_with_equal_text_keep_distinct_source_stacks() {
     assert_eq!(first.location, second.location);
     assert_eq!(first.evidence, second.evidence);
     assert_ne!(first.source, second.source);
+}
+
+#[test]
+fn large_allocations_without_a_usable_stack_request_attribution_not_a_code_change() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![
+                event(1, 1, 1, EventKind::Allocation, allocation(1, 1, 1, 1 << 30), &[]),
+                event(1, 2, 2, EventKind::Allocation, allocation(2, 1, 2, 1 << 20), &[20]),
+            ],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::default().analyze(&model);
+    let [no_stack, unresolved] = report.findings.as_slice() else {
+        panic!("expected both allocation origins")
+    };
+    assert_eq!(no_stack.location, "Allocations without a captured stack");
+    assert_eq!(no_stack.source, None);
+    assert!(no_stack.evidence.contains("largest: 1.00 GiB"));
+    assert_eq!(unresolved.location, "Allocation stack without an application symbol");
+    assert!(matches!(
+        unresolved.source,
+        Some(seismograph_model::hotspot::FindingSource::Stack(_))
+    ));
+    for finding in &report.findings {
+        assert!(finding.next_step.contains("Capture allocation stacks with application symbols"));
+    }
 }

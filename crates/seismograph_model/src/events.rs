@@ -58,14 +58,14 @@ impl StackId {
 }
 
 impl std::fmt::Debug for EventId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_tuple("EventId").field(&self.get()).finish()
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("EventId").field(&self.get()).finish()
     }
 }
 
 impl std::fmt::Debug for StackId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_tuple("StackId").field(&self.get()).finish()
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("StackId").field(&self.get()).finish()
     }
 }
 
@@ -497,17 +497,23 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn compact_indexes_reject_values_above_u32() {
+        use std::error::Error as _;
+
         assert_eq!(EventIndex::from_usize(u32::MAX as usize).unwrap().as_usize(), u32::MAX as usize);
+        let overflow = u32::MAX as usize + 1;
+        let error = EventIndex::from_usize(overflow).unwrap_err();
+        let cause = u32::try_from(overflow).unwrap_err();
+        assert!(error.source().unwrap().is::<std::num::TryFromIntError>());
         assert_eq!(
-            EventIndex::from_usize(u32::MAX as usize + 1).unwrap_err().to_string(),
-            "event position exceeds 32 bits: out of range integral type conversion attempted"
+            error.to_string().lines().next().unwrap(),
+            format!("event position exceeds 32 bits: {cause}")
         );
         assert_eq!(
-            EventId::from_index(usize::MAX).unwrap_err().to_string(),
+            EventId::from_index(usize::MAX).unwrap_err().to_string().lines().next().unwrap(),
             "event position cannot use the reserved maximum value"
         );
         assert_eq!(
-            StackId::from_index(usize::MAX).unwrap_err().to_string(),
+            StackId::from_index(usize::MAX).unwrap_err().to_string().lines().next().unwrap(),
             "stack position cannot use the reserved maximum value"
         );
     }

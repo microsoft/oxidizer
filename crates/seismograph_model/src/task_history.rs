@@ -139,162 +139,9 @@ enum HistoryEvents {
 impl Model {
     pub(crate) fn new(events: &EventCollection, runtime: &RuntimeModel, allocations: &Allocations) -> Self {
         let actors = actors(runtime, events.storage.events.len());
-        let mut allocation_lifetimes = vec![None; events.storage.events.len()];
-        for record in allocations.records() {
-            if let Ok(index) = usize::try_from(record.event_id().get()) {
-                allocation_lifetimes[index] = Some(record.lifetime_id());
-            }
-        }
-        let concrete_lock_families = events
-            .iter()
-            .filter_map(|event| {
-                let operation = Operation::from_event_kind(event.kind())?;
-                let family = operation.family();
-                matches!(family, Family::Mutex | Family::RwLock)
-                    .then(|| object_id(event.payload()).map(|id| (id.get(), family)))
-                    .flatten()
-            })
-            .collect::<HashMap<_, _>>();
-        let mut drafts = Vec::with_capacity(events.len());
-        let mut summary = Summary::default();
-        for event in events.iter() {
-            let Some(operation) = Operation::from_event_kind(event.kind()) else {
-                continue;
-            };
-            let event_id = event.id();
-            let (actor, ambiguous) = match actors.selection(&event_id) {
-                ActorSelection::UNASSIGNED => {
-                    summary.unassigned = summary.unassigned.saturating_add(1);
-                    (None, false)
-                }
-                selection if selection.index().is_some() => {
-                    let actor = selection.index().expect("the assigned actor index was checked");
-                    if actors.facts[actor].task.is_some() {
-                        summary.attributed = summary.attributed.saturating_add(1);
-                    } else {
-                        summary.unassigned = summary.unassigned.saturating_add(1);
-                    }
-                    (Some(actor), false)
-                }
-                ActorSelection::AMBIGUOUS => {
-                    summary.ambiguous = summary.ambiguous.saturating_add(1);
-                    (None, true)
-                }
-                _ => unreachable!("actor selections use only assigned and reserved values"),
-            };
-
-            let key = if operation.family() == Family::Allocation {
-                let Some(lifetime) = usize::try_from(event_id.get())
-                    .ok()
-                    .and_then(|index| allocation_lifetimes.get(index))
-                    .and_then(Option::as_ref)
-                else {
-                    continue;
-                };
-                (Family::Allocation, ObjectIdentity::Allocation(lifetime.clone()))
-            } else {
-                let Some(object_id) = object_id(event.payload()) else {
-                    continue;
-                };
-                let family = if operation.family() == Family::UnknownLock {
-                    concrete_lock_families.get(&object_id.get()).copied().unwrap_or(Family::UnknownLock)
-                } else {
-                    operation.family()
-                };
-                (family, ObjectIdentity::Address(object_id))
-            };
-            drafts.push(Draft {
-                key,
-                event_id,
-                timestamp: event.timestamp(),
-                thread_id: event.thread_id(),
-                sequence: event.sequence(),
-                operation,
-                actor,
-                ambiguous,
-            });
-        }
-
-        drafts.sort_unstable_by(|left, right| {
-            left.key.cmp(&right.key).then_with(|| {
-                (left.timestamp, left.thread_id, left.sequence, left.event_id.get()).cmp(&(
-                    right.timestamp,
-                    right.thread_id,
-                    right.sequence,
-                    right.event_id.get(),
-                ))
-            })
-        });
-        let mut histories = Vec::with_capacity(drafts.len() / 2);
-        let mut group_start = 0;
-        while group_start < drafts.len() {
-            let mut group_end = group_start + 1;
-            while group_end < drafts.len() && drafts[group_end].key == drafts[group_start].key {
-                group_end += 1;
-            }
-            let group = &drafts[group_start..group_end];
-            let (family, identity) = &group[0].key;
-            for range in history_ranges(*family, group) {
-                let id = HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX));
-                let mut history_events = Vec::with_capacity(range.len());
-                for draft in &group[range] {
-                    let actor = draft.actor.map(|actor| &actors.facts[actor]);
-                    history_events.push(HistoryEvent {
-                        event_id: draft.event_id.clone(),
-                        operation: draft.operation,
-                        actor: actor.and_then(|actor| actor.task.clone()),
-                        poll_id: actor.and_then(|actor| actor.poll_id.clone()),
-                        ambiguous: draft.ambiguous,
-                        boundary_start: actor.and_then(|actor| actor.boundary_start.clone()),
-                        boundary_finish: actor.and_then(|actor| actor.boundary_finish.clone()),
-                    });
-                }
-                histories.push(ObjectHistory {
-                    id,
-                    family: *family,
-                    identity: identity.clone(),
-                    events: HistoryEvents::from_vec(history_events),
-                });
-            }
-            group_start = group_end;
-        }
-
-        let mut tasks = BTreeMap::<TaskKey, BTreeMap<Operation, Vec<Occurrence>>>::new();
-        for history in &histories {
-            for event in history.events.as_slice() {
-                let Some(task) = event.actor.as_ref().filter(|_| !event.ambiguous) else {
-                    continue;
-                };
-                tasks
-                    .entry(task.clone())
-                    .or_default()
-                    .entry(event.operation)
-                    .or_default()
-                    .push(Occurrence {
-                        event_id: event.event_id.clone(),
-                        history_id: history.id.clone(),
-                        identity: history.identity.clone(),
-                        poll_id: event.poll_id.clone(),
-                    });
-            }
-        }
-        let tasks = tasks
-            .into_iter()
-            .map(|(key, operations)| {
-                let operations = operations
-                    .into_iter()
-                    .map(|(operation, occurrences)| TaskOperation {
-                        operation,
-                        occurrences: occurrences.into_boxed_slice(),
-                    })
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
-                let events = operations.iter().fold(0_u64, |total, operation| {
-                    total.saturating_add(u64::try_from(operation.occurrences.len()).unwrap_or(u64::MAX))
-                });
-                (key.clone(), TaskHistory { key, events, operations })
-            })
-            .collect();
+        let (mut drafts, summary) = collect_drafts(events, allocations, &actors);
+        let histories = object_histories(&mut drafts, &actors);
+        let tasks = task_histories(&histories);
         Self {
             summary,
             tasks,
@@ -328,9 +175,8 @@ impl Model {
 }
 
 impl std::fmt::Debug for Model {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Model")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Model")
             .field("summary", &self.summary)
             .field("tasks", &self.tasks.len())
             .field("histories", &self.histories.len())
@@ -460,6 +306,171 @@ impl HistoryEvent {
     pub const fn boundaries(&self) -> (Option<&EventId>, Option<&EventId>) {
         (self.boundary_start.as_ref(), self.boundary_finish.as_ref())
     }
+}
+
+fn collect_drafts(events: &EventCollection, allocations: &Allocations, actors: &ActorIndex) -> (Vec<Draft>, Summary) {
+    let mut allocation_lifetimes = vec![None; events.storage.events.len()];
+    for record in allocations.records() {
+        if let Ok(index) = usize::try_from(record.event_id().get()) {
+            allocation_lifetimes[index] = Some(record.lifetime_id());
+        }
+    }
+    let concrete_lock_families = events
+        .iter()
+        .filter_map(|event| {
+            let operation = Operation::from_event_kind(event.kind())?;
+            let family = operation.family();
+            matches!(family, Family::Mutex | Family::RwLock)
+                .then(|| object_id(event.payload()).map(|id| (id.get(), family)))
+                .flatten()
+        })
+        .collect::<HashMap<_, _>>();
+    let mut drafts = Vec::with_capacity(events.len());
+    let mut summary = Summary::default();
+    for event in events.iter() {
+        let Some(operation) = Operation::from_event_kind(event.kind()) else {
+            continue;
+        };
+        let event_id = event.id();
+        let (actor, ambiguous) = match actors.selection(&event_id) {
+            ActorSelection::UNASSIGNED => {
+                summary.unassigned = summary.unassigned.saturating_add(1);
+                (None, false)
+            }
+            selection if selection.index().is_some() => {
+                let actor = selection.index().expect("the assigned actor index was checked");
+                if actors.facts[actor].task.is_some() {
+                    summary.attributed = summary.attributed.saturating_add(1);
+                } else {
+                    summary.unassigned = summary.unassigned.saturating_add(1);
+                }
+                (Some(actor), false)
+            }
+            ActorSelection::AMBIGUOUS => {
+                summary.ambiguous = summary.ambiguous.saturating_add(1);
+                (None, true)
+            }
+            _ => unreachable!("actor selections use only assigned and reserved values"),
+        };
+
+        let key = if operation.family() == Family::Allocation {
+            let Some(lifetime) = usize::try_from(event_id.get())
+                .ok()
+                .and_then(|index| allocation_lifetimes.get(index))
+                .and_then(Option::as_ref)
+            else {
+                continue;
+            };
+            (Family::Allocation, ObjectIdentity::Allocation(lifetime.clone()))
+        } else {
+            let Some(object_id) = object_id(event.payload()) else {
+                continue;
+            };
+            let family = if operation.family() == Family::UnknownLock {
+                concrete_lock_families.get(&object_id.get()).copied().unwrap_or(Family::UnknownLock)
+            } else {
+                operation.family()
+            };
+            (family, ObjectIdentity::Address(object_id))
+        };
+        drafts.push(Draft {
+            key,
+            event_id,
+            timestamp: event.timestamp(),
+            thread_id: event.thread_id(),
+            sequence: event.sequence(),
+            operation,
+            actor,
+            ambiguous,
+        });
+    }
+    (drafts, summary)
+}
+
+fn object_histories(drafts: &mut [Draft], actors: &ActorIndex) -> Vec<ObjectHistory> {
+    drafts.sort_unstable_by(|left, right| {
+        left.key.cmp(&right.key).then_with(|| {
+            (left.timestamp, left.thread_id, left.sequence, left.event_id.get()).cmp(&(
+                right.timestamp,
+                right.thread_id,
+                right.sequence,
+                right.event_id.get(),
+            ))
+        })
+    });
+    let mut histories = Vec::with_capacity(drafts.len() / 2);
+    let mut group_start = 0;
+    while group_start < drafts.len() {
+        let mut group_end = group_start + 1;
+        while group_end < drafts.len() && drafts[group_end].key == drafts[group_start].key {
+            group_end += 1;
+        }
+        let group = &drafts[group_start..group_end];
+        let (family, identity) = &group[0].key;
+        for range in history_ranges(*family, group) {
+            let id = HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX));
+            let mut history_events = Vec::with_capacity(range.len());
+            for draft in &group[range] {
+                let actor = draft.actor.map(|actor| &actors.facts[actor]);
+                history_events.push(HistoryEvent {
+                    event_id: draft.event_id.clone(),
+                    operation: draft.operation,
+                    actor: actor.and_then(|actor| actor.task.clone()),
+                    poll_id: actor.and_then(|actor| actor.poll_id.clone()),
+                    ambiguous: draft.ambiguous,
+                    boundary_start: actor.and_then(|actor| actor.boundary_start.clone()),
+                    boundary_finish: actor.and_then(|actor| actor.boundary_finish.clone()),
+                });
+            }
+            histories.push(ObjectHistory {
+                id,
+                family: *family,
+                identity: identity.clone(),
+                events: HistoryEvents::from_vec(history_events),
+            });
+        }
+        group_start = group_end;
+    }
+    histories
+}
+
+fn task_histories(histories: &[ObjectHistory]) -> BTreeMap<TaskKey, TaskHistory> {
+    let mut tasks = BTreeMap::<TaskKey, BTreeMap<Operation, Vec<Occurrence>>>::new();
+    for history in histories {
+        for event in history.events.as_slice() {
+            let Some(task) = event.actor.as_ref().filter(|_| !event.ambiguous) else {
+                continue;
+            };
+            tasks
+                .entry(task.clone())
+                .or_default()
+                .entry(event.operation)
+                .or_default()
+                .push(Occurrence {
+                    event_id: event.event_id.clone(),
+                    history_id: history.id.clone(),
+                    identity: history.identity.clone(),
+                    poll_id: event.poll_id.clone(),
+                });
+        }
+    }
+    tasks
+        .into_iter()
+        .map(|(key, operations)| {
+            let operations = operations
+                .into_iter()
+                .map(|(operation, occurrences)| TaskOperation {
+                    operation,
+                    occurrences: occurrences.into_boxed_slice(),
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice();
+            let events = operations.iter().fold(0_u64, |total, operation| {
+                total.saturating_add(u64::try_from(operation.occurrences.len()).unwrap_or(u64::MAX))
+            });
+            (key.clone(), TaskHistory { key, events, operations })
+        })
+        .collect()
 }
 
 fn actors(runtime: &RuntimeModel, event_count: usize) -> ActorIndex {

@@ -5,6 +5,8 @@
 
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
+mod snapshots;
+
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot};
 use seismograph_model::Model;
@@ -100,7 +102,7 @@ fn missing_empty_and_distinct_backend_sources_remain_distinct() {
     .unwrap();
     let native = both.heaps().native().unwrap();
     let mimalloc = both.heaps().mimalloc().unwrap();
-    insta::assert_debug_snapshot!(
+    snapshots::assert_debug_snapshot!(
         "heap_domains",
         (
             native.summary(),

@@ -212,14 +212,20 @@ impl Builder {
                 continue;
             };
             let old_key = (input.allocation.allocation_id, input.old_address);
-            let lifetime_index = if event.kind == EventKind::Allocation {
-                let id = source_lifetime_id(index);
+            let id = source_lifetime_id(index);
+            let allocation_recorded = event.kind == EventKind::Allocation;
+            let existing = if allocation_recorded {
+                None
+            } else {
+                pending.get(&old_key).or_else(|| lifetime_by_id.get(&id)).copied()
+            };
+            let lifetime_index = existing.unwrap_or_else(|| {
                 let lifetime_index = lifetime_builders.len();
                 lifetime_builders.push(LifetimeBuilder {
                     id,
                     origin_index: index,
                     origin_thread_id: event.thread_id,
-                    allocation_recorded: true,
+                    allocation_recorded,
                     keys: [old_key; 2],
                     resized_size: None,
                     origin_size: input.allocation.size,
@@ -228,29 +234,7 @@ impl Builder {
                 });
                 lifetime_by_id.insert(id, lifetime_index);
                 lifetime_index
-            } else if let Some(&lifetime_index) = pending.get(&old_key) {
-                lifetime_index
-            } else {
-                let id = source_lifetime_id(index);
-                if let Some(&lifetime_index) = lifetime_by_id.get(&id) {
-                    lifetime_index
-                } else {
-                    let lifetime_index = lifetime_builders.len();
-                    lifetime_builders.push(LifetimeBuilder {
-                        id,
-                        origin_index: index,
-                        origin_thread_id: event.thread_id,
-                        allocation_recorded: false,
-                        keys: [old_key; 2],
-                        resized_size: None,
-                        origin_size: input.allocation.size,
-                        deallocated: false,
-                        record_count: 0,
-                    });
-                    lifetime_by_id.insert(id, lifetime_index);
-                    lifetime_index
-                }
-            };
+            });
             let lifetime = &mut lifetime_builders[lifetime_index];
             remove_keys(&mut pending, lifetime, lifetime_index);
             if event.kind == EventKind::Deallocation {
@@ -274,10 +258,10 @@ impl Builder {
             } else {
                 ThreadId::new(input.allocation.event_thread_id.get())
             };
-            if let Some(name) = recorder_names.get(&event.thread_id) {
-                if actor_names.get(&actor_thread_id).is_none_or(|current| current.as_ref() != *name) {
-                    actor_names.insert(actor_thread_id, Arc::<str>::from(*name));
-                }
+            if let Some(name) = recorder_names.get(&event.thread_id)
+                && actor_names.get(&actor_thread_id).is_none_or(|current| current.as_ref() != *name)
+            {
+                actor_names.insert(actor_thread_id, Arc::<str>::from(*name));
             }
             projected.push(ProjectedRecord {
                 index,
@@ -299,65 +283,7 @@ impl Builder {
             });
         }
 
-        projected.sort_unstable_by_key(|record| record.index);
-        let mut lifetime_records = lifetime_builders
-            .iter()
-            .map(|lifetime| Vec::with_capacity(lifetime.record_count))
-            .collect::<Vec<_>>();
-        let mut records = Vec::with_capacity(projected.len());
-        for projected in projected {
-            let lifetime = &lifetime_builders[projected.lifetime_index];
-            let record = Arc::new(Record {
-                event_id: EventId::from_index(projected.index)
-                    .expect("allocation source positions were validated while capture storage was built"),
-                lifetime_id: LifetimeId(lifetime.id),
-                operation: projected.operation,
-                recorder_thread_id: projected.recorder_thread_id,
-                actor_thread_id: projected.actor_thread_id,
-                actor_name: actor_names.get(&projected.actor_thread_id).cloned(),
-                sequence: projected.sequence,
-                address: projected.address,
-                previous_address: projected.previous_address,
-                size: projected.size,
-                alignment: projected.alignment,
-                previous_size: projected.previous_size,
-                final_size: lifetime.resized_size.unwrap_or(lifetime.origin_size),
-                allocation_recorded: lifetime.allocation_recorded,
-                deallocated: lifetime.deallocated,
-                stack_id: projected.stack_id,
-                heap_id: projected.heap_id,
-                heap_kind: projected.heap_kind,
-                freed_after_heap_release: projected.freed_after_heap_release,
-            });
-            lifetime_records[projected.lifetime_index].push(Arc::clone(&record));
-            records.push(record);
-        }
-        let mut lifetime_builders = lifetime_builders.into_iter().zip(lifetime_records).collect::<Vec<_>>();
-        lifetime_builders.sort_unstable_by_key(|(lifetime, _)| lifetime.id);
-        let lifetimes = lifetime_builders
-            .into_iter()
-            .map(|(lifetime, records)| Lifetime {
-                id: LifetimeId(lifetime.id),
-                origin_event_id: EventId::from_index(lifetime.origin_index)
-                    .expect("allocation source positions were validated while capture storage was built"),
-                origin_thread_id: lifetime.origin_thread_id,
-                allocation_recorded: lifetime.allocation_recorded,
-                deallocated: lifetime.deallocated,
-                final_size: lifetime.resized_size.unwrap_or(lifetime.origin_size),
-                records: records.into_boxed_slice(),
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let hotspots = hotspots(&records);
-        let owners = owners(&storage.thread_logs, &lifetimes);
-        let summary = summary(&records, &lifetimes);
-        Model {
-            summary,
-            records: records.into_boxed_slice(),
-            lifetimes,
-            hotspots,
-            owners,
-        }
+        Model::from_projected_records(projected, lifetime_builders, &actor_names, &storage.thread_logs)
     }
 
     pub(crate) fn finish_selected(self, storage: &Arc<Storage>, full: &Model) -> Model {
@@ -556,6 +482,73 @@ fn size_bucket(size: u64) -> usize {
 }
 
 impl Model {
+    fn from_projected_records(
+        mut projected: Vec<ProjectedRecord>,
+        lifetime_builders: Vec<LifetimeBuilder>,
+        actor_names: &HashMap<ThreadId, Arc<str>>,
+        thread_logs: &[ThreadLog],
+    ) -> Self {
+        projected.sort_unstable_by_key(|record| record.index);
+        let mut lifetime_records = lifetime_builders
+            .iter()
+            .map(|lifetime| Vec::with_capacity(lifetime.record_count))
+            .collect::<Vec<_>>();
+        let mut records = Vec::with_capacity(projected.len());
+        for projected in projected {
+            let lifetime = &lifetime_builders[projected.lifetime_index];
+            let record = Arc::new(Record {
+                event_id: EventId::from_index(projected.index)
+                    .expect("allocation source positions were validated while capture storage was built"),
+                lifetime_id: LifetimeId(lifetime.id),
+                operation: projected.operation,
+                recorder_thread_id: projected.recorder_thread_id,
+                actor_thread_id: projected.actor_thread_id,
+                actor_name: actor_names.get(&projected.actor_thread_id).cloned(),
+                sequence: projected.sequence,
+                address: projected.address,
+                previous_address: projected.previous_address,
+                size: projected.size,
+                alignment: projected.alignment,
+                previous_size: projected.previous_size,
+                final_size: lifetime.resized_size.unwrap_or(lifetime.origin_size),
+                allocation_recorded: lifetime.allocation_recorded,
+                deallocated: lifetime.deallocated,
+                stack_id: projected.stack_id,
+                heap_id: projected.heap_id,
+                heap_kind: projected.heap_kind,
+                freed_after_heap_release: projected.freed_after_heap_release,
+            });
+            lifetime_records[projected.lifetime_index].push(Arc::clone(&record));
+            records.push(record);
+        }
+        let mut lifetime_builders = lifetime_builders.into_iter().zip(lifetime_records).collect::<Vec<_>>();
+        lifetime_builders.sort_unstable_by_key(|(lifetime, _)| lifetime.id);
+        let lifetimes = lifetime_builders
+            .into_iter()
+            .map(|(lifetime, records)| Lifetime {
+                id: LifetimeId(lifetime.id),
+                origin_event_id: EventId::from_index(lifetime.origin_index)
+                    .expect("allocation source positions were validated while capture storage was built"),
+                origin_thread_id: lifetime.origin_thread_id,
+                allocation_recorded: lifetime.allocation_recorded,
+                deallocated: lifetime.deallocated,
+                final_size: lifetime.resized_size.unwrap_or(lifetime.origin_size),
+                records: records.into_boxed_slice(),
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let hotspots = hotspots(&records);
+        let owners = owners(thread_logs, &lifetimes);
+        let summary = summary(&records, &lifetimes);
+        Self {
+            summary,
+            records: records.into_boxed_slice(),
+            lifetimes,
+            hotspots,
+            owners,
+        }
+    }
+
     /// Returns allocation-domain totals.
     #[must_use]
     pub const fn summary(&self) -> &Summary {

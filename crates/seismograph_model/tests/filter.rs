@@ -89,6 +89,19 @@ fn parser_and_classification_preserve_original_text_and_unknown_policy() {
 }
 
 #[test]
+fn function_filters_match_the_implementing_type_not_the_trait_or_generic_argument() {
+    let rule = Filter::parse("function:app::Worker::run", "", false, RuntimeStackMode::Event).unwrap();
+    let classify = |symbol| rule.classify(&StackProvenance::from_symbols([Some(symbol)]));
+    assert_eq!(
+        classify("<app::Worker<core::option::Option<u8>> as pool::Run>::run::h0123456789abcdef"),
+        Match::Included
+    );
+    assert_eq!(classify("app::Worker::<fn() -> u8>::run"), Match::Included);
+    assert_eq!(classify("<pool::Worker<app::Worker> as app::Run>::run"), Match::Excluded);
+    assert_eq!(classify("<app::Worker<core::option::Option<u8>>"), Match::Unknown);
+}
+
+#[test]
 fn equal_count_noncontiguous_models_are_independent_and_share_source_storage() {
     let model = Model::from_snapshot(snapshot(
         vec![

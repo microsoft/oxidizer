@@ -5,6 +5,8 @@
 
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
+mod snapshots;
+
 use seismograph::recorder::Policies;
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
@@ -63,10 +65,10 @@ fn configuration_deserializes_partial_jiff_durations_and_round_trips() {
         }"#,
     )
     .unwrap();
-    insta::assert_debug_snapshot!("configuration", config);
+    snapshots::assert_debug_snapshot!("configuration", config);
     let serialized = serde_json::to_string(&config).unwrap();
     let restored: Config = serde_json::from_str(&serialized).unwrap();
-    insta::assert_debug_snapshot!(restored == config, @"true");
+    assert_eq!(restored, config);
 }
 
 #[test]
@@ -76,13 +78,18 @@ fn configuration_rejects_unknown_fields_duplicates_and_invalid_values() {
         r#"{"contention_events": 1, "contention_events": 2}"#,
         r#"{"long_async_poll_nanos": 5000000}"#,
         r#"{"long_async_poll": 5000000}"#,
-        r#"{"long_async_poll": "not a duration"}"#,
         r#"{"max_findings": -1}"#,
         r#"{"max_findings": 1.5}"#,
         r#"{"max_findings": "20"}"#,
     ]
     .map(|json| serde_json::from_str::<Config>(json).unwrap_err().to_string());
-    insta::assert_debug_snapshot!("configuration_errors", errors);
+    snapshots::assert_debug_snapshot!("configuration_errors", errors);
+
+    let invalid = "not a duration";
+    let cause = invalid.parse::<jiff::SignedDuration>().unwrap_err();
+    let error = serde_json::from_str::<Config>(r#"{"long_async_poll": "not a duration"}"#).unwrap_err();
+    assert!(error.is_data());
+    assert_eq!(error.to_string(), format!("{cause} at line 1 column 36"));
 }
 
 fn contention_model(events: u64) -> Model {
@@ -157,8 +164,10 @@ fn built_in_contention_uses_retained_model_evidence_and_customer_thresholds() {
     let model = contention_model(49);
     assert!(Analyzer::default().analyze(&model).findings.is_empty());
 
-    let mut config = Config::default();
-    config.contention_events = 40;
+    let config = Config {
+        contention_events: 40,
+        ..Config::default()
+    };
     let report = Analyzer::new(config).analyze(&model);
 
     assert_eq!(report.findings.len(), 1);
@@ -226,8 +235,10 @@ fn analyzer_accepts_complete_and_filtered_models() {
     let filtered = model
         .filter(&Filter::parse("function:std::sync::mutex::lock", "", false, RuntimeStackMode::Event).unwrap())
         .unwrap();
-    let mut config = Config::default();
-    config.contention_events = 40;
+    let config = Config {
+        contention_events: 40,
+        ..Config::default()
+    };
     let analyzer = Analyzer::new(config);
 
     assert_eq!(model.capture().events().len(), 100);
@@ -378,8 +389,7 @@ fn standard_analyzer_separates_cache_lookup_results_and_io_cancellations_from_er
     .unwrap();
 
     let report = Analyzer::default().analyze(&model);
-    insta::assert_debug_snapshot!("io_cache_hotspots", report);
-    let report = Analyzer::default().analyze(&model);
+    snapshots::assert_debug_snapshot!("io_cache_hotspots", report);
     let io = report
         .findings
         .iter()
@@ -411,9 +421,9 @@ fn runtime_event(
     worker: Option<u64>,
     task: u64,
     descriptor: u64,
-    value_0: u64,
-    value_1: u64,
+    values: [u64; 2],
 ) -> Event {
+    let [value_0, value_1] = values;
     Event {
         thread_id: ThreadId::new(worker.unwrap_or(1)),
         sequence: EventSequence::new(sequence),
@@ -468,8 +478,7 @@ fn async_sites_pool_samples_across_workers_without_counting_a_migrating_task_twi
             Some(worker),
             worker,
             0,
-            1,
-            0,
+            [1, 0],
         ));
     }
     for (worker, task, duration) in [(1, 10, 2_000_000), (2, 10, 15_000_000), (2, 11, 16_000_000), (2, 12, 100_000)] {
@@ -483,8 +492,7 @@ fn async_sites_pool_samples_across_workers_without_counting_a_migrating_task_twi
             Some(worker),
             task,
             1,
-            0,
-            0,
+            [0, 0],
         ));
         timestamp += duration;
         *sequence += 1;
@@ -495,8 +503,7 @@ fn async_sites_pool_samples_across_workers_without_counting_a_migrating_task_twi
             Some(worker),
             task,
             1,
-            duration,
-            0,
+            [duration, 0],
         ));
     }
     let model = Model::from_snapshot(DecodedSnapshot {
@@ -531,18 +538,33 @@ fn async_sites_pool_samples_across_workers_without_counting_a_migrating_task_twi
     );
 }
 
-#[test]
-fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
-    let mut events = vec![runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, 1, u64::from(u32::MAX))];
+fn async_runtime_events() -> (Vec<Event>, u64, u64) {
+    let mut events = vec![runtime_event(
+        1,
+        0,
+        EventKind::WorkerStarted,
+        Some(1),
+        1,
+        0,
+        [1, u64::from(u32::MAX)],
+    )];
     let mut sequence = 2_u64;
     let mut timestamp = 1_u64;
-    events.push(runtime_event(sequence, timestamp, EventKind::TaskEnqueued, None, 10, 0, 1, 0));
+    events.push(runtime_event(sequence, timestamp, EventKind::TaskEnqueued, None, 10, 0, [1, 0]));
     sequence += 1;
     for duration in [10_000_000, 20_000_000, 30_000_000] {
-        events.push(runtime_event(sequence, timestamp, EventKind::TaskReady, None, 10, 1, 0, 0));
+        events.push(runtime_event(sequence, timestamp, EventKind::TaskReady, None, 10, 1, [0, 0]));
         sequence += 1;
         timestamp += 50_000_000;
-        events.push(runtime_event(sequence, timestamp, EventKind::TaskPollStarted, Some(1), 10, 1, 0, 0));
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskPollStarted,
+            Some(1),
+            10,
+            1,
+            [0, 0],
+        ));
         sequence += 1;
         timestamp += duration;
         events.push(runtime_event(
@@ -552,14 +574,21 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
             Some(1),
             10,
             1,
-            duration,
-            0,
+            [duration, 0],
         ));
         sequence += 1;
         timestamp += 1;
     }
     for _ in 0..7 {
-        events.push(runtime_event(sequence, timestamp, EventKind::TaskPollStarted, Some(1), 10, 1, 0, 0));
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskPollStarted,
+            Some(1),
+            10,
+            1,
+            [0, 0],
+        ));
         sequence += 1;
         timestamp += 600_000;
         events.push(runtime_event(
@@ -569,13 +598,17 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
             Some(1),
             10,
             1,
-            600_000,
-            0,
+            [600_000, 0],
         ));
         sequence += 1;
         timestamp += 1;
     }
 
+    (events, sequence, timestamp)
+}
+
+fn runtime_hotspot_model() -> Model {
+    let (mut events, mut sequence, mut timestamp) = async_runtime_events();
     events.push(runtime_event(
         sequence,
         timestamp,
@@ -583,13 +616,20 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
         Some(2),
         2,
         0,
-        2,
-        u64::from(u32::MAX),
+        [2, u64::from(u32::MAX)],
     ));
     sequence += 1;
     timestamp += 1;
     for task in 20..23 {
-        events.push(runtime_event(sequence, timestamp, EventKind::TaskEnqueued, Some(2), task, 0, 2, 2));
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskEnqueued,
+            Some(2),
+            task,
+            0,
+            [2, 2],
+        ));
         sequence += 1;
         timestamp += 1;
         events.push(runtime_event(
@@ -599,8 +639,7 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
             Some(2),
             task,
             2,
-            90_000_000,
-            0,
+            [90_000_000, 0],
         ));
         sequence += 1;
         timestamp += 1_200_000_000;
@@ -611,13 +650,12 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
             Some(2),
             task,
             2,
-            1_200_000_000,
-            0,
+            [1_200_000_000, 0],
         ));
         sequence += 1;
         timestamp += 1;
     }
-    let model = Model::from_snapshot(DecodedSnapshot {
+    Model::from_snapshot(DecodedSnapshot {
         events: Events {
             total_events: u64::try_from(events.len()).unwrap(),
             recording: Policies {
@@ -637,8 +675,12 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
         }],
         ..DecodedSnapshot::default()
     })
-    .unwrap();
+    .unwrap()
+}
 
+#[test]
+fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
+    let model = runtime_hotspot_model();
     let report = Analyzer::default().analyze(&model);
     for kind in [
         FindingKind::SlowTaskPoll,
@@ -674,5 +716,5 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
         }"#,
     )
     .unwrap();
-    insta::assert_debug_snapshot!(Analyzer::new(config).analyze(&model).findings, @"[]");
+    assert!(Analyzer::new(config).analyze(&model).findings.is_empty());
 }

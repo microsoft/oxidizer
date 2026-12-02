@@ -7,6 +7,8 @@
 
 use std::time::Duration;
 
+mod snapshots;
+
 use seismograph::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
@@ -38,11 +40,11 @@ fn io_event(kind: EventKind, operation: u64, resource: u64, timestamp: u64, byte
     }
 }
 
-fn io_payload(event: &mut Event) -> &mut IoEvent {
-    let EventPayload::Io(payload) = &mut event.payload else {
-        panic!("I/O fixture")
-    };
-    payload
+fn io_payload(event: &mut Event) -> Option<&mut IoEvent> {
+    match &mut event.payload {
+        EventPayload::Io(payload) => Some(payload),
+        _ => None,
+    }
 }
 
 fn cache_event(tier: u64, fallback: Option<u64>, kind: EventKind) -> Event {
@@ -82,12 +84,12 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
         io_event(WF, 5, 1, u64::MAX, 1),
         io_event(WS, 5, 1, 0, 1),
     ];
-    let final_payload = io_payload(&mut events[3]);
+    let final_payload = io_payload(&mut events[3]).unwrap();
     final_payload.buffer_id = None;
     final_payload.resource_kind = IoResourceKind::NamedPipe;
     final_payload.outcome = IoOutcome::Canceled;
-    io_payload(&mut events[1]).outcome = IoOutcome::Error;
-    io_payload(&mut events[4]).outcome = IoOutcome::Error;
+    io_payload(&mut events[1]).unwrap().outcome = IoOutcome::Error;
+    io_payload(&mut events[4]).unwrap().outcome = IoOutcome::Error;
     let model = Model::from_snapshot(DecodedSnapshot {
         events: Events {
             clock: EventClock::ProcessMonotonic,
@@ -99,7 +101,7 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     })
     .unwrap();
 
-    insta::assert_debug_snapshot!(
+    snapshots::assert_debug_snapshot!(
         "io_domain",
         (
             model.io().summary(),
@@ -150,7 +152,7 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     assert_eq!(operation.finished_at(), Some(EventTimestamp::from_ticks(5)));
     assert_eq!(operation.duration(), Some(Duration::ZERO));
     let owner = model.io().get(IoResourceId::from_raw(u64::MAX).unwrap()).unwrap();
-    assert!(std::ptr::eq(operation, &owner.operations()[0]));
+    assert!(std::ptr::eq(operation, &raw const owner.operations()[0]));
 
     let finish_only = model.io().operation(IoOperationId::from_raw(2).unwrap()).unwrap();
     let start_only = model.io().operation(IoOperationId::from_raw(3).unwrap()).unwrap();
@@ -225,7 +227,7 @@ fn cache_with_all_outcomes() -> Model {
 #[test]
 fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
     let model = cache_with_all_outcomes();
-    insta::assert_debug_snapshot!(
+    snapshots::assert_debug_snapshot!(
         "cache_domain",
         (
             model.cache().summary(),
