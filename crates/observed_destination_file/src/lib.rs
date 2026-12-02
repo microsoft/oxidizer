@@ -82,11 +82,6 @@
 //!   timeout or failure, and new log records are ignored.
 //! * The resource header is printed before the first log record. If the SDK
 //!   resource changes later, the header is printed again before the next record.
-//!
-//! # Maintainer guide
-//!
-//! See the design and implementation guide in [`docs/design.md`](https://o365exchange.visualstudio.com/O365%20Core/_git/ox-sdk?path=/crates/observed_destination_file/docs/design.md)
-//! for ownership, failure policy, and testing boundaries.
 
 mod buffered_writer;
 mod file_writer;

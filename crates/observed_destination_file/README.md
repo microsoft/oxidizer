@@ -88,22 +88,16 @@ in the destination output.
 * The resource header is printed before the first log record. If the SDK
   resource changes later, the header is printed again before the next record.
 
-## Maintainer guide
-
-See the design and implementation guide in [`docs/design.md`][__link6]
-for ownership, failure policy, and testing boundaries.
-
 
 <hr/>
 <sub>
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_destination_file">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbu7Y0YAYH69Ib8n642vFzzWQbAPBvuSh1jtIb9HoTTQyA8XdhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbMFJJpWKQyC0bwyBozbtrLcIbLjawIqOSrO8b3I5w2MWGVAlhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
  [__link0]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=rolling_file_logs
  [__link1]: https://docs.rs/performables/
  [__link2]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=rolling_file_logs
  [__link3]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=FileLimit::MaxFiles
  [__link4]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=FileLimit::Age
  [__link5]: https://docs.rs/opentelemetry_sdk/0.33.1/opentelemetry_sdk/?search=logs::LogProcessor::force_flush
- [__link6]: https://o365exchange.visualstudio.com/O365%20Core/_git/ox-sdk?path=/crates/observed_destination_file/docs/design.md
