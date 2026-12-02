@@ -1,0 +1,13 @@
+---
+source: crates/seismograph_cli/src/commands/hotspot.rs
+expression: markdown(&default_report)
+---
+# Hotspot report
+
+This report uses retained evidence. An empty report does not rule out performance problems.
+
+## Capture warning
+
+50.0% of accepted telemetry was overwritten. Findings are retained lower-bound evidence.
+
+No actionable hotspots met the evidence thresholds.

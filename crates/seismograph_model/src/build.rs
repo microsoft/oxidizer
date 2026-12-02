@@ -281,7 +281,7 @@ impl BuildContext {
     }
 }
 
-fn ticks_to_duration(ticks: u64, ticks_per_second: u64) -> Duration {
+pub(crate) fn ticks_to_duration(ticks: u64, ticks_per_second: u64) -> Duration {
     let seconds = ticks / ticks_per_second;
     let fractional_ticks = ticks % ticks_per_second;
     let nanos = u32::try_from(u128::from(fractional_ticks) * 1_000_000_000_u128 / u128::from(ticks_per_second))

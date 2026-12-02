@@ -370,14 +370,7 @@ impl App {
             ("Include", popup.includes.clone()),
             ("Exclude", popup.excludes.clone()),
             ("Unknown stacks", if popup.show_unknown { "show" } else { "hide" }.into()),
-            (
-                "Runtime stack",
-                match &popup.runtime_stack {
-                    RuntimeStackMode::Event => "event stack (left/right to change)",
-                    RuntimeStackMode::Spawn => "spawn provenance (left/right to change)",
-                }
-                .into(),
-            ),
+            ("Runtime stack", format!("{} (left/right to change)", popup.runtime_stack.caption())),
         ];
         for (index, (label, value)) in rows.into_iter().enumerate() {
             let y = fields.y.saturating_add(u16::try_from(index).unwrap_or(u16::MAX));

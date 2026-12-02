@@ -51,6 +51,40 @@ fn empty_model(total_events: u64, lost_events: u64) -> Model {
     .unwrap()
 }
 
+#[test]
+fn configuration_deserializes_partial_jiff_durations_and_round_trips() {
+    let config: Config = serde_json::from_str(
+        r#"{
+            "contention_events": 1,
+            "long_async_poll": "5ms",
+            "slow_task_poll": "250us",
+            "long_blocking_queue": "PT0.025S",
+            "max_findings": 40
+        }"#,
+    )
+    .unwrap();
+    insta::assert_debug_snapshot!("configuration", config);
+    let serialized = serde_json::to_string(&config).unwrap();
+    let restored: Config = serde_json::from_str(&serialized).unwrap();
+    insta::assert_debug_snapshot!(restored == config, @"true");
+}
+
+#[test]
+fn configuration_rejects_unknown_fields_duplicates_and_invalid_values() {
+    let errors = [
+        r#"{"contention_event": 1}"#,
+        r#"{"contention_events": 1, "contention_events": 2}"#,
+        r#"{"long_async_poll_nanos": 5000000}"#,
+        r#"{"long_async_poll": 5000000}"#,
+        r#"{"long_async_poll": "not a duration"}"#,
+        r#"{"max_findings": -1}"#,
+        r#"{"max_findings": 1.5}"#,
+        r#"{"max_findings": "20"}"#,
+    ]
+    .map(|json| serde_json::from_str::<Config>(json).unwrap_err().to_string());
+    insta::assert_debug_snapshot!("configuration_errors", errors);
+}
+
 fn contention_model(events: u64) -> Model {
     let events = (0..events)
         .map(|index| Event {
@@ -487,4 +521,16 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
             })
             .all(|finding| finding.location.starts_with("src/task"))
     );
+
+    let config = serde_json::from_str(
+        r#"{
+            "long_async_poll": "1h",
+            "very_long_async_poll": "2h",
+            "slow_task_poll": "1h",
+            "long_blocking_queue": "1h",
+            "very_long_blocking_queue": "2h"
+        }"#,
+    )
+    .unwrap();
+    insta::assert_debug_snapshot!(Analyzer::new(config).analyze(&model).findings, @"[]");
 }

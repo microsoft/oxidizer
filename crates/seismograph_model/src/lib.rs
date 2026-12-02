@@ -20,6 +20,11 @@
 //! [`Capture::instant_anchor`] value is the first retained event instant.
 //! The [`runtime`] module owns runtime lifecycle reconstruction. The
 //! `seismograph_runtime` crate only records and decodes producer data.
+//!
+//! Model enums expose `caption()` methods with predefined display text.
+//! Producer enums use the checked [`EnumExt::caption`] method.
+//! The [`hotspot`] module analyzes retained evidence. Its [`hotspot::Config`]
+//! supports Serde and Jiff duration strings for saved analyzer configuration.
 
 pub mod allocations;
 mod build;

@@ -5245,6 +5245,7 @@ version = "0.6.0"
 dependencies = [
  "clap",
  "crossterm",
+ "insta",
  "jiff",
  "performables",
  "ratatui",
@@ -5269,9 +5270,12 @@ version = "0.1.0"
 dependencies = [
  "foldhash 0.2.0",
  "insta",
+ "jiff",
  "seismograph",
  "seismograph_rallocator",
  "seismograph_runtime",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

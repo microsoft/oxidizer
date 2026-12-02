@@ -19,6 +19,8 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
+    "jiff::*",
+    "serde::*",
     "seismograph::recorder::*",
     "seismograph::snapshot::*",
     "seismograph_runtime::*",
@@ -29,12 +31,15 @@ all-features = true
 
 [dependencies]
 foldhash = { workspace = true, features = ["std"] }
+jiff = { workspace = true, features = ["serde"] }
 seismograph.workspace = true
 seismograph_rallocator.workspace = true
 seismograph_runtime.workspace = true
+serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 insta.workspace = true
+serde_json = { workspace = true, features = ["std"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

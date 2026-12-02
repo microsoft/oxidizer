@@ -6,7 +6,7 @@
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
 use seismograph::recorder::event::{
-    Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
+    Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::thread::ThreadId;
@@ -88,6 +88,7 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     io_payload(&mut events[4]).outcome = IoOutcome::Error;
     let model = Model::from_snapshot(DecodedSnapshot {
         events: Events {
+            clock: EventClock::ProcessMonotonic,
             total_events: u64::try_from(events.len()).unwrap(),
             events,
             ..Events::default()
@@ -144,18 +145,48 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     assert_eq!(operation.buffer_id(), None);
     assert_eq!(operation.started_at(), Some(EventTimestamp::from_ticks(10)));
     assert_eq!(operation.finished_at(), Some(EventTimestamp::from_ticks(5)));
-    assert_eq!(operation.summary().duration_ticks(), Some(0));
+    insta::assert_debug_snapshot!(operation.summary().duration(), @r"
+    Some(
+        0ns,
+    )
+    ");
     let owner = model.io().get(IoResourceId::from_raw(u64::MAX).unwrap()).unwrap();
     assert!(std::ptr::eq(operation, &owner.operations()[0]));
 
     let finish_only = model.io().operation(IoOperationId::from_raw(2).unwrap()).unwrap();
-    assert_eq!(finish_only.summary().duration_ticks(), None);
     let start_only = model.io().operation(IoOperationId::from_raw(3).unwrap()).unwrap();
-    assert_eq!(start_only.summary().duration_ticks(), None);
     let repeated = model.io().operation(IoOperationId::from_raw(4).unwrap()).unwrap();
     assert_eq!(repeated.started_at(), Some(EventTimestamp::from_ticks(7)));
     assert_eq!(repeated.finished_at(), Some(EventTimestamp::from_ticks(13)));
-    assert_eq!(repeated.summary().duration_ticks(), Some(6));
+    insta::assert_debug_snapshot!(
+        (finish_only.summary().duration(), start_only.summary().duration(), repeated.summary().duration()),
+        @r"
+    (
+        None,
+        None,
+        Some(
+            6ns,
+        ),
+    )
+    "
+    );
+}
+
+#[test]
+fn io_duration_requires_a_known_clock() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![
+                io_event(EventKind::IoReadStarted, 1, 1, 10, 1),
+                io_event(EventKind::IoReadFinished, 1, 1, 20, 1),
+            ],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let operation = model.io().operation(IoOperationId::from_raw(1).unwrap()).unwrap();
+    insta::assert_debug_snapshot!(operation.summary().duration(), @"None");
 }
 
 #[test]

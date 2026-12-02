@@ -43,7 +43,7 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
                     ),
                     OperationSummary {
                         events: 1,
-                        duration_ticks: None,
+                        duration: None,
                     },
                 ),
                 (
@@ -60,7 +60,7 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
                     None,
                     OperationSummary {
                         events: 1,
-                        duration_ticks: None,
+                        duration: None,
                     },
                 ),
                 (
@@ -79,8 +79,8 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
                     ),
                     OperationSummary {
                         events: 4,
-                        duration_ticks: Some(
-                            6,
+                        duration: Some(
+                            6ns,
                         ),
                     },
                 ),
@@ -100,8 +100,8 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
                     ),
                     OperationSummary {
                         events: 2,
-                        duration_ticks: Some(
-                            18446744073709551615,
+                        duration: Some(
+                            18446744073.709551615s,
                         ),
                     },
                 ),
@@ -150,8 +150,8 @@ expression: "(model.io().summary(),\nmodel.io().resources().iter().map(|resource
                     ),
                     OperationSummary {
                         events: 4,
-                        duration_ticks: Some(
-                            0,
+                        duration: Some(
+                            0ns,
                         ),
                     },
                 ),

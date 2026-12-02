@@ -13,7 +13,7 @@ use crate::{Model, StackId};
 
 /// Finds actionable synchronization contention from retained events.
 #[derive(Clone, Debug, Default)]
-pub struct ContentionAnalysis;
+pub(super) struct ContentionAnalysis;
 
 impl Analysis for ContentionAnalysis {
     fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {
@@ -106,23 +106,11 @@ fn contention_finding(
 }
 
 const fn family_label(operation: Operation) -> &'static str {
-    match operation {
-        Operation::MutexContention => "Mutex",
-        Operation::RwLockReadContention | Operation::RwLockWriteContention => "RwLock",
-        Operation::OnceContention => "OnceLock / LazyLock",
-        Operation::ChannelSendContention => "Channel",
-        _ => "Synchronization",
-    }
+    operation.family().caption()
 }
 
 const fn operation_label(operation: Operation) -> &'static str {
-    match operation {
-        Operation::MutexContention | Operation::OnceContention => "Contention",
-        Operation::RwLockReadContention => "Read contention",
-        Operation::RwLockWriteContention => "Write contention",
-        Operation::ChannelSendContention => "Send contention",
-        _ => "Contention",
-    }
+    operation.caption()
 }
 
 const fn actionable_contention(operation: Operation) -> bool {

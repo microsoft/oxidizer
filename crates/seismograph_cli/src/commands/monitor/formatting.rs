@@ -16,61 +16,11 @@ pub(super) fn operation_label(operation: Operation) -> &'static str {
 }
 
 pub(super) const fn family_label(family: Family) -> &'static str {
-    match family {
-        Family::Allocation => "Allocation",
-        Family::Arc => "Arc",
-        Family::Mutex => "Mutex",
-        Family::RwLock => "RwLock",
-        Family::Barrier => "Barrier",
-        Family::Condvar => "Condvar",
-        Family::Notify => "Notify",
-        Family::Once => "OnceLock / LazyLock",
-        Family::Channel => "Channel",
-        Family::UnknownLock => "Mutex or RwLock",
-    }
+    family.caption()
 }
 
 pub(super) const fn primitive_operation_label(operation: Operation) -> &'static str {
-    match operation {
-        Operation::Allocation => "Allocation",
-        Operation::Reallocation => "Allocation resize",
-        Operation::Deallocation => "Deallocation",
-        Operation::ArcCreate => "Create",
-        Operation::ArcClone => "Clone",
-        Operation::ArcDeref => "Deref",
-        Operation::ArcDrop => "Final drop",
-        Operation::ArcRelocate => "Relocate",
-        Operation::MutexAccess => "Acquisition",
-        Operation::MutexContention => "Contention",
-        Operation::MutexRelease => "Release",
-        Operation::RwLockReadAccess => "Read acquisition",
-        Operation::RwLockReadContention => "Read contention",
-        Operation::RwLockReadRelease => "Read release",
-        Operation::RwLockWriteAccess => "Write acquisition",
-        Operation::RwLockWriteContention => "Write contention",
-        Operation::RwLockWriteRelease => "Write release",
-        Operation::BarrierAccess => "Completed wait",
-        Operation::BarrierContention => "Blocked wait",
-        Operation::BarrierRelease => "Generation release",
-        Operation::CondvarAccess => "Completed wait",
-        Operation::CondvarContention => "Blocked wait",
-        Operation::CondvarNotify => "Notification",
-        Operation::NotifyAccess => "Completed wait",
-        Operation::NotifyContention => "No immediate permit",
-        Operation::NotifySignal => "Notification",
-        Operation::OnceAccess => "Access",
-        Operation::OnceContention => "Contention",
-        Operation::OnceInitialize => "Initialization",
-        Operation::ChannelSend => "Send",
-        Operation::ChannelSendContention => "Send contention",
-        Operation::ChannelReceive => "Receive",
-        Operation::ChannelReceiveContention => "Receive wait (empty)",
-        Operation::ChannelClose => "Close",
-        Operation::ChannelHighWatermark => "High watermark",
-        Operation::LockPoisoned => "Poisoned",
-        Operation::LockPoisonObserved => "Poison observed",
-        Operation::LockPoisonCleared => "Poison cleared",
-    }
+    operation.caption()
 }
 
 pub(super) const fn identity_note(family: Family) -> &'static str {

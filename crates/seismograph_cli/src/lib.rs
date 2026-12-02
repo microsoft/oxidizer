@@ -11,14 +11,38 @@
 
 //! Command-line access to Seismograph monitoring and snapshot data.
 //!
-//! The default `monitor` feature provides the `monitor` and `view` commands.
-//! These commands use the terminal UI, live protocol, and allocator views.
+//! The default `monitor` feature provides the `monitor`, `view`, and `hotspot`
+//! commands. The first two commands use the terminal UI, live protocol, and
+//! allocator views.
 //! A build without default features still supports `--help` and `--version`,
 //! but it has no subcommands.
 //! Call [`execute`] to run the same parser from another Rust application.
 //!
 //! The `monitor` command opens a live terminal UI. The `view` command opens a
 //! saved snapshot in the same UI.
+//!
+//! The `hotspot` command analyzes a saved snapshot and writes a Markdown report
+//! to standard output. It does not need an interactive terminal:
+//!
+//! ```text
+//! seismograph hotspot capture.seismograph > hotspots.md
+//! seismograph hotspot capture.seismograph --config analyzer.json > hotspots.md
+//! ```
+//!
+//! The optional configuration file contains a JSON object. Its keys match the
+//! fields of `seismograph_model::hotspot::Config`. Omitted fields keep their
+//! defaults. Durations use Jiff strings such as `"5ms"`.
+//! Counts and sizes are nonnegative integers. Size fields use bytes, and
+//! percentage fields use whole percentages.
+//! Unknown fields and invalid values produce an error. For example:
+//!
+//! ```json
+//! {
+//!   "contention_events": 25,
+//!   "long_async_poll": "5ms",
+//!   "max_findings": 40
+//! }
+//! ```
 
 #[cfg(all(test, feature = "monitor"))]
 mod allocation_identities;
@@ -61,6 +85,9 @@ enum Command {
     /// Opens a saved native snapshot in the read-only interactive viewer.
     #[cfg(feature = "monitor")]
     View(commands::monitor::ViewArgs),
+    /// Writes a Markdown hotspot report for a saved snapshot.
+    #[cfg(feature = "monitor")]
+    Hotspot(commands::hotspot::VerbArgs),
 }
 
 /// Runs the command-line interface with explicit process arguments.
@@ -104,6 +131,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Monitor(args) => commands::monitor::verb(args).map_err(Into::into),
         #[cfg(feature = "monitor")]
         Command::View(args) => commands::monitor::view(args).map_err(Into::into),
+        #[cfg(feature = "monitor")]
+        Command::Hotspot(args) => commands::hotspot::verb(args),
     }
 }
 
@@ -144,6 +173,7 @@ mod tests {
         let command = Cli::command();
         assert_eq!(command.find_subcommand("monitor").is_some(), cfg!(feature = "monitor"));
         assert_eq!(command.find_subcommand("view").is_some(), cfg!(feature = "monitor"));
+        assert_eq!(command.find_subcommand("hotspot").is_some(), cfg!(feature = "monitor"));
     }
 
     #[cfg(feature = "monitor")]
@@ -151,5 +181,35 @@ mod tests {
     fn view_requires_a_snapshot_path() {
         let error = Cli::try_parse_from(["seismograph", "view"]).err().unwrap();
         assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    #[cfg(feature = "monitor")]
+    #[test]
+    fn hotspot_requires_a_snapshot_and_accepts_an_optional_configuration_path() {
+        let error = Cli::try_parse_from(["seismograph", "hotspot"]).err().unwrap();
+        insta::assert_debug_snapshot!(error.kind(), @"MissingRequiredArgument");
+        let cli = Cli::try_parse_from([
+            "seismograph",
+            "hotspot",
+            "capture with spaces.seismograph",
+            "--config",
+            "analyzer.json",
+        ])
+        .unwrap();
+        let super::Command::Hotspot(args) = cli.command else {
+            panic!("expected hotspot command");
+        };
+        insta::assert_debug_snapshot!((args.snapshot_file, args.config), @r#"
+        (
+            "capture with spaces.seismograph",
+            Some(
+                "analyzer.json",
+            ),
+        )
+        "#);
+        let error = Cli::try_parse_from(["seismograph", "hotspot", "capture.seismograph", "--config"])
+            .err()
+            .unwrap();
+        insta::assert_debug_snapshot!(error.kind(), @"InvalidValue");
     }
 }

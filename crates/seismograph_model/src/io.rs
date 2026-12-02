@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 
 use seismograph::recorder::event::{EventKind, EventPayload, EventTimestamp};
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
@@ -58,7 +59,7 @@ pub struct ResourceSummary {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct OperationSummary {
     events: u64,
-    duration_ticks: Option<u64>,
+    duration: Option<Duration>,
 }
 
 /// Eager I/O domain for one capture.
@@ -239,12 +240,13 @@ impl OperationSummary {
         self.events
     }
 
-    /// Returns finish ticks minus start ticks.
+    /// Returns elapsed time between the last retained start and finish.
     ///
-    /// Reversed timestamps return zero. A missing boundary returns `None`.
+    /// Reversed timestamps return zero. A missing boundary or an unavailable
+    /// timestamp clock returns `None`.
     #[must_use]
-    pub const fn duration_ticks(&self) -> Option<u64> {
-        self.duration_ticks
+    pub const fn duration(&self) -> Option<Duration> {
+        self.duration
     }
 }
 
@@ -504,10 +506,13 @@ impl Builder {
         let mut operations_by_resource = BTreeMap::<IoResourceId, Vec<Operation>>::new();
         for (id, operation) in operations {
             let last = &storage.events[operation.last_index];
-            let duration_ticks = operation
+            let duration = operation
                 .started_at
                 .zip(operation.finished_at)
-                .map(|(start, finish)| finish.ticks().saturating_sub(start.ticks()));
+                .zip(storage.clock.ticks_per_second())
+                .map(|((start, finish), ticks_per_second)| {
+                    crate::build::ticks_to_duration(finish.ticks().saturating_sub(start.ticks()), ticks_per_second)
+                });
             let event_count = u64::try_from(operation.event_indices.len()).unwrap_or(u64::MAX);
             let events = EventCollection::new(
                 Arc::clone(storage),
@@ -527,7 +532,7 @@ impl Builder {
                     kind: operation.kind,
                     summary: OperationSummary {
                         events: event_count,
-                        duration_ticks,
+                        duration,
                     },
                     events,
                     last_event_id: event_id(operation.last_index),

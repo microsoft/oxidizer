@@ -1318,16 +1318,7 @@ fn task_kind(kind: &TaskKind) -> RuntimeTaskKind {
 }
 
 fn task_state(state: &TaskState) -> &'static str {
-    match state {
-        TaskState::Unknown => "Unknown",
-        TaskState::Queued => "Queued",
-        TaskState::Running => "Running",
-        TaskState::Waiting => "Waiting",
-        TaskState::Completed => "Completed",
-        TaskState::Cancelled => "Canceled",
-        TaskState::Panicked => "Panicked",
-        _ => "Unknown",
-    }
+    state.caption()
 }
 
 fn location(location: &seismograph_model::runtime::TaskLocation) -> String {
@@ -1451,12 +1442,23 @@ fn worker_maximum_execution(row: &WorkerRow) -> String {
     optional_duration(row.maximum_execution)
 }
 fn worker_style(row: &WorkerRow, column: usize) -> Style {
-    use seismograph_model::hotspot::{long_async_poll, long_blocking_execution, long_blocking_queue, long_scheduling_delay};
-    let polls = usize::try_from(row.polls).unwrap_or(usize::MAX);
-    let hot = (column == 8 && row.maximum_poll.is_some_and(|value| long_async_poll(value, polls)))
-        || (column == 10 && row.maximum_scheduling.is_some_and(|value| long_scheduling_delay(value, polls)))
-        || (column == 10 && row.maximum_queue.is_some_and(|value| long_blocking_queue(value, row.runs)))
-        || (column == 12 && row.maximum_execution.is_some_and(long_blocking_execution));
+    let config = seismograph_model::hotspot::Config::default();
+    let hot = (column == 8
+        && row
+            .maximum_poll
+            .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls)))
+        || (column == 10
+            && row
+                .maximum_scheduling
+                .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls)))
+        || (column == 10
+            && row
+                .maximum_queue
+                .is_some_and(|value| config.is_long_blocking_queue(signed_duration(value), row.runs)))
+        || (column == 12
+            && row
+                .maximum_execution
+                .is_some_and(|value| config.is_long_blocking_execution(signed_duration(value))));
     if hot {
         Style::default().fg(Color::Yellow)
     } else {
@@ -1494,17 +1496,23 @@ fn group_maximum_duration(row: &GroupRow) -> String {
     optional_duration(row.maximum_duration)
 }
 fn group_style(row: &GroupRow, column: usize) -> Style {
-    use seismograph_model::hotspot::{long_async_poll, long_blocking_execution, long_blocking_queue, long_scheduling_delay};
+    let config = seismograph_model::hotspot::Config::default();
     let hot = (column == 6
         && row
             .maximum_wait
-            .is_some_and(|value| long_scheduling_delay(value, usize::try_from(row.polls_or_runs).unwrap_or(usize::MAX))))
-        || (column == 6 && row.maximum_wait.is_some_and(|value| long_blocking_queue(value, row.polls_or_runs)))
+            .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls_or_runs)))
+        || (column == 6
+            && row
+                .maximum_wait
+                .is_some_and(|value| config.is_long_blocking_queue(signed_duration(value), row.polls_or_runs)))
         || (column == 8
             && row
                 .maximum_duration
-                .is_some_and(|value| long_async_poll(value, usize::try_from(row.polls_or_runs).unwrap_or(usize::MAX))))
-        || (column == 8 && row.maximum_duration.is_some_and(long_blocking_execution));
+                .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls_or_runs)))
+        || (column == 8
+            && row
+                .maximum_duration
+                .is_some_and(|value| config.is_long_blocking_execution(signed_duration(value))));
     if hot {
         Style::default().fg(Color::Yellow)
     } else {
@@ -1542,21 +1550,28 @@ fn task_execution(row: &TaskRow) -> String {
     optional_duration(row.execution)
 }
 fn task_style(row: &TaskRow, column: usize) -> Style {
-    let polls = usize::try_from(row.polls).unwrap_or(usize::MAX);
+    let config = seismograph_model::hotspot::Config::default();
     let hot = (column == 5
         && row
             .maximum_poll
-            .is_some_and(|value| seismograph_model::hotspot::long_async_poll(value, polls)))
+            .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls)))
         || (column == 4
             && row
                 .queue
-                .is_some_and(|value| seismograph_model::hotspot::long_blocking_queue(value, 3)))
-        || (column == 5 && row.execution.is_some_and(seismograph_model::hotspot::long_blocking_execution));
+                .is_some_and(|value| config.is_long_blocking_queue(signed_duration(value), 3)))
+        || (column == 5
+            && row
+                .execution
+                .is_some_and(|value| config.is_long_blocking_execution(signed_duration(value))));
     if hot {
         Style::default().fg(Color::Yellow)
     } else {
         Style::default()
     }
+}
+
+fn signed_duration(nanos: u64) -> jiff::SignedDuration {
+    jiff::SignedDuration::from_nanos_i128(i128::from(nanos))
 }
 
 fn worker_sort_index(sort: RuntimeWorkerSort) -> usize {

@@ -3,17 +3,19 @@
 
 use std::time::Duration;
 
+use jiff::SignedDuration;
+
 use super::{Analysis, Category, Config, Finding, FindingKind, FindingSource, Severity};
 use crate::Model;
 use crate::runtime::{Task, TaskGroup, TaskKind, TaskLocation};
 
 /// Finds long polls, frequent slow polls, and scheduling delays.
 #[derive(Clone, Debug, Default)]
-pub struct AsyncRuntimeAnalysis;
+pub(super) struct AsyncRuntimeAnalysis;
 
 /// Finds blocking-pool queue delays.
 #[derive(Clone, Debug, Default)]
-pub struct BlockingRuntimeAnalysis;
+pub(super) struct BlockingRuntimeAnalysis;
 
 impl Analysis for AsyncRuntimeAnalysis {
     fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {
@@ -66,10 +68,10 @@ fn slow_task_finding(task: &Task, config: &Config) -> Option<Finding> {
     let slow = task
         .polls()
         .iter()
-        .filter(|poll| nanos(poll.summary().duration) > config.slow_task_poll_nanos)
+        .filter(|poll| signed(nanos(poll.summary().duration)) > config.slow_task_poll)
         .count();
     let slow = u64::try_from(slow).unwrap_or(u64::MAX);
-    if u128::from(slow) * 100 <= u128::from(tracked) * u128::from(config.slow_task_poll_percent) {
+    if !config.has_frequent_slow_polls(slow, tracked) {
         return None;
     }
     let maximum = task
@@ -86,12 +88,12 @@ fn slow_task_finding(task: &Task, config: &Config) -> Option<Finding> {
         format_count(tracked),
         tenths / 10,
         tenths % 10,
-        format_duration(config.slow_task_poll_nanos),
+        format_duration(config.slow_task_poll.as_nanos()),
         format_duration(maximum)
     );
     let task_id = task.key().task_id().get();
     Some(Finding {
-        severity: if slow.saturating_mul(2) >= tracked && maximum >= config.long_async_poll_nanos {
+        severity: if slow.saturating_mul(2) >= tracked && signed(maximum) >= config.long_async_poll {
             Severity::High
         } else {
             Severity::Medium
@@ -106,7 +108,7 @@ fn slow_task_finding(task: &Task, config: &Config) -> Option<Finding> {
             "At {location}, reduce slow polls for async task #{task_id} ({evidence}). Move blocking or CPU-heavy work to the blocking pool, \
              or split bounded work into smaller state-machine steps. Preserve task behavior and cancellation. Add a focused runtime test or \
              benchmark and compare the percentage of polls above {}.",
-            format_duration(config.slow_task_poll_nanos)
+            format_duration(config.slow_task_poll.as_nanos())
         ),
         score: u64::try_from(
             (u128::from(slow) * 1_000 / u128::from(tracked))
@@ -121,7 +123,7 @@ fn slow_task_finding(task: &Task, config: &Config) -> Option<Finding> {
 fn long_poll_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
     let summary = &group.summary().poll_time;
     let maximum = nanos(summary.maximum?);
-    if maximum < config.long_async_poll_nanos || (summary.samples < 3 && maximum < config.very_long_async_poll_nanos) {
+    if !config.is_long_async_poll(signed(maximum), summary.samples) {
         return None;
     }
     let location = group_location(group)?;
@@ -132,7 +134,7 @@ fn long_poll_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
         format_duration(maximum)
     );
     Some(Finding {
-        severity: if maximum >= config.very_long_async_poll_nanos {
+        severity: if signed(maximum) >= config.very_long_async_poll {
             Severity::High
         } else {
             Severity::Medium
@@ -156,7 +158,7 @@ fn long_poll_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
 fn scheduling_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
     let summary = &group.summary().scheduling_time;
     let maximum = nanos(summary.maximum?);
-    if maximum < config.long_async_poll_nanos || (summary.samples < 3 && maximum < config.very_long_async_poll_nanos) {
+    if !config.is_long_async_poll(signed(maximum), summary.samples) {
         return None;
     }
     let location = group_location(group)?;
@@ -167,7 +169,7 @@ fn scheduling_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
         format_duration(maximum)
     );
     Some(Finding {
-        severity: if maximum >= config.very_long_async_poll_nanos {
+        severity: if signed(maximum) >= config.very_long_async_poll {
             Severity::High
         } else {
             Severity::Medium
@@ -190,7 +192,7 @@ fn scheduling_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
 fn blocking_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
     let queue = &group.summary().queue_time;
     let maximum_queue = nanos(queue.maximum?);
-    if maximum_queue < config.long_blocking_queue_nanos || group.summary().executions < 3 {
+    if !config.is_long_blocking_queue(signed(maximum_queue), group.summary().executions) {
         return None;
     }
     let location = group_location(group)?;
@@ -202,13 +204,13 @@ fn blocking_finding(group: &TaskGroup, config: &Config) -> Option<Finding> {
         format_duration(maximum_queue),
         format_duration(maximum_execution)
     );
-    let execution_advice = if maximum_execution >= config.long_blocking_execution_nanos {
+    let execution_advice = if config.is_long_blocking_execution(signed(maximum_execution)) {
         " Reduce callback duration or split large batches before increasing pool size."
     } else {
         " Reduce burst concurrency or batch submissions before increasing pool size."
     };
     Some(Finding {
-        severity: if maximum_queue >= config.very_long_blocking_queue_nanos || maximum_execution >= 1_000_000_000 {
+        severity: if signed(maximum_queue) >= config.very_long_blocking_queue || maximum_execution >= 1_000_000_000 {
             Severity::High
         } else {
             Severity::Medium
@@ -251,6 +253,10 @@ fn nanos(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
+fn signed(nanos: u64) -> SignedDuration {
+    SignedDuration::from_nanos_i128(i128::from(nanos))
+}
+
 fn format_count(value: u64) -> String {
     let digits = value.to_string();
     let mut output = String::with_capacity(digits.len() + digits.len() / 3);
@@ -263,7 +269,8 @@ fn format_count(value: u64) -> String {
     output
 }
 
-fn format_duration(nanos: u64) -> String {
+fn format_duration(nanos: impl Into<i128>) -> String {
+    let nanos = nanos.into();
     if nanos < 1_000 {
         return format!("{nanos} ns");
     }
@@ -276,13 +283,13 @@ fn format_duration(nanos: u64) -> String {
     decimal_duration(nanos, 1_000_000_000, "s")
 }
 
-fn decimal_duration(value: u64, unit: u64, suffix: &str) -> String {
+fn decimal_duration(value: i128, unit: i128, suffix: &str) -> String {
     let hundredths = value.saturating_mul(100).saturating_add(unit / 2) / unit;
     let whole = hundredths / 100;
     let fraction = hundredths % 100;
     if fraction == 0 {
         format!("{whole} {suffix}")
-    } else if fraction.is_multiple_of(10) {
+    } else if fraction % 10 == 0 {
         format!("{whole}.{} {suffix}", fraction / 10)
     } else {
         format!("{whole}.{fraction:02} {suffix}")

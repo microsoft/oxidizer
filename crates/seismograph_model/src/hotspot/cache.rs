@@ -6,7 +6,7 @@ use crate::Model;
 
 /// Finds cache errors and low hit rates.
 #[derive(Clone, Debug, Default)]
-pub struct CacheAnalysis;
+pub(super) struct CacheAnalysis;
 
 impl Analysis for CacheAnalysis {
     fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {

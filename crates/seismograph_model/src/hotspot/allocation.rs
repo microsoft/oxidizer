@@ -11,7 +11,7 @@ use crate::Model;
 
 /// Finds large allocation and allocation-churn hotspots.
 #[derive(Clone, Debug, Default)]
-pub struct AllocationAnalysis;
+pub(super) struct AllocationAnalysis;
 
 impl Analysis for AllocationAnalysis {
     fn analyze(&self, model: &Model, config: &Config) -> Vec<Finding> {

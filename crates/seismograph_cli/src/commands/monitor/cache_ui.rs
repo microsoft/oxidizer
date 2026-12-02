@@ -6,7 +6,6 @@
 use std::cmp::Ordering;
 
 use ratatui::layout::{Alignment, Rect};
-use seismograph_model::EnumExt;
 use seismograph_model::cache::{TierKey, TierRole};
 
 use super::app::{CacheFocus, CacheOperationSort, CacheTierSort, CacheViewState};
@@ -93,10 +92,7 @@ const TIER_COLUMNS: &[Column<TierRow>] = &[
         width: 10,
         alignment: Alignment::Left,
         sortable: true,
-        format: |row| match row.role {
-            TierRole::Primary => "primary".into(),
-            TierRole::Fallback => "fallback".into(),
-        },
+        format: |row| row.role.caption().into(),
         target: ListTarget::CacheTierHeader(CacheTierSort::Role),
     },
     Column {
@@ -267,11 +263,7 @@ pub(super) fn draw(
             tier.outcomes()
                 .iter()
                 .map(|outcome| OutcomeRow {
-                    label: outcome
-                        .outcome()
-                        .event_kind()
-                        .caption()
-                        .expect("typed cache outcomes always have a catalog caption"),
+                    label: outcome.outcome().caption(),
                     events: outcome.events(),
                 })
                 .collect()

@@ -293,14 +293,303 @@ impl EnumExt for TaskState {
     }
 
     fn caption(&self) -> Result<&'static str, Error> {
-        Ok(match self {
+        Ok(self.caption())
+    }
+}
+
+impl TaskState {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
             Self::Unknown => "Unknown",
-            Self::Queued => "Ready",
+            Self::Queued => "Queued",
             Self::Running => "Running",
             Self::Waiting => "Waiting",
             Self::Completed => "Completed",
             Self::Cancelled => "Canceled",
             Self::Panicked => "Panicked",
-        })
+        }
+    }
+}
+
+impl crate::operations::Family {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Allocation => "Allocation",
+            Self::Arc => "Arc",
+            Self::Mutex => "Mutex",
+            Self::RwLock => "RwLock",
+            Self::Barrier => "Barrier",
+            Self::Condvar => "Condvar",
+            Self::Notify => "Notify",
+            Self::Once => "OnceLock / LazyLock",
+            Self::Channel => "Channel",
+            Self::UnknownLock => "Mutex or RwLock",
+        }
+    }
+}
+
+impl crate::operations::Operation {
+    /// Returns the predefined caption within the operation's family.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Allocation => "Allocation",
+            Self::Reallocation => "Allocation resize",
+            Self::Deallocation => "Deallocation",
+            Self::ArcCreate => "Create",
+            Self::ArcClone => "Clone",
+            Self::ArcDeref => "Deref",
+            Self::ArcDrop => "Final drop",
+            Self::ArcRelocate => "Relocate",
+            Self::MutexAccess => "Acquisition",
+            Self::MutexContention => "Contention",
+            Self::MutexRelease => "Release",
+            Self::RwLockReadAccess => "Read acquisition",
+            Self::RwLockReadContention => "Read contention",
+            Self::RwLockReadRelease => "Read release",
+            Self::RwLockWriteAccess => "Write acquisition",
+            Self::RwLockWriteContention => "Write contention",
+            Self::RwLockWriteRelease => "Write release",
+            Self::BarrierAccess => "Completed wait",
+            Self::BarrierContention => "Blocked wait",
+            Self::BarrierRelease => "Generation release",
+            Self::CondvarAccess => "Completed wait",
+            Self::CondvarContention => "Blocked wait",
+            Self::CondvarNotify => "Notification",
+            Self::NotifyAccess => "Completed wait",
+            Self::NotifyContention => "No immediate permit",
+            Self::NotifySignal => "Notification",
+            Self::OnceAccess => "Access",
+            Self::OnceContention => "Contention",
+            Self::OnceInitialize => "Initialization",
+            Self::ChannelSend => "Send",
+            Self::ChannelSendContention => "Send contention",
+            Self::ChannelReceive => "Receive",
+            Self::ChannelReceiveContention => "Receive wait (empty)",
+            Self::ChannelClose => "Close",
+            Self::ChannelHighWatermark => "High watermark",
+            Self::LockPoisoned => "Poisoned",
+            Self::LockPoisonObserved => "Poison observed",
+            Self::LockPoisonCleared => "Poison cleared",
+        }
+    }
+}
+
+impl crate::cache::TierRole {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Fallback => "fallback",
+        }
+    }
+}
+
+impl crate::cache::Outcome {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub fn caption(&self) -> &'static str {
+        self.event_kind()
+            .caption()
+            .expect("every cache outcome has an event-kind catalog caption")
+    }
+}
+
+impl crate::io::OperationKind {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Read => "Read",
+            Self::Write => "Write",
+        }
+    }
+}
+
+impl crate::runtime::WorkerKind {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Asynchronous => "Async",
+            Self::Blocking => "Blocking",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
+impl crate::runtime::TaskKind {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Asynchronous => "Async",
+            Self::Blocking => "Blocking",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
+impl crate::runtime::DiagnosticKind {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::MissingPollStart => "Missing poll start",
+            Self::MissingPollFinish => "Missing poll finish",
+            Self::NestedPoll => "Nested poll",
+            Self::ConflictingPoll => "Conflicting poll",
+            Self::DiscontinuousPoll => "Discontinuous poll",
+            Self::ReversedPollTimestamp => "Reversed poll timestamp",
+            Self::PollDurationMismatch => "Poll duration mismatch",
+            Self::RuntimeEventsDisabled => "Runtime events disabled",
+            Self::RuntimeEventsSampled => "Runtime events sampled",
+            Self::ConcurrentPoll => "Concurrent poll",
+            Self::MissingExecutionStart => "Missing execution start",
+            Self::MissingExecutionFinish => "Missing execution finish",
+            Self::ConflictingExecution => "Conflicting execution",
+            Self::ExecutionEventsDisabled => "Execution events disabled",
+            Self::ExecutionEventsSampled => "Execution events sampled",
+            Self::DiscontinuousExecution => "Discontinuous execution",
+            Self::ReversedExecutionTimestamp => "Reversed execution timestamp",
+            Self::ExecutionDurationMismatch => "Execution duration mismatch",
+        }
+    }
+}
+
+impl crate::filter::RuntimeStackMode {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Event => "event stack",
+            Self::Spawn => "spawn provenance",
+        }
+    }
+}
+
+impl crate::filter::Match {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Included => "Included",
+            Self::Excluded => "Excluded",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
+impl crate::heaps::Freshness {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Unknown => "Unknown",
+            Self::IdleInspection => "Idle inspection",
+            Self::Current => "Current",
+            Self::PreviousLease => "Previous lease",
+            Self::PreviousSession => "Previous session",
+            Self::PreviousRound => "Previous round",
+            Self::NewerThanCapture => "Newer than capture",
+        }
+    }
+}
+
+impl crate::heaps::NativeObservationSource {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Unobserved => "Unobserved",
+            Self::Published => "Published",
+            Self::IdleInspection => "Idle inspection",
+            Self::Busy => "Busy",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
+impl crate::heaps::MimallocObservationSource {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Unobserved => "Unobserved",
+            Self::Published => "Published",
+            Self::Busy => "Busy",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
+impl crate::threads::ObjectIdentity {
+    /// Returns the predefined display caption for the identity kind.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Allocation(_) => "Allocation",
+            Self::Address(_) => "Address",
+        }
+    }
+}
+
+impl crate::hotspot::Severity {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Medium => "Medium",
+            Self::High => "High",
+        }
+    }
+}
+
+impl crate::hotspot::Category {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Allocation => "Allocation",
+            Self::Contention => "Contention",
+            Self::AsyncRuntime => "Async runtime",
+            Self::BlockingRuntime => "Blocking runtime",
+            Self::Cache => "Cache",
+            Self::Io => "I/O",
+        }
+    }
+}
+
+impl crate::hotspot::FindingKind {
+    /// Returns the predefined display caption.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Allocation => "Allocation",
+            Self::Contention => "Contention",
+            Self::SlowTaskPoll => "Frequent slow polls",
+            Self::LongAsyncPoll => "Long async polls",
+            Self::LongSchedulingDelay => "Long scheduling delays",
+            Self::BlockingQueue => "Blocking queue delay",
+            Self::CacheErrors => "Cache errors",
+            Self::CacheMisses => "Cache misses",
+            Self::IoFailures => "I/O failures",
+        }
+    }
+}
+
+impl crate::hotspot::FindingSource {
+    /// Returns the predefined display caption for the evidence kind.
+    #[must_use]
+    pub const fn caption(&self) -> &'static str {
+        match self {
+            Self::Event(_) => "Event",
+            Self::Stack(_) => "Stack",
+        }
     }
 }

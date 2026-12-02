@@ -65,6 +65,7 @@ seismograph_runtime = { workspace = true, optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
+insta.workspace = true
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 
 # >>> anvil-managed: anvil-lints

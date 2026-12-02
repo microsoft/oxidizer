@@ -6,7 +6,7 @@ use crate::Model;
 
 /// Finds retained I/O failures.
 #[derive(Clone, Debug, Default)]
-pub struct IoAnalysis;
+pub(super) struct IoAnalysis;
 
 impl Analysis for IoAnalysis {
     fn analyze(&self, model: &Model, _config: &Config) -> Vec<Finding> {

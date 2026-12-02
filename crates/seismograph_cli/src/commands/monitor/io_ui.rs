@@ -4,12 +4,12 @@
 //! I/O tables backed by paired typed model operations.
 
 use std::cmp::Ordering;
+use std::time::Duration;
 
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
 use seismograph::recorder::io::{IoOutcome, IoResourceId};
 use seismograph_model::EnumExt;
-use seismograph_model::io::OperationKind;
 
 use super::app::{IoFocus, IoOperationSort, IoResourceSort, IoViewState};
 use super::data::CapturedSnapshot;
@@ -44,7 +44,7 @@ struct OperationRow {
     thread: u64,
     requested: u64,
     completed: u64,
-    duration: Option<u64>,
+    duration: Option<Duration>,
     timestamp: u64,
     buffer: Option<u64>,
     buffer_len: u64,
@@ -96,7 +96,7 @@ fn compare_resources(left: &ResourceRow, right: &ResourceRow, view: IoViewState)
 }
 
 fn compare_operations(left: &OperationRow, right: &OperationRow, view: IoViewState) -> Ordering {
-    let optional = |left: Option<u64>, right: Option<u64>| match (left, right) {
+    let optional = |left: Option<Duration>, right: Option<Duration>| match (left, right) {
         (Some(left), Some(right)) => left.cmp(&right),
         (Some(_), None) => Ordering::Greater,
         (None, Some(_)) => Ordering::Less,
@@ -229,7 +229,12 @@ const OPERATION_COLUMNS: &[Column<OperationRow>] = &[
         width: 20,
         alignment: Alignment::Right,
         sortable: true,
-        format: |row| row.duration.map_or_else(|| "-".into(), format_runtime_duration),
+        format: |row| {
+            row.duration.map_or_else(
+                || "-".into(),
+                |duration| format_runtime_duration(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)),
+            )
+        },
         target: ListTarget::IoOperationHeader(IoOperationSort::Duration),
     },
 ];
@@ -353,16 +358,13 @@ fn draw_capture(
                 .iter()
                 .map(|operation| OperationRow {
                     id: operation.id().get(),
-                    kind_label: match operation.kind() {
-                        OperationKind::Read => "Read",
-                        OperationKind::Write => "Write",
-                    },
+                    kind_label: operation.kind().caption(),
                     outcome: operation.outcome(),
                     outcome_label: caption(operation.outcome()),
                     thread: operation.thread_id().get(),
                     requested: operation.requested_bytes(),
                     completed: operation.completed_bytes(),
-                    duration: operation.summary().duration_ticks(),
+                    duration: operation.summary().duration(),
                     timestamp: operation.timestamp().ticks(),
                     buffer: operation.buffer_id().map(seismograph::recorder::io::BufferId::get),
                     buffer_len: operation.buffer_len(),
