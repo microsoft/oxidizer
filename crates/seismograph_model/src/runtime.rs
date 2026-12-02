@@ -1840,28 +1840,32 @@ impl TaskBuilder {
         value_1: u64,
     ) {
         let legacy_layout = type_descriptor.is_none();
+        if !legacy_layout
+            && self.kind == TaskKind::Unknown
+            && matches!(
+                kind,
+                EventKind::TaskSpawned
+                    | EventKind::TaskEnqueued
+                    | EventKind::TaskReady
+                    | EventKind::TaskMaterialized
+                    | EventKind::TaskCompleted
+                    | EventKind::TaskCanceled
+                    | EventKind::TaskPanicked
+            )
+        {
+            self.kind = TaskKind::Asynchronous;
+        }
         if self.type_descriptor.is_none() {
-            self.type_descriptor = type_descriptor.or_else(|| {
-                legacy_layout
-                    .then(|| {
-                        if matches!(kind, EventKind::TaskSpawned | EventKind::TaskEnqueued) {
-                            TypeDescriptorId::from_raw(value_0)
-                        } else if matches!(
-                            kind,
-                            EventKind::TaskMaterialized
-                                | EventKind::TaskReady
-                                | EventKind::TaskPollStarted
-                                | EventKind::TaskPollFinished
-                                | EventKind::TaskCompleted
-                                | EventKind::TaskCanceled
-                                | EventKind::TaskPanicked
-                        ) {
-                            TypeDescriptorId::from_raw(related)
-                        } else {
-                            None
-                        }
-                    })
-                    .flatten()
+            self.type_descriptor = type_descriptor.or_else(|| match kind {
+                EventKind::TaskSpawned | EventKind::TaskEnqueued => TypeDescriptorId::from_raw(value_0),
+                EventKind::TaskMaterialized
+                | EventKind::TaskReady
+                | EventKind::TaskPollStarted
+                | EventKind::TaskPollFinished
+                | EventKind::TaskCompleted
+                | EventKind::TaskCanceled
+                | EventKind::TaskPanicked => TypeDescriptorId::from_raw(related),
+                _ => None,
             });
         }
         match kind {

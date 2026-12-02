@@ -123,6 +123,37 @@ fn snapshot(events: Vec<Event>) -> DecodedSnapshot {
 }
 
 #[test]
+fn typed_lifecycle_events_retain_task_kind_without_a_poll_or_execution() {
+    let model = Model::from_snapshot(snapshot(vec![
+        runtime_event(1, 1, 1, 1, EventKind::TaskSpawned, None, 7, 0, 17, 0),
+        runtime_event(1, 2, 2, 1, EventKind::TaskCanceled, None, 7, 17, 0, 0),
+        runtime_event(1, 3, 3, 1, EventKind::BlockingTaskSpawned, None, 8, 18, 0, 0),
+        runtime_event(1, 4, 4, 1, EventKind::BlockingTaskCanceled, None, 8, 18, 0, 0),
+        runtime_event(1, 5, 5, 1, EventKind::TaskCanceled, None, 9, 19, 0, 0),
+        runtime_event(1, 6, 6, 1, EventKind::TaskCanceled, None, 10, 0, 0, 0),
+        runtime_event(1, 7, 7, 1, EventKind::TaskSpawned, None, 11, 0, 20, 0),
+    ]))
+    .unwrap();
+    let runtime = RuntimeId::from_raw(1).unwrap();
+    for (id, kind, state) in [
+        (7, TaskKind::Asynchronous, TaskState::Cancelled),
+        (8, TaskKind::Blocking, TaskState::Cancelled),
+        (9, TaskKind::Asynchronous, TaskState::Cancelled),
+        (10, TaskKind::Unknown, TaskState::Cancelled),
+        (11, TaskKind::Asynchronous, TaskState::Queued),
+    ] {
+        let task = model
+            .runtime()
+            .task(&seismograph_model::runtime::TaskKey::new(runtime, TaskId::from_raw(id).unwrap()))
+            .unwrap();
+        assert_eq!(task.kind(), &kind, "task {id}");
+        assert_eq!(task.state(), &state);
+        assert!(task.polls().is_empty());
+        assert!(task.execution().is_none());
+    }
+}
+
+#[test]
 fn complete_polls_are_shared_with_full_tasks_and_exact_actor_events() {
     let model = Model::from_snapshot(snapshot(vec![
         runtime_event(1, 1, 0, 1, EventKind::WorkerStarted, Some(1), 1, 0, 1, u64::from(u32::MAX)),
