@@ -2910,23 +2910,12 @@ fn keyboard_sorting_routes_to_each_focused_typed_grid() {
 
     let capture = empty_capture();
     let mut events = TaskEventsViewState::new();
-    assert!(super::super::task_events_model_ui::handle_key(
+    assert!(!super::super::task_events_model_ui::handle_key(
         KeyCode::Char(']'),
         &mut events,
         &capture
     ));
-    assert!(super::super::task_events_model_ui::handle_key(
-        KeyCode::Char('r'),
-        &mut events,
-        &capture
-    ));
-    events.focus = TaskEventsFocus::Occurrences;
-    assert!(super::super::task_events_model_ui::handle_key(
-        KeyCode::Char(']'),
-        &mut events,
-        &capture
-    ));
-    assert!(super::super::task_events_model_ui::handle_key(
+    assert!(!super::super::task_events_model_ui::handle_key(
         KeyCode::Char('r'),
         &mut events,
         &capture

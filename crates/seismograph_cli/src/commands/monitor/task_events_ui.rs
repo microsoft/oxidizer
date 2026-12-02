@@ -9,7 +9,6 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 
 use super::super::app::TaskEventsViewState;
 use super::super::data::AllocationStackFilter;
-use super::super::formatting::format_runtime_duration;
 use super::super::table_ui;
 use super::super::task_events::TaskEvent;
 use super::draw_empty_panel_with_message;
@@ -17,15 +16,14 @@ use super::draw_empty_panel_with_message;
 pub(in crate::commands::monitor) fn draw_event_stack(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
-    occurrence: Option<(&str, &TaskEvent)>,
-    offset_origin: Option<u64>,
+    occurrence: Option<&TaskEvent>,
     view: TaskEventsViewState,
 ) {
     if area.is_empty() {
         return;
     }
-    let Some((identity_note, event)) = occurrence else {
-        draw_empty_panel_with_message(frame, area, " Event stack ", Some("Select a retained occurrence."));
+    let Some(event) = occurrence else {
+        draw_empty_panel_with_message(frame, area, " Event stack ", Some("Select a poll operation."));
         return;
     };
     let mode = match view.stack_filter {
@@ -35,14 +33,8 @@ pub(in crate::commands::monitor) fn draw_event_stack(
     };
     let frames = event.stack(view.stack_filter);
     let mut lines = vec![
-        Line::from(format!(
-            "Thread {} / sequence {} / offset {}",
-            event.thread_id,
-            event.sequence,
-            format_event_offset(event.timestamp, offset_origin)
-        )),
         Line::from(format!("{:?} | {}", event.kind, event.detail)),
-        Line::from(identity_note.to_owned()),
+        Line::from(event.identity_note),
         Line::from(mode),
     ];
     if frames.is_empty() {
@@ -79,8 +71,4 @@ pub(in crate::commands::monitor) fn draw_event_stack(
         .block(table_ui::focused_block(" Event stack ", false)),
         area,
     );
-}
-
-fn format_event_offset(timestamp: u64, origin: Option<u64>) -> String {
-    format_runtime_duration(timestamp.saturating_sub(origin.unwrap_or(timestamp)))
 }

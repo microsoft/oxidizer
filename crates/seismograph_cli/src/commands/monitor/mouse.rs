@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, Borders};
 
 use super::app::{
     AllocatorBackend, App, CacheFocus, IoFocus, MonitorTab, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeTaskRowSort,
-    RuntimeTaskTypeSort, RuntimeWorkersFocus, Screen, TaskEventsFocus, TaskPollSort, ThreadFocus,
+    RuntimeTaskTypeSort, RuntimeWorkersFocus, Screen, TaskPollSort, ThreadFocus,
 };
 use super::data::CapturedSnapshot;
 
@@ -50,9 +50,6 @@ pub(super) enum ListTarget {
     RuntimeTaskPolls(u64, u64),
     RuntimeTaskPollHeader(TaskPollSort),
     TaskOperations,
-    TaskOperationHeader(super::app::TaskEventOperationSort),
-    TaskOccurrences,
-    TaskOccurrenceHeader(super::app::TaskOccurrenceSort),
     IoResources,
     IoResourceHeader(super::app::IoResourceSort),
     IoOperations,
@@ -95,12 +92,7 @@ impl ListTarget {
             Self::AsynchronousTaskGroups | Self::BlockingTaskGroups | Self::RuntimeTaskTypeHeader(_) | Self::RuntimeGroupTasks => {
                 Some(MonitorTab::Runtime)
             }
-            Self::RuntimeTaskPolls(_, _)
-            | Self::RuntimeTaskPollHeader(_)
-            | Self::TaskOperations
-            | Self::TaskOperationHeader(_)
-            | Self::TaskOccurrences
-            | Self::TaskOccurrenceHeader(_) => Some(MonitorTab::RuntimeTask),
+            Self::RuntimeTaskPolls(_, _) | Self::RuntimeTaskPollHeader(_) | Self::TaskOperations => Some(MonitorTab::RuntimeTask),
             Self::IoResources | Self::IoResourceHeader(_) | Self::IoOperations | Self::IoOperationHeader(_) => Some(MonitorTab::Io),
             Self::CacheTiers | Self::CacheTierHeader(_) | Self::CacheOperations | Self::CacheOperationHeader(_) => Some(MonitorTab::Cache),
             Self::HotspotFindings | Self::HotspotHeader(_) => Some(MonitorTab::Hotspots),
@@ -337,26 +329,6 @@ impl App {
             self.runtime_view.group_selected_explicitly = false;
             return;
         }
-        if let ListTarget::TaskOperationHeader(sort) = target {
-            let view = &mut self.runtime_view.events;
-            select_sort(
-                &mut view.operation_sort,
-                &mut view.operation_descending,
-                sort,
-                sort == super::app::TaskEventOperationSort::Events,
-            );
-            view.operation_selected = 0;
-            view.event_selected = 0;
-            view.stack_scroll = 0;
-            return;
-        }
-        if let ListTarget::TaskOccurrenceHeader(sort) = target {
-            let view = &mut self.runtime_view.events;
-            select_sort(&mut view.occurrence_sort, &mut view.occurrence_descending, sort, false);
-            view.event_selected = 0;
-            view.stack_scroll = 0;
-            return;
-        }
         if matches!(
             target,
             ListTarget::HeapBuckets | ListTarget::NativeSubsystems | ListTarget::NativeClasses | ListTarget::NativeMemory
@@ -488,6 +460,14 @@ impl App {
                 self.runtime_view.events.reset();
                 return;
             }
+            ListTarget::TaskOperations => {
+                if self.runtime_view.selected_poll.is_some() {
+                    self.runtime_view.detail_mode = RuntimeDetailMode::Events;
+                    self.runtime_view.events.reset();
+                    self.runtime_view.events.event_selected = index;
+                }
+                return;
+            }
             _ => {}
         }
         let selected = match target {
@@ -568,19 +548,7 @@ impl App {
             | ListTarget::RuntimeTaskHeader(_)
             | ListTarget::RuntimeTaskPolls(_, _)
             | ListTarget::RuntimeTaskPollHeader(_)
-            | ListTarget::TaskOperationHeader(_)
-            | ListTarget::TaskOccurrenceHeader(_) => return,
-            ListTarget::TaskOperations | ListTarget::TaskOccurrences => {
-                self.runtime_view.detail_mode = RuntimeDetailMode::Events;
-                let view = &mut self.runtime_view.events;
-                if target == ListTarget::TaskOperations {
-                    view.focus = TaskEventsFocus::Operations;
-                    &mut view.operation_selected
-                } else {
-                    view.focus = TaskEventsFocus::Occurrences;
-                    &mut view.event_selected
-                }
-            }
+            | ListTarget::TaskOperations => return,
         };
         // Reuse keyboard selection (including dependent selections and scroll resets),
         // then the exact same Enter action as keyboard navigation.
@@ -673,14 +641,10 @@ mod tests {
             ),
             (RuntimeWorkersFocus::Asynchronous, 2, true)
         );
-        app.runtime_view.events.operation_selected = 3;
         app.runtime_view.events.event_selected = 4;
         app.activate_selectable_mouse_row(ListTarget::RuntimeTaskPolls(7, 11), 2);
         assert_eq!(app.runtime_view.selected_poll, Some((7, 11, 2)));
-        assert_eq!(
-            (app.runtime_view.events.operation_selected, app.runtime_view.events.event_selected),
-            (0, 0)
-        );
+        assert_eq!(app.runtime_view.events.event_selected, 0);
         if let Screen::Offline { tab, .. } = &mut app.screen {
             *tab = MonitorTab::RuntimeTask;
         }
@@ -690,10 +654,9 @@ mod tests {
                 app.runtime_view.poll_sort,
                 app.runtime_view.poll_descending,
                 app.runtime_view.selected_poll,
-                app.runtime_view.events.operation_selected,
                 app.runtime_view.events.event_selected,
             ),
-            (TaskPollSort::Duration, false, None, 0, 0)
+            (TaskPollSort::Duration, false, None, 0)
         );
         app.activate_mouse_row(ListTarget::RuntimeTaskPollHeader(TaskPollSort::Duration), 0);
         assert!(app.runtime_view.poll_descending);
@@ -842,21 +805,10 @@ mod tests {
         if let Screen::Offline { tab, .. } = &mut app.screen {
             *tab = MonitorTab::RuntimeTask;
         }
-        app.activate_mouse_row(
-            ListTarget::TaskOperationHeader(super::super::app::TaskEventOperationSort::Events),
-            0,
-        );
-        assert_eq!(
-            app.runtime_view.events.operation_sort,
-            super::super::app::TaskEventOperationSort::Events
-        );
-        assert!(app.runtime_view.events.operation_descending);
-        app.activate_mouse_row(ListTarget::TaskOccurrenceHeader(super::super::app::TaskOccurrenceSort::Thread), 0);
-        assert_eq!(
-            app.runtime_view.events.occurrence_sort,
-            super::super::app::TaskOccurrenceSort::Thread
-        );
-        assert!(!app.runtime_view.events.occurrence_descending);
+        app.activate_mouse_row(ListTarget::RuntimeTaskPolls(7, 11), 0);
+        app.activate_mouse_row(ListTarget::TaskOperations, 3);
+        assert_eq!(app.runtime_view.events.event_selected, 3);
+        assert_eq!(app.runtime_view.detail_mode, RuntimeDetailMode::Events);
 
         if let Screen::Offline { tab, .. } = &mut app.screen {
             *tab = MonitorTab::Io;

@@ -459,7 +459,7 @@ const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
     "Max exec" => "Maximum retained blocking execution duration. An unfinished execution has no duration sample.",
     "Task Type Details" => "Identity shows Spawned at. Outcomes shows terminal counts. Poll duration and Scheduling delay show retained samples.",
     "Yellow task values" => "A task or task type crossed a runtime hotspot threshold. F1 in Hotspots explains the thresholds.",
-    "Task Details" => "Individual async tasks show completed Polls, Poll duration, and Scheduling delay. Click Order, Duration, or Scheduling delay to sort. Select a poll to filter its operations and make offsets relative to that poll. Blocking tasks show Spawn hierarchy, Lifecycle, and Timing.",
+    "Task Details" => "Individual async tasks show completed polls, poll duration, and scheduling delay. Click a poll header to sort the poll list. Select a poll to see its operations in chronological order. Blocking tasks show spawn hierarchy, lifecycle, and timing.",
     "Scheduling delay" => "Recorded delay from enqueue to initial activation or from an accepted wake to the next poll.",
     "Missing ready values" => "Scheduling values are '-' when the capture does not retain the required activation, ready, or poll event.",
     "Spawn hierarchy" => "The numbered list starts at the oldest recorded parent and ends at the selected task. Each task shows its source location, captured stack frame, or descriptor. Missing parents, missing locations, and cycles are marked.",
@@ -470,17 +470,13 @@ const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
 );
 
 const TASK_EVENTS: &Section = section!("RUNTIME TASK EVENTS";
-    "Operations" => "Inferred operation categories attributed to the selected task.",
-    "Events" => "Retained occurrences attributed to that operation and task.",
-    "Offset" => "Elapsed time from the first inferred event retained for this task, or from the selected poll start. Sorting uses chronological event time.",
-    "Thread" => "Recorder thread that emitted the retained event.",
-    "Sequence" => "Per-thread retained event sequence.",
+    "Poll operations" => "One row per retained operation attributed to the selected poll. Operations with the same timestamp appear in recorder sequence order.",
+    "Since previous" => "Time since the previous operation in this poll. The first row measures from poll start. A dash means timing is unavailable.",
     "Object" => "Recorded object identity associated with the event.",
-    "unassigned / ambiguous" => "Retained events that could not be attributed to one task, or matched more than one task. They are excluded from task operation counts.",
-    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
-    "e / Up / Down / Enter / Backspace" => "Focus event analysis, move the selection, open occurrences, or return to operations.",
+    "unassigned / ambiguous" => "Capture-wide counts of operations not confidently attributed to one task. They are excluded from this poll's timeline.",
+    "Enter / e / Backspace" => "Press Enter on a task or click a poll to select a poll. Press e or Enter to focus its operations. Backspace returns to the poll list.",
     "Home/End" => "Select the first or last row in the focused list. Each page contains up to 25 rows and shows the exact matching total.",
-    "Event stack" => "Only the selected occurrence loads its detail and stack. Selecting a poll limits the occurrences to that poll.",
+    "Event stack" => "Select an operation to inspect its captured stack.",
 );
 
 const IO_RESOURCES: &Section = section!("I/O RESOURCES";

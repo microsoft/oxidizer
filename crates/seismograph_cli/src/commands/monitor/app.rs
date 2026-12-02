@@ -942,13 +942,7 @@ pub(super) enum TaskPollSort {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TaskEventsViewState {
-    pub(super) focus: TaskEventsFocus,
-    pub(super) operation_selected: usize,
-    pub(super) operation_sort: TaskEventOperationSort,
-    pub(super) operation_descending: bool,
     pub(super) event_selected: usize,
-    pub(super) occurrence_sort: TaskOccurrenceSort,
-    pub(super) occurrence_descending: bool,
     pub(super) stack_scroll: usize,
     pub(super) stack_horizontal_scroll: u16,
     pub(super) stack_filter: AllocationStackFilter,
@@ -957,13 +951,7 @@ pub(super) struct TaskEventsViewState {
 impl TaskEventsViewState {
     const fn new() -> Self {
         Self {
-            focus: TaskEventsFocus::Operations,
-            operation_selected: 0,
-            operation_sort: TaskEventOperationSort::Operation,
-            operation_descending: false,
             event_selected: 0,
-            occurrence_sort: TaskOccurrenceSort::Time,
-            occurrence_descending: false,
             stack_scroll: 0,
             stack_horizontal_scroll: 0,
             stack_filter: AllocationStackFilter::Application,
@@ -971,32 +959,10 @@ impl TaskEventsViewState {
     }
 
     pub(super) fn reset(&mut self) {
-        self.focus = TaskEventsFocus::Operations;
-        self.operation_selected = 0;
         self.event_selected = 0;
         self.stack_scroll = 0;
         self.stack_horizontal_scroll = 0;
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TaskEventsFocus {
-    Operations,
-    Occurrences,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TaskEventOperationSort {
-    Operation,
-    Events,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum TaskOccurrenceSort {
-    Time,
-    Thread,
-    Sequence,
-    Object,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2807,8 +2773,8 @@ fn handle_runtime_task_key(code: KeyCode, view: &mut RuntimeViewState, snapshot:
         return true;
     }
     if view.detail_mode == RuntimeDetailMode::Events {
-        if code == KeyCode::Backspace && view.events.focus == TaskEventsFocus::Operations {
-            view.detail_mode = RuntimeDetailMode::Task;
+        if code == KeyCode::Backspace {
+            view.detail_mode = RuntimeDetailMode::Polls;
             return true;
         }
         return snapshot.is_some_and(|snapshot| super::task_events_model_ui::handle_key(code, &mut view.events, snapshot));
@@ -2832,11 +2798,19 @@ fn handle_runtime_task_key(code: KeyCode, view: &mut RuntimeViewState, snapshot:
     if task.is_none() && view.detail_mode != RuntimeDetailMode::Group {
         return false;
     }
+    if view.detail_mode == RuntimeDetailMode::Task
+        && matches!(code, KeyCode::Enter | KeyCode::Down)
+        && let Some(task) = task
+        && handle_task_polls_key(KeyCode::Home, view, task)
+    {
+        view.detail_mode = RuntimeDetailMode::Polls;
+        return true;
+    }
     match code {
         KeyCode::Char('t') if view.detail_mode == RuntimeDetailMode::Group && view.focus == RuntimeWorkersFocus::Blocking => {
             view.group_histogram = view.group_histogram.toggle();
         }
-        KeyCode::Char('e') if task.is_some() => {
+        KeyCode::Char('e') | KeyCode::Enter if task.is_some_and(|task| view.selected_poll(task.runtime_id, task.task_id).is_some()) => {
             view.detail_mode = RuntimeDetailMode::Events;
             view.events.reset();
         }
@@ -2853,6 +2827,7 @@ fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &supe
     if code == KeyCode::Backspace {
         view.selected_poll = None;
         view.detail_mode = RuntimeDetailMode::Task;
+        view.events.reset();
         return true;
     }
     let orders = sorted_task_poll_orders(task, *view);

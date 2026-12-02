@@ -486,7 +486,7 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
                 super::task_events_model_ui::draw(
                     frame,
                     &view.panels.rows,
-                    [areas[4], areas[5], areas[6], areas[7]],
+                    [areas[4], areas[5], areas[6]],
                     snapshot,
                     task,
                     view.runtime_view,
@@ -1796,6 +1796,96 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect()
+    }
+
+    #[test]
+    fn task_operations_follow_the_selected_poll_and_measure_gaps_across_operation_kinds() {
+        use crossterm::event::KeyCode;
+        use seismograph::recorder::Policy;
+        use seismograph::snapshot::DecodedSnapshot;
+
+        use super::super::formatting::format_runtime_duration;
+
+        let boundary = |kind, sequence, ticks, value| {
+            let mut event = runtime_event(
+                1,
+                sequence,
+                kind,
+                EventPayload::Runtime(RuntimeEvent {
+                    runtime_id: RuntimeId::from_raw(1).unwrap(),
+                    worker_id: WorkerId::from_raw(1),
+                    type_id: None,
+                    subject_id: 1,
+                    related_id: 0,
+                    value_0: value,
+                    value_1: 0,
+                }),
+                &[],
+            );
+            event.timestamp = EventTimestamp::from_ticks(ticks);
+            event
+        };
+        let op = |kind, sequence, ticks, object| {
+            let mut event = runtime_event(1, sequence, kind, EventPayload::Object(ObjectId::new(object)), &[object]);
+            event.timestamp = EventTimestamp::from_ticks(ticks);
+            event
+        };
+        let mut events = vec![
+            boundary(EventKind::WorkerStarted, 1, 0, 1),
+            boundary(EventKind::TaskPollStarted, 2, 100, 0),
+            op(EventKind::MutexAccess, 3, 107, 0x11),
+            op(EventKind::MutexRelease, 4, 125, 0x11),
+            op(EventKind::ArcClone, 5, 125, 0x22),
+        ];
+        events.extend((6..29).map(|seq| op(EventKind::ArcDeref, seq, 120 + seq, 0x44)));
+        events.extend([
+            boundary(EventKind::TaskPollFinished, 29, 160, 60),
+            boundary(EventKind::TaskPollStarted, 30, 300, 0),
+            op(EventKind::ArcDrop, 31, 303, 0x33),
+            boundary(EventKind::TaskPollFinished, 32, 310, 10),
+        ]);
+        let capture = super::super::snapshot::prepare(DecodedSnapshot {
+            events: Events {
+                clock: EventClock::ProcessMonotonic,
+                recording: Policies {
+                    runtime_tasks: Policy::all(false),
+                    ..Policies::default()
+                },
+                events,
+                ..Events::default()
+            },
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+        let mut app = App::new();
+        app.runtime_view = super::super::runtime_model_ui::find_task(&capture, app.runtime_view, 1).unwrap();
+        app.screen = Screen::Offline {
+            tab: MonitorTab::RuntimeTask,
+            path: "capture.seismograph".into(),
+            snapshot: Some(capture),
+        };
+        assert!(render(&app).contains("Select a poll to see its operations."));
+        app.handle_key(KeyCode::Enter);
+        let output = render(&app).split_whitespace().collect::<Vec<_>>().join(" ");
+        let position = |name, ns, object| output.find(&format!("{name} {} {object}", format_runtime_duration(ns))).unwrap();
+        assert!(position("Mutex acquisition", 7, "0x11") < position("Mutex release", 18, "0x11"));
+        assert!(position("Mutex release", 18, "0x11") < position("Arc clone", 0, "0x22"));
+        assert!(output.contains("Since previous"));
+        assert!(!output.contains("Task occurrences") && !output.contains("Sequence") && !output.contains(" / sequence "));
+        app.handle_key(KeyCode::Char('e'));
+        app.handle_key(KeyCode::Down);
+        assert!(render(&app).contains("MutexRelease |"));
+        app.handle_key(KeyCode::End);
+        let last = render(&app).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(last.contains("26-26 of 26"));
+        assert!(last.contains(&format!("Arc deref {} 0x44", format_runtime_duration(1))));
+        app.handle_key(KeyCode::Backspace);
+        app.handle_key(KeyCode::Down);
+        let output = render(&app).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(output.contains(&format!("Arc final drop {} 0x33", format_runtime_duration(3))));
+        assert!(!output.contains("Mutex acquisition"));
+        app.handle_key(KeyCode::Backspace);
+        assert!(render(&app).contains("Select a poll to see its operations."));
     }
 
     #[test]

@@ -96,14 +96,7 @@ impl<T> Grid<T> {
             self.rows.sort_unstable_by(&mut compare);
             self.request = Some((sort, descending));
         }
-        let total = self.rows.len();
-        let offset = selected.min(total.saturating_sub(1)) / PAGE_SIZE * PAGE_SIZE;
-        let end = offset.saturating_add(PAGE_SIZE).min(total);
-        Page {
-            offset,
-            total,
-            rows: &self.rows[offset..end],
-        }
+        Page::from_rows(&self.rows, selected)
     }
 
     pub(super) fn total(&self) -> usize {
@@ -111,7 +104,18 @@ impl<T> Grid<T> {
     }
 }
 
-impl<T> Page<'_, T> {
+impl<'a, T> Page<'a, T> {
+    pub(super) fn from_rows(rows: &'a [T], selected: usize) -> Self {
+        let total = rows.len();
+        let offset = selected.min(total.saturating_sub(1)) / PAGE_SIZE * PAGE_SIZE;
+        let end = offset.saturating_add(PAGE_SIZE).min(total);
+        Page {
+            offset,
+            total,
+            rows: &rows[offset..end],
+        }
+    }
+
     pub(super) fn rows(&self) -> &[T] {
         self.rows
     }
@@ -150,8 +154,12 @@ pub(super) fn draw<T>(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: R
         .collect::<Vec<_>>();
     let headings = view.columns.iter().enumerate().map(|(index, column)| {
         Cell::from(
-            ratatui::text::Line::from(table_ui::sort_heading(column.heading, index == view.sort, view.descending))
-                .alignment(column.alignment),
+            ratatui::text::Line::from(table_ui::sort_heading(
+                column.heading,
+                column.sortable && index == view.sort,
+                view.descending,
+            ))
+            .alignment(column.alignment),
         )
     });
     let mut block = table_ui::focused_block(title, view.focused);

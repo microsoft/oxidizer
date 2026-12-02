@@ -1,345 +1,171 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Selected task operations and related histories over the pure model.
+//! Chronological operations attributed to one selected task poll.
 
 use crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::widgets::Paragraph;
-use seismograph::recorder::event::{Address, EventPayload};
+use seismograph::recorder::event::{Address, EventClock, EventPayload};
 use seismograph_model::operations::Operation;
-use seismograph_model::runtime::{PollId, TaskKey};
+use seismograph_model::runtime::TaskKey;
 use seismograph_model::task_history::HistoryId;
 use seismograph_model::{EventCollection, EventId, EventRef, ObjectIdentity};
 
-use super::app::{RuntimeDetailMode, RuntimeViewState, TaskEventOperationSort, TaskEventsFocus, TaskOccurrenceSort};
+use super::app::{RuntimeDetailMode, RuntimeViewState, TaskEventsViewState};
 use super::data::CapturedSnapshot;
-use super::formatting::{format_count, format_runtime_duration, identity_note, operation_label};
-use super::grid::{self, Column, Grid, Page, Presentation, Source};
+use super::formatting::{format_runtime_duration, identity_note, operation_label};
+use super::grid::{self, Column, Page, Presentation};
 use super::mouse::{ListTarget, MouseRows};
 use super::runtime::RuntimeTaskSummary;
-use super::runtime_timeline::PollIdentity;
+use super::runtime_timeline::{PollExecution, PollIdentity};
 use super::task_events::TaskEvent;
 
 #[derive(Default)]
 pub(super) struct Queries {
-    operations: Grid<OperationRow>,
-    occurrences: Grid<OccurrenceRow>,
+    poll: Option<(TaskKey, PollIdentity)>,
+    rows: Vec<OccurrenceRow>,
     event: Option<(EventId, TaskEvent)>,
 }
 
-#[derive(Clone)]
-struct OperationRow {
-    operation: Operation,
-    events: u64,
-}
-
-#[derive(Clone)]
 struct OccurrenceRow {
     event_id: EventId,
     history_id: HistoryId,
-    object_id: u64,
-    timestamp: u64,
-    thread_id: u64,
-    sequence: u64,
-    origin: u64,
+    operation: Operation,
+    object: u64,
+    elapsed_ns: Option<u64>,
+}
+
+fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentity, start: u64) -> Vec<OccurrenceRow> {
+    let Some(history) = model.task_history().task(task) else {
+        return Vec::new();
+    };
+    let capture = model.capture();
+    let mut occurrences = history
+        .operations()
+        .iter()
+        .flat_map(|group| {
+            group.occurrences().iter().filter_map(move |occurrence| {
+                let id = occurrence.poll_id()?;
+                if id.thread_id().get() != poll.thread_id || id.finish_sequence().get() != poll.finish_sequence {
+                    return None;
+                }
+                let event = capture.events().get(occurrence.event_id())?;
+                Some((event.timestamp().ticks(), event.sequence(), occurrence, group.operation()))
+            })
+        })
+        .collect::<Vec<_>>();
+    occurrences.sort_unstable_by_key(|(time, sequence, occurrence, _)| (*time, *sequence, occurrence.event_id()));
+    let mut previous = start;
+    occurrences
+        .into_iter()
+        .map(|(time, _, occurrence, operation)| {
+            let elapsed_ns = time
+                .checked_sub(previous)
+                .filter(|_| capture.clock() == EventClock::ProcessMonotonic);
+            previous = time;
+            OccurrenceRow {
+                event_id: occurrence.event_id().clone(),
+                history_id: occurrence.history_id().clone(),
+                operation,
+                object: match occurrence.identity() {
+                    ObjectIdentity::Allocation(id) => id.get(),
+                    ObjectIdentity::Address(id) => id.get(),
+                },
+                elapsed_ns,
+            }
+        })
+        .collect()
 }
 
 pub(super) fn draw(
     frame: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
-    [notice, operations_area, occurrences_area, stack_area]: [Rect; 4],
+    [notice, operations, stack]: [Rect; 3],
     snapshot: &CapturedSnapshot,
     task: &RuntimeTaskSummary,
     view: RuntimeViewState,
 ) {
-    let key = TaskKey::new(
-        seismograph::recorder::runtime::RuntimeId::from_raw(task.runtime_id)
-            .expect("runtime presentation identities originate from the model"),
-        seismograph::recorder::runtime::TaskId::from_raw(task.task_id).expect("task presentation identities originate from the model"),
-    );
-    let history_model = snapshot.model().task_history();
-    let events = snapshot.model().capture().events();
-    let Some(history) = history_model.task(&key) else {
-        frame.render_widget(
-            Paragraph::new(format!(
-                "{}:task{} | all polls | 0 inferred events across workers | capture: {} unassigned, {} ambiguous | e focus, F1 details",
-                task.runtime_id,
-                task.task_id,
-                history_model.summary().unassigned(),
-                history_model.summary().ambiguous()
-            )),
-            notice,
-        );
-        grid::draw_message(
-            frame,
-            operations_area,
-            " Operations ".into(),
-            "No attributable retained operations. Poll evidence may be missing or sampled.",
-            view.detail_mode == RuntimeDetailMode::Events && view.events.focus == TaskEventsFocus::Operations,
-        );
+    let selected = view.selected_poll(task.runtime_id, task.task_id);
+    let Some((
+        index,
+        PollExecution {
+            interval,
+            identity: Some(poll),
+            ..
+        },
+    )) = selected.and_then(|index| task.metrics.poll_executions.get(index).copied().map(|execution| (index, execution)))
+    else {
+        let message = if task.metrics.poll_executions.is_empty() {
+            "No completed poll to inspect."
+        } else {
+            "Select a poll to see its operations."
+        };
+        grid::draw_message(frame, operations.union(stack), " Poll operations ".into(), message, false);
         return;
     };
-    let selected_poll = selected_poll(task, view);
+    let key = TaskKey::new(
+        seismograph::recorder::runtime::RuntimeId::from_raw(task.runtime_id).expect("task detail comes from a model runtime ID"),
+        seismograph::recorder::runtime::TaskId::from_raw(task.task_id).expect("task detail comes from a model task ID"),
+    );
+    let mut queries = snapshot.ui.task_history.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if queries
+        .poll
+        .as_ref()
+        .is_none_or(|(last_task, last_poll)| last_task != &key || *last_poll != poll)
+    {
+        queries.rows = poll_rows(snapshot.model(), &key, poll, interval.start);
+        queries.poll = Some((key, poll));
+        queries.event = None;
+    }
+    let attribution = snapshot.model().task_history().summary();
     frame.render_widget(
         Paragraph::new(format!(
-            "{}:task{} | {} | {} inferred events across workers | capture: {} unassigned, {} ambiguous | e focus, F1 details",
-            task.runtime_id,
+            "Task #{} | poll {} | capture: {} unassigned, {} ambiguous | e: focus operations | F1: details",
             task.task_id,
-            view.selected_poll(task.runtime_id, task.task_id)
-                .map_or_else(|| "all polls".into(), |index| format!("poll {}", index + 1)),
-            history.events(),
-            history_model.summary().unassigned(),
-            history_model.summary().ambiguous()
+            index + 1,
+            attribution.unassigned(),
+            attribution.ambiguous()
         )),
         notice,
     );
-    let mut queries = snapshot.ui.task_history.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let operation_page = queries.operations.load(
-        Source::values([
-            task.runtime_id,
-            task.task_id,
-            selected_poll.as_ref().map_or(u64::MAX, |poll| poll.thread_id().get()),
-            selected_poll.as_ref().map_or(u64::MAX, |poll| poll.finish_sequence().get()),
-        ]),
-        operation_sort_index(view.events.operation_sort),
-        view.events.operation_descending,
-        || {
-            history
-                .operations()
-                .iter()
-                .filter_map(|operation| {
-                    let events = operation
-                        .occurrences()
-                        .iter()
-                        .filter(|occurrence| poll_matches(occurrence.poll_id(), selected_poll.as_ref()))
-                        .count();
-                    (events != 0).then_some(OperationRow {
-                        operation: operation.operation(),
-                        events: u64::try_from(events).unwrap_or(u64::MAX),
-                    })
-                })
-                .collect()
-        },
-        |left, right| {
-            let ordering = match view.events.operation_sort {
-                TaskEventOperationSort::Operation => operation_label(left.operation).cmp(operation_label(right.operation)),
-                TaskEventOperationSort::Events => left.events.cmp(&right.events),
-            };
-            directed(ordering, view.events.operation_descending)
-                .then_with(|| operation_label(left.operation).cmp(operation_label(right.operation)))
-        },
-        view.events.operation_selected,
-    );
-    let selected_operation = operation_page.selected(view.events.operation_selected).map(|row| row.operation);
-    draw_operations(frame, mouse, operations_area, &operation_page, view);
-    let Some(operation) = selected_operation else {
-        grid::draw_message(frame, occurrences_area, " Task occurrences ".into(), "Select an operation.", false);
-        grid::draw_message(frame, stack_area, " Event stack ".into(), "Select a retained occurrence.", false);
-        return;
-    };
-    let operation = history
-        .operations()
-        .iter()
-        .find(|candidate| candidate.operation() == operation)
-        .expect("the selected operation row came from the task history");
-    let origin = selected_poll
-        .as_ref()
-        .and_then(|poll| {
-            task.metrics
-                .poll_executions
-                .iter()
-                .find(|execution| {
-                    execution.identity
-                        == Some(PollIdentity {
-                            thread_id: poll.thread_id().get(),
-                            finish_sequence: poll.finish_sequence().get(),
-                        })
-                })
-                .map(|execution| execution.interval.start)
-        })
-        .or_else(|| {
-            history
-                .operations()
-                .iter()
-                .flat_map(|operation| operation.occurrences())
-                .filter_map(|occurrence| events.get(occurrence.event_id()))
-                .map(|event| event.timestamp().ticks())
-                .min()
-        })
-        .unwrap_or(0);
-    let occurrence_page = queries.occurrences.load(
-        Source::values([
-            task.runtime_id,
-            task.task_id,
-            operation.operation() as u64,
-            selected_poll.as_ref().map_or(u64::MAX, |poll| poll.finish_sequence().get()),
-        ]),
-        occurrence_sort_index(view.events.occurrence_sort),
-        view.events.occurrence_descending,
-        || {
-            operation
-                .occurrences()
-                .iter()
-                .filter(|occurrence| poll_matches(occurrence.poll_id(), selected_poll.as_ref()))
-                .filter_map(|occurrence| {
-                    let event = events.get(occurrence.event_id())?;
-                    Some(OccurrenceRow {
-                        event_id: occurrence.event_id().clone(),
-                        history_id: occurrence.history_id().clone(),
-                        object_id: match occurrence.identity() {
-                            ObjectIdentity::Allocation(id) => id.get(),
-                            ObjectIdentity::Address(id) => id.get(),
-                        },
-                        timestamp: event.timestamp().ticks(),
-                        thread_id: event.thread_id().get(),
-                        sequence: event.sequence().get(),
-                        origin,
-                    })
-                })
-                .collect()
-        },
-        |left, right| {
-            let ordering = match view.events.occurrence_sort {
-                TaskOccurrenceSort::Time => left.timestamp.cmp(&right.timestamp),
-                TaskOccurrenceSort::Thread => left.thread_id.cmp(&right.thread_id),
-                TaskOccurrenceSort::Sequence => left.sequence.cmp(&right.sequence),
-                TaskOccurrenceSort::Object => left.object_id.cmp(&right.object_id),
-            };
-            directed(ordering, view.events.occurrence_descending).then_with(|| {
-                (left.timestamp, left.thread_id, left.sequence, left.event_id.get()).cmp(&(
-                    right.timestamp,
-                    right.thread_id,
-                    right.sequence,
-                    right.event_id.get(),
-                ))
-            })
-        },
-        view.events.event_selected,
-    );
-    let selected = occurrence_page.selected(view.events.event_selected).cloned();
-    draw_occurrences(frame, mouse, occurrences_area, &occurrence_page, operation.operation(), view);
-    if let Some(selected) = selected {
-        if queries.event.as_ref().is_none_or(|(event, _)| event != &selected.event_id)
-            && let Some(event) = presented_event(snapshot, &selected)
-        {
-            queries.event = Some((selected.event_id.clone(), event));
-        }
-    } else {
-        queries.event = None;
+    let page = Page::from_rows(&queries.rows, view.events.event_selected);
+    draw_operations(frame, mouse, operations, &page, view);
+    let event = page.selected(view.events.event_selected);
+    if let Some(row) = event
+        && queries.event.as_ref().is_none_or(|(id, _)| id != &row.event_id)
+    {
+        queries.event = presented_event(snapshot, row).map(|event| (row.event_id.clone(), event));
     }
-    super::ui::task_events_ui::draw_event_stack(
-        frame,
-        stack_area,
-        queries.event.as_ref().map(|(_, event)| (event.identity_note(), event)),
-        Some(origin),
-        view.events,
-    );
+    super::ui::task_events_ui::draw_event_stack(frame, stack, queries.event.as_ref().map(|(_, event)| event), view.events);
 }
 
-pub(super) fn handle_key(code: KeyCode, view: &mut super::app::TaskEventsViewState, snapshot: &CapturedSnapshot) -> bool {
-    let queries = snapshot.ui.task_history.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (selected, total) = match view.focus {
-        TaskEventsFocus::Operations => (&mut view.operation_selected, queries.operations.total()),
-        TaskEventsFocus::Occurrences => (&mut view.event_selected, queries.occurrences.total()),
-    };
-    if grid::navigate(code, selected, total) {
-        if view.focus == TaskEventsFocus::Operations {
-            view.event_selected = 0;
-        }
-        view.stack_scroll = 0;
-        view.stack_horizontal_scroll = 0;
-        return true;
-    }
-    match code {
-        KeyCode::Enter => view.focus = TaskEventsFocus::Occurrences,
-        KeyCode::Backspace if view.focus == TaskEventsFocus::Occurrences => view.focus = TaskEventsFocus::Operations,
-        KeyCode::Char('[' | ']') => {
-            let forward = code == KeyCode::Char(']');
-            match view.focus {
-                TaskEventsFocus::Operations => {
-                    view.operation_sort = super::app::cycle(
-                        view.operation_sort,
-                        &[TaskEventOperationSort::Operation, TaskEventOperationSort::Events],
-                        forward,
-                    );
-                    view.operation_selected = 0;
-                    view.event_selected = 0;
-                }
-                TaskEventsFocus::Occurrences => {
-                    view.occurrence_sort = super::app::cycle(
-                        view.occurrence_sort,
-                        &[
-                            super::app::TaskOccurrenceSort::Time,
-                            super::app::TaskOccurrenceSort::Thread,
-                            super::app::TaskOccurrenceSort::Sequence,
-                            super::app::TaskOccurrenceSort::Object,
-                        ],
-                        forward,
-                    );
-                    view.event_selected = 0;
-                }
-            }
-            view.stack_scroll = 0;
-            view.stack_horizontal_scroll = 0;
-        }
-        KeyCode::Char('r') => {
-            match view.focus {
-                TaskEventsFocus::Operations => view.operation_descending = !view.operation_descending,
-                TaskEventsFocus::Occurrences => view.occurrence_descending = !view.occurrence_descending,
-            }
-            view.operation_selected = 0;
-            view.event_selected = 0;
-            view.stack_scroll = 0;
-            view.stack_horizontal_scroll = 0;
-        }
-        KeyCode::Left => view.stack_horizontal_scroll = view.stack_horizontal_scroll.saturating_sub(8),
-        KeyCode::Right => view.stack_horizontal_scroll = view.stack_horizontal_scroll.saturating_add(8),
-        KeyCode::Char('f') => {
-            view.stack_filter = view.stack_filter.toggle();
-            view.stack_scroll = 0;
-            view.stack_horizontal_scroll = 0;
-        }
-        _ => return false,
-    }
-    true
-}
-
-fn selected_poll(task: &RuntimeTaskSummary, view: RuntimeViewState) -> Option<PollId> {
-    let index = view.selected_poll(task.runtime_id, task.task_id)?;
-    let execution = task.metrics.poll_executions.get(index)?;
-    let identity = execution.identity?;
-    Some(PollId::new(
-        seismograph::recorder::thread::ThreadId::new(identity.thread_id),
-        seismograph::recorder::event::EventSequence::new(0),
-        seismograph::recorder::event::EventSequence::new(identity.finish_sequence),
-    ))
-}
-
-fn poll_matches(actual: Option<&PollId>, selected: Option<&PollId>) -> bool {
-    selected.is_none_or(|selected| {
-        actual.is_some_and(|actual| actual.thread_id() == selected.thread_id() && actual.finish_sequence() == selected.finish_sequence())
-    })
-}
-
-fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, page: &Page<'_, OperationRow>, view: RuntimeViewState) {
+fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, page: &Page<'_, OccurrenceRow>, view: RuntimeViewState) {
     let columns = [
         Column {
             heading: "Operation",
             width: 25,
             alignment: Alignment::Left,
-            sortable: true,
-            format: |row: &OperationRow| operation_label(row.operation).into(),
-            target: ListTarget::TaskOperationHeader(TaskEventOperationSort::Operation),
+            sortable: false,
+            format: |row: &OccurrenceRow| operation_label(row.operation).into(),
+            target: ListTarget::TaskOperations,
         },
         Column {
-            heading: "Events",
-            width: 9,
+            heading: "Since previous",
+            width: 15,
             alignment: Alignment::Right,
-            sortable: true,
-            format: |row: &OperationRow| format_count(row.events),
-            target: ListTarget::TaskOperationHeader(TaskEventOperationSort::Events),
+            sortable: false,
+            format: |row: &OccurrenceRow| row.elapsed_ns.map_or_else(|| "-".into(), format_runtime_duration),
+            target: ListTarget::TaskOperations,
+        },
+        Column {
+            heading: "Object",
+            width: 18,
+            alignment: Alignment::Right,
+            sortable: false,
+            format: |row: &OccurrenceRow| format!("0x{:x}", row.object),
+            target: ListTarget::TaskOperations,
         },
     ];
     grid::draw(
@@ -348,15 +174,15 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
         area,
         page,
         Presentation {
-            title: " Operations ".into(),
+            title: " Poll operations ".into(),
             context: String::new(),
             detail: None,
-            empty: "No attributable retained operations. Poll evidence may be missing or sampled.",
+            empty: "No retained operations attributed to this poll.",
             columns: &columns,
-            sort: usize::from(view.events.operation_sort == TaskEventOperationSort::Events),
-            descending: view.events.operation_descending,
-            selected: view.events.operation_selected,
-            focused: view.detail_mode == RuntimeDetailMode::Events && view.events.focus == TaskEventsFocus::Operations,
+            sort: 0,
+            descending: false,
+            selected: view.events.event_selected,
+            focused: view.detail_mode == RuntimeDetailMode::Events,
             target: ListTarget::TaskOperations,
             style: |row, _| {
                 if row.operation.is_contention() {
@@ -369,72 +195,30 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
     );
 }
 
-fn draw_occurrences(
-    frame: &mut ratatui::Frame<'_>,
-    mouse: &MouseRows,
-    area: Rect,
-    page: &Page<'_, OccurrenceRow>,
-    operation: Operation,
-    view: RuntimeViewState,
-) {
-    let columns = [
-        Column {
-            heading: "Offset",
-            width: 12,
-            alignment: Alignment::Right,
-            sortable: true,
-            format: |row: &OccurrenceRow| format_runtime_duration(row.timestamp.saturating_sub(row.origin)),
-            target: ListTarget::TaskOccurrenceHeader(TaskOccurrenceSort::Time),
-        },
-        Column {
-            heading: "Thread",
-            width: 8,
-            alignment: Alignment::Right,
-            sortable: true,
-            format: |row: &OccurrenceRow| row.thread_id.to_string(),
-            target: ListTarget::TaskOccurrenceHeader(TaskOccurrenceSort::Thread),
-        },
-        Column {
-            heading: "Sequence",
-            width: 8,
-            alignment: Alignment::Right,
-            sortable: true,
-            format: |row: &OccurrenceRow| row.sequence.to_string(),
-            target: ListTarget::TaskOccurrenceHeader(TaskOccurrenceSort::Sequence),
-        },
-        Column {
-            heading: "Object",
-            width: 18,
-            alignment: Alignment::Right,
-            sortable: true,
-            format: |row: &OccurrenceRow| format!("0x{:x}", row.object_id),
-            target: ListTarget::TaskOccurrenceHeader(TaskOccurrenceSort::Object),
-        },
-    ];
-    grid::draw(
-        frame,
-        mouse,
-        area,
-        page,
-        Presentation {
-            title: format!(" Task occurrences | {} ", operation_label(operation)),
-            context: String::new(),
-            detail: None,
-            empty: "No retained occurrences.",
-            columns: &columns,
-            sort: match view.events.occurrence_sort {
-                TaskOccurrenceSort::Time => 0,
-                TaskOccurrenceSort::Thread => 1,
-                TaskOccurrenceSort::Sequence => 2,
-                TaskOccurrenceSort::Object => 3,
-            },
-            descending: view.events.occurrence_descending,
-            selected: view.events.event_selected,
-            focused: view.detail_mode == RuntimeDetailMode::Events && view.events.focus == TaskEventsFocus::Occurrences,
-            target: ListTarget::TaskOccurrences,
-            style: |_, _| Style::default(),
-        },
-    );
+pub(super) fn handle_key(code: KeyCode, view: &mut TaskEventsViewState, snapshot: &CapturedSnapshot) -> bool {
+    let total = snapshot
+        .ui
+        .task_history
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .rows
+        .len();
+    if grid::navigate(code, &mut view.event_selected, total) {
+        view.stack_scroll = 0;
+        view.stack_horizontal_scroll = 0;
+        return true;
+    }
+    match code {
+        KeyCode::Left => view.stack_horizontal_scroll = view.stack_horizontal_scroll.saturating_sub(8),
+        KeyCode::Right => view.stack_horizontal_scroll = view.stack_horizontal_scroll.saturating_add(8),
+        KeyCode::Char('f') => {
+            view.stack_filter = view.stack_filter.toggle();
+            view.stack_scroll = 0;
+            view.stack_horizontal_scroll = 0;
+        }
+        _ => return false,
+    }
+    true
 }
 
 fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Option<TaskEvent> {
@@ -447,9 +231,6 @@ fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Opt
     let boundary = boundary_stack(events, history_event.boundaries());
     let application = relative_stack(complete, boundary);
     Some(TaskEvent {
-        thread_id: event.thread_id().get(),
-        sequence: event.sequence().get(),
-        timestamp: event.timestamp().ticks(),
         kind: event.kind(),
         detail: detail(&event),
         relative_stack_known: application.len() != complete.len(),
@@ -526,39 +307,18 @@ fn detail(event: &EventRef<'_>) -> String {
             },
         ),
         EventPayload::Allocation(allocation) => format!(
-            "requested={} B align={} address=0x{:x} heap={} allocator-thread={}{}",
+            "requested={} B align={} address=0x{:x} heap={}{}",
             allocation.size,
             allocation.alignment,
             allocation.address.get(),
             allocation.heap_id.get(),
-            allocation.event_thread_id.get(),
             if allocation.freed_after_heap_release {
                 " after heap release"
             } else {
                 ""
             },
         ),
-        EventPayload::Numeric(value) => format!("{:?}; value={}", event.kind(), value.value),
-        _ => format!("{:?}; address observation (lifetime not recorded)", event.kind()),
-    }
-}
-
-fn directed(ordering: std::cmp::Ordering, descending: bool) -> std::cmp::Ordering {
-    if descending { ordering.reverse() } else { ordering }
-}
-
-fn operation_sort_index(sort: TaskEventOperationSort) -> usize {
-    match sort {
-        TaskEventOperationSort::Operation => 0,
-        TaskEventOperationSort::Events => 1,
-    }
-}
-
-fn occurrence_sort_index(sort: TaskOccurrenceSort) -> usize {
-    match sort {
-        TaskOccurrenceSort::Time => 0,
-        TaskOccurrenceSort::Thread => 1,
-        TaskOccurrenceSort::Sequence => 2,
-        TaskOccurrenceSort::Object => 3,
+        EventPayload::Numeric(value) => format!("value={}", value.value),
+        _ => "address observation (lifetime not recorded)".into(),
     }
 }

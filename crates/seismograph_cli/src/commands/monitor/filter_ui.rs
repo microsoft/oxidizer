@@ -613,8 +613,7 @@ mod tests {
     #[test]
     fn applying_filter_resets_panel_positions_but_preserves_display_options() {
         use super::super::app::{
-            CacheFocus, GroupHistogram, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus,
-            TaskEventsFocus, ThreadFocus,
+            CacheFocus, GroupHistogram, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus, ThreadFocus,
         };
         use super::super::data::AllocationStackFilter;
 
@@ -657,8 +656,6 @@ mod tests {
         app.runtime_view.task_selected = 3;
         app.runtime_view.task_selected_explicitly = true;
         app.runtime_view.activity_scroll = 2;
-        app.runtime_view.events.focus = TaskEventsFocus::Occurrences;
-        app.runtime_view.events.operation_selected = 4;
         app.runtime_view.events.event_selected = 3;
         app.runtime_view.events.stack_scroll = 2;
         app.runtime_view.events.stack_horizontal_scroll = 1;

@@ -9,9 +9,6 @@ use super::data::AllocationStackFilter;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct TaskEvent {
-    pub(super) thread_id: u64,
-    pub(super) sequence: u64,
-    pub(super) timestamp: u64,
     pub(super) kind: EventKind,
     pub(super) detail: String,
     pub(super) relative_stack_known: bool,
@@ -21,10 +18,6 @@ pub(super) struct TaskEvent {
 }
 
 impl TaskEvent {
-    pub(super) fn identity_note(&self) -> &'static str {
-        self.identity_note
-    }
-
     pub(super) fn stack(&self, filter: AllocationStackFilter) -> &[String] {
         match filter {
             AllocationStackFilter::Application => &self.application_frames,
