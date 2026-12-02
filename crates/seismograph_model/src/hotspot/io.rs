@@ -3,8 +3,6 @@
 
 use std::fmt::Write;
 
-use seismograph::recorder::event::{EventKind, EventPayload};
-
 use super::{Analysis, Config, Finding, FindingKind, FindingSource, Severity, format_count};
 use crate::{Label, Model};
 
@@ -31,12 +29,24 @@ impl Analysis for IoAnalysis {
                     format_count(summary.writes())
                 );
                 let last = resource.last_failure_event_id();
-                if let Some(event) = last.as_ref().and_then(|id| resource.events().get(id))
-                    && let EventPayload::Io(payload) = event.payload() {
-                    let operation = if event.kind() == EventKind::IoReadFinished { "read" } else { "write" };
-                    write!(evidence, " Last failure: {operation} operation #{} on thread #{}.", payload.operation_id.get(), event.thread_id().get())
-                        .expect("formatting into a String cannot fail");
-                }
+                let failure = resource
+                    .operations()
+                    .iter()
+                    .rev()
+                    .find(|operation| operation.last_failure_event_id().as_ref() == last.as_ref())
+                    .expect("a resource with failures retains its last failed operation");
+                let operation = if failure.kind() == &crate::io::OperationKind::Read {
+                    "read"
+                } else {
+                    "write"
+                };
+                write!(
+                    evidence,
+                    " Last failure: {operation} operation #{} on thread #{}.",
+                    failure.id().get(),
+                    failure.thread_id().get()
+                )
+                .expect("formatting into a String cannot fail");
                 Finding {
                     severity: Severity::High,
                     kind: FindingKind::IoFailures,

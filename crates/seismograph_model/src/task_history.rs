@@ -105,7 +105,7 @@ pub struct HistoryEvent {
 
 #[derive(Debug, Eq, PartialEq)]
 struct Actor {
-    task: Option<TaskKey>,
+    task: TaskKey,
     poll_id: Option<PollId>,
     boundary_start: Option<EventId>,
     boundary_finish: Option<EventId>,
@@ -311,9 +311,8 @@ impl HistoryEvent {
 fn collect_drafts(events: &EventCollection, allocations: &Allocations, actors: &ActorIndex) -> (Vec<Draft>, Summary) {
     let mut allocation_lifetimes = vec![None; events.storage.events.len()];
     for record in allocations.records() {
-        if let Ok(index) = usize::try_from(record.event_id().get()) {
-            allocation_lifetimes[index] = Some(record.lifetime_id());
-        }
+        let index = usize::try_from(record.event_id().get()).expect("validated event identities fit the platform index");
+        allocation_lifetimes[index] = Some(record.lifetime_id());
     }
     let concrete_lock_families = events
         .iter()
@@ -332,25 +331,17 @@ fn collect_drafts(events: &EventCollection, allocations: &Allocations, actors: &
             continue;
         };
         let event_id = event.id();
-        let (actor, ambiguous) = match actors.selection(&event_id) {
-            ActorSelection::UNASSIGNED => {
-                summary.unassigned = summary.unassigned.saturating_add(1);
-                (None, false)
-            }
-            selection if selection.index().is_some() => {
-                let actor = selection.index().expect("the assigned actor index was checked");
-                if actors.facts[actor].task.is_some() {
-                    summary.attributed = summary.attributed.saturating_add(1);
-                } else {
-                    summary.unassigned = summary.unassigned.saturating_add(1);
-                }
-                (Some(actor), false)
-            }
-            ActorSelection::AMBIGUOUS => {
-                summary.ambiguous = summary.ambiguous.saturating_add(1);
-                (None, true)
-            }
-            _ => unreachable!("actor selections use only assigned and reserved values"),
+        let selection = actors.selection(&event_id);
+        let (actor, ambiguous) = if selection == ActorSelection::UNASSIGNED {
+            summary.unassigned = summary.unassigned.saturating_add(1);
+            (None, false)
+        } else if selection == ActorSelection::AMBIGUOUS {
+            summary.ambiguous = summary.ambiguous.saturating_add(1);
+            (None, true)
+        } else {
+            let actor = selection.index().expect("all non-reserved actor selections contain an index");
+            summary.attributed = summary.attributed.saturating_add(1);
+            (Some(actor), false)
         };
 
         let key = if operation.family() == Family::Allocation {
@@ -415,7 +406,7 @@ fn object_histories(drafts: &mut [Draft], actors: &ActorIndex) -> Vec<ObjectHist
                 history_events.push(HistoryEvent {
                     event_id: draft.event_id.clone(),
                     operation: draft.operation,
-                    actor: actor.and_then(|actor| actor.task.clone()),
+                    actor: actor.map(|actor| actor.task.clone()),
                     poll_id: actor.and_then(|actor| actor.poll_id.clone()),
                     ambiguous: draft.ambiguous,
                     boundary_start: actor.and_then(|actor| actor.boundary_start.clone()),
@@ -485,7 +476,7 @@ fn actors(runtime: &RuntimeModel, event_count: usize) -> ActorIndex {
                 let boundary_finish = poll.events().iter().last().map(|event| event.id());
                 let actor = actors.facts.len();
                 actors.facts.push(Actor {
-                    task: Some(task.key().clone()),
+                    task: task.key().clone(),
                     poll_id: Some(poll.id().clone()),
                     boundary_start,
                     boundary_finish,
@@ -503,7 +494,7 @@ fn actors(runtime: &RuntimeModel, event_count: usize) -> ActorIndex {
                 let boundary_finish = execution.events().iter().last().map(|event| event.id());
                 let actor = actors.facts.len();
                 actors.facts.push(Actor {
-                    task: Some(task.key().clone()),
+                    task: task.key().clone(),
                     poll_id: None,
                     boundary_start,
                     boundary_finish,
@@ -522,12 +513,11 @@ fn actors(runtime: &RuntimeModel, event_count: usize) -> ActorIndex {
 }
 
 fn insert_actor(actors: &mut ActorIndex, event_id: &EventId, actor: usize) {
-    let Ok(index) = usize::try_from(event_id.get()) else {
-        return;
-    };
-    let Some(selection) = actors.by_event.get_mut(index) else {
-        return;
-    };
+    let index = usize::try_from(event_id.get()).expect("validated event identities fit the platform index");
+    let selection = actors
+        .by_event
+        .get_mut(index)
+        .expect("runtime actor events belong to the same validated capture");
     match *selection {
         ActorSelection::UNASSIGNED => *selection = ActorSelection::assigned(actor),
         current
@@ -621,9 +611,6 @@ fn object_id(payload: EventPayload) -> Option<ObjectId> {
     match payload {
         EventPayload::Object(object_id) => Some(object_id),
         EventPayload::Numeric(payload) => Some(payload.object_id),
-        EventPayload::Allocation(allocation) => Some(ObjectId::new(allocation.allocation_id.get())),
-        EventPayload::Reallocation(resize) => Some(ObjectId::new(resize.allocation_id.get())),
-        EventPayload::Io(io) => Some(ObjectId::new(io.resource_id.get())),
         _ => None,
     }
 }

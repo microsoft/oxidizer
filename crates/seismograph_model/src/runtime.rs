@@ -1567,13 +1567,12 @@ impl<'a> Finalizer<'a> {
                 self.skipped_polls = self.skipped_polls.saturating_add(1);
                 self.push_diagnostic(key.runtime_id, Some(key.task_id), Some(candidate.finish_index), kind);
             }
-            if let Some(task) = self
+            let task = self
                 .runtimes
                 .get_mut(&key.runtime_id)
                 .and_then(|runtime| runtime.tasks.get_mut(&key.task_id))
-            {
-                task.polls.push(candidate);
-            }
+                .expect("poll candidates are created only after their task is observed");
+            task.polls.push(candidate);
         }
     }
 
@@ -1794,15 +1793,15 @@ impl WorkerBuilder {
                     .ok()
                     .filter(|value| *value != u32::MAX)
                     .or(self.processor_index);
-                if !self.state_from_source {
-                    self.state = Some(WorkerState::Running);
-                }
+                self.state = self
+                    .state_from_source
+                    .then_some(self.state)
+                    .flatten()
+                    .or(Some(WorkerState::Running));
             }
             EventKind::WorkerParked => {
                 self.parks = self.parks.saturating_add(1);
-                if !self.state_from_source {
-                    self.state = Some(WorkerState::Parked);
-                }
+                self.state = self.state_from_source.then_some(self.state).flatten().or(Some(WorkerState::Parked));
             }
             EventKind::WorkerUnparked => {
                 self.unparks = self.unparks.saturating_add(1);
@@ -1973,15 +1972,16 @@ impl TaskBuilder {
         self.set_active_state(TaskState::Running);
         if event.kind == EventKind::BlockingTaskStarted || worker_role == Some(WorkerRole::Blocking) {
             self.kind = TaskKind::Blocking;
-            if let Some(worker) = payload.worker_id {
-                self.blocking_start = Some(BlockingStart {
+            self.blocking_start = payload
+                .worker_id
+                .map(|worker| BlockingStart {
                     index,
                     worker,
                     thread: event.thread_id,
                     timestamp: event.timestamp,
                     queue_duration_nanos: payload.value_0,
-                });
-            }
+                })
+                .or_else(|| self.blocking_start.take());
         } else {
             self.initial_queue_wait.get_or_insert_with(|| InitialQueueWait {
                 worker: payload.worker_id,
@@ -2330,12 +2330,14 @@ fn outcome_from_kind(kind: EventKind) -> Option<TaskOutcome> {
 }
 
 fn state_from_outcome(outcome: &TaskOutcome) -> TaskState {
-    match outcome {
-        TaskOutcome::Completed => TaskState::Completed,
-        TaskOutcome::Cancelled => TaskState::Cancelled,
-        TaskOutcome::Panicked => TaskState::Panicked,
-        _ => TaskState::Unknown,
-    }
+    [
+        (TaskOutcome::Completed, TaskState::Completed),
+        (TaskOutcome::Cancelled, TaskState::Cancelled),
+        (TaskOutcome::Panicked, TaskState::Panicked),
+    ]
+    .into_iter()
+    .find_map(|(candidate, state)| (outcome == &candidate).then_some(state))
+    .unwrap_or(TaskState::Unknown)
 }
 
 fn task_id(kind: EventKind, subject: u64, related: u64) -> Option<TaskId> {
@@ -2433,5 +2435,130 @@ impl std::fmt::Debug for Execution {
             .field("queue_delay", &self.queue_delay)
             .field("events", &self.events.len())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, WorkerId};
+    use seismograph::recorder::thread::ThreadId;
+    use seismograph::recorder::{Policies, Policy};
+    use seismograph::snapshot::DecodedSnapshot;
+
+    use super::{
+        Builder, DiagnosticKind, PollDraft, TaskKey, divide_duration, outcome_from_kind, poll_outcome, reject_concurrent_polls, task_id,
+    };
+
+    #[test]
+    fn wire_outcomes_and_task_relations_reject_unsupported_values() {
+        assert!(poll_outcome(3).is_some());
+        assert_eq!(poll_outcome(4), None);
+        assert_eq!(outcome_from_kind(EventKind::CacheHit), None);
+        assert_eq!(task_id(EventKind::TransferStarted, 9, 7).unwrap().get(), 7);
+        assert_eq!(task_id(EventKind::TransferFinished, 9, 8).unwrap().get(), 8);
+        assert_eq!(task_id(EventKind::CacheHit, 9, 8), None);
+    }
+
+    #[test]
+    fn defensive_runtime_builder_paths_keep_invalid_internal_evidence_out() {
+        let ordinary = Event {
+            thread_id: ThreadId::new(1),
+            sequence: EventSequence::new(1),
+            timestamp: EventTimestamp::from_ticks(1),
+            kind: EventKind::CacheHit,
+            payload: EventPayload::Numeric(NumericEvent {
+                object_id: ObjectId::new(1),
+                value: 0,
+            }),
+            call_stack: Vec::new(),
+        };
+        let ordinary_storage = storage(vec![ordinary]);
+        let builder = Builder {
+            source: None,
+            recording: Policies::default(),
+            event_indices_by_thread: BTreeMap::new(),
+            runtime_event_indices: vec![0],
+            observed_events: 1,
+        };
+        assert!(builder.finish(&ordinary_storage, 1).runtimes().is_empty());
+
+        let runtime = |sequence, kind| Event {
+            thread_id: ThreadId::new(1),
+            sequence: EventSequence::new(sequence),
+            timestamp: EventTimestamp::from_ticks(sequence * 10),
+            kind,
+            payload: EventPayload::Runtime(RuntimeEvent {
+                runtime_id: RuntimeId::from_raw(1).unwrap(),
+                worker_id: WorkerId::from_raw(1),
+                type_id: None,
+                subject_id: 1,
+                related_id: 0,
+                value_0: if kind == EventKind::BlockingTaskCompleted { 10 } else { 0 },
+                value_1: 0,
+            }),
+            call_stack: Vec::new(),
+        };
+        let storage = storage(vec![
+            runtime(1, EventKind::BlockingTaskStarted),
+            runtime(2, EventKind::BlockingTaskCompleted),
+        ]);
+        let builder = Builder {
+            source: None,
+            recording: Policies {
+                runtime_tasks: Policy::all(false),
+                ..Policies::default()
+            },
+            event_indices_by_thread: BTreeMap::new(),
+            runtime_event_indices: vec![0, 1],
+            observed_events: 0,
+        };
+        let model = builder.finish(&storage, 0);
+        assert_eq!(model.diagnostics().entries()[0].kind(), &DiagnosticKind::ConflictingExecution);
+    }
+
+    #[test]
+    fn concurrent_poll_rejection_distinguishes_threads_and_zero_divisors() {
+        let key = TaskKey::new(RuntimeId::from_raw(1).unwrap(), TaskId::from_raw(1).unwrap());
+        let draft = |thread| PollDraft {
+            thread: ThreadId::new(thread),
+            worker: WorkerId::from_raw(thread),
+            start_index: 0,
+            finish_index: 1,
+            event_indices: vec![0, 1],
+            started_at: EventTimestamp::from_ticks(1),
+            finished_at: EventTimestamp::from_ticks(2),
+            duration_nanos: 1,
+            scheduling_delay_nanos: None,
+            outcome: None,
+            rejection: None,
+        };
+        let mut same_thread = [(key.clone(), draft(1)), (key.clone(), draft(1))];
+        reject_concurrent_polls(&mut same_thread);
+        assert!(same_thread.iter().all(|(_, poll)| poll.rejection.is_none()));
+        let mut different_threads = [(key.clone(), draft(1)), (key, draft(2))];
+        reject_concurrent_polls(&mut different_threads);
+        assert!(
+            different_threads
+                .iter()
+                .all(|(_, poll)| poll.rejection == Some(DiagnosticKind::ConcurrentPoll))
+        );
+        assert_eq!(divide_duration(Duration::from_nanos(10), 0), None);
+    }
+
+    fn storage(events: Vec<Event>) -> Arc<crate::capture::Storage> {
+        let model = crate::Model::from_snapshot(DecodedSnapshot {
+            events: Events {
+                events,
+                ..Events::default()
+            },
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+        Arc::clone(&model.capture().events().storage)
     }
 }

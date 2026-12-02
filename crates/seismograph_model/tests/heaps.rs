@@ -302,6 +302,16 @@ fn allocator_source_failures_are_explicit_and_keep_codec_causes() {
             .to_string()
             .contains("native allocator source contains a mimalloc allocator payload")
     );
+    let mismatch = Model::from_snapshot(DecodedSnapshot {
+        sources: vec![source_snapshot(source::MIMALLOC_ID, &native_snapshot())],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap_err();
+    assert!(
+        mismatch
+            .to_string()
+            .contains("mimalloc source contains a snmalloc allocator payload")
+    );
 
     let mut unsupported = native.clone();
     unsupported.schema_version = snapshot::SCHEMA_VERSION - 1;

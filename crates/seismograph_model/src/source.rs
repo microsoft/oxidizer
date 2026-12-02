@@ -2,15 +2,15 @@
 // Licensed under the MIT License.
 
 use seismograph::snapshot::SourceSnapshot;
-use seismograph_rallocator::snapshot::{self, BackendState};
-use seismograph_rallocator::source;
+use seismograph_rallocator::snapshot::{self, BackendState, Header};
+use seismograph_rallocator::{mimalloc, snmalloc, source};
 
 use crate::Error;
 
 pub(crate) struct Metadata {
     pub(crate) runtime: Option<seismograph_runtime::snapshot::Snapshot>,
-    pub(crate) snmalloc: Option<snapshot::Snapshot>,
-    pub(crate) mimalloc: Option<snapshot::Snapshot>,
+    pub(crate) snmalloc: Option<(Header, snmalloc::State)>,
+    pub(crate) mimalloc: Option<(Header, mimalloc::State)>,
 }
 
 pub(crate) fn decode(sources: &[SourceSnapshot]) -> Result<Metadata, Error> {
@@ -38,8 +38,8 @@ pub(crate) fn decode(sources: &[SourceSnapshot]) -> Result<Metadata, Error> {
 
     Ok(Metadata {
         runtime: runtime_source.map(decode_runtime).transpose()?,
-        snmalloc: snmalloc_source.map(|entry| decode_allocator(entry, false)).transpose()?,
-        mimalloc: mimalloc_source.map(|entry| decode_allocator(entry, true)).transpose()?,
+        snmalloc: snmalloc_source.map(decode_snmalloc).transpose()?,
+        mimalloc: mimalloc_source.map(decode_mimalloc).transpose()?,
     })
 }
 
@@ -53,19 +53,30 @@ fn decode_runtime(entry: &SourceSnapshot) -> Result<seismograph_runtime::snapsho
     seismograph_runtime::snapshot::decode(&entry.data).map_err(|source| Error::source("invalid runtime source payload", source))
 }
 
-fn decode_allocator(entry: &SourceSnapshot, expect_mimalloc: bool) -> Result<snapshot::Snapshot, Error> {
+fn decode_allocator(entry: &SourceSnapshot) -> Result<snapshot::Snapshot, Error> {
     if entry.schema_version != snapshot::SCHEMA_VERSION {
         return Err(Error::invalid_source(format!(
             "unsupported allocator source schema {}",
             entry.schema_version
         )));
     }
-    let payload = snapshot::decode(&entry.data).map_err(|source| Error::source("invalid allocator source payload", source))?;
-    match (&payload.backend, expect_mimalloc) {
-        (BackendState::Snmalloc(_), false) | (BackendState::Mimalloc(_), true) => Ok(payload),
-        (BackendState::Snmalloc(_), true) => Err(Error::invalid_source("mimalloc source contains a snmalloc allocator payload")),
-        (BackendState::Mimalloc(_), false) => Err(Error::invalid_source(
+    snapshot::decode(&entry.data).map_err(|source| Error::source("invalid allocator source payload", source))
+}
+
+fn decode_snmalloc(entry: &SourceSnapshot) -> Result<(Header, snmalloc::State), Error> {
+    let payload = decode_allocator(entry)?;
+    match payload.backend {
+        BackendState::Snmalloc(state) => Ok((payload.header, state)),
+        BackendState::Mimalloc(_) => Err(Error::invalid_source(
             "native allocator source contains a mimalloc allocator payload",
         )),
+    }
+}
+
+fn decode_mimalloc(entry: &SourceSnapshot) -> Result<(Header, mimalloc::State), Error> {
+    let payload = decode_allocator(entry)?;
+    match payload.backend {
+        BackendState::Mimalloc(state) => Ok((payload.header, state)),
+        BackendState::Snmalloc(_) => Err(Error::invalid_source("mimalloc source contains a snmalloc allocator payload")),
     }
 }

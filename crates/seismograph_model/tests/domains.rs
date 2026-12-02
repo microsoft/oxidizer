@@ -5,16 +5,19 @@
 
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 use seismograph::recorder::event::{
-    Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
+    Address, Event, EventClass, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, Symbol};
 use seismograph_model::filter::{Filter, RuntimeStackMode};
-use seismograph_model::hotspot::{Analyzer, Category, FindingKind};
+use seismograph_model::hotspot::{Analyzer, Category, FindingKind, Severity};
 use seismograph_model::operations::{Family as FamilyKind, Operation};
+use seismograph_model::runtime::{DiagnosticKind, TaskKind, TaskState, WorkerKind};
 use seismograph_model::{Label, Model, ObjectIdentity};
+use seismograph_runtime::WorkerRole;
+use seismograph_runtime::snapshot::{RuntimeState, WorkerState};
 
 #[test]
 fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
@@ -47,7 +50,226 @@ fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
     for operation in Operation::ALL {
         assert_eq!(Operation::try_from(EventKind::from(operation)).unwrap(), operation);
         assert!(operation.family().operations().contains(&operation));
+        assert!(!operation.label().is_empty());
     }
+    assert_eq!(ObjectIdentity::Address(ObjectId::new(1)).label(), "Address");
+}
+
+fn labels<T: Label>(values: &[T]) -> Vec<&'static str> {
+    values
+        .iter()
+        .map(|value| value.label().expect("every supported catalog value has a label"))
+        .collect()
+}
+
+#[test]
+fn producer_labels_cover_the_complete_supported_catalog() {
+    assert_eq!(
+        labels(&[EventClock::Unspecified, EventClock::ProcessMonotonic]),
+        ["Unspecified", "Process monotonic"]
+    );
+    assert_eq!(
+        labels(&[
+            EventClass::Allocation,
+            EventClass::General,
+            EventClass::ArcDereference,
+            EventClass::RuntimeTask,
+            EventClass::Io,
+            EventClass::Cache,
+        ]),
+        ["Allocation", "General", "Arc dereference", "Runtime task", "I/O", "Cache"]
+    );
+    assert_eq!(
+        labels(&[HeapKind::General, HeapKind::Bump, HeapKind::Thread]),
+        ["General", "Bump", "Thread"]
+    );
+    assert_eq!(
+        labels(&[
+            IoResourceKind::File,
+            IoResourceKind::TcpStream,
+            IoResourceKind::TcpListener,
+            IoResourceKind::NamedPipe,
+            IoResourceKind::WinHttpRequest,
+            IoResourceKind::Other,
+        ]),
+        ["File", "TCP stream", "TCP listener", "Named pipe", "WinHTTP", "Other"]
+    );
+    assert_eq!(
+        labels(&[
+            IoOutcome::Pending,
+            IoOutcome::Success,
+            IoOutcome::EndOfStream,
+            IoOutcome::Canceled,
+            IoOutcome::Error
+        ]),
+        ["pending", "success", "end of stream", "canceled", "error"]
+    );
+    assert_eq!(
+        labels(&[WorkerRole::Core, WorkerRole::Blocking, WorkerRole::Io]),
+        ["Core", "Blocking", "Io"]
+    );
+    assert_eq!(
+        labels(&[WorkerState::Running, WorkerState::Parked, WorkerState::Stopped]),
+        ["Running", "Parked", "Stopped"]
+    );
+    assert_eq!(
+        labels(&[RuntimeState::Running, RuntimeState::Stopping, RuntimeState::Stopped]),
+        ["Running", "Stopping", "Stopped"]
+    );
+}
+
+#[test]
+fn runtime_and_operation_labels_cover_the_complete_supported_catalog() {
+    let task_states = [
+        TaskState::Unknown,
+        TaskState::Queued,
+        TaskState::Running,
+        TaskState::Waiting,
+        TaskState::Completed,
+        TaskState::Cancelled,
+        TaskState::Panicked,
+    ];
+    assert_eq!(
+        task_states.map(|value| value.label()),
+        ["Unknown", "Queued", "Running", "Waiting", "Completed", "Canceled", "Panicked"]
+    );
+    assert_eq!(
+        [WorkerKind::Asynchronous, WorkerKind::Blocking, WorkerKind::Unknown].map(|value| value.label()),
+        ["Async", "Blocking", "Unknown"]
+    );
+    assert_eq!(
+        [TaskKind::Asynchronous, TaskKind::Blocking, TaskKind::Unknown].map(|value| value.label()),
+        ["Async", "Blocking", "Unknown"]
+    );
+    assert_eq!(
+        [
+            FamilyKind::Allocation,
+            FamilyKind::Arc,
+            FamilyKind::Mutex,
+            FamilyKind::RwLock,
+            FamilyKind::Barrier,
+            FamilyKind::Condvar,
+            FamilyKind::Notify,
+            FamilyKind::Once,
+            FamilyKind::Channel,
+            FamilyKind::UnknownLock,
+        ]
+        .map(FamilyKind::label),
+        [
+            "Allocation",
+            "Arc",
+            "Mutex",
+            "RwLock",
+            "Barrier",
+            "Condvar",
+            "Notify",
+            "OnceLock / LazyLock",
+            "Channel",
+            "Mutex or RwLock"
+        ]
+    );
+    assert_eq!(
+        [RuntimeStackMode::Event, RuntimeStackMode::Spawn].map(|value| value.label()),
+        ["event stack", "spawn provenance"]
+    );
+    assert_eq!(
+        [
+            seismograph_model::filter::Match::Included,
+            seismograph_model::filter::Match::Excluded,
+            seismograph_model::filter::Match::Unknown
+        ]
+        .map(seismograph_model::filter::Match::label),
+        ["Included", "Excluded", "Unknown"]
+    );
+}
+
+#[test]
+fn diagnostic_labels_cover_every_rejection_reason() {
+    assert_eq!(
+        [
+            DiagnosticKind::MissingPollStart,
+            DiagnosticKind::MissingPollFinish,
+            DiagnosticKind::NestedPoll,
+            DiagnosticKind::ConflictingPoll,
+            DiagnosticKind::DiscontinuousPoll,
+            DiagnosticKind::ReversedPollTimestamp,
+            DiagnosticKind::PollDurationMismatch,
+            DiagnosticKind::RuntimeEventsDisabled,
+            DiagnosticKind::RuntimeEventsSampled,
+            DiagnosticKind::ConcurrentPoll,
+            DiagnosticKind::MissingExecutionStart,
+            DiagnosticKind::MissingExecutionFinish,
+            DiagnosticKind::ConflictingExecution,
+            DiagnosticKind::ExecutionEventsDisabled,
+            DiagnosticKind::ExecutionEventsSampled,
+            DiagnosticKind::DiscontinuousExecution,
+            DiagnosticKind::ReversedExecutionTimestamp,
+            DiagnosticKind::ExecutionDurationMismatch,
+        ]
+        .map(|value| value.label()),
+        [
+            "Missing poll start",
+            "Missing poll finish",
+            "Nested poll",
+            "Conflicting poll",
+            "Discontinuous poll",
+            "Reversed poll timestamp",
+            "Poll duration mismatch",
+            "Runtime events disabled",
+            "Runtime events sampled",
+            "Concurrent poll",
+            "Missing execution start",
+            "Missing execution finish",
+            "Conflicting execution",
+            "Execution events disabled",
+            "Execution events sampled",
+            "Discontinuous execution",
+            "Reversed execution timestamp",
+            "Execution duration mismatch",
+        ]
+    );
+}
+
+#[test]
+fn hotspot_labels_cover_the_complete_supported_catalog() {
+    assert_eq!([Severity::Medium, Severity::High].map(|value| value.label()), ["Medium", "High"]);
+    assert_eq!(
+        [
+            Category::Allocation,
+            Category::Contention,
+            Category::AsyncRuntime,
+            Category::BlockingRuntime,
+            Category::Cache,
+            Category::Io
+        ]
+        .map(|value| value.label()),
+        ["Allocation", "Contention", "Async runtime", "Blocking runtime", "Cache", "I/O"]
+    );
+    assert_eq!(
+        [
+            FindingKind::Allocation,
+            FindingKind::Contention,
+            FindingKind::SlowTaskPoll,
+            FindingKind::LongAsyncPoll,
+            FindingKind::LongSchedulingDelay,
+            FindingKind::BlockingQueue,
+            FindingKind::CacheErrors,
+            FindingKind::CacheMisses,
+            FindingKind::IoFailures,
+        ]
+        .map(|value| value.label()),
+        [
+            "Allocation",
+            "Contention",
+            "Frequent slow polls",
+            "Long async polls",
+            "Long scheduling delays",
+            "Blocking queue delay",
+            "Cache errors",
+            "Cache misses",
+            "I/O failures",
+        ]
+    );
 }
 
 fn event(thread: u64, sequence: u64, timestamp: u64, kind: EventKind, payload: EventPayload, stack: &[u64]) -> Event {
@@ -202,6 +424,7 @@ fn allocations_preserve_full_lifetimes_source_order_aliases_and_saturation() {
     assert!(records[5].deallocated());
     assert_eq!(records[5].lifetime_id(), records[6].lifetime_id());
     let identity = ObjectIdentity::Allocation(records[0].lifetime_id());
+    assert_eq!(identity.label(), "Allocation");
     let history = model
         .task_history()
         .histories()

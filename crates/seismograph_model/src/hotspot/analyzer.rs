@@ -161,6 +161,7 @@ fn capture_warning(total_events: Option<u64>, lost_events: Option<u64>) -> Optio
     if total_events == 0 || u128::from(lost_events) * 100 < u128::from(total_events) * 5 {
         return None;
     }
+
     let tenths = u128::from(lost_events).saturating_mul(1_000) / u128::from(total_events);
     Some(format!(
         "The recorder overwrote {} of {} accepted events ({}.{:01}%). Counts, timings, and percentages below describe only retained events.",
@@ -169,4 +170,16 @@ fn capture_warning(total_events: Option<u64>, lost_events: Option<u64>) -> Optio
         tenths / 10,
         tenths % 10
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capture_warning;
+
+    #[test]
+    fn capture_warning_requires_both_source_counts() {
+        assert_eq!(capture_warning(None, Some(1)), None);
+        assert_eq!(capture_warning(Some(1), None), None);
+        assert_eq!(capture_warning(Some(100), Some(4)), None);
+    }
 }

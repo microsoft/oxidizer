@@ -245,19 +245,17 @@ impl BuildContext {
     }
 
     fn finish(mut self) -> Result<Storage, Error> {
-        let timing = self
-            .source_timestamp_anchor
-            .zip(self.clock.ticks_per_second())
-            .map(|(source_anchor, ticks_per_second)| {
-                let maximum_elapsed = self
-                    .events
-                    .iter()
-                    .map(|event| ticks_to_duration(event.timestamp.ticks() - source_anchor.ticks(), ticks_per_second))
-                    .max()
-                    .unwrap_or_default();
-                normalized_anchor(maximum_elapsed).map(|anchor| (source_anchor, ticks_per_second, anchor))
-            })
-            .transpose()?;
+        let timing = if let Some((source_anchor, ticks_per_second)) = self.source_timestamp_anchor.zip(self.clock.ticks_per_second()) {
+            let maximum_elapsed = self
+                .events
+                .iter()
+                .map(|event| ticks_to_duration(event.timestamp.ticks() - source_anchor.ticks(), ticks_per_second))
+                .max()
+                .unwrap_or_default();
+            Some((source_anchor, ticks_per_second, normalized_anchor(maximum_elapsed)?))
+        } else {
+            None
+        };
         let instant_anchor = timing.map(|(_, _, anchor)| anchor);
         if let Some((source_anchor, ticks_per_second, anchor)) = timing {
             for event in &mut self.events {
@@ -291,25 +289,44 @@ pub(crate) fn ticks_to_duration(ticks: u64, ticks_per_second: u64) -> Duration {
 
 fn normalized_anchor(span: Duration) -> Result<Instant, Error> {
     let now = Instant::now();
-    if now.checked_add(span).is_some() {
+    normalized_anchor_with(span, now, |instant, duration| instant.checked_add(duration), instant_checked_sub)
+}
+
+fn instant_checked_sub(instant: Instant, duration: Duration) -> Option<Instant> {
+    instant.checked_sub(duration)
+}
+
+fn normalized_anchor_with<T: Copy>(
+    span: Duration,
+    now: T,
+    mut checked_add: impl FnMut(T, Duration) -> Option<T>,
+    mut checked_sub: impl FnMut(T, Duration) -> Option<T>,
+) -> Result<T, Error> {
+    if checked_add(now, span).is_some() {
         return Ok(now);
     }
     let maximum_subtraction = u64::try_from(span.as_nanos()).map_err(|_overflow| Error::instant_out_of_range())?;
+    let supported = maximum_supported_subtraction(maximum_subtraction, |candidate| {
+        checked_sub(now, Duration::from_nanos(candidate)).is_some()
+    });
+    let anchor = checked_sub(now, Duration::from_nanos(supported))
+        .expect("subtracting zero is supported and the search retains only supported durations");
+    checked_add(anchor, span).ok_or_else(Error::instant_out_of_range).map(|_| anchor)
+}
+
+fn maximum_supported_subtraction(maximum: u64, mut is_supported: impl FnMut(u64) -> bool) -> u64 {
     let mut supported = 0_u64;
-    let mut unsupported = maximum_subtraction;
-    while supported < unsupported {
-        let difference = unsupported - supported;
+    let mut upper = maximum;
+    while supported < upper {
+        let difference = upper - supported;
         let candidate = supported + difference / 2 + difference % 2;
-        if now.checked_sub(Duration::from_nanos(candidate)).is_some() {
+        if is_supported(candidate) {
             supported = candidate;
         } else {
-            unsupported = candidate - 1;
+            upper = candidate - 1;
         }
     }
-    let anchor = now
-        .checked_sub(Duration::from_nanos(supported))
-        .ok_or_else(Error::instant_out_of_range)?;
-    anchor.checked_add(span).ok_or_else(Error::instant_out_of_range).map(|_| anchor)
+    supported
 }
 
 #[cfg(test)]
@@ -368,5 +385,43 @@ mod tests {
 
         assert_eq!(counter.observations, 5);
         assert_eq!(context.events.len(), 5);
+    }
+
+    #[test]
+    fn time_normalization_searches_the_supported_platform_range() {
+        assert_eq!(maximum_supported_subtraction(100, |candidate| candidate <= 37), 37);
+        assert_eq!(maximum_supported_subtraction(0, |_| false), 0);
+        assert!(instant_checked_sub(Instant::now(), Duration::ZERO).is_some());
+        assert!(
+            normalized_anchor(Duration::MAX)
+                .unwrap_err()
+                .to_string()
+                .contains("platform instant")
+        );
+        assert_eq!(
+            normalized_anchor_with(
+                Duration::from_nanos(10),
+                5_u64,
+                |instant, span| instant
+                    .checked_add(u64::try_from(span.as_nanos()).unwrap())
+                    .filter(|value| *value <= 8),
+                |instant, span| instant.checked_sub(u64::try_from(span.as_nanos()).unwrap()),
+            )
+            .unwrap_err()
+            .to_string(),
+            "event timestamp cannot be represented as a platform instant"
+        );
+        assert_eq!(
+            normalized_anchor_with(
+                Duration::from_nanos(10),
+                10_u64,
+                |instant, span| instant
+                    .checked_add(u64::try_from(span.as_nanos()).unwrap())
+                    .filter(|value| *value <= 10),
+                |instant, span| instant.checked_sub(u64::try_from(span.as_nanos()).unwrap()),
+            )
+            .unwrap(),
+            0
+        );
     }
 }

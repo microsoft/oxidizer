@@ -410,15 +410,18 @@ fn summary(records: &[Arc<Record>], lifetimes: &[Lifetime]) -> Summary {
         ..Summary::default()
     };
     for record in records {
-        match record.operation {
-            Operation::Allocation => {
-                summary.allocations = summary.allocations.saturating_add(1);
-                summary.allocated_bytes = summary.allocated_bytes.saturating_add(record.size);
-            }
-            Operation::Reallocation => summary.reallocations = summary.reallocations.saturating_add(1),
-            Operation::Deallocation => summary.deallocations = summary.deallocations.saturating_add(1),
-            _ => {}
-        }
+        summary.allocations = summary
+            .allocations
+            .saturating_add(u64::from(record.operation == Operation::Allocation));
+        summary.reallocations = summary
+            .reallocations
+            .saturating_add(u64::from(record.operation == Operation::Reallocation));
+        summary.deallocations = summary
+            .deallocations
+            .saturating_add(u64::from(record.operation == Operation::Deallocation));
+        summary.allocated_bytes = summary
+            .allocated_bytes
+            .saturating_add(record.size.saturating_mul(u64::from(record.operation == Operation::Allocation)));
     }
     summary.live_bytes = lifetimes
         .iter()

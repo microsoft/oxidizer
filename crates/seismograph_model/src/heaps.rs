@@ -13,8 +13,8 @@
 //! without copies of their fields.
 
 use seismograph::recorder::thread::ThreadId;
-use seismograph_rallocator::snapshot::{BackendState, Header, Snapshot};
-use seismograph_rallocator::{mimalloc, native};
+use seismograph_rallocator::snapshot::Header;
+use seismograph_rallocator::{mimalloc, native, snmalloc};
 
 /// Shared source boundary metadata.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -113,10 +113,10 @@ pub struct MimallocObservation {
 }
 
 impl Model {
-    pub(crate) fn new(native: Option<Snapshot>, mimalloc: Option<Snapshot>) -> Self {
+    pub(crate) fn new(native: Option<(Header, snmalloc::State)>, mimalloc: Option<(Header, mimalloc::State)>) -> Self {
         Self {
-            native: native.map(NativeHeapModel::from_snapshot),
-            mimalloc: mimalloc.map(MimallocModel::from_snapshot),
+            native: native.map(|(header, state)| NativeHeapModel::from_snapshot(header, state)),
+            mimalloc: mimalloc.map(|(header, state)| MimallocModel::from_snapshot(header, &state)),
         }
     }
 
@@ -190,11 +190,7 @@ impl SourceSummary {
 }
 
 impl NativeHeapModel {
-    fn from_snapshot(snapshot: Snapshot) -> Self {
-        let Snapshot { header, backend } = snapshot;
-        let BackendState::Snmalloc(state) = backend else {
-            unreachable!("source validation selects only snmalloc state")
-        };
+    fn from_snapshot(header: Header, state: snmalloc::State) -> Self {
         let snapshot = native::Snapshot::from((header, state));
         let owners = snapshot
             .owners
@@ -422,11 +418,7 @@ impl NativeObservation {
 }
 
 impl MimallocModel {
-    fn from_snapshot(snapshot: Snapshot) -> Self {
-        let Snapshot { header, backend } = snapshot;
-        let BackendState::Mimalloc(state) = backend else {
-            unreachable!("source validation selects only Mimalloc state")
-        };
+    fn from_snapshot(header: Header, state: &mimalloc::State) -> Self {
         let owners = state
             .owners
             .iter()

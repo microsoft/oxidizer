@@ -446,6 +446,7 @@ fn task_history_keeps_actor_occurrences_and_related_object_history_separate() {
         runtime_event(1, 7, 30, 1, EventKind::TaskPollStarted, Some(1), 8, 18, 0, 0),
         operation_event(1, 8, 35, EventKind::MutexRelease, 42),
         runtime_event(1, 9, 40, 1, EventKind::TaskPollFinished, Some(1), 8, 18, 10, 0),
+        runtime_event(3, 1, 50, 1, EventKind::MutexAccess, None, 42, 0, 0, 0),
     ]))
     .unwrap();
 
@@ -457,6 +458,7 @@ fn task_history_keeps_actor_occurrences_and_related_object_history_separate() {
     let second_occurrence = &second.operations()[0].occurrences()[0];
 
     assert_eq!(model.task_history().summary().attributed(), 2);
+    assert_eq!(model.task_history().summary().unassigned(), 1);
     assert_eq!(first.events(), 1);
     assert_eq!(second.events(), 1);
     assert_eq!(first.key(), &first_key);
@@ -601,6 +603,9 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
     let runtime = model.runtime().get(runtime_id).unwrap();
     assert_eq!(runtime.name(), "source runtime");
     assert_eq!(runtime.configured_workers(), Some(0));
+    assert_eq!(runtime.lifecycle_backtraces(), Some(BacktraceCapture::Always));
+    assert_eq!(runtime.created_at(), Some(EventTimestamp::from_ticks(2)));
+    assert_eq!(runtime.retired_at(), None);
     assert_eq!(runtime.state(), RuntimeState::Stopping);
     let source_worker = runtime
         .workers()
@@ -609,10 +614,14 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
         .unwrap();
     assert_eq!(source_worker.state(), Some(WorkerState::Parked));
     assert_eq!(source_worker.processor_index(), Some(0));
+    assert_eq!(source_worker.key().runtime_id(), runtime_id);
+    assert_eq!(runtime.async_workers().next_back().unwrap().key(), source_worker.key());
     let unassigned = runtime.unknown_workers().next().unwrap();
     assert_eq!(unassigned.key().worker_id(), None);
     let task = unassigned.task_groups()[0].tasks().next().unwrap();
+    assert_eq!(unassigned.task_groups()[0].tasks().next_back().unwrap().key(), task.key());
     assert_eq!(task.body_size(), None);
+    assert!(task.spawn_event().is_some());
     assert_eq!(task.location().unwrap().file(), "src/task.rs");
     assert_eq!(task.polls().len(), 1);
 
@@ -623,6 +632,19 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
     let runtime = filtered.runtime().get(runtime_id).unwrap();
     assert_eq!(runtime.name(), "source runtime");
     assert!(runtime.workers().is_empty());
+
+    let retained = model
+        .filter(&Filter::parse("crate:other", "", true, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    assert!(
+        retained
+            .runtime()
+            .get(runtime_id)
+            .unwrap()
+            .workers()
+            .iter()
+            .any(|worker| worker.key().worker_id() == Some(worker_id))
+    );
 }
 
 #[test]
@@ -654,6 +676,7 @@ fn blocking_execution_requires_both_consistent_boundaries() {
     let execution = complete.execution().unwrap();
     assert_eq!(execution.queue_delay(), Duration::from_nanos(4));
     assert_eq!(execution.duration(), Duration::from_nanos(10));
+    assert_eq!(execution.worker(), WorkerId::from_raw(3).unwrap());
     assert_eq!(execution.outcome(), &TaskOutcome::Completed);
     assert_eq!(execution.started_at().ticks(), 10);
     assert_eq!(execution.finished_at().ticks(), 20);
@@ -678,6 +701,79 @@ fn blocking_execution_requires_both_consistent_boundaries() {
             .iter()
             .any(|entry| entry.kind() == &DiagnosticKind::ExecutionDurationMismatch)
     );
+}
+
+#[test]
+fn event_only_runtime_and_worker_lifecycle_reconstructs_final_state() {
+    let model = Model::from_snapshot(snapshot(vec![
+        runtime_event(1, 1, 1, 1, EventKind::RuntimeCreated, None, 0, 0, 4, 0),
+        runtime_event(1, 2, 2, 1, EventKind::WorkerStarted, Some(1), 1, 0, 1, 3),
+        runtime_event(1, 3, 3, 1, EventKind::WorkerParked, Some(1), 1, 0, 0, 0),
+        runtime_event(1, 4, 4, 1, EventKind::WorkerUnparked, Some(1), 1, 0, 0, 0),
+        runtime_event(1, 5, 5, 1, EventKind::WorkerStopped, Some(1), 1, 0, 0, 0),
+        runtime_event(1, 6, 6, 1, EventKind::RuntimeStopping, None, 0, 0, 0, 0),
+        runtime_event(1, 7, 7, 1, EventKind::RuntimeStopped, None, 0, 0, 0, 0),
+        runtime_event(1, 8, 8, 1, EventKind::InstanceRelocated, Some(1), 7, 0, 0, 0),
+        runtime_event(1, 9, 9, 1, EventKind::TransferStarted, Some(1), 99, 8, 0, 0),
+        runtime_event(1, 10, 10, 1, EventKind::TransferFinished, Some(1), 99, 8, 0, 0),
+        runtime_event(1, 11, 11, 1, EventKind::BlockingTaskStarted, None, 12, 22, 0, 0),
+    ]))
+    .unwrap();
+    let runtime = &model.runtime().runtimes()[0];
+    assert_eq!(runtime.configured_workers(), Some(4));
+    assert_eq!(runtime.created_at(), Some(EventTimestamp::from_ticks(1)));
+    assert_eq!(runtime.retired_at(), Some(EventTimestamp::from_ticks(7)));
+    assert_eq!(runtime.state(), RuntimeState::Stopped);
+    let worker = runtime
+        .workers()
+        .iter()
+        .find(|worker| worker.key().worker_id() == WorkerId::from_raw(1))
+        .unwrap();
+    assert_eq!(worker.state(), Some(WorkerState::Stopped));
+    assert_eq!((worker.summary().parks, worker.summary().unparks), (1, 1));
+    assert_eq!(task(&model, 7).state(), &TaskState::Unknown);
+    assert_eq!(task(&model, 8).state(), &TaskState::Unknown);
+    assert!(task(&model, 12).execution().is_none());
+}
+
+#[test]
+fn crossed_and_sequential_polls_keep_specific_diagnostics() {
+    let model = Model::from_snapshot(snapshot(vec![
+        runtime_event(1, 1, 10, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
+        runtime_event(1, 2, 11, 1, EventKind::TaskPollStarted, Some(1), 8, 18, 0, 0),
+        runtime_event(1, 3, 12, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 2, 0),
+        runtime_event(2, 1, 20, 1, EventKind::TaskPollStarted, Some(2), 9, 19, 0, 0),
+        runtime_event(2, 3, 22, 1, EventKind::TaskPollFinished, Some(2), 9, 19, 2, 0),
+        runtime_event(3, 1, 30, 1, EventKind::TaskPollStarted, Some(3), 9, 19, 0, 0),
+        runtime_event(3, 2, 31, 1, EventKind::TaskPollFinished, Some(3), 9, 19, 1, 3),
+        ordinary_event(3, 3, 31, 1),
+        runtime_event(2, 4, 40, 1, EventKind::TaskPollStarted, Some(2), 10, 20, 0, 0),
+        runtime_event(2, 5, 41, 1, EventKind::TaskPollFinished, Some(2), 10, 20, 1, 0),
+        runtime_event(3, 4, 50, 1, EventKind::TaskPollStarted, Some(3), 10, 20, 0, 0),
+        runtime_event(3, 5, 51, 1, EventKind::TaskPollFinished, Some(3), 10, 20, 1, 0),
+        runtime_event(4, 1, 60, 1, EventKind::TaskPollStarted, Some(4), 11, 21, 0, 0),
+        runtime_event(4, 2, 61, 1, EventKind::TaskPollFinished, Some(4), 11, 21, 1, 0),
+        ordinary_event(4, 3, 61, 1),
+    ]))
+    .unwrap();
+    let kinds = model
+        .runtime()
+        .diagnostics()
+        .entries()
+        .iter()
+        .map(seismograph_model::runtime::Diagnostic::kind)
+        .collect::<Vec<_>>();
+    assert!(kinds.contains(&&DiagnosticKind::ConflictingPoll));
+    assert!(kinds.contains(&&DiagnosticKind::DiscontinuousPoll));
+    let poll = task(&model, 9)
+        .poll(&PollId::new(ThreadId::new(3), EventSequence::new(1), EventSequence::new(2)))
+        .unwrap();
+    assert_eq!(poll.outcome(), Some(&TaskOutcome::Panicked));
+    assert_eq!(poll.id().start_sequence(), EventSequence::new(1));
+    assert_eq!(poll.id().finish_sequence(), EventSequence::new(2));
+    assert_eq!(poll.id().thread_id(), ThreadId::new(3));
+    assert_eq!(task(&model, 10).polls().len(), 2);
+    assert_eq!(task(&model, 11).polls()[0].outcome(), None);
 }
 
 #[test]

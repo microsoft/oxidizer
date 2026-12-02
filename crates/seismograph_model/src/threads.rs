@@ -3,7 +3,7 @@
 
 //! Logical threads and their retained event collections.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use foldhash::{HashMap, HashMapExt};
@@ -153,19 +153,13 @@ impl Builder {
         let selected = self.selected;
         let metadata_threads = self.threads.values().filter(|thread| thread.has_metadata).count();
         let event_threads = self.threads.values().filter(|thread| !thread.events.is_empty()).count();
-        let owner_threads = self
-            .threads
-            .iter()
-            .filter(|(_, thread)| !selected || !thread.events.is_empty())
-            .map(|(&id, _)| id)
-            .collect::<BTreeSet<_>>();
         let names = storage
             .thread_logs
             .iter()
             .filter(|log| !log.name.is_empty())
             .map(|log| (log.thread_id, log.name.clone()))
             .collect::<BTreeMap<_, _>>();
-        let mut operations = relationship_operations(allocations, primitives, &owner_threads, &names);
+        let mut operations = relationship_operations(allocations, primitives, &names);
         let threads = self
             .threads
             .into_iter()
@@ -308,12 +302,11 @@ struct ParticipantBuilder {
 fn relationship_operations(
     allocations: &allocations::Model,
     primitives: &primitives::Model,
-    owner_threads: &BTreeSet<ThreadId>,
     names: &BTreeMap<ThreadId, String>,
 ) -> BTreeMap<ThreadId, Box<[ThreadOperation]>> {
     let mut builders = BTreeMap::<ThreadId, BTreeMap<Operation, ThreadOperationBuilder>>::new();
     for (object, facts) in relationship_objects(allocations, primitives) {
-        add_relationship_object(&object, facts, owner_threads, &mut builders);
+        add_relationship_object(&object, facts, &mut builders);
     }
     builders
         .into_iter()
@@ -384,7 +377,6 @@ fn relationship_objects(allocations: &allocations::Model, primitives: &primitive
 fn add_relationship_object(
     object: &ObjectIdentity,
     facts: Vec<RelationshipFact>,
-    owner_threads: &BTreeSet<ThreadId>,
     builders: &mut BTreeMap<ThreadId, BTreeMap<Operation, ThreadOperationBuilder>>,
 ) {
     let groups = fact_groups(facts);
@@ -397,26 +389,24 @@ fn add_relationship_object(
         while end < groups.len() && groups[end].thread_id == thread_id && groups[end].operation == operation {
             end += 1;
         }
-        if owner_threads.contains(&thread_id) {
-            let own_events = groups[start..end]
-                .iter()
-                .fold(0_u64, |total, group| total.saturating_add(group.events));
-            let own_stacks = stack_groups(groups[start..end].iter());
-            let related = histories.entry(operation).or_insert_with(|| related_histories(operation, &groups));
-            let operation_builder = builders.entry(thread_id).or_default().entry(operation).or_default();
-            operation_builder.events = operation_builder.events.saturating_add(own_events);
-            operation_builder.objects = operation_builder.objects.saturating_add(1);
-            for history in related {
-                let participant = operation_builder.participants.entry(history.thread_id).or_default();
-                participant.events = participant.events.saturating_add(history.events);
-                participant.objects.push(RelatedObject {
-                    identity: object.clone(),
-                    own_events,
-                    related_events: history.events,
-                    own_stacks: own_stacks.clone(),
-                    related_stacks: history.stacks.clone(),
-                });
-            }
+        let own_events = groups[start..end]
+            .iter()
+            .fold(0_u64, |total, group| total.saturating_add(group.events));
+        let own_stacks = stack_groups(groups[start..end].iter());
+        let related = histories.entry(operation).or_insert_with(|| related_histories(operation, &groups));
+        let operation_builder = builders.entry(thread_id).or_default().entry(operation).or_default();
+        operation_builder.events = operation_builder.events.saturating_add(own_events);
+        operation_builder.objects = operation_builder.objects.saturating_add(1);
+        for history in related {
+            let participant = operation_builder.participants.entry(history.thread_id).or_default();
+            participant.events = participant.events.saturating_add(history.events);
+            participant.objects.push(RelatedObject {
+                identity: object.clone(),
+                own_events,
+                related_events: history.events,
+                own_stacks: own_stacks.clone(),
+                related_stacks: history.stacks.clone(),
+            });
         }
         start = end;
     }

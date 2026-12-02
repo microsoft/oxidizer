@@ -264,13 +264,12 @@ impl Index {
                 .and_then(|id| usize::try_from(id.get()).ok())
                 .and_then(|index| index.checked_add(1))
                 .unwrap_or(0);
-            u32::try_from(index).map_err(|source| crate::Error::source("stack provenance index exceeds 32 bits", source))
+            compact_index(index, "stack provenance index exceeds 32 bits")
         };
-        let mut event_provenance = storage
-            .events
-            .iter()
-            .map(|event| direct(event.stack.as_ref()))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut event_provenance = Vec::with_capacity(storage.events.len());
+        for event in &storage.events {
+            event_provenance.push(direct(event.stack.as_ref())?);
+        }
 
         let mut io_events = HashMap::<IoOperationId, Vec<usize>>::new();
         for (index, event) in storage.events.iter().enumerate() {
@@ -284,8 +283,7 @@ impl Index {
                     .iter()
                     .map(|&index| &provenances[usize::try_from(event_provenance[index]).expect("u32 fits in usize")]),
             );
-            let provenance_index = u32::try_from(provenances.len())
-                .map_err(|source| crate::Error::source("stack provenance index exceeds 32 bits", source))?;
+            let provenance_index = compact_index(provenances.len(), "stack provenance index exceeds 32 bits")?;
             provenances.push(provenance);
             for index in indices {
                 event_provenance[index] = provenance_index;
@@ -298,19 +296,14 @@ impl Index {
         for runtime in runtime_model.runtimes() {
             for task in runtime.tasks() {
                 let key = task.key().clone();
-                let task_index =
-                    u32::try_from(task_keys.len()).map_err(|source| crate::Error::source("runtime task index exceeds 32 bits", source))?;
-                if task_index == u32::MAX {
-                    return Err(crate::Error::message("runtime task count cannot use the reserved maximum value"));
-                }
+                let task_index = task_index(task_keys.len())?;
                 task_keys.push(key.clone());
                 spawn_provenance.insert(key, direct(task.spawn_stack().as_ref())?);
                 for event in task.events().iter() {
-                    if let Ok(index) = usize::try_from(event.id().get())
-                        && let Some(actor) = actor_by_event.get_mut(index)
-                    {
-                        *actor = task_index;
-                    }
+                    let index = usize::try_from(event.id().get()).expect("validated event identities fit the platform index");
+                    *actor_by_event
+                        .get_mut(index)
+                        .expect("runtime task events belong to the same validated capture") = task_index;
                 }
             }
         }
@@ -402,6 +395,19 @@ impl Index {
             runtime.workers.retain(|worker| visible_workers.contains(&(runtime.id, worker.id)));
         }
         Some(source)
+    }
+}
+
+fn compact_index(index: usize, message: &'static str) -> Result<u32, crate::Error> {
+    u32::try_from(index).map_err(|source| crate::Error::source(message, source))
+}
+
+fn task_index(index: usize) -> Result<u32, crate::Error> {
+    let index = compact_index(index, "runtime task index exceeds 32 bits")?;
+    if index == u32::MAX {
+        Err(crate::Error::message("runtime task count cannot use the reserved maximum value"))
+    } else {
+        Ok(index)
     }
 }
 
@@ -526,4 +532,23 @@ fn strip_generics(text: &str) -> Option<String> {
     }
     path.push_str(rest);
     Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compact_index, task_index};
+
+    #[test]
+    fn compact_filter_indexes_reject_overflow_and_reserved_values() {
+        assert!(
+            compact_index(usize::MAX, "overflow")
+                .unwrap_err()
+                .to_string()
+                .starts_with("overflow")
+        );
+        assert_eq!(
+            task_index(u32::MAX as usize).unwrap_err().to_string(),
+            "runtime task count cannot use the reserved maximum value"
+        );
+    }
 }

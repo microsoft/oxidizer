@@ -51,11 +51,20 @@ impl Error {
     }
 
     fn new(kind: ErrorKind, message: impl Into<Cow<'static, str>>, source: Option<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Self::with_backtrace(kind, message, source, Backtrace::capture())
+    }
+
+    fn with_backtrace(
+        kind: ErrorKind,
+        message: impl Into<Cow<'static, str>>,
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+        backtrace: Backtrace,
+    ) -> Self {
         Self {
             kind,
             message: message.into(),
             source,
-            backtrace: Backtrace::capture(),
+            backtrace,
         }
     }
 
@@ -105,5 +114,36 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.source.as_deref().map(|source| source as _)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use super::{Error, ErrorKind};
+
+    #[test]
+    fn unsupported_timestamp_errors_keep_their_kind_and_diagnostics() {
+        let error = Error::instant_out_of_range();
+        assert!(!error.is_invalid_range());
+        assert!(!error.is_clock_unavailable());
+        assert!(!error.is_invalid_source());
+        assert!(error.source().is_none());
+        assert!(error.to_string().contains("platform instant"));
+        assert!(format!("{error:?}").contains("UnsupportedValue"));
+    }
+
+    #[test]
+    fn captured_backtraces_are_included_in_display_output() {
+        let error = Error::with_backtrace(
+            ErrorKind::UnsupportedValue,
+            "failed",
+            None,
+            std::backtrace::Backtrace::force_capture(),
+        );
+        let display = error.to_string();
+        assert!(display.starts_with("failed\n"));
+        assert!(display.lines().count() > 1);
     }
 }

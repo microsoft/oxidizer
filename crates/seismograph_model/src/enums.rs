@@ -19,10 +19,9 @@ macro_rules! labels {
     ($ty:ty, $($variant:ident => $label:literal,)+) => {
         impl Label for $ty {
             fn label(&self) -> Option<&'static str> {
-                match self {
-                    $(Self::$variant => Some($label),)+
-                    _ => None,
-                }
+                [$( (Self::$variant, $label), )+]
+                    .into_iter()
+                    .find_map(|(value, label)| (self == &value).then_some(label))
             }
         }
     };

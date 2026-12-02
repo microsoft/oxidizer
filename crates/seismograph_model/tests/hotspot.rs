@@ -70,6 +70,9 @@ fn configuration_deserializes_partial_jiff_durations_and_round_trips() {
     let serialized = serde_json::to_string(&config).unwrap();
     let restored: Config = serde_json::from_str(&serialized).unwrap();
     assert_eq!(restored, config);
+    let analyzer = Analyzer::new(config.clone());
+    assert_eq!(analyzer.config(), &config);
+    assert!(format!("{analyzer:?}").contains("analyses: 5"));
 }
 
 #[test]
@@ -177,6 +180,7 @@ fn built_in_contention_uses_retained_model_evidence_and_customer_thresholds() {
     assert_eq!(finding.location, "app::lock (src/lib.rs:42)");
     assert!(finding.evidence.contains("Contention events: 49"));
     assert!(matches!(finding.source, Some(FindingSource::Stack(_))));
+    assert_eq!(finding.source.as_ref().unwrap().label(), "Stack");
 }
 
 #[test]
@@ -271,6 +275,25 @@ fn repeated_large_allocations_report_traffic_separately_from_live_bytes() {
     assert!(finding.evidence.contains("total allocated: 1.00 GiB; largest: 512.00 MiB"));
     assert!(finding.evidence.contains("no recorded free: 1 (512.00 MiB"));
     assert!(finding.next_step.contains("Capture allocation stacks with application symbols"));
+}
+
+#[test]
+fn small_allocations_keep_byte_units() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![allocation_event(1, 999, 1)],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::new(Config {
+        large_allocation_bytes: 1,
+        very_large_allocation_bytes: u64::MAX,
+        ..Config::default()
+    })
+    .analyze(&model);
+    assert!(report.findings[0].evidence.contains("largest: 999 B"));
 }
 
 #[test]
@@ -495,6 +518,7 @@ fn standard_analyzer_separates_cache_lookup_results_and_io_cancellations_from_er
         "Failed finishes: 1; canceled finishes: 1. Read starts: 1; write starts: 1. Last failure: read operation #1 on thread #7."
     );
     assert!(matches!(io.source, Some(FindingSource::Event(_))));
+    assert_eq!(io.source.as_ref().unwrap().label(), "Event");
     let errors = report
         .findings
         .iter()
@@ -507,6 +531,201 @@ fn standard_analyzer_separates_cache_lookup_results_and_io_cancellations_from_er
         .find(|finding| finding.kind == FindingKind::CacheMisses)
         .unwrap();
     assert_eq!(misses.evidence, "Hits: 40; misses: 60 (60% of 100 hit/miss outcomes).");
+}
+
+#[test]
+fn io_failure_evidence_identifies_write_operations() {
+    let mut finish = io_event(EventKind::IoWriteFinished, 1, IoOutcome::Error);
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![io_event(EventKind::IoWriteStarted, 1, IoOutcome::Pending), {
+                finish.timestamp = EventTimestamp::from_ticks(2);
+                finish
+            }],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::default().analyze(&model);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::IoFailures)
+        .unwrap();
+    assert!(finding.evidence.contains("Last failure: write operation #1"));
+}
+
+#[test]
+fn detector_specific_contention_advice_and_zero_lookup_caches_remain_distinct() {
+    let mut events = Vec::new();
+    events.push(Event {
+        thread_id: ThreadId::new(1),
+        sequence: EventSequence::new(1),
+        timestamp: EventTimestamp::from_ticks(1),
+        kind: EventKind::CacheInserted,
+        payload: EventPayload::Object(ObjectId::new(1)),
+        call_stack: Vec::new(),
+    });
+    for (offset, kind, payload) in [
+        (
+            10,
+            EventKind::ChannelSendContention,
+            EventPayload::Numeric(seismograph::recorder::event::NumericEvent {
+                object_id: ObjectId::new(2),
+                value: 0,
+            }),
+        ),
+        (
+            20,
+            EventKind::OnceContention,
+            EventPayload::Runtime(RuntimeEvent {
+                runtime_id: RuntimeId::from_raw(1).unwrap(),
+                worker_id: None,
+                type_id: None,
+                subject_id: 1,
+                related_id: 0,
+                value_0: 0,
+                value_1: 0,
+            }),
+        ),
+    ] {
+        events.push(Event {
+            thread_id: ThreadId::new(1),
+            sequence: EventSequence::new(offset),
+            timestamp: EventTimestamp::from_ticks(offset),
+            kind,
+            payload,
+            call_stack: vec![Address::new(1)],
+        });
+    }
+    events.extend((0..10).map(|offset| Event {
+        thread_id: ThreadId::new(1),
+        sequence: EventSequence::new(30 + offset),
+        timestamp: EventTimestamp::from_ticks(30 + offset),
+        kind: EventKind::MutexContention,
+        payload: EventPayload::Object(ObjectId::new(3)),
+        call_stack: vec![Address::new(1)],
+    }));
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events,
+            ..Events::default()
+        },
+        symbols: vec![Symbol {
+            address: Address::new(1),
+            name: Some("app::wait".into()),
+            filename: None,
+            line: None,
+            column: None,
+        }],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::new(Config {
+        contention_events: 1,
+        cache_lookups: 1,
+        ..Config::default()
+    })
+    .analyze(&model);
+    let advice = |title| report.findings.iter().find(|finding| finding.title == title).unwrap();
+    assert!(advice("Channel send contention").next_step.contains("consumer throughput"));
+    assert!(advice("Once initialization contention").next_step.contains("initialization"));
+    assert_eq!(advice("Mutex contention").severity, Severity::High);
+    assert!(!report.findings.iter().any(|finding| finding.kind == FindingKind::CacheMisses));
+}
+
+#[test]
+fn submicrosecond_runtime_samples_and_short_blocking_work_use_precise_advice() {
+    let mut events = vec![runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0])];
+    let mut sequence = 2;
+    let mut timestamp = 1;
+    for task in 1..=3 {
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskPollStarted,
+            Some(1),
+            task,
+            1,
+            [5_000, 0],
+        ));
+        sequence += 1;
+        timestamp += 500;
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskPollFinished,
+            Some(1),
+            task,
+            1,
+            [500, 0],
+        ));
+        sequence += 1;
+        timestamp += 1;
+    }
+    for task in 10..13 {
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::BlockingTaskStarted,
+            Some(1),
+            task,
+            2,
+            [60_000_000, 0],
+        ));
+        sequence += 1;
+        timestamp += 10_000_000;
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::BlockingTaskCompleted,
+            Some(1),
+            task,
+            2,
+            [10_000_000, 0],
+        ));
+        sequence += 1;
+        timestamp += 1;
+    }
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            recording: Policies {
+                runtime_tasks: seismograph::recorder::Policy::all(false),
+                ..Policies::default()
+            },
+            events,
+            ..Events::default()
+        },
+        sources: vec![runtime_source(&[1, 2])],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::new(Config {
+        long_async_poll: jiff::SignedDuration::from_nanos(1),
+        very_long_async_poll: jiff::SignedDuration::from_nanos(1_000_000),
+        ..Config::default()
+    })
+    .analyze(&model);
+    let poll = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::LongAsyncPoll)
+        .unwrap();
+    assert!(poll.evidence.contains("500ns"));
+    let scheduling = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::LongSchedulingDelay)
+        .unwrap_or_else(|| panic!("missing scheduling finding: {:#?}", report.findings));
+    assert!(scheduling.evidence.contains("5µs"));
+    let blocking = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::BlockingQueue)
+        .unwrap();
+    assert_eq!(blocking.severity, Severity::Medium);
+    assert!(!blocking.next_step.contains("long blocking calls"));
 }
 
 fn runtime_event(

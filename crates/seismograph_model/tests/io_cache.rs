@@ -15,9 +15,9 @@ use seismograph::recorder::event::{
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::DecodedSnapshot;
-use seismograph_model::Model;
 use seismograph_model::cache::{ExactRatio, Outcome, TierKey, TierRole};
 use seismograph_model::io::OperationKind;
+use seismograph_model::{Label, Model};
 
 fn io_event(kind: EventKind, operation: u64, resource: u64, timestamp: u64, bytes: u64) -> Event {
     Event {
@@ -63,6 +63,39 @@ fn cache_event(tier: u64, fallback: Option<u64>, kind: EventKind) -> Event {
             },
         ),
         call_stack: vec![Address::new(tier)],
+    }
+}
+
+#[test]
+fn cache_and_io_labels_cover_every_supported_result() {
+    assert_eq!([TierRole::Primary.label(), TierRole::Fallback.label()], ["primary", "fallback"]);
+    assert_eq!([OperationKind::Read.label(), OperationKind::Write.label()], ["Read", "Write"]);
+    let outcomes = [
+        Outcome::Hit,
+        Outcome::Miss,
+        Outcome::Expired,
+        Outcome::GetError,
+        Outcome::Inserted,
+        Outcome::InsertRejected,
+        Outcome::InsertError,
+        Outcome::Invalidated,
+        Outcome::InvalidateError,
+        Outcome::Cleared,
+        Outcome::ClearError,
+        Outcome::RefreshHit,
+        Outcome::RefreshMiss,
+        Outcome::RefreshError,
+        Outcome::Evicted,
+        Outcome::ComputeSucceeded,
+        Outcome::ComputeFailed,
+        Outcome::ComputeReturnedNone,
+        Outcome::PromotionAccepted,
+        Outcome::PromotionRejected,
+        Outcome::PromotionFailed,
+        Outcome::RefreshSuppressed,
+    ];
+    for outcome in outcomes {
+        assert_eq!(outcome.label(), outcome.event_kind().label().unwrap());
     }
 }
 

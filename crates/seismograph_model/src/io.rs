@@ -79,6 +79,7 @@ pub struct Operation {
     buffer_span_count: u32,
     resource_kind: IoResourceKind,
     resource_id: IoResourceId,
+    timestamp: EventTimestamp,
     started_at: Option<EventTimestamp>,
     finished_at: Option<EventTimestamp>,
     stack_id: Option<StackId>,
@@ -334,12 +335,10 @@ impl Operation {
         self.finished_at
     }
 
-    /// Returns the last finish, last start, or zero timestamp.
+    /// Returns the timestamp from the last retained operation event.
     #[must_use]
-    pub fn timestamp(&self) -> EventTimestamp {
-        self.finished_at
-            .or(self.started_at)
-            .unwrap_or_else(|| EventTimestamp::from_ticks(0))
+    pub const fn timestamp(&self) -> EventTimestamp {
+        self.timestamp
     }
 
     /// Returns the stack from the last retained event.
@@ -508,6 +507,7 @@ impl OperationBuilder {
             buffer_span_count: self.payload.buffer_span_count,
             resource_kind: self.payload.resource_kind,
             resource_id: self.payload.resource_id,
+            timestamp: last.timestamp,
             started_at: self.started_at,
             finished_at: self.finished_at,
             stack_id: last.stack.clone(),
@@ -543,4 +543,32 @@ fn is_start(kind: EventKind) -> bool {
 
 fn event_id(index: usize) -> EventId {
     EventId::from_index(index).expect("I/O source positions were validated while capture storage was built")
+}
+
+#[cfg(test)]
+mod tests {
+    use seismograph::recorder::event::EventKind;
+    use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
+
+    use super::{ResourceBuilder, operation_kind};
+
+    #[test]
+    fn unsupported_io_kinds_do_not_change_operation_counts() {
+        let payload = IoEvent {
+            operation_id: IoOperationId::from_raw(1).unwrap(),
+            resource_id: IoResourceId::from_raw(1).unwrap(),
+            buffer_id: None,
+            requested_bytes: 10,
+            completed_bytes: 0,
+            buffer_len: 10,
+            buffer_span_count: 1,
+            resource_kind: IoResourceKind::Other,
+            outcome: IoOutcome::Pending,
+        };
+        let mut resource = ResourceBuilder::default();
+        resource.record(0, EventKind::CacheHit, &payload);
+        assert_eq!(resource.summary.events(), 1);
+        assert_eq!((resource.summary.reads(), resource.summary.writes()), (0, 0));
+        assert_eq!(operation_kind(EventKind::CacheHit), None);
+    }
 }
