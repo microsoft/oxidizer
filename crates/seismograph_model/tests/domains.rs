@@ -593,3 +593,38 @@ fn standard_hotspots_use_model_allocation_groups_and_allocation_frame_policy() {
         "Allocations: 1,000; total allocated: 8.78 MiB; largest: 9.00 KiB. With no recorded free: 1,000 (8.78 MiB at last observed size)."
     );
 }
+
+#[test]
+fn allocation_hotspots_with_equal_text_keep_distinct_source_stacks() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![
+                event(1, 1, 1, EventKind::Allocation, allocation(1, 1, 1, 1 << 20), &[10, 11]),
+                event(1, 2, 2, EventKind::Allocation, allocation(2, 1, 2, 1 << 20), &[10, 12]),
+            ],
+            ..Events::default()
+        },
+        symbols: vec![Symbol {
+            address: Address::new(10),
+            name: Some("app::allocate".into()),
+            filename: None,
+            line: None,
+            column: None,
+        }],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    let report = Analyzer::default().analyze(&model);
+    let findings = report
+        .findings
+        .iter()
+        .filter(|finding| finding.kind == FindingKind::Allocation)
+        .collect::<Vec<_>>();
+    let [first, second] = findings.as_slice() else {
+        panic!("expected both allocation stacks")
+    };
+    assert_eq!(first.location, second.location);
+    assert_eq!(first.evidence, second.evidence);
+    assert_ne!(first.source, second.source);
+}

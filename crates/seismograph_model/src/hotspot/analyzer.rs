@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use super::{
-    AllocationAnalysis, CacheAnalysis, Config, ContentionAnalysis, Finding, FindingKind, IoAnalysis, Report, RuntimeAnalysis, format_count,
+    AllocationAnalysis, CacheAnalysis, Config, ContentionAnalysis, Finding, FindingKind, FindingSource, IoAnalysis, Report,
+    RuntimeAnalysis, format_count,
 };
 use crate::Model;
 
@@ -78,6 +79,9 @@ impl Analyzer {
     }
 
     /// Analyzes one complete or filtered model.
+    ///
+    /// Findings with different event or stack identities remain distinct even
+    /// when their location and evidence text match.
     #[must_use]
     pub fn analyze(&self, model: &Model) -> Report {
         let mut candidates = self
@@ -96,7 +100,12 @@ impl Analyzer {
         let mut kind_counts = BTreeMap::new();
         let mut ranked = Vec::new();
         for finding in &candidates {
-            if seen.insert((&finding.kind, &finding.title, &finding.location, &finding.evidence)) {
+            let source = match &finding.source {
+                Some(FindingSource::Event(id)) => (Some(id), None),
+                Some(FindingSource::Stack(id)) => (None, Some(id)),
+                None => (None, None),
+            };
+            if seen.insert((&finding.kind, &finding.title, &finding.location, &finding.evidence, source)) {
                 let rank = kind_counts.entry((&finding.severity, &finding.kind)).or_insert(0_usize);
                 ranked.push((Reverse(&finding.severity), *rank, finding));
                 *rank += 1;
