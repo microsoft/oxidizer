@@ -36,7 +36,7 @@ pub(crate) fn disable_test_crash_reporting() {
     // SAFETY: GetErrorMode reads this process's flags without accessing pointers.
     let previous = unsafe { GetErrorMode() };
     // SAFETY: Only the fatal-path test subprocess calls this; existing flags
-    // are preserved, and abort still terminates with its original exit status.
+    // are preserved. This suppresses crash dialogs, not external crash reporters.
     unsafe { SetErrorMode(previous | SEM_NOGPFAULTERRORBOX) };
 }
 
