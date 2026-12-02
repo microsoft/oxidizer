@@ -132,8 +132,8 @@ impl Filter {
 
     /// Returns whether a classification is selected.
     #[must_use]
-    pub fn accepts(&self, classification: &Match) -> bool {
-        !self.is_active() || *classification == Match::Included || (*classification == Match::Unknown && self.show_unknown)
+    pub fn accepts(&self, classification: Match) -> bool {
+        !self.is_active() || classification == Match::Included || (classification == Match::Unknown && self.show_unknown)
     }
 }
 
@@ -196,7 +196,7 @@ impl SelectionCounts {
     pub(crate) fn observe(&mut self, filter: &Filter, classification: Match) -> bool {
         self.reported = self.reported.saturating_add(1);
         self.unknown = self.unknown.saturating_add(u64::from(classification == Match::Unknown));
-        let selected = filter.accepts(&classification);
+        let selected = filter.accepts(classification);
         self.selected = self.selected.saturating_add(u64::from(selected));
         selected
     }

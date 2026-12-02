@@ -1792,13 +1792,93 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn task_operations_follow_the_selected_poll_and_measure_gaps_across_operation_kinds() {
-        use crossterm::event::KeyCode;
-        use seismograph::recorder::Policy;
-        use seismograph::snapshot::DecodedSnapshot;
+    fn offline_events(tab: MonitorTab, events: Events) -> App {
+        let capture = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
+            events,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut app = App::with_io(seismograph_protocol::io::MonitorIo::new_mocked().0);
+        app.screen = Screen::Offline {
+            tab,
+            path: "capture.seismograph".into(),
+            snapshot: Some(capture),
+        };
+        app
+    }
 
-        use super::super::formatting::format_runtime_duration;
+    fn primitive_navigation_app() -> App {
+        let primitive = |sequence, kind, address| runtime_event(1, sequence, kind, EventPayload::Object(ObjectId::new(1)), &[address]);
+        offline_events(
+            MonitorTab::Primitives,
+            Events {
+                events: vec![
+                    primitive(1, EventKind::ArcDeref, 0x11),
+                    primitive(2, EventKind::MutexAccess, 0x22),
+                    primitive(3, EventKind::MutexRelease, 0x33),
+                    primitive(4, EventKind::MutexRelease, 0x44),
+                ],
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn primitive_navigation_reaches_the_last_operation_of_the_displayed_family() {
+        use crossterm::event::KeyCode;
+
+        let mut app = primitive_navigation_app();
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(KeyCode::End);
+        let output = render(&app);
+        assert!(output.contains("Operations · 1-2 of 2"));
+        assert!(output.contains("Stack Trace · application frames · 0x0000000000000022"));
+    }
+
+    #[test]
+    fn primitive_navigation_reaches_the_last_hotspot_of_the_sorted_operation_before_drawing() {
+        use crossterm::event::KeyCode;
+
+        let mut app = primitive_navigation_app();
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(KeyCode::End);
+        let output = render(&app);
+        assert!(output.contains("Hotspots · 1-2 of 2"));
+        assert!(output.contains("Stack Trace · application frames · 0x0000000000000044"));
+
+        app.handle_key(KeyCode::Backspace);
+        app.handle_key(KeyCode::Char('r'));
+        app.handle_key(KeyCode::End);
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(KeyCode::End);
+        assert!(render(&app).contains("Stack Trace · application frames · 0x0000000000000044"));
+    }
+
+    #[test]
+    fn empty_worker_category_does_not_show_the_previous_worker_activity() {
+        use crossterm::event::KeyCode;
+
+        let mut app = offline_events(
+            MonitorTab::Runtime,
+            Events {
+                events: async_task_events().into(),
+                ..Default::default()
+            },
+        );
+        assert!(render(&app).contains("Current task"));
+        app.handle_key(KeyCode::Char('b'));
+        let output = render(&app);
+        assert!(output.contains("Blocking Worker Activity"));
+        assert!(!output.contains("Current task"));
+        assert!(output.contains("Select a worker."));
+        app.handle_key(KeyCode::Char('a'));
+        assert!(render(&app).contains("Current task"));
+    }
+
+    fn task_operations_app(acquisition_stack: &[u64]) -> App {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        use seismograph::recorder::Policy;
 
         let boundary = |kind, sequence, ticks, value| {
             let mut event = runtime_event(
@@ -1819,27 +1899,28 @@ mod tests {
             event.timestamp = EventTimestamp::from_ticks(ticks);
             event
         };
-        let op = |kind, sequence, ticks, object| {
-            let mut event = runtime_event(1, sequence, kind, EventPayload::Object(ObjectId::new(object)), &[object]);
+        let op = |kind, sequence, ticks, object, stack: &[u64]| {
+            let mut event = runtime_event(1, sequence, kind, EventPayload::Object(ObjectId::new(object)), stack);
             event.timestamp = EventTimestamp::from_ticks(ticks);
             event
         };
         let mut events = vec![
             boundary(EventKind::WorkerStarted, 1, 0, 1),
             boundary(EventKind::TaskPollStarted, 2, 100, 0),
-            op(EventKind::MutexAccess, 3, 107, 0x11),
-            op(EventKind::MutexRelease, 4, 125, 0x11),
-            op(EventKind::ArcClone, 5, 125, 0x22),
+            op(EventKind::MutexAccess, 3, 107, 0x11, acquisition_stack),
+            op(EventKind::MutexRelease, 4, 125, 0x11, &[0x11]),
+            op(EventKind::ArcClone, 5, 125, 0x22, &[0x22]),
         ];
-        events.extend((6..29).map(|seq| op(EventKind::ArcDeref, seq, 120 + seq, 0x44)));
+        events.extend((6..29).map(|seq| op(EventKind::ArcDeref, seq, 120 + seq, 0x44, &[0x44])));
         events.extend([
             boundary(EventKind::TaskPollFinished, 29, 160, 60),
             boundary(EventKind::TaskPollStarted, 30, 300, 0),
-            op(EventKind::ArcDrop, 31, 303, 0x33),
+            op(EventKind::ArcDrop, 31, 303, 0x33, &[0x33]),
             boundary(EventKind::TaskPollFinished, 32, 310, 10),
         ]);
-        let capture = super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
+        let mut app = offline_events(
+            MonitorTab::RuntimeTask,
+            Events {
                 clock: EventClock::ProcessMonotonic,
                 recording: Policies {
                     runtime_tasks: Policy::all(false),
@@ -1848,16 +1929,43 @@ mod tests {
                 events,
                 ..Events::default()
             },
-            ..DecodedSnapshot::default()
-        })
-        .unwrap();
-        let mut app = App::new();
-        app.runtime_view = super::super::runtime_model_ui::find_task(&capture, app.runtime_view, 1).unwrap();
-        app.screen = Screen::Offline {
-            tab: MonitorTab::RuntimeTask,
-            path: "capture.seismograph".into(),
-            snapshot: Some(capture),
-        };
+        );
+        app.handle_key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
+        app.handle_key(KeyCode::Char('1'));
+        app.handle_key(KeyCode::Enter);
+        app
+    }
+
+    #[test]
+    fn task_event_stack_scrolls_to_deep_frames_without_moving_the_operation() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = task_operations_app(&(0x1000..0x1040).collect::<Vec<_>>());
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(KeyCode::Char('e'));
+        let top = render(&app);
+        assert!(top.contains("Shift+Up/Down: scroll stack"));
+        assert!(top.contains("0  0x1000") && !top.contains("63  0x103f"));
+        for _ in 0..64 {
+            super::super::should_exit(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+        }
+        let bottom = render(&app);
+        assert!(bottom.contains("63  0x103f"));
+        super::super::should_exit(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+        assert!(!render(&app).contains("63  0x103f"));
+        app.handle_key(KeyCode::Down);
+        assert!(render(&app).contains("MutexRelease |"));
+        app.handle_key(KeyCode::Up);
+        assert_eq!(render(&app), top);
+    }
+
+    #[test]
+    fn task_operations_follow_the_selected_poll_and_measure_gaps_across_operation_kinds() {
+        use crossterm::event::KeyCode;
+
+        use super::super::formatting::format_runtime_duration;
+
+        let mut app = task_operations_app(&[0x11]);
         assert!(render(&app).contains("Select a poll to see its operations."));
         app.handle_key(KeyCode::Enter);
         let output = render(&app).split_whitespace().collect::<Vec<_>>().join(" ");

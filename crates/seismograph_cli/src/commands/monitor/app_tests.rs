@@ -1136,16 +1136,16 @@ fn runtime_details_scroll_beyond_histogram_bins_and_keep_group_selection() {
         ..RuntimeViewState::new()
     };
     for _ in 0..3 {
-        assert!(handle_runtime_task_key(KeyCode::PageDown, &mut view, None));
+        assert!(handle_runtime_task_key(KeyCode::PageDown, KeyModifiers::NONE, &mut view, None));
     }
 
     assert_eq!(view.activity_scroll, 15);
-    assert!(handle_runtime_task_key(KeyCode::Char('t'), &mut view, None));
+    assert!(handle_runtime_task_key(KeyCode::Char('t'), KeyModifiers::NONE, &mut view, None));
     assert_eq!(view.detail_mode, RuntimeDetailMode::Group);
     assert_eq!(view.group_histogram, GroupHistogram::Secondary);
     assert_eq!(view.activity_scroll, 15);
-    assert!(!handle_runtime_task_key(KeyCode::Char('e'), &mut view, None));
-    assert!(handle_runtime_task_key(KeyCode::PageUp, &mut view, None));
+    assert!(!handle_runtime_task_key(KeyCode::Char('e'), KeyModifiers::NONE, &mut view, None));
+    assert!(handle_runtime_task_key(KeyCode::PageUp, KeyModifiers::NONE, &mut view, None));
     assert_eq!(view.activity_scroll, 10);
     assert!(handle_runtime_key(KeyCode::PageDown, &mut view, None));
     assert_eq!(view.activity_scroll, 15);
@@ -2912,11 +2912,13 @@ fn keyboard_sorting_routes_to_each_focused_typed_grid() {
     let mut events = TaskEventsViewState::new();
     assert!(!super::super::task_events_model_ui::handle_key(
         KeyCode::Char(']'),
+        KeyModifiers::NONE,
         &mut events,
         &capture
     ));
     assert!(!super::super::task_events_model_ui::handle_key(
         KeyCode::Char('r'),
+        KeyModifiers::NONE,
         &mut events,
         &capture
     ));

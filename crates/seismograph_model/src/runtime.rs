@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use seismograph::recorder::Policies;
 use seismograph::recorder::event::{BacktraceCapture, EventKind, EventPayload, EventSequence, EventTimestamp};
-use seismograph::recorder::runtime::{RuntimeId, TaskId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId, WorkerId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph_runtime::snapshot::{RuntimeState, Snapshot, WorkerState};
 use seismograph_runtime::{TaskOutcome, WorkerRole};
 
 use crate::build::{EventObservation, EventObserver};
-use crate::capture::Storage;
+use crate::capture::{CompactEvent, Storage};
 use crate::{EventCollection, EventId, EventSummary, StackId};
 
 pub(crate) fn task_key(kind: EventKind, payload: EventPayload) -> Option<TaskKey> {
@@ -227,7 +227,7 @@ pub struct WorkerSummary {
     pub unparks: u64,
     /// Poll durations local to this worker.
     pub poll_time: DurationSummary,
-    /// Scheduling delays local to this worker.
+    /// Initial queue waits and later scheduling delays on this worker.
     pub scheduling_time: DurationSummary,
     /// Blocking queue delays local to this worker.
     pub queue_time: DurationSummary,
@@ -248,7 +248,7 @@ pub struct TaskGroupSummary {
     pub outcomes: TaskOutcomeSummary,
     /// Poll durations local to this worker group.
     pub poll_time: DurationSummary,
-    /// Scheduling delays local to this worker group.
+    /// Initial queue waits and later scheduling delays in this worker group.
     pub scheduling_time: DurationSummary,
     /// Blocking queue delays local to this worker group.
     pub queue_time: DurationSummary,
@@ -280,10 +280,22 @@ pub struct TaskSummary {
     pub execution: bool,
     /// Poll durations across all workers.
     pub poll_time: DurationSummary,
-    /// Scheduling delays across all workers.
+    /// Initial queue waits and later scheduling delays across all workers.
     pub scheduling_time: DurationSummary,
     /// Legacy wake-latency samples that are not pure queue intervals.
     pub wake_time: DurationSummary,
+}
+
+/// Time an asynchronous task spent in the queue before its first activation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct InitialQueueWait {
+    /// Worker that activated the task, if recorded.
+    pub worker: Option<WorkerId>,
+    /// Time when the worker activated the task.
+    pub activated_at: EventTimestamp,
+    /// Time from enqueue to activation.
+    pub duration: Duration,
 }
 
 /// Reason that retained lifecycle evidence was not exposed as a poll or execution.
@@ -455,6 +467,7 @@ pub struct Task {
     spawn_event: Option<EventId>,
     spawn_stack: Option<StackId>,
     summary: TaskSummary,
+    initial_queue_wait: Option<InitialQueueWait>,
     polls: Box<[Poll]>,
     execution: Option<Execution>,
     events: EventCollection,
@@ -781,7 +794,7 @@ impl TaskGroup {
         self.location.as_ref()
     }
 
-    /// Returns the common task body size when every member agrees.
+    /// Returns the first recorded body size in task order, or `None` if no task has one.
     #[must_use]
     pub fn body_size(&self) -> Option<u64> {
         self.body_size
@@ -799,7 +812,7 @@ impl TaskGroup {
         &self.poll_durations
     }
 
-    /// Returns complete local scheduling-delay samples.
+    /// Returns initial queue waits and later scheduling delays on this worker.
     #[must_use]
     pub fn scheduling_delays(&self) -> &[Duration] {
         &self.scheduling_delays
@@ -891,6 +904,14 @@ impl Task {
         &self.summary
     }
 
+    /// Returns the initial queue wait if the capture contains the task's activation.
+    ///
+    /// This sample contributes to the task's scheduling time, but not to a poll's delay.
+    #[must_use]
+    pub fn initial_queue_wait(&self) -> Option<InitialQueueWait> {
+        self.initial_queue_wait
+    }
+
     /// Returns all complete eligible polls across associated workers.
     #[must_use]
     pub fn polls(&self) -> &[Poll] {
@@ -947,7 +968,9 @@ impl Poll {
         self.finished_at
     }
 
-    /// Returns the terminal outcome carried by the finish boundary.
+    /// Returns the terminal outcome that the recorder associated with this poll.
+    ///
+    /// An adjacent completion or panic can establish the outcome. A separate cancellation cannot.
     #[must_use]
     pub fn outcome(&self) -> Option<&TaskOutcome> {
         self.outcome.as_ref()
@@ -959,9 +982,10 @@ impl Poll {
         self.duration
     }
 
-    /// Returns the delay from a retained ready event or coherent producer fallback.
+    /// Returns the scheduling delay after a wake or the delay recorded at poll start.
     ///
-    /// Returns `None` when neither source establishes a scheduling delay.
+    /// When a wake overlaps the preceding poll, the wait starts when that poll finishes.
+    /// Returns `None` when neither source establishes a delay.
     #[must_use]
     pub fn scheduling_delay(&self) -> Option<Duration> {
         self.scheduling_delay
@@ -1063,8 +1087,7 @@ struct Finalizer<'a> {
     runtime_event_indices: Vec<usize>,
     runtimes: BTreeMap<RuntimeId, RuntimeBuilder>,
     locations: BTreeMap<(Option<RuntimeId>, TypeDescriptorId), TaskLocation>,
-    scheduling_by_start: HashMap<usize, Option<u64>>,
-    wake_samples: BTreeMap<TaskKey, Vec<u64>>,
+    scheduling_by_start: HashMap<usize, u64>,
     diagnostics: Vec<Diagnostic>,
     skipped_polls: u64,
     skipped_executions: u64,
@@ -1108,6 +1131,10 @@ struct TaskBuilder {
     polls: Vec<PollDraft>,
     execution: Option<ExecutionDraft>,
     blocking_start: Option<BlockingStart>,
+    initial_queue_wait: Option<InitialQueueWait>,
+    ready_at: Option<EventTimestamp>,
+    last_poll_finish: Option<EventTimestamp>,
+    wake_durations: Vec<Duration>,
 }
 
 struct BlockingStart {
@@ -1203,7 +1230,6 @@ impl<'a> Finalizer<'a> {
             runtimes,
             locations,
             scheduling_by_start: HashMap::new(),
-            wake_samples: BTreeMap::new(),
             diagnostics: Vec::new(),
             skipped_polls: 0,
             skipped_executions: 0,
@@ -1211,7 +1237,6 @@ impl<'a> Finalizer<'a> {
     }
 
     fn finish(mut self) -> Model {
-        self.observe_source_order_scheduling();
         self.observe_chronological_lifecycle();
         self.collect_polls();
         self.finish_open_executions();
@@ -1267,43 +1292,31 @@ impl<'a> Finalizer<'a> {
         })
     }
 
-    fn observe_source_order_scheduling(&mut self) {
-        let mut ready = BTreeMap::<TaskKey, EventTimestamp>::new();
-        for &index in &self.runtime_event_indices {
-            let event = &self.storage.events[index];
-            let EventPayload::Runtime(payload) = event.payload else {
-                continue;
-            };
-            let Some(task_id) = task_id(event.kind, payload.subject_id, payload.related_id) else {
-                continue;
-            };
-            let key = TaskKey::new(payload.runtime_id, task_id);
-            match event.kind {
-                EventKind::TaskReady => {
-                    ready.insert(key, event.timestamp);
-                }
-                EventKind::TaskPollStarted => {
-                    let delay = ready
-                        .remove(&key)
-                        .and_then(|timestamp| event.timestamp.ticks().checked_sub(timestamp.ticks()))
-                        .or_else(|| (payload.value_1 == 2).then_some(payload.value_0));
-                    self.scheduling_by_start.insert(index, delay);
-                    if delay.is_none() && payload.value_1 == 1 {
-                        self.wake_samples.entry(key).or_default().push(payload.value_0);
-                    }
-                }
-                _ => {}
+    fn observe_chronological_lifecycle(&mut self) {
+        let events = &self.storage.events;
+        self.runtime_event_indices.sort_unstable_by_key(|&index| {
+            let event = &events[index];
+            (event.thread_id, event.sequence, index)
+        });
+        let mut ordered = Vec::with_capacity(self.runtime_event_indices.len());
+        for recorder in self
+            .runtime_event_indices
+            .chunk_by(|&a, &b| events[a].thread_id == events[b].thread_id)
+        {
+            let mut observed_at = EventTimestamp::from_ticks(0);
+            for &index in recorder {
+                let event = &events[index];
+                // Ready records carry the wake time, not the time the recorder wrote them.
+                observed_at = if event.kind == EventKind::TaskReady {
+                    observed_at.max(event.timestamp)
+                } else {
+                    event.timestamp
+                };
+                ordered.push((observed_at, event.thread_id, event.sequence, index));
             }
         }
-    }
-
-    fn observe_chronological_lifecycle(&mut self) {
-        let mut ordered = self.runtime_event_indices.clone();
-        ordered.sort_by_key(|&index| {
-            let event = &self.storage.events[index];
-            (event.timestamp, event.thread_id, event.sequence, index)
-        });
-        for index in ordered {
+        ordered.sort_unstable();
+        for (_, _, _, index) in ordered {
             self.observe_lifecycle(index);
         }
     }
@@ -1355,18 +1368,7 @@ impl<'a> Finalizer<'a> {
         }) {
             task.workers.insert(worker_id);
         }
-        task.observe(
-            index,
-            event.kind,
-            event.thread_id,
-            event.timestamp,
-            worker_id,
-            worker_role,
-            payload.type_id,
-            payload.related_id,
-            payload.value_0,
-            payload.value_1,
-        );
+        let scheduling_delay = task.observe(index, event, payload, worker_role);
         if let Some(worker_id) = worker_id {
             let worker = runtime
                 .workers
@@ -1389,6 +1391,9 @@ impl<'a> Finalizer<'a> {
                 }
                 _ => {}
             }
+        }
+        if let Some(delay) = scheduling_delay {
+            self.scheduling_by_start.insert(index, delay);
         }
         if matches!(
             event.kind,
@@ -1534,8 +1539,11 @@ impl<'a> Finalizer<'a> {
                                 started_at: self.storage.events[start.index].timestamp,
                                 finished_at: event.timestamp,
                                 duration_nanos: payload.value_0,
-                                scheduling_delay_nanos: self.scheduling_by_start.get(&start.index).copied().flatten(),
-                                outcome: poll_outcome(payload.value_1),
+                                scheduling_delay_nanos: self.scheduling_by_start.get(&start.index).copied(),
+                                outcome: poll_outcome(payload.value_1).or_else(|| {
+                                    let next = &self.storage.events[*indices.get(position + 1)?];
+                                    adjacent_poll_outcome(event, next)
+                                }),
                                 rejection,
                             },
                         ));
@@ -1612,11 +1620,8 @@ impl<'a> Finalizer<'a> {
         let mut worker_builders = builder.workers;
         let mut grouped = BTreeMap::<(Option<WorkerId>, TaskKindKey, Option<TypeDescriptorId>), Vec<Arc<Task>>>::new();
         for task in &tasks {
-            let worker_ids = if task.workers.is_empty() {
-                vec![None]
-            } else {
-                task.workers.iter().copied().map(Some).collect()
-            };
+            let unassigned = task.workers.is_empty() || task.initial_queue_wait.is_some_and(|wait| wait.worker.is_none());
+            let worker_ids = task.workers.iter().copied().map(Some).chain(unassigned.then_some(None));
             for worker_id in worker_ids {
                 worker_builders.entry(worker_id).or_insert_with(WorkerBuilder::unknown);
                 grouped
@@ -1707,15 +1712,12 @@ impl<'a> Finalizer<'a> {
         });
         let events = event_collection(self.storage, task_event_indices.into_iter().collect());
         let poll_durations = polls.iter().map(|poll| poll.duration).collect::<Vec<_>>();
-        let scheduling = polls.iter().filter_map(|poll| poll.scheduling_delay).collect::<Vec<_>>();
-        let wake = self
-            .wake_samples
-            .get(&builder.key)
+        let initial_queue_wait = builder.initial_queue_wait.filter(|_| builder.kind == TaskKind::Asynchronous);
+        let scheduling = initial_queue_wait
             .into_iter()
-            .flatten()
-            .copied()
-            .map(Duration::from_nanos)
-            .collect::<Vec<_>>();
+            .map(|wait| wait.duration)
+            .chain(polls.iter().filter_map(|poll| poll.scheduling_delay))
+            .collect();
         let spawn_event = builder.spawn_event_index.and_then(|index| EventId::from_index(index).ok());
         let spawn_stack = builder.spawn_event_index.and_then(|index| self.storage.events[index].stack.clone());
         Task {
@@ -1736,12 +1738,13 @@ impl<'a> Finalizer<'a> {
                 execution: execution.is_some(),
                 poll_time: duration_summary(poll_durations),
                 scheduling_time: duration_summary(scheduling),
-                wake_time: duration_summary(wake.clone()),
+                wake_time: duration_summary(builder.wake_durations.clone()),
             },
+            initial_queue_wait,
             polls: polls.into_boxed_slice(),
             execution,
             events,
-            wake_durations: wake.into_boxed_slice(),
+            wake_durations: builder.wake_durations.into_boxed_slice(),
         }
     }
 
@@ -1829,26 +1832,49 @@ impl TaskBuilder {
             polls: Vec::new(),
             execution: None,
             blocking_start: None,
+            initial_queue_wait: None,
+            ready_at: None,
+            last_poll_finish: None,
+            wake_durations: Vec::new(),
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one runtime event has a fixed identity, timestamp, worker, relation, and two values"
-    )]
-    fn observe(
-        &mut self,
-        index: usize,
-        kind: EventKind,
-        thread: ThreadId,
-        timestamp: EventTimestamp,
-        worker: Option<WorkerId>,
-        worker_role: Option<WorkerRole>,
-        type_descriptor: Option<TypeDescriptorId>,
-        related: u64,
-        value_0: u64,
-        value_1: u64,
-    ) {
+    fn poll_delay(&mut self, started_at: EventTimestamp, descriptor: Option<TypeDescriptorId>, value_0: u64, value_1: u64) -> Option<u64> {
+        let delay = self
+            .ready_at
+            .take()
+            .and_then(|wake| {
+                started_at
+                    .ticks()
+                    .checked_sub(wake.max(self.last_poll_finish.unwrap_or(wake)).ticks())
+            })
+            .or_else(|| match value_1 {
+                0 if descriptor.is_some() && value_0 > 0 => Some(value_0),
+                2 => Some(value_0), // Legacy marker for a measured queue interval, including zero.
+                _ => None,
+            });
+        if delay.is_none() && value_1 == 1 {
+            self.wake_durations.push(Duration::from_nanos(value_0));
+        }
+        delay
+    }
+
+    fn set_active_state(&mut self, state: TaskState) {
+        if !matches!(self.state, TaskState::Completed | TaskState::Cancelled | TaskState::Panicked) {
+            self.state = state;
+        }
+    }
+
+    fn observe(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent, worker_role: Option<WorkerRole>) -> Option<u64> {
+        let kind = event.kind;
+        let RuntimeEvent {
+            type_id: type_descriptor,
+            worker_id: worker,
+            related_id: related,
+            value_0,
+            value_1,
+            ..
+        } = payload;
         let legacy_layout = type_descriptor.is_none();
         if !legacy_layout
             && self.kind == TaskKind::Unknown
@@ -1891,40 +1917,35 @@ impl TaskBuilder {
                     self.body_size = (value_0 != 0).then_some(value_0);
                 }
                 self.origin_worker = worker;
-                self.state = TaskState::Queued;
+                self.set_active_state(TaskState::Queued);
                 if matches!(kind, EventKind::BlockingTaskSpawned | EventKind::BlockingTaskEnqueued) {
                     self.kind = TaskKind::Blocking;
                 }
             }
             EventKind::TaskMaterialized | EventKind::BlockingTaskStarted => {
-                self.body_size = if legacy_layout && kind == EventKind::TaskMaterialized {
-                    value_1.checked_sub(1)
-                } else {
-                    (value_1 != 0).then_some(value_1)
-                };
-                self.state = TaskState::Running;
-                if kind == EventKind::BlockingTaskStarted || worker_role == Some(WorkerRole::Blocking) {
-                    self.kind = TaskKind::Blocking;
-                    if let Some(worker) = worker {
-                        self.blocking_start = Some(BlockingStart {
-                            index,
-                            worker,
-                            thread,
-                            timestamp,
-                            queue_duration_nanos: value_0,
-                        });
-                    }
-                } else if matches!(worker_role, Some(WorkerRole::Core | WorkerRole::Io)) && self.kind == TaskKind::Unknown {
-                    self.kind = TaskKind::Asynchronous;
-                }
+                self.materialized(index, event, payload, worker_role);
+            }
+            EventKind::TaskReady => {
+                self.ready_at = Some(event.timestamp);
+                self.set_active_state(TaskState::Queued);
             }
             EventKind::TaskPollStarted => {
                 self.kind = TaskKind::Asynchronous;
-                self.state = TaskState::Running;
+                self.set_active_state(TaskState::Running);
+                return self.poll_delay(event.timestamp, type_descriptor, value_0, value_1);
             }
             EventKind::TaskPollFinished => {
                 self.kind = TaskKind::Asynchronous;
-                self.state = poll_outcome(value_1).as_ref().map_or(TaskState::Waiting, state_from_outcome);
+                self.last_poll_finish = Some(event.timestamp);
+                if let Some(outcome) = poll_outcome(value_1) {
+                    self.state = state_from_outcome(&outcome);
+                } else {
+                    self.set_active_state(if self.ready_at.is_some() {
+                        TaskState::Queued
+                    } else {
+                        TaskState::Waiting
+                    });
+                }
             }
             EventKind::TaskCompleted | EventKind::TaskPanicked | EventKind::BlockingTaskCompleted | EventKind::BlockingTaskPanicked => {
                 if matches!(kind, EventKind::BlockingTaskCompleted | EventKind::BlockingTaskPanicked) {
@@ -1939,6 +1960,37 @@ impl TaskBuilder {
                 self.state = TaskState::Cancelled;
             }
             _ => {}
+        }
+        None
+    }
+
+    fn materialized(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent, worker_role: Option<WorkerRole>) {
+        self.body_size = if payload.type_id.is_none() && event.kind == EventKind::TaskMaterialized {
+            payload.value_1.checked_sub(1)
+        } else {
+            (payload.value_1 != 0).then_some(payload.value_1)
+        };
+        self.set_active_state(TaskState::Running);
+        if event.kind == EventKind::BlockingTaskStarted || worker_role == Some(WorkerRole::Blocking) {
+            self.kind = TaskKind::Blocking;
+            if let Some(worker) = payload.worker_id {
+                self.blocking_start = Some(BlockingStart {
+                    index,
+                    worker,
+                    thread: event.thread_id,
+                    timestamp: event.timestamp,
+                    queue_duration_nanos: payload.value_0,
+                });
+            }
+        } else {
+            self.initial_queue_wait.get_or_insert_with(|| InitialQueueWait {
+                worker: payload.worker_id,
+                activated_at: event.timestamp,
+                duration: Duration::from_nanos(payload.value_0),
+            });
+            if matches!(worker_role, Some(WorkerRole::Core | WorkerRole::Io)) && self.kind == TaskKind::Unknown {
+                self.kind = TaskKind::Asynchronous;
+            }
         }
     }
 }
@@ -1999,7 +2051,13 @@ impl TaskGroup {
             .filter(|execution| Some(execution.worker) == worker)
             .collect::<Vec<_>>();
         let poll_durations = local_polls.iter().map(|poll| poll.duration).collect::<Vec<_>>();
-        let scheduling_delays = local_polls.iter().filter_map(|poll| poll.scheduling_delay).collect::<Vec<_>>();
+        let scheduling_delays = tasks
+            .iter()
+            .filter_map(|task| task.initial_queue_wait)
+            .filter(|wait| wait.worker == worker)
+            .map(|wait| wait.duration)
+            .chain(local_polls.iter().filter_map(|poll| poll.scheduling_delay))
+            .collect::<Vec<_>>();
         let queue_delays = local_executions.iter().map(|execution| execution.queue_delay).collect::<Vec<_>>();
         let execution_durations = local_executions.iter().map(|execution| execution.duration).collect::<Vec<_>>();
         let summary = TaskGroupSummary {
@@ -2017,7 +2075,7 @@ impl TaskGroup {
             type_descriptor,
             summary,
             location: uniform(tasks.iter().map(|task| task.location.clone())),
-            body_size: uniform(tasks.iter().map(|task| task.body_size)),
+            body_size: tasks.iter().find_map(|task| task.body_size),
             tasks,
             poll_durations: poll_durations.into_boxed_slice(),
             scheduling_delays: scheduling_delays.into_boxed_slice(),
@@ -2237,6 +2295,27 @@ fn poll_outcome(value: u64) -> Option<TaskOutcome> {
         1 => Some(TaskOutcome::Completed),
         2 => Some(TaskOutcome::Cancelled),
         3 => Some(TaskOutcome::Panicked),
+        _ => None,
+    }
+}
+
+fn adjacent_poll_outcome(finish: &CompactEvent, next: &CompactEvent) -> Option<TaskOutcome> {
+    let (EventPayload::Runtime(poll), EventPayload::Runtime(terminal)) = (finish.payload, next.payload) else {
+        return None;
+    };
+    if poll.type_id.is_none()
+        || terminal.type_id.is_none()
+        || poll.runtime_id != terminal.runtime_id
+        || poll.subject_id != terminal.subject_id
+        || finish.sequence.get().checked_add(1) != Some(next.sequence.get())
+        || finish.timestamp != next.timestamp
+    {
+        return None;
+    }
+    // Dropping a pending task also emits TaskCanceled, independent of its last poll.
+    match next.kind {
+        EventKind::TaskCompleted => Some(TaskOutcome::Completed),
+        EventKind::TaskPanicked => Some(TaskOutcome::Panicked),
         _ => None,
     }
 }

@@ -1642,7 +1642,7 @@ impl App {
                     MonitorTab::Primitives => handle_primitive_key(code, &mut self.primitive_view, snapshot.as_deref()),
                     MonitorTab::Threads => handle_thread_key(code, &mut self.thread_view, snapshot.as_deref()),
                     MonitorTab::Runtime => handle_runtime_key(code, &mut self.runtime_view, snapshot.as_deref()),
-                    MonitorTab::RuntimeTask => handle_runtime_task_key(code, &mut self.runtime_view, snapshot.as_deref()),
+                    MonitorTab::RuntimeTask => handle_runtime_task_key(code, modifiers, &mut self.runtime_view, snapshot.as_deref()),
                     MonitorTab::Io => handle_io_key(code, &mut self.io_view, snapshot.as_deref()),
                     MonitorTab::Cache => handle_cache_key(code, &mut self.cache_view, snapshot.as_deref()),
                     MonitorTab::Hotspots => handle_hotspot_key(code, &mut self.hotspot_view, snapshot.as_deref()),
@@ -2263,9 +2263,11 @@ fn navigate_primitive(code: KeyCode, view: &mut PrimitiveViewState, total: usize
 }
 
 fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let total = snapshot.map_or(0, |snapshot| super::primitive_ui::total(snapshot, *view));
     match code {
-        KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => navigate_primitive(code, view, total),
+        KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+            let total = snapshot.map_or(0, |snapshot| super::primitive_ui::total(snapshot, *view));
+            navigate_primitive(code, view, total);
+        }
         KeyCode::Enter => {
             view.focus = match view.focus {
                 PrimitiveFocus::Types => PrimitiveFocus::Operations,
@@ -2737,7 +2739,12 @@ pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, vi
     polls.into_iter().map(|(order, _)| order).collect()
 }
 
-fn handle_runtime_task_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+fn handle_runtime_task_key(
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    view: &mut RuntimeViewState,
+    snapshot: Option<&CapturedSnapshot>,
+) -> bool {
     if code == KeyCode::Char('g') && view.group_selected_explicitly {
         view.detail_mode = RuntimeDetailMode::Group;
         if view.focus == RuntimeWorkersFocus::Blocking {
@@ -2751,7 +2758,7 @@ fn handle_runtime_task_key(code: KeyCode, view: &mut RuntimeViewState, snapshot:
             view.detail_mode = RuntimeDetailMode::Polls;
             return true;
         }
-        return snapshot.is_some_and(|snapshot| super::task_events_model_ui::handle_key(code, &mut view.events, snapshot));
+        return snapshot.is_some_and(|snapshot| super::task_events_model_ui::handle_key(code, modifiers, &mut view.events, snapshot));
     }
     // Group scrolling does not need task details or formatted event histories.
     let task = if view.detail_mode == RuntimeDetailMode::Group && code != KeyCode::Char('e') {

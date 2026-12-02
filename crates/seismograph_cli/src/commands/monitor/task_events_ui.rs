@@ -13,18 +13,19 @@ use super::super::table_ui;
 use super::super::task_events::TaskEvent;
 use super::draw_empty_panel_with_message;
 
+/// Draws the stack and returns the largest vertical offset for the visible area.
 pub(in crate::commands::monitor) fn draw_event_stack(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     occurrence: Option<&TaskEvent>,
     view: TaskEventsViewState,
-) {
+) -> usize {
     if area.is_empty() {
-        return;
+        return 0;
     }
     let Some(event) = occurrence else {
         draw_empty_panel_with_message(frame, area, " Event stack ", Some("Select a poll operation."));
-        return;
+        return 0;
     };
     let mode = match view.stack_filter {
         AllocationStackFilter::All => "Complete captured stack",
@@ -71,4 +72,5 @@ pub(in crate::commands::monitor) fn draw_event_stack(
         .block(table_ui::focused_block(" Event stack ", false)),
         area,
     );
+    maximum
 }

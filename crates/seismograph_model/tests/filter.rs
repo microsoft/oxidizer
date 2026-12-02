@@ -79,7 +79,7 @@ fn parser_and_classification_preserve_original_text_and_unknown_policy() {
         filter.classify(&StackProvenance::from_symbols([Some("core::run"), None])),
         Match::Unknown
     );
-    assert!(filter.accepts(&Match::Unknown));
+    assert!(filter.accepts(Match::Unknown));
     assert_eq!(
         Filter::parse("crate:bad-name", "", false, RuntimeStackMode::Event)
             .unwrap_err()
@@ -99,6 +99,23 @@ fn function_filters_match_the_implementing_type_not_the_trait_or_generic_argumen
     assert_eq!(classify("app::Worker::<fn() -> u8>::run"), Match::Included);
     assert_eq!(classify("<pool::Worker<app::Worker> as app::Run>::run"), Match::Excluded);
     assert_eq!(classify("<app::Worker<core::option::Option<u8>>"), Match::Unknown);
+    assert_eq!(classify("<app::Worker>"), Match::Unknown);
+    assert_eq!(classify("   "), Match::Unknown);
+    assert_eq!(classify("<app::Worker>::run"), Match::Included);
+}
+
+#[test]
+fn invalid_rules_tell_the_user_which_target_to_fix() {
+    for (text, reason) in [
+        ("crate:app::worker", "crate target must be a single crate name"),
+        ("module:worker", "target must include its crate"),
+        ("function:run", "target must include its crate"),
+        ("type:app::Worker", "use crate:, module:, or function:"),
+        ("worker", "use crate:, module:, or function:"),
+    ] {
+        let error = Filter::parse("", text, false, RuntimeStackMode::Event).unwrap_err().to_string();
+        assert!(error.contains(text) && error.contains(reason), "{error}");
+    }
 }
 
 #[test]

@@ -9,16 +9,18 @@
 use std::time::Duration;
 
 use seismograph::recorder::event::{
-    BacktraceCapture, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
+    Address, BacktraceCapture, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId, WorkerId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::recorder::{Policies, Policy};
-use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot};
+use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
 use seismograph_model::Model;
-use seismograph_model::runtime::{DiagnosticKind, TaskKind, TaskState, WorkerKind};
-use seismograph_runtime::WorkerRole;
+use seismograph_model::filter::{Filter, RuntimeStackMode};
+use seismograph_model::hotspot::{Analyzer, FindingKind};
+use seismograph_model::runtime::{DiagnosticKind, Poll, PollId, Task, TaskKey, TaskKind, TaskState, WorkerKind};
 use seismograph_runtime::snapshot::{Runtime, RuntimeState, Snapshot, TaskLocation, Worker, WorkerState, source};
+use seismograph_runtime::{TaskOutcome, WorkerRole};
 
 fn runtime_event(
     thread: u64,
@@ -120,6 +122,236 @@ fn snapshot(events: Vec<Event>) -> DecodedSnapshot {
         },
         ..DecodedSnapshot::default()
     }
+}
+
+fn task(model: &Model, id: u64) -> &Task {
+    model
+        .runtime()
+        .task(&TaskKey::new(RuntimeId::from_raw(1).unwrap(), TaskId::from_raw(id).unwrap()))
+        .unwrap()
+}
+
+#[test]
+fn task_groups_use_the_first_known_body_size() {
+    let records = [(1, 17, None), (2, 17, Some(200)), (3, 17, Some(176)), (4, 18, None)].map(|(id, descriptor, size)| match size {
+        Some(bytes) => runtime_event(1, id, id, 1, EventKind::TaskSpawned, None, id, 0, descriptor, bytes + 1),
+        None => runtime_event(1, id, id, 1, EventKind::TaskEnqueued, None, id, 0, descriptor, 0),
+    });
+    let model = Model::from_snapshot(snapshot(Vec::from(records))).unwrap();
+    let worker = model.runtime().runtimes()[0].unknown_workers().next().unwrap();
+    let size = |descriptor| {
+        worker
+            .task_groups()
+            .iter()
+            .find(|group| group.type_descriptor() == TypeDescriptorId::from_raw(descriptor))
+            .unwrap()
+            .body_size()
+    };
+    assert_eq!(size(17), Some(200));
+    assert_eq!(size(18), None);
+}
+
+#[test]
+fn scheduling_delay_excludes_previous_execution_and_recovers_missing_ready_records() {
+    let model = Model::from_snapshot(snapshot(vec![
+        // The snapshot contains one recorder's buffer at a time, not one global timeline.
+        runtime_event(2, 1, 120, 1, EventKind::TaskReady, None, 7, 17, 0, 0),
+        runtime_event(2, 2, 220, 1, EventKind::TaskPollStarted, Some(2), 7, 17, 20, 0),
+        runtime_event(2, 3, 230, 1, EventKind::TaskPollFinished, Some(2), 7, 17, 10, 0),
+        runtime_event(2, 4, 240, 1, EventKind::TaskReady, None, 7, 17, 0, 0),
+        runtime_event(2, 5, 245, 1, EventKind::TaskPollStarted, Some(2), 7, 17, 5, 0),
+        runtime_event(2, 6, 250, 1, EventKind::TaskPollFinished, Some(2), 7, 17, 5, 0),
+        runtime_event(2, 7, 290, 1, EventKind::TaskPollStarted, Some(2), 7, 17, 30, 0),
+        runtime_event(2, 8, 291, 1, EventKind::TaskPollFinished, Some(2), 7, 17, 1, 0),
+        runtime_event(1, 1, 100, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
+        runtime_event(1, 2, 200, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 100, 0),
+    ]))
+    .unwrap();
+
+    let task = task(&model, 7);
+    assert_eq!(
+        task.polls().iter().map(Poll::scheduling_delay).collect::<Vec<_>>(),
+        [None, Some(20), Some(5), Some(30)].map(|delay| delay.map(Duration::from_nanos))
+    );
+    assert_eq!(task.summary().scheduling_time.total, Duration::from_nanos(55));
+}
+
+#[test]
+fn legacy_poll_markers_keep_wake_latency_separate_from_scheduling() {
+    let model = Model::from_snapshot(snapshot(vec![
+        runtime_event(1, 1, 100, 1, EventKind::TaskPollStarted, None, 7, 0, 7, 1),
+        runtime_event(1, 2, 110, 1, EventKind::TaskPollFinished, None, 7, 0, 10, 0),
+        runtime_event(1, 3, 120, 1, EventKind::TaskPollStarted, None, 7, 0, 0, 2),
+        runtime_event(1, 4, 125, 1, EventKind::TaskPollFinished, None, 7, 0, 5, 0),
+        runtime_event(1, 5, 150, 1, EventKind::TaskPollStarted, None, 7, 0, 15, 2),
+        runtime_event(1, 6, 151, 1, EventKind::TaskPollFinished, None, 7, 0, 1, 2),
+    ]))
+    .unwrap();
+
+    let task = task(&model, 7);
+    assert_eq!(task.wake_durations(), [Duration::from_nanos(7)]);
+    assert_eq!(task.summary().scheduling_time.samples, 2);
+    assert_eq!(task.polls()[0].scheduling_delay(), None);
+    assert_eq!(task.polls()[1].scheduling_delay(), Some(Duration::ZERO));
+    assert_eq!(task.polls()[2].scheduling_delay(), Some(Duration::from_nanos(15)));
+    assert_eq!(task.polls()[2].outcome(), Some(&TaskOutcome::Cancelled));
+}
+
+#[test]
+fn initial_queue_wait_counts_once_on_the_activation_worker_and_not_as_a_poll_delay() {
+    let model = Model::from_snapshot(snapshot(vec![
+        runtime_event(2, 1, 80_000_000, 1, EventKind::TaskMaterialized, Some(2), 7, 17, 60_000_000, 0),
+        runtime_event(2, 2, 82_000_000, 1, EventKind::TaskPollStarted, Some(2), 7, 17, 0, 0),
+        runtime_event(2, 3, 83_000_000, 1, EventKind::TaskPollFinished, Some(2), 7, 17, 1_000_000, 0),
+        runtime_event(2, 4, 85_000_000, 1, EventKind::TaskMaterialized, Some(2), 8, 17, 0, 0),
+        runtime_event(2, 5, 86_000_000, 1, EventKind::TaskPollStarted, Some(2), 8, 17, 0, 0),
+        runtime_event(2, 6, 87_000_000, 1, EventKind::TaskPollFinished, Some(2), 8, 17, 1_000_000, 0),
+        runtime_event(2, 7, 87_000_000, 1, EventKind::TaskCompleted, Some(2), 8, 17, 0, 0),
+        runtime_event(1, 1, 90_000_000, 1, EventKind::TaskReady, None, 7, 17, 0, 0),
+        runtime_event(1, 2, 94_000_000, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 4_000_000, 0),
+        runtime_event(1, 3, 95_000_000, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 1_000_000, 0),
+    ]))
+    .unwrap();
+
+    let migrating = task(&model, 7);
+    let wait = migrating.initial_queue_wait().unwrap();
+    assert_eq!(wait.worker, WorkerId::from_raw(2));
+    assert_eq!(wait.activated_at, EventTimestamp::from_ticks(80_000_000));
+    assert_eq!(wait.duration, Duration::from_millis(60));
+    assert_eq!(migrating.polls()[0].scheduling_delay(), None);
+    assert_eq!(migrating.polls()[1].scheduling_delay(), Some(Duration::from_millis(4)));
+    assert_eq!(migrating.summary().scheduling_time.samples, 2);
+    assert_eq!(migrating.summary().scheduling_time.total, Duration::from_millis(64));
+    assert_eq!(task(&model, 8).summary().scheduling_time.mean, Some(Duration::ZERO));
+
+    let workers = model.runtime().runtimes()[0].workers();
+    assert_eq!(workers[0].task_groups()[0].scheduling_delays(), [Duration::from_millis(4)]);
+    assert_eq!(workers[0].summary().scheduling_time.samples, 1);
+    assert_eq!(
+        workers[1].task_groups()[0].scheduling_delays(),
+        [Duration::from_millis(60), Duration::ZERO]
+    );
+    assert_eq!(workers[1].summary().scheduling_time.samples, 2);
+}
+
+#[test]
+fn scheduling_report_preserves_the_initial_wait_and_wake_to_poll_populations() {
+    let model = Model::from_snapshot(snapshot(vec![
+        runtime_event(1, 1, 30_000_000, 1, EventKind::TaskMaterialized, Some(1), 7, 17, 20_000_000, 0),
+        runtime_event(1, 2, 31_000_000, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
+        runtime_event(1, 3, 32_000_000, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 1_000_000, 0),
+        runtime_event(2, 1, 35_000_000, 1, EventKind::TaskReady, None, 7, 17, 0, 0),
+        runtime_event(2, 2, 40_000_000, 1, EventKind::TaskPollStarted, Some(2), 7, 17, 5_000_000, 0),
+        runtime_event(2, 3, 41_000_000, 1, EventKind::TaskPollFinished, Some(2), 7, 17, 1_000_000, 0),
+        runtime_event(2, 4, 53_000_000, 1, EventKind::TaskPollStarted, Some(2), 7, 17, 11_000_000, 0),
+        runtime_event(2, 5, 54_000_000, 1, EventKind::TaskPollFinished, Some(2), 7, 17, 1_000_000, 0),
+        runtime_event(2, 6, 80_000_000, 1, EventKind::TaskMaterialized, Some(2), 8, 18, 60_000_000, 0),
+    ]))
+    .unwrap();
+
+    let report = Analyzer::default().analyze(&model);
+    let findings = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::LongSchedulingDelay)
+        .collect::<Vec<_>>();
+    assert_eq!(findings.len(), 2);
+    assert_eq!(findings[0].location, "runtime #1 task #8");
+    assert_eq!(findings[0].evidence, "Recorded initial queue waits: 1; mean 60ms; longest 60ms.");
+    assert_eq!(findings[1].location, "runtime #1 task #7");
+    assert_eq!(
+        findings[1].evidence,
+        "Recorded initial queue waits: 1; mean 20ms; longest 20ms. Recorded ready-to-poll delays: 2; mean 8ms; longest 11ms."
+    );
+}
+
+#[test]
+fn backdated_ready_queues_the_task_until_another_poll_or_a_terminal_event() {
+    let model = Model::from_snapshot(snapshot(vec![
+        runtime_event(1, 1, 100, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
+        runtime_event(1, 2, 200, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 100, 0),
+        runtime_event(1, 3, 150, 1, EventKind::TaskReady, None, 7, 17, 0, 0),
+        runtime_event(1, 4, 205, 1, EventKind::TaskReady, None, 8, 18, 0, 0),
+        runtime_event(1, 5, 210, 1, EventKind::TaskReady, None, 9, 19, 0, 0),
+        runtime_event(1, 6, 220, 1, EventKind::TaskPollStarted, Some(1), 9, 19, 0, 0),
+        runtime_event(1, 7, 230, 1, EventKind::TaskPollFinished, Some(1), 9, 19, 10, 0),
+        runtime_event(1, 8, 240, 1, EventKind::TaskCanceled, None, 10, 20, 0, 0),
+        runtime_event(1, 9, 245, 1, EventKind::TaskReady, None, 10, 20, 0, 0),
+        runtime_event(1, 10, 400, 1, EventKind::TaskCanceled, None, 11, 21, 0, 0),
+        runtime_event(2, 1, 300, 1, EventKind::TaskPollStarted, Some(2), 11, 21, 0, 0),
+        runtime_event(2, 2, 400, 1, EventKind::TaskPollFinished, Some(2), 11, 21, 100, 0),
+        runtime_event(2, 3, 350, 1, EventKind::TaskReady, None, 11, 21, 0, 0),
+    ]))
+    .unwrap();
+
+    assert_eq!(task(&model, 7).state(), &TaskState::Queued);
+    assert_eq!(task(&model, 8).state(), &TaskState::Queued);
+    assert_eq!(task(&model, 9).state(), &TaskState::Waiting);
+    assert_eq!(task(&model, 10).state(), &TaskState::Cancelled);
+    assert_eq!(task(&model, 11).state(), &TaskState::Cancelled);
+}
+
+#[test]
+fn poll_outcome_requires_an_adjacent_completion_or_panic_on_the_same_recorder() {
+    for (kind, thread, sequence, at, runtime, id, expected) in [
+        (EventKind::TaskCompleted, 1, 3, 20, 1, 7, Some(TaskOutcome::Completed)),
+        (EventKind::TaskPanicked, 1, 3, 20, 1, 7, Some(TaskOutcome::Panicked)),
+        (EventKind::TaskCanceled, 1, 3, 20, 1, 7, None),
+        (EventKind::TaskCompleted, 2, 3, 20, 1, 7, None),
+        (EventKind::TaskPanicked, 1, 4, 20, 1, 7, None),
+        (EventKind::TaskCompleted, 1, 3, 21, 1, 7, None),
+        (EventKind::TaskCompleted, 1, 3, 20, 1, 8, None),
+        (EventKind::TaskCompleted, 1, 3, 20, 2, 7, None),
+    ] {
+        let model = Model::from_snapshot(snapshot(vec![
+            runtime_event(1, 1, 10, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
+            runtime_event(1, 2, 20, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 10, 0),
+            runtime_event(thread, sequence, at, runtime, kind, Some(1), id, 17, 0, 0),
+        ]))
+        .unwrap();
+        let id = PollId::new(ThreadId::new(1), EventSequence::new(1), EventSequence::new(2));
+        let poll = task(&model, 7).poll(&id).unwrap();
+        assert_eq!(
+            poll.outcome(),
+            expected.as_ref(),
+            "{kind:?} on recorder {thread} at {sequence}/{at}"
+        );
+        assert_eq!(poll.events().len(), 2);
+    }
+}
+
+#[test]
+fn adjacent_terminal_events_do_not_make_conflicting_polls_eligible() {
+    let model = Model::from_snapshot(snapshot(vec![
+        runtime_event(1, 1, 10, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
+        runtime_event(1, 2, 20, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 10, 0),
+        runtime_event(1, 3, 20, 1, EventKind::TaskCompleted, Some(1), 7, 17, 0, 0),
+        runtime_event(2, 1, 11, 1, EventKind::TaskPollStarted, Some(2), 7, 17, 0, 0),
+        runtime_event(2, 2, 19, 1, EventKind::TaskPollFinished, Some(2), 7, 17, 8, 0),
+        runtime_event(2, 3, 19, 1, EventKind::TaskPanicked, Some(2), 7, 17, 0, 0),
+        runtime_event(2, 4, 30, 1, EventKind::TaskPollStarted, Some(2), 8, 18, 0, 0),
+        runtime_event(2, 5, 40, 1, EventKind::TaskPollFinished, Some(3), 8, 18, 10, 0),
+        runtime_event(2, 6, 40, 1, EventKind::TaskPanicked, Some(3), 8, 18, 0, 0),
+    ]))
+    .unwrap();
+
+    let runtime = &model.runtime().runtimes()[0];
+    assert!(runtime.tasks().all(|task| task.polls().is_empty()));
+    assert_eq!(runtime.diagnostics().skipped_polls(), 3);
+    let diagnostics = runtime.diagnostics().entries().iter().map(|entry| {
+        assert_eq!(entry.runtime_id(), runtime.id());
+        let boundary = model.capture().events().get(&entry.event_id().unwrap()).unwrap();
+        assert_eq!(boundary.kind(), EventKind::TaskPollFinished);
+        (entry.task_id().unwrap().get(), entry.kind().clone())
+    });
+    assert_eq!(
+        diagnostics.collect::<Vec<_>>(),
+        [
+            (7, DiagnosticKind::ConcurrentPoll),
+            (7, DiagnosticKind::ConcurrentPoll),
+            (8, DiagnosticKind::ConflictingPoll)
+        ]
+    );
 }
 
 #[test]
@@ -227,6 +459,8 @@ fn task_history_keeps_actor_occurrences_and_related_object_history_separate() {
     assert_eq!(model.task_history().summary().attributed(), 2);
     assert_eq!(first.events(), 1);
     assert_eq!(second.events(), 1);
+    assert_eq!(first.key(), &first_key);
+    assert_eq!(second.key(), &second_key);
     assert_eq!(first_occurrence.history_id(), second_occurrence.history_id());
     let related = model.task_history().history(first_occurrence.history_id()).unwrap();
     let identity = seismograph_model::ObjectIdentity::Address(ObjectId::new(42));
@@ -349,8 +583,17 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
         runtime_event(11, 2, 6, 1, EventKind::TaskPollStarted, None, 9, 17, 0, 0),
         runtime_event(11, 3, 6, 1, EventKind::TaskPollFinished, None, 9, 17, 0, 0),
         runtime_event(12, 1, 7, 2, EventKind::RuntimeCreated, None, 0, 0, 3, 0),
+        operation_event(12, 2, 8, EventKind::ArcClone, 4),
     ]);
     input.sources.push(encode_source(&source_snapshot).unwrap());
+    input.events.events.last_mut().unwrap().call_stack.push(Address::new(1));
+    input.symbols.push(Symbol {
+        address: Address::new(1),
+        name: Some("example::clone".into()),
+        filename: None,
+        line: None,
+        column: None,
+    });
 
     let model = Model::from_snapshot(input).unwrap();
 
@@ -372,6 +615,14 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
     assert_eq!(task.body_size(), None);
     assert_eq!(task.location().unwrap().file(), "src/task.rs");
     assert_eq!(task.polls().len(), 1);
+
+    let filtered = model
+        .filter(&Filter::parse("crate:example", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    assert_eq!(filtered.capture().events().len(), 1);
+    let runtime = filtered.runtime().get(runtime_id).unwrap();
+    assert_eq!(runtime.name(), "source runtime");
+    assert!(runtime.workers().is_empty());
 }
 
 #[test]
@@ -403,6 +654,9 @@ fn blocking_execution_requires_both_consistent_boundaries() {
     let execution = complete.execution().unwrap();
     assert_eq!(execution.queue_delay(), Duration::from_nanos(4));
     assert_eq!(execution.duration(), Duration::from_nanos(10));
+    assert_eq!(execution.outcome(), &TaskOutcome::Completed);
+    assert_eq!(execution.started_at().ticks(), 10);
+    assert_eq!(execution.finished_at().ticks(), 20);
     assert_eq!(
         execution.events().iter().map(|event| event.id().get()).collect::<Vec<_>>(),
         [2, 3, 4]
@@ -424,6 +678,77 @@ fn blocking_execution_requires_both_consistent_boundaries() {
             .iter()
             .any(|entry| entry.kind() == &DiagnosticKind::ExecutionDurationMismatch)
     );
+}
+
+#[test]
+fn rejected_blocking_executions_link_to_the_retained_finish_without_attributing_work() {
+    let start = || runtime_event(1, 1, 10, 1, EventKind::BlockingTaskStarted, Some(1), 8, 17, 0, 0);
+    let finish = |worker| runtime_event(1, 3, 20, 1, EventKind::BlockingTaskCompleted, Some(worker), 8, 17, 10, 0);
+    let mut sampled = Policy::all(false);
+    sampled.event_sampling = seismograph::recorder::EventSampling::one_in(2).unwrap();
+    for (records, policy, reason) in [
+        (vec![finish(1)], Policy::all(false), DiagnosticKind::MissingExecutionStart),
+        (vec![start(), finish(1)], Policy::all(false), DiagnosticKind::DiscontinuousExecution),
+        (vec![start(), finish(2)], Policy::all(false), DiagnosticKind::ConflictingExecution),
+        (vec![start(), finish(1)], Policy::default(), DiagnosticKind::ExecutionEventsDisabled),
+        (vec![start(), finish(1)], sampled, DiagnosticKind::ExecutionEventsSampled),
+        (
+            vec![start(), operation_event(1, 2, 25, EventKind::ArcClone, 1), finish(1)],
+            Policy::all(false),
+            DiagnosticKind::ReversedExecutionTimestamp,
+        ),
+    ] {
+        let mut input = snapshot(records);
+        input.events.recording.runtime_tasks = policy;
+        let model = Model::from_snapshot(input).unwrap();
+        let runtime = &model.runtime().runtimes()[0];
+        let diagnostics = runtime.diagnostics();
+        let [issue] = diagnostics.entries() else {
+            panic!("expected one rejection for {reason:?}")
+        };
+        assert_eq!(issue.kind(), &reason);
+        assert_eq!(diagnostics.skipped_executions(), 1);
+        assert_eq!(issue.runtime_id(), runtime.id());
+        assert_eq!(issue.task_id(), TaskId::from_raw(8));
+        assert_eq!(
+            model.capture().events().get(&issue.event_id().unwrap()).unwrap().kind(),
+            EventKind::BlockingTaskCompleted
+        );
+        assert!(task(&model, 8).execution().is_none());
+        assert_eq!(model.task_history().summary().attributed(), 0);
+    }
+}
+
+#[test]
+fn runtime_debug_summaries_do_not_expand_descendants_or_raw_events() {
+    let model = Model::from_snapshot(snapshot(vec![
+        runtime_event(1, 1, 1, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
+        runtime_event(1, 2, 8, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 7, 0),
+        runtime_event(2, 1, 1, 1, EventKind::BlockingTaskStarted, Some(2), 8, 18, 0, 0),
+        runtime_event(2, 2, 8, 1, EventKind::BlockingTaskCompleted, Some(2), 8, 18, 7, 0),
+    ]))
+    .unwrap();
+    let runtime = &model.runtime().runtimes()[0];
+    let worker = &runtime.workers()[0];
+    let group = &worker.task_groups()[0];
+    let task_debug = format!("{:?}", task(&model, 7));
+    let poll = format!("{:?}", task(&model, 7).polls()[0]);
+    let execution = format!("{:?}", task(&model, 8).execution().unwrap());
+    for (parent, child) in [
+        (format!("{:?}", model.runtime()), format!("{runtime:?}")),
+        (format!("{runtime:?}"), format!("{worker:?}")),
+        (format!("{worker:?}"), format!("{group:?}")),
+        (format!("{group:?}"), task_debug.clone()),
+        (task_debug, poll.clone()),
+    ] {
+        assert!(!parent.contains(&child), "{parent}");
+    }
+    for measurement in [poll, execution] {
+        assert!(
+            measurement.contains("events: 2") && !measurement.contains("RuntimeEvent"),
+            "{measurement}"
+        );
+    }
 }
 
 fn encode_source(snapshot: &Snapshot) -> Result<SourceSnapshot, &'static str> {

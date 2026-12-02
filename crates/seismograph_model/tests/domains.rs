@@ -4,11 +4,14 @@
 //! Public allocation, primitive, and thread relationship contracts.
 
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
-use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+use seismograph::recorder::event::{
+    Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
+};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, Symbol};
+use seismograph_model::filter::{Filter, RuntimeStackMode};
 use seismograph_model::hotspot::{Analyzer, Category, FindingKind};
 use seismograph_model::operations::{Family as FamilyKind, Operation};
 use seismograph_model::{Label, Model, ObjectIdentity};
@@ -35,6 +38,16 @@ fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
         ]
     );
     assert!(kinds.into_iter().all(|kind| Operation::from_event_kind(kind).is_none()));
+    assert!(
+        Operation::try_from(EventKind::BlockingTaskStarted)
+            .unwrap_err()
+            .to_string()
+            .contains("BlockingTaskStarted")
+    );
+    for operation in Operation::ALL {
+        assert_eq!(Operation::try_from(EventKind::from(operation)).unwrap(), operation);
+        assert!(operation.family().operations().contains(&operation));
+    }
 }
 
 fn event(thread: u64, sequence: u64, timestamp: u64, kind: EventKind, payload: EventPayload, stack: &[u64]) -> Event {
@@ -225,6 +238,54 @@ fn allocations_preserve_full_lifetimes_source_order_aliases_and_saturation() {
 }
 
 #[test]
+fn a_stale_free_at_a_reused_address_does_not_close_the_replacement() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![
+                event(1, 1, 1, EventKind::Allocation, allocation(10, 0, 100, 8), &[]),
+                event(1, 2, 2, EventKind::Reallocation, resize(10, 100, 200, 8, 64), &[]),
+                event(2, 1, 3, EventKind::Allocation, allocation(11, 0, 100, 32), &[42]),
+                event(1, 3, 4, EventKind::Deallocation, allocation(10, 0, 100, 8), &[]),
+                event(1, 4, 5, EventKind::Deallocation, allocation(200, 0, 200, 64), &[]),
+                event(2, 2, 6, EventKind::Deallocation, EventPayload::Object(ObjectId::new(100)), &[42]),
+            ],
+            ..Events::default()
+        },
+        symbols: vec![Symbol {
+            address: Address::new(42),
+            name: Some("app::replacement".into()),
+            filename: None,
+            line: None,
+            column: None,
+        }],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let allocations = model.allocations();
+    assert_eq!((allocations.summary().lifetimes(), allocations.summary().records()), (3, 5));
+    let [moved, replacement, stale] = allocations.lifetimes() else {
+        panic!("expected the moved allocation, its replacement, and an unmatched free")
+    };
+    assert_eq!(moved.records().map(|record| record.event_id().get()).collect::<Vec<_>>(), [0, 1, 4]);
+    assert!(moved.allocation_recorded() && moved.deallocated());
+    assert!(!stale.allocation_recorded() && stale.deallocated());
+    assert_eq!(stale.origin_event_id().get(), 3);
+    assert!(!replacement.deallocated());
+    assert_eq!(allocations.summary().live_bytes(), 32);
+
+    let selected = model
+        .filter(&Filter::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap())
+        .unwrap();
+    assert_eq!(selected.capture().events().len(), 2);
+    let records = selected.allocations().records().collect::<Vec<_>>();
+    let [record] = records.as_slice() else {
+        panic!("the malformed free must remain in the capture but not in an allocation lifetime")
+    };
+    assert_eq!(record.lifetime_id(), replacement.id());
+    assert_eq!(record.event_id(), replacement.origin_event_id());
+}
+
+#[test]
 fn primitives_classify_poison_by_selected_object_and_keep_raw_stack_groups() {
     let mut events = Operation::ALL
         .into_iter()
@@ -318,6 +379,48 @@ fn primitives_classify_poison_by_selected_object_and_keep_raw_stack_groups() {
         .find(|group| group.operation() == Operation::LockPoisonObserved)
         .unwrap();
     assert_eq!((standalone.summary().events(), standalone.summary().threads()), (1, 1));
+}
+
+#[test]
+fn numeric_primitive_samples_join_by_object_not_by_the_measured_value() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![
+                event(
+                    1,
+                    1,
+                    1,
+                    EventKind::MutexContention,
+                    EventPayload::Numeric(NumericEvent {
+                        object_id: ObjectId::new(77),
+                        value: 99,
+                    }),
+                    &[1],
+                ),
+                event(2, 1, 2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(77)), &[2]),
+                event(3, 1, 3, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(99)), &[]),
+                event(4, 1, 4, EventKind::MutexContention, allocation(77, 0, 77, 16), &[]),
+            ],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let summary = model.primitives().summary();
+    assert_eq!((summary.objects(), summary.events(), summary.contentions()), (2, 3, 1));
+    let owner = model.threads().get(ThreadId::new(1)).unwrap();
+    let participants = owner.operations()[0].participants();
+    assert_eq!(
+        participants
+            .iter()
+            .map(|participant| participant.thread_id().get())
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(participants[1].objects()[0].identity(), &ObjectIdentity::Address(ObjectId::new(77)));
+    let malformed = model.threads().get(ThreadId::new(4)).unwrap();
+    assert_eq!(malformed.events().len(), 1);
+    assert!(malformed.operations().is_empty());
 }
 
 fn participant_events() -> Option<Vec<Event>> {
@@ -438,6 +541,41 @@ fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
             .iter()
             .all(|participant| { matches!(participant.objects()[0].identity(), ObjectIdentity::Allocation(_)) })
     );
+}
+
+#[test]
+fn domain_diagnostics_summarize_collections_without_printing_their_children() {
+    fn omits_child(parent: &impl std::fmt::Debug, child: &impl std::fmt::Debug) {
+        assert!(!format!("{parent:?}").contains(&format!("{child:?}")), "expanded child: {child:?}");
+    }
+
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: participant_events().unwrap(),
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let allocations = model.allocations();
+    let lifetime = &allocations.lifetimes()[0];
+    omits_child(allocations, lifetime);
+    omits_child(lifetime, lifetime.records().next().unwrap());
+    omits_child(allocations, &allocations.hotspots()[0]);
+    let owner = &allocations.owners()[0];
+    omits_child(owner, &owner.allocated_histogram());
+
+    let primitives = model.primitives();
+    let mutex = primitives.family(FamilyKind::Mutex).unwrap();
+    omits_child(primitives, mutex);
+    let operation = &mutex.operations()[0];
+    omits_child(mutex, operation);
+    omits_child(operation, &operation.hotspots()[0]);
+
+    let threads = model.threads();
+    let thread = threads.get(ThreadId::new(1)).unwrap();
+    omits_child(threads, thread);
+    omits_child(thread, &thread.operations()[0]);
 }
 
 fn lock_relationship_snapshot() -> DecodedSnapshot {

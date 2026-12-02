@@ -438,8 +438,8 @@ const RUNTIME_WORKERS: &Section = section!("RUNTIME WORKERS";
 const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
     "Spawned at" => "Source file, line and column for the task descriptor. A numeric descriptor appears when the source location is unavailable.",
     "Descriptor not retained" => "The retained ring contains no task event with the descriptor. Every current task event repeats the descriptor.",
-    "Future B" => "Inline future size shared by this asynchronous task type.",
-    "Closure B" => "Inline closure size shared by this blocking task type.",
+    "Future B" => "First recorded inline future size in this group, in bytes. A dash means no task has a recorded size.",
+    "Closure B" => "First recorded inline closure size in this group, in bytes. A dash means no task has a recorded size.",
     "Async tasks" => "The Task event family identifies asynchronous tasks. Poll totals include retained finished and unfinished polls.",
     "Blocking tasks" => "The BlockingTask event family identifies blocking tasks, including tasks that are still queued.",
     "Total" => "All retained tasks of this type on the selected worker.",
@@ -476,7 +476,8 @@ const TASK_EVENTS: &Section = section!("RUNTIME TASK EVENTS";
     "unassigned / ambiguous" => "Capture-wide counts of operations not confidently attributed to one task. They are excluded from this poll's timeline.",
     "Enter / e / Backspace" => "Press Enter on a task or click a poll to select a poll. Press e or Enter to focus its operations. Backspace returns to the poll list.",
     "Home/End" => "Select the first or last row in the focused list. Each page contains up to 25 rows and shows the exact matching total.",
-    "Event stack" => "Select an operation to inspect its captured stack.",
+    "Event stack" => "Select an operation to inspect its captured stack. Press f to switch between application frames and all frames.",
+    "Shift+Up/Down" => "With operations focused, scroll the stack one line without selecting another operation. Left and Right scroll the stack horizontally.",
 );
 
 const IO_RESOURCES: &Section = section!("I/O RESOURCES";

@@ -115,7 +115,10 @@ fn missing_empty_and_distinct_backend_sources_remain_distinct() {
     );
     assert_eq!(native.owners()[0].id(), 1);
     assert_eq!(mimalloc.owners()[0].id(), 2);
-    assert_eq!(native.summary().reserved_bytes(), u64::MAX);
+    assert_eq!(
+        (native.summary().reserved_bytes(), native.summary().pagemap_reserved_bytes()),
+        (u64::MAX, 17)
+    );
     assert_eq!(mimalloc.summary().os_reserved_bytes(), u128::from(u64::MAX) * 2);
     assert_eq!(native.summary().cached_range_bytes(), u128::from(u64::MAX) << 63);
     assert_eq!(both.capture().sources().len(), 2);
@@ -207,6 +210,76 @@ fn owner_wrappers_keep_freshness_and_normalize_recorder_threads() {
         ),
         (native::Freshness::PreviousLease, Some(ThreadId::new(9)), mimalloc::CLASS_COUNT, 1)
     );
+}
+
+#[test]
+fn incomplete_native_inventory_keeps_busy_stale_evidence_but_not_as_a_current_owner() {
+    let snapshot = Snapshot {
+        header: Header {
+            captured_nanos: 80,
+            session_id: 7,
+            round: 12,
+            owner_count: 5,
+            owners_complete: false,
+            publication_enabled: true,
+        },
+        backend: BackendState::Snmalloc(snmalloc::State {
+            owners: vec![
+                native::Owner {
+                    id: 1,
+                    generation: 5,
+                    leased: true,
+                    source: native::ObservationSource::Busy,
+                    observation: Some(native::Observation {
+                        generation: 3,
+                        session_id: 6,
+                        round: 11,
+                        thread_id: 27,
+                        captured_nanos: 50,
+                        ..native::Observation::EMPTY
+                    }),
+                },
+                native::Owner {
+                    id: 2,
+                    generation: 4,
+                    leased: false,
+                    source: native::ObservationSource::Unavailable,
+                    observation: None,
+                },
+            ],
+            global: native::GlobalState::default(),
+        }),
+    };
+    let model = Model::from_snapshot(DecodedSnapshot {
+        sources: vec![source_snapshot(source::ID, &snapshot)],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let heap = model.heaps().native().unwrap();
+    let summary = heap.summary();
+    let source = summary.source();
+    assert_eq!(
+        (source.reported_owners(), source.retained_owners(), source.owners_complete()),
+        (5, 2, false)
+    );
+    assert_eq!(
+        (summary.leased_owners(), summary.observed_owners(), summary.current_owners()),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        (summary.stale_owners(), summary.busy_owners(), summary.unavailable_owners()),
+        (1, 1, 1)
+    );
+    let owner = &heap.owners()[0];
+    let previous = owner.observation().unwrap();
+    assert_eq!(
+        (owner.freshness(), owner.generation(), previous.generation()),
+        (native::Freshness::PreviousLease, 5, 3)
+    );
+    assert_eq!((source.session_id(), source.round(), source.captured_nanos()), (7, 12, 80));
+    assert_eq!((previous.session_id(), previous.round(), previous.captured_nanos()), (6, 11, 50));
+    assert_eq!(previous.thread_id(), Some(ThreadId::new(27)));
+    assert!(heap.owners()[1].observation().is_none());
 }
 
 #[test]

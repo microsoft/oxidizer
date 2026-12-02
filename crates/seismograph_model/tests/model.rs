@@ -16,11 +16,13 @@ use seismograph::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::recorder::{Policies, Policy};
 use seismograph::snapshot::{DecodedSnapshot, SourceId, SourceSnapshot, Symbol};
 use seismograph_model::Model;
+use seismograph_model::operations::{Family, Operation};
+use seismograph_model::task_history::HistoryEvent;
 
 struct FinalModel<'a> {
     events_summary: &'a seismograph_model::EventSummary,
@@ -396,6 +398,9 @@ fn interval_queries_are_half_open_chronological_and_deduplicate_by_event_identit
     assert!(events.in_range(at(2)..at(2)).unwrap().is_empty());
     let union = events.in_ranges(&[at(0)..at(2), at(1)..at(4), at(3)..at(5)]).unwrap();
     assert_eq!(union.iter().map(|event| event.id().get()).collect::<Vec<_>>(), [4, 2, 1, 0, 3, 5]);
+    let disjoint = events.in_ranges(&[at(4)..at(5), at(1)..at(3), at(2)..at(3), at(0)..at(0)]).unwrap();
+    assert_eq!(disjoint.iter().map(|event| event.id().get()).collect::<Vec<_>>(), [2, 1, 0, 5]);
+    assert!(events.in_ranges(&[at(1)..at(3), at(4)..at(3)]).unwrap_err().is_invalid_range());
     let reversed = events.in_range(at(3)..at(2)).unwrap_err();
     assert!(reversed.is_invalid_range());
 }
@@ -463,4 +468,139 @@ fn malformed_and_repeated_known_sources_return_explicit_errors() {
     })
     .unwrap_err();
     assert!(repeated.to_string().contains("multiple runtime sources make the capture ambiguous"));
+    assert!(repeated.is_invalid_source());
+    assert!(std::error::Error::source(&repeated).is_none());
+    assert!(format!("{malformed:?}").contains("InvalidSource"));
+}
+
+#[test]
+fn address_reuse_does_not_join_unrelated_arc_histories() {
+    let object = EventPayload::Object(ObjectId::new(4));
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![
+                event(1, 0, 0, EventKind::ArcClone, object, &[]),
+                event(1, 1, 1, EventKind::ArcCreate, object, &[]),
+                event(1, 2, 2, EventKind::ArcDrop, object, &[]),
+                event(1, 3, 5, EventKind::ArcCreate, object, &[]),
+                event(2, 0, 5, EventKind::ArcDrop, object, &[]),
+                event(2, 1, 6, EventKind::ArcDeref, object, &[]),
+            ],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let histories = model.task_history().histories();
+    let operations = histories
+        .iter()
+        .map(|history| {
+            assert_eq!(history.family(), Family::Arc);
+            assert!(std::ptr::eq(model.task_history().history(history.id()).unwrap(), history));
+            history.events().iter().map(HistoryEvent::operation).collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    // Cross-thread create/drop at one timestamp cannot establish which lifetime came first.
+    assert_eq!(
+        operations,
+        [
+            vec![Operation::ArcClone],
+            vec![Operation::ArcCreate, Operation::ArcDrop],
+            vec![Operation::ArcCreate],
+            vec![Operation::ArcDrop],
+            vec![Operation::ArcDeref],
+        ]
+    );
+}
+
+#[test]
+fn overlapping_poll_and_blocking_execution_preserve_the_event_without_assigning_an_actor() {
+    let lifecycle = |ticks, kind, worker, task, duration| {
+        event(
+            1,
+            ticks,
+            ticks,
+            kind,
+            EventPayload::Runtime(RuntimeEvent {
+                runtime_id: RuntimeId::from_raw(1).unwrap(),
+                worker_id: WorkerId::from_raw(worker),
+                type_id: None,
+                subject_id: task,
+                related_id: 0,
+                value_0: duration,
+                value_1: 0,
+            }),
+            &[],
+        )
+    };
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            recording: Policies {
+                runtime_tasks: Policy::all(false),
+                ..Policies::default()
+            },
+            events: vec![
+                lifecycle(1, EventKind::BlockingTaskStarted, 2, 20, 0),
+                lifecycle(2, EventKind::TaskPollStarted, 1, 10, 0),
+                event(1, 3, 3, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(4)), &[]),
+                lifecycle(4, EventKind::TaskPollFinished, 1, 10, 2),
+                lifecycle(5, EventKind::BlockingTaskCompleted, 2, 20, 4),
+            ],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    assert_eq!((model.runtime().summary().polls, model.runtime().summary().executions), (1, 1));
+    let history = model.task_history();
+    assert_eq!(
+        (
+            history.summary().attributed(),
+            history.summary().ambiguous(),
+            history.summary().unassigned()
+        ),
+        (0, 1, 0)
+    );
+    let item = &history.histories()[0].events()[0];
+    assert!(item.ambiguous());
+    assert!(item.actor().is_none() && item.poll_id().is_none());
+    assert_eq!(
+        model.capture().events().get(item.event_id()).unwrap().kind(),
+        EventKind::MutexAccess
+    );
+}
+
+#[test]
+fn diagnostic_output_summarizes_the_capture_but_keeps_individual_event_evidence() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            clock: EventClock::ProcessMonotonic,
+            events: vec![event(
+                4,
+                7,
+                0,
+                EventKind::MutexAccess,
+                EventPayload::Object(ObjectId::new(5)),
+                &[166],
+            )],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let capture = model.capture();
+    let events = capture.events();
+    let start = capture.instant_anchor().unwrap();
+    let range = events.in_range(start..start + Duration::from_nanos(1)).unwrap();
+    assert_eq!(format!("{range:?}"), "EventRange { len: 1 }");
+    let sample = format!("{:?}", range.iter().next().unwrap());
+    assert!(sample.contains("MutexAccess") && sample.contains("StackId(0)"));
+    for overview in [
+        format!("{model:?}"),
+        format!("{capture:?}"),
+        format!("{events:?}"),
+        format!("{:?}", model.task_history()),
+    ] {
+        assert!(!overview.contains("MutexAccess") && !overview.contains("StackId(0)"), "{overview}");
+    }
 }

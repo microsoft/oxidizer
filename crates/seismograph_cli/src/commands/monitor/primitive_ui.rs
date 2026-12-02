@@ -9,13 +9,12 @@ use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph};
-use seismograph_model::operations::{Family, Operation};
 use seismograph_model::{StackId, primitives};
 
 use super::app::{PrimitiveFocus, PrimitiveHotspotSort, PrimitiveTypeSort, PrimitiveViewState};
 use super::data::{AllocationStackFilter, CapturedSnapshot, PrimitiveSort};
 use super::formatting::{family_label, format_count, primitive_operation_label};
-use super::grid::{self, Column, Grid, Presentation, Source};
+use super::grid::{self, Column, Grid, Page, Presentation, Source};
 use super::mouse::{ListTarget, MouseRows};
 use super::table_ui;
 
@@ -43,7 +42,6 @@ impl StackDetail {
 
 struct TypeRow {
     index: usize,
-    kind: Family,
     label: &'static str,
     events: u64,
     objects: u64,
@@ -52,12 +50,11 @@ struct TypeRow {
 
 struct OperationRow {
     index: usize,
-    operation: Operation,
     label: &'static str,
     events: u64,
     objects: u64,
     threads: u64,
-    hotspots: u64,
+    hotspots: usize,
     contention: bool,
 }
 
@@ -234,7 +231,7 @@ const OPERATION_COLUMNS: &[Column<OperationRow>] = &[
         width: 12,
         alignment: Alignment::Right,
         sortable: true,
-        format: |row| format_count(row.hotspots),
+        format: |row| format_count(u64::try_from(row.hotspots).unwrap_or(u64::MAX)),
         target: ListTarget::PrimitiveOperationHeader(PrimitiveSort::Hotspots),
     },
 ];
@@ -262,17 +259,23 @@ fn hotspot_columns(width: u16) -> [Column<HotspotRow>; 2] {
 
 pub(super) fn total(snapshot: &CapturedSnapshot, view: PrimitiveViewState) -> usize {
     let model = snapshot.model().primitives();
-    let Some(family) = model.families().get(view.primitive_selected) else {
+    if view.focus == PrimitiveFocus::Types {
         return model.families().len();
-    };
-    match view.focus {
-        PrimitiveFocus::Types => model.families().len(),
-        PrimitiveFocus::Operations => family.operations().len(),
-        PrimitiveFocus::Hotspots => family
-            .operations()
-            .get(view.operation_selected)
-            .map_or(0, |operation| operation.hotspots().len()),
     }
+    let Ok(mut queries) = snapshot.ui.primitives.lock() else {
+        return 0;
+    };
+    let types = load_types(&mut queries.types, model, view);
+    let Some(family_index) = types.selected(view.primitive_selected).map(|row| row.index) else {
+        return 0;
+    };
+    let family = &model.families()[family_index];
+    if view.focus == PrimitiveFocus::Operations {
+        return family.operations().len();
+    }
+    load_operations(&mut queries.operations, family_index, family, view)
+        .selected(view.operation_selected)
+        .map_or(0, |row| row.hotspots)
 }
 
 pub(super) fn draw(
@@ -301,16 +304,8 @@ pub(super) fn draw(
     }
 }
 
-fn draw_types(
-    frame: &mut ratatui::Frame<'_>,
-    mouse: &MouseRows,
-    area: Rect,
-    grid: &mut Grid<TypeRow>,
-    snapshot: &CapturedSnapshot,
-    view: PrimitiveViewState,
-) -> Option<(usize, Family)> {
-    let model = snapshot.model().primitives();
-    let types = grid.load(
+fn load_types<'a>(grid: &'a mut Grid<TypeRow>, model: &primitives::Model, view: PrimitiveViewState) -> Page<'a, TypeRow> {
+    grid.load(
         Source::single(0),
         type_sort(view),
         view.type_descending,
@@ -321,7 +316,6 @@ fn draw_types(
                 .enumerate()
                 .map(|(index, family)| TypeRow {
                     index,
-                    kind: family.kind(),
                     label: family_label(family.kind()),
                     events: family.summary().events(),
                     objects: family.summary().objects(),
@@ -331,18 +325,28 @@ fn draw_types(
         },
         |left, right| compare_types(left, right, view),
         view.primitive_selected,
-    );
+    )
+}
+
+fn draw_types(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    types: &Page<'_, TypeRow>,
+    snapshot: &CapturedSnapshot,
+    view: PrimitiveViewState,
+) {
     grid::draw(
         frame,
         mouse,
         area,
-        &types,
+        types,
         Presentation {
             title: " Primitive Types ".into(),
             detail: None,
             context: format!(
                 " · {} retained primitive · {} source accepted · {} overwritten",
-                format_count(model.summary().events()),
+                format_count(snapshot.model().primitives().summary().events()),
                 format_count(snapshot.source_total_events()),
                 format_count(snapshot.source_lost_events())
             ),
@@ -362,19 +366,15 @@ fn draw_types(
             },
         },
     );
-    types.selected(view.primitive_selected).map(|row| (row.index, row.kind))
 }
 
-fn draw_operations(
-    frame: &mut ratatui::Frame<'_>,
-    mouse: &MouseRows,
-    area: Rect,
-    grid: &mut Grid<OperationRow>,
+fn load_operations<'a>(
+    grid: &'a mut Grid<OperationRow>,
     family_index: usize,
     family: &primitives::Family,
     view: PrimitiveViewState,
-) -> Option<(usize, Operation)> {
-    let operations = grid.load(
+) -> Page<'a, OperationRow> {
+    grid.load(
         Source::single(u64::try_from(family_index).unwrap_or(u64::MAX)),
         operation_sort(view),
         view.descending,
@@ -385,24 +385,32 @@ fn draw_operations(
                 .enumerate()
                 .map(|(index, operation)| OperationRow {
                     index,
-                    operation: operation.operation(),
                     label: primitive_operation_label(operation.operation()),
                     events: operation.summary().events(),
                     objects: operation.summary().objects(),
                     threads: operation.summary().threads(),
-                    hotspots: u64::try_from(operation.hotspots().len()).unwrap_or(u64::MAX),
+                    hotspots: operation.hotspots().len(),
                     contention: operation.operation().is_contention(),
                 })
                 .collect()
         },
         |left, right| compare_operations(left, right, view),
         view.operation_selected,
-    );
+    )
+}
+
+fn draw_operations(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    operations: &Page<'_, OperationRow>,
+    view: PrimitiveViewState,
+) {
     grid::draw(
         frame,
         mouse,
         area,
-        &operations,
+        operations,
         Presentation {
             title: " Operations ".into(),
             context: String::new(),
@@ -423,7 +431,6 @@ fn draw_operations(
             },
         },
     );
-    operations.selected(view.operation_selected).map(|row| (row.index, row.operation))
 }
 
 fn draw_capture(
@@ -438,32 +445,27 @@ fn draw_capture(
         .primitives
         .lock()
         .map_err(|error| format!("The primitive cache is unavailable after a panic: {error}"))?;
-    let selected_type = draw_types(frame, mouse, areas[0], &mut queries.types, snapshot, view);
+    let model = snapshot.model().primitives();
+    let types = load_types(&mut queries.types, model, view);
+    draw_types(frame, mouse, areas[0], &types, snapshot, view);
     if areas[1..].iter().all(|area| area.is_empty()) {
         return Ok(());
     }
-    let Some((family_index, family_kind)) = selected_type else {
+    let Some(family_index) = types.selected(view.primitive_selected).map(|row| row.index) else {
         draw_dependents(frame, &areas[1..], "Select a primitive type to inspect its operations.");
         return Ok(());
     };
-    let family = snapshot
-        .model()
-        .primitives()
-        .family(family_kind)
-        .expect("a selected family row comes from the same primitive model");
-    let selected_operation = draw_operations(frame, mouse, areas[1], &mut queries.operations, family_index, family, view);
+    let family = &model.families()[family_index];
+    let operations = load_operations(&mut queries.operations, family_index, family, view);
+    draw_operations(frame, mouse, areas[1], &operations, view);
     if areas[2..].iter().all(|area| area.is_empty()) {
         return Ok(());
     }
-    let Some((operation_index, operation_kind)) = selected_operation else {
+    let Some(operation_index) = operations.selected(view.operation_selected).map(|row| row.index) else {
         draw_dependents(frame, &areas[2..], "Select an operation to inspect its hotspots.");
         return Ok(());
     };
-    let operation = family
-        .operations()
-        .iter()
-        .find(|group| group.operation() == operation_kind)
-        .expect("a selected operation row comes from the same family");
+    let operation = &family.operations()[operation_index];
     let source = Source::values([
         u64::try_from(family_index).unwrap_or(u64::MAX),
         u64::try_from(operation_index).unwrap_or(u64::MAX),

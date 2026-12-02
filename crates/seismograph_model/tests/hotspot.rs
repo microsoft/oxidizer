@@ -8,6 +8,7 @@
 mod snapshots;
 
 use seismograph::recorder::Policies;
+use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
@@ -176,6 +177,100 @@ fn built_in_contention_uses_retained_model_evidence_and_customer_thresholds() {
     assert_eq!(finding.location, "app::lock (src/lib.rs:42)");
     assert!(finding.evidence.contains("Contention events: 49"));
     assert!(matches!(finding.source, Some(FindingSource::Stack(_))));
+}
+
+#[test]
+fn source_locations_distinguish_same_named_files_without_checkout_prefixes() {
+    let paths = [
+        r"C:\private\checkout\crates\writer\src\lib.rs",
+        "/private/checkout/crates/reader/src/lib.rs",
+        "/private/first/src/shared.rs",
+        r"\\private\crates\build-server\checkout\src\shared.rs",
+        "relative/lib.rs",
+    ];
+    let events = (1..=u64::try_from(paths.len()).unwrap())
+        .map(|id| allocation_event(id, 1 << 20, id))
+        .collect();
+    let symbols = paths
+        .iter()
+        .enumerate()
+        .map(|(i, file)| Symbol {
+            address: Address::new(u64::try_from(i).unwrap() + 1),
+            name: None,
+            filename: Some((*file).into()),
+            line: Some(12),
+            column: None,
+        })
+        .collect();
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events,
+            ..Events::default()
+        },
+        symbols,
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::default().analyze(&model);
+    let locations = report
+        .findings
+        .iter()
+        .map(|finding| finding.location.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(locations.len(), paths.len());
+    assert!(locations.contains(r"crates\writer\src\lib.rs:12"));
+    assert!(locations.contains("crates/reader/src/lib.rs:12"));
+    assert!(locations.contains("relative/lib.rs:12"));
+    assert!(locations.contains("shared.rs:12 [source 1]"));
+    assert!(locations.contains("shared.rs:12 [source 2]"));
+}
+
+fn allocation_event(id: u64, size: u64, frame: u64) -> Event {
+    Event {
+        thread_id: ThreadId::new(1),
+        sequence: EventSequence::new(id),
+        timestamp: EventTimestamp::from_ticks(id),
+        kind: EventKind::Allocation,
+        payload: EventPayload::Allocation(Allocation {
+            allocation_id: AllocationId::new(id),
+            event_thread_id: EventThreadId::new(1),
+            heap_id: HeapId::new(1),
+            heap_kind: HeapKind::General,
+            freed_after_heap_release: false,
+            address: Address::new(id),
+            size,
+            alignment: 8,
+        }),
+        call_stack: vec![Address::new(frame)],
+    }
+}
+
+#[test]
+fn repeated_large_allocations_report_traffic_separately_from_live_bytes() {
+    let mut free = allocation_event(1, 1 << 29, 1);
+    free.kind = EventKind::Deallocation;
+    free.sequence = EventSequence::new(3);
+    free.timestamp = EventTimestamp::from_ticks(3);
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![allocation_event(1, 1 << 29, 1), allocation_event(2, 1 << 29, 1), free],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::new(Config {
+        high_allocation_count: 2,
+        ..Config::default()
+    })
+    .analyze(&model);
+    let [finding] = report.findings.as_slice() else {
+        panic!("expected one combined allocation finding")
+    };
+    assert_eq!(finding.title, "Large repeated allocations");
+    assert!(finding.evidence.contains("total allocated: 1.00 GiB; largest: 512.00 MiB"));
+    assert!(finding.evidence.contains("no recorded free: 1 (512.00 MiB"));
+    assert!(finding.next_step.contains("Capture allocation stacks with application symbols"));
 }
 
 #[test]

@@ -168,7 +168,7 @@ impl FilterIndex {
             .allocations
             .iter()
             .enumerate()
-            .filter_map(|(index, allocation)| filter.accepts(&matches[allocation.stack.0]).then_some(index))
+            .filter_map(|(index, allocation)| filter.accepts(matches[allocation.stack.0]).then_some(index))
             .collect();
         self.capture_with_model(
             model,

@@ -3,7 +3,7 @@
 
 //! Chronological operations attributed to one selected task poll.
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::widgets::Paragraph;
@@ -27,6 +27,7 @@ pub(super) struct Queries {
     poll: Option<(TaskKey, PollIdentity)>,
     rows: Vec<OccurrenceRow>,
     event: Option<(EventId, TaskEvent)>,
+    stack_scroll_limit: usize,
 }
 
 struct OccurrenceRow {
@@ -120,9 +121,14 @@ pub(super) fn draw(
         queries.event = None;
     }
     let attribution = snapshot.model().task_history().summary();
+    let controls = if view.detail_mode == RuntimeDetailMode::Events {
+        "Shift+Up/Down: scroll stack"
+    } else {
+        "e: focus operations"
+    };
     frame.render_widget(
         Paragraph::new(format!(
-            "Task #{} | poll {} | capture: {} unassigned, {} ambiguous | e: focus operations | F1: details",
+            "Task #{} | poll {} | capture: {} unassigned, {} ambiguous | {controls} | F1: details",
             task.task_id,
             index + 1,
             attribution.unassigned(),
@@ -138,7 +144,8 @@ pub(super) fn draw(
     {
         queries.event = presented_event(snapshot, row).map(|event| (row.event_id.clone(), event));
     }
-    super::ui::task_events_ui::draw_event_stack(frame, stack, queries.event.as_ref().map(|(_, event)| event), view.events);
+    queries.stack_scroll_limit =
+        super::ui::task_events_ui::draw_event_stack(frame, stack, queries.event.as_ref().map(|(_, event)| event), view.events);
 }
 
 fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, page: &Page<'_, OccurrenceRow>, view: RuntimeViewState) {
@@ -195,15 +202,18 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
     );
 }
 
-pub(super) fn handle_key(code: KeyCode, view: &mut TaskEventsViewState, snapshot: &CapturedSnapshot) -> bool {
-    let total = snapshot
-        .ui
-        .task_history
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .rows
-        .len();
-    if grid::navigate(code, &mut view.event_selected, total) {
+pub(super) fn handle_key(code: KeyCode, modifiers: KeyModifiers, view: &mut TaskEventsViewState, snapshot: &CapturedSnapshot) -> bool {
+    let queries = snapshot.ui.task_history.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if modifiers == KeyModifiers::SHIFT && matches!(code, KeyCode::Up | KeyCode::Down) {
+        let scroll = view.stack_scroll.min(queries.stack_scroll_limit);
+        view.stack_scroll = if code == KeyCode::Up {
+            scroll.saturating_sub(1)
+        } else {
+            scroll.saturating_add(1).min(queries.stack_scroll_limit)
+        };
+        return true;
+    }
+    if grid::navigate(code, &mut view.event_selected, queries.rows.len()) {
         view.stack_scroll = 0;
         view.stack_horizontal_scroll = 0;
         return true;

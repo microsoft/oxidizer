@@ -21,8 +21,14 @@ impl Analysis for RuntimeAnalysis {
         // A task can run on multiple workers. The runtime owns one copy of each task's samples.
         for task in model.runtime().runtimes().iter().flat_map(crate::runtime::Runtime::tasks) {
             match task.kind() {
-                TaskKind::Asynchronous if !task.polls().is_empty() => {
-                    sites.entry(Site::of(task)).or_default().observe(task, config);
+                TaskKind::Asynchronous if task.initial_queue_wait().is_some() || !task.polls().is_empty() => {
+                    let site = sites.entry(Site::of(task)).or_default();
+                    if let Some(wait) = task.initial_queue_wait() {
+                        site.initial_waits.observe(wait.duration, task);
+                    }
+                    if !task.polls().is_empty() {
+                        site.observe(task, config);
+                    }
                 }
                 TaskKind::Blocking => {
                     if let Some(execution) = task.execution() {
@@ -94,6 +100,15 @@ impl Samples {
     fn source(&self) -> Option<FindingSource> {
         self.stack.clone().map(FindingSource::Stack)
     }
+
+    fn evidence(&self, metric: &str) -> String {
+        format!(
+            "Recorded {metric}: {}; mean {}; longest {}.",
+            format_count(self.count),
+            self.mean(),
+            display(self.maximum)
+        )
+    }
 }
 
 #[derive(Default)]
@@ -104,6 +119,7 @@ struct AsyncSite {
     slow_polls: u64,
     slow: Samples,
     polls: Samples,
+    initial_waits: Samples,
     delays: Samples,
 }
 
@@ -154,23 +170,37 @@ impl AsyncSite {
                 source: self.slow.source(),
             });
         }
-        for (samples, scheduling) in [(&self.polls, false), (&self.delays, true)] {
-            if samples.count == 0 || !config.is_long_async_poll(signed(samples.maximum), samples.count) {
+        let longest_delay =
+            if (self.initial_waits.maximum, self.initial_waits.stack.is_some()) > (self.delays.maximum, self.delays.stack.is_some()) {
+                &self.initial_waits
+            } else {
+                &self.delays
+            };
+        for (samples, count, scheduling) in [
+            (&self.polls, self.polls.count, false),
+            (longest_delay, self.initial_waits.count + self.delays.count, true),
+        ] {
+            if count == 0 || !config.is_long_async_poll(signed(samples.maximum), count) {
                 continue;
             }
-            let (kind, title, metric, explanation, advice) = if scheduling {
+            let (kind, title, evidence, explanation, advice) = if scheduling {
                 (
                     FindingKind::LongSchedulingDelay,
                     "Ready tasks waited for an async worker",
-                    "ready-to-poll delays",
+                    [(&self.initial_waits, "initial queue waits"), (&self.delays, "ready-to-poll delays")]
+                        .into_iter()
+                        .filter(|(timing, _)| timing.count != 0)
+                        .map(|(timing, metric)| timing.evidence(metric))
+                        .collect::<Vec<_>>()
+                        .join(" "),
                     "This is time waiting to run, not time executing. Other tasks can hold workers in long polls, or the workload can exceed available worker capacity.",
-                    "Check other tasks for long polls. If workers stay busy and CPU is available, test more async workers. If CPU is saturated, add CPU capacity or scale out. Compare ready-to-poll delay at the same load.",
+                    "Check other tasks for long polls. If workers stay busy and CPU is available, test more async workers. If CPU is saturated, add CPU capacity or scale out. Compare scheduling delay at the same load.",
                 )
             } else {
                 (
                     FindingKind::LongAsyncPoll,
                     "Long async task polls",
-                    "poll durations",
+                    samples.evidence("poll durations"),
                     "This task held a worker during a poll. Adding workers does not shorten that poll.",
                     "Profile the code run by this task, starting with synchronous I/O and long CPU loops. Compare the longest poll and request latency after moving or splitting that work.",
                 )
@@ -184,12 +214,7 @@ impl AsyncSite {
                 kind,
                 title: title.into(),
                 location: site.to_string(),
-                evidence: format!(
-                    "Recorded {metric}: {}; mean {}; longest {}.",
-                    format_count(samples.count),
-                    samples.mean(),
-                    display(samples.maximum)
-                ),
+                evidence,
                 explanation: explanation.into(),
                 next_step: advice.into(),
                 score: nanos(samples.maximum),

@@ -66,8 +66,7 @@ fn cache_event(tier: u64, fallback: Option<u64>, kind: EventKind) -> Event {
     }
 }
 
-#[test]
-fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() {
+fn io_with_repeated_and_reassigned_operations() -> Model {
     use EventKind::{IoReadFinished as RF, IoReadStarted as RS, IoWriteFinished as WF, IoWriteStarted as WS};
 
     let mut events = vec![
@@ -88,9 +87,11 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     final_payload.buffer_id = None;
     final_payload.resource_kind = IoResourceKind::NamedPipe;
     final_payload.outcome = IoOutcome::Canceled;
+    events[3].thread_id = ThreadId::new(8);
+    events[3].call_stack.clear();
     io_payload(&mut events[1]).unwrap().outcome = IoOutcome::Error;
     io_payload(&mut events[4]).unwrap().outcome = IoOutcome::Error;
-    let model = Model::from_snapshot(DecodedSnapshot {
+    Model::from_snapshot(DecodedSnapshot {
         events: Events {
             clock: EventClock::ProcessMonotonic,
             total_events: u64::try_from(events.len()).unwrap(),
@@ -99,8 +100,12 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
         },
         ..DecodedSnapshot::default()
     })
-    .unwrap();
+    .unwrap()
+}
 
+#[test]
+fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() {
+    let model = io_with_repeated_and_reassigned_operations();
     snapshots::assert_debug_snapshot!(
         "io_domain",
         (
@@ -153,6 +158,10 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     assert_eq!(operation.duration(), Some(Duration::ZERO));
     let owner = model.io().get(IoResourceId::from_raw(u64::MAX).unwrap()).unwrap();
     assert!(std::ptr::eq(operation, &raw const owner.operations()[0]));
+    assert_eq!(
+        model.io().operations().map(|operation| operation.id().get()).collect::<Vec<_>>(),
+        [2, 3, 4, 5, u64::MAX]
+    );
 
     let finish_only = model.io().operation(IoOperationId::from_raw(2).unwrap()).unwrap();
     let start_only = model.io().operation(IoOperationId::from_raw(3).unwrap()).unwrap();
@@ -161,7 +170,29 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     assert_eq!(repeated.finished_at(), Some(EventTimestamp::from_ticks(13)));
     assert_eq!(finish_only.duration(), None);
     assert_eq!(start_only.duration(), None);
+    assert_eq!(finish_only.timestamp(), EventTimestamp::from_ticks(u64::MAX));
+    assert_eq!(start_only.timestamp(), EventTimestamp::from_ticks(0));
+    assert!(start_only.last_failure_event_id().is_none());
     assert_eq!(repeated.duration(), Some(Duration::from_nanos(6)));
+}
+
+#[test]
+fn io_reassignment_keeps_the_failed_finish_on_its_original_resource() {
+    let model = io_with_repeated_and_reassigned_operations();
+    let operation = model.io().operation(IoOperationId::from_raw(u64::MAX).unwrap()).unwrap();
+    let owner = model.io().get(operation.resource_id()).unwrap();
+    let last = owner.events().get(&operation.last_event_id()).unwrap();
+    assert_eq!(
+        (last.kind(), operation.thread_id(), operation.stack_id()),
+        (EventKind::IoWriteFinished, ThreadId::new(8), None)
+    );
+    let failed = operation.last_failure_event_id().unwrap();
+    assert_eq!(operation.events().get(&failed).unwrap().kind(), EventKind::IoReadFinished);
+    assert_eq!(
+        model.io().get(IoResourceId::from_raw(2).unwrap()).unwrap().last_failure_event_id(),
+        Some(failed)
+    );
+    assert!(owner.last_failure_event_id().is_none());
 }
 
 #[test]
@@ -208,9 +239,12 @@ fn cache_with_all_outcomes() -> Model {
     ]
     .map(|kind| cache_event(u64::MAX, None, kind))
     .to_vec();
+    let mut fallback = cache_event(u64::MAX, Some(2), EventKind::CacheRefreshHit);
+    fallback.thread_id = ThreadId::new(9);
+    fallback.call_stack.clear();
     events.extend([
         cache_event(u64::MAX, Some(0), EventKind::CacheHit),
-        cache_event(u64::MAX, Some(2), EventKind::CacheRefreshHit),
+        fallback,
         cache_event(1, None, EventKind::CacheInserted),
         cache_event(u64::MAX - 1, Some(u64::MAX), EventKind::CacheMiss),
     ]);
@@ -247,7 +281,8 @@ fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
         )
     );
     assert_eq!(model.cache().tiers().len(), 4);
-    assert_eq!(model.cache().summary().hit_ratio(), ExactRatio::new(4, 16));
+    let hit_ratio = model.cache().summary().hit_ratio().unwrap();
+    assert_eq!((hit_ratio.numerator(), hit_ratio.denominator()), (4, 16));
     assert_eq!(model.cache().summary().miss_ratio(), ExactRatio::new(5, 16));
     assert_eq!(model.cache().summary().error_ratio(), ExactRatio::new(7, 16));
     let primary = model
@@ -293,6 +328,43 @@ fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
     let wide = ExactRatio::new(u64::MAX - 1, u64::MAX).unwrap();
     assert!(wide.is_at_least_percent(99));
     assert_eq!(wide.percent(), 99);
+}
+
+#[test]
+fn cache_outcomes_point_back_to_the_recorded_kind_thread_and_stack() {
+    let model = cache_with_all_outcomes();
+    for tier in model.cache().tiers() {
+        for operation in tier.operations() {
+            let event = model.capture().events().get(&operation.event_id()).unwrap();
+            assert_eq!(operation.outcome().event_kind(), event.kind());
+            assert_eq!(operation.thread_id(), event.thread_id());
+            assert_eq!(operation.stack_id(), event.stack_id());
+        }
+    }
+}
+
+#[test]
+fn io_and_cache_reject_retained_events_without_the_required_payload() {
+    for (event, expected) in [
+        (
+            cache_event(1, None, EventKind::IoReadFinished),
+            "retained I/O event does not contain an I/O payload",
+        ),
+        (
+            io_event(EventKind::CacheHit, 1, 1, 1, 1),
+            "retained cache event does not contain an object or numeric payload",
+        ),
+    ] {
+        let error = Model::from_snapshot(DecodedSnapshot {
+            events: Events {
+                events: vec![event],
+                ..Events::default()
+            },
+            ..DecodedSnapshot::default()
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
 }
 
 #[test]

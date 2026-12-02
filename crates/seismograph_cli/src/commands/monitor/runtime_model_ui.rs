@@ -61,6 +61,7 @@ struct WorkerRow {
     maximum_poll: Option<u64>,
     average_scheduling: Option<u64>,
     maximum_scheduling: Option<u64>,
+    scheduling_samples: u64,
     runs: u64,
     succeeded: u64,
     canceled: u64,
@@ -82,6 +83,7 @@ struct GroupRow {
     polls_or_runs: u64,
     average_wait: Option<u64>,
     maximum_wait: Option<u64>,
+    wait_samples: u64,
     average_duration: Option<u64>,
     maximum_duration: Option<u64>,
 }
@@ -172,14 +174,9 @@ fn draw_capture(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, areas: [Rect;
         selected
     };
     if !areas[1].is_empty() {
-        let detail = worker_index.map(|worker_index| worker_detail(snapshot, runtime, worker_index));
-        if let Some(worker_index) = worker_index
-            && queries
-                .worker_detail
-                .as_ref()
-                .is_none_or(|(key, _)| *key != (runtime_id, worker_index))
-        {
-            queries.worker_detail = detail.map(|detail| ((runtime_id, worker_index), detail));
+        let selected = worker_index.map(|index| (runtime_id, index));
+        if queries.worker_detail.as_ref().map(|(key, _)| *key) != selected {
+            queries.worker_detail = selected.map(|key| (key, worker_detail(snapshot, runtime, key.1)));
         }
         super::ui::runtime_ui::draw_worker_activity(
             frame,
@@ -333,6 +330,7 @@ fn worker_row(worker_index: usize, worker: &Worker) -> WorkerRow {
         maximum_poll: summary.poll_time.maximum.map(duration_nanos),
         average_scheduling: summary.scheduling_time.mean.map(duration_nanos),
         maximum_scheduling: summary.scheduling_time.maximum.map(duration_nanos),
+        scheduling_samples: summary.scheduling_time.samples,
         runs: summary.executions,
         succeeded: outcomes.completed,
         canceled: outcomes.canceled,
@@ -434,6 +432,7 @@ fn group_row(group_index: usize, group: &TaskGroup) -> GroupRow {
         },
         average_wait: wait.mean.map(duration_nanos),
         maximum_wait: wait.maximum.map(duration_nanos),
+        wait_samples: wait.samples,
         average_duration: duration.mean.map(duration_nanos),
         maximum_duration: duration.maximum.map(duration_nanos),
     }
@@ -1117,6 +1116,29 @@ fn task_metrics(task: &Task, worker: Option<WorkerId>) -> ExecutionMetrics {
     let mut metrics = ExecutionMetrics::default();
     let mut ready = Vec::new();
     let mut ready_samples = Vec::new();
+    append_async_metrics(task, worker, &mut metrics, &mut ready, &mut ready_samples);
+    metrics.ready = union(&ready).into();
+    metrics.ready_samples = ready_samples.into();
+    metrics.finish(None);
+    metrics
+}
+
+fn append_async_metrics(
+    task: &Task,
+    worker: Option<WorkerId>,
+    metrics: &mut ExecutionMetrics,
+    ready: &mut Vec<Interval>,
+    ready_samples: &mut Vec<u64>,
+) {
+    let mut record_delay = |end: u64, delay: u64| {
+        ready_samples.push(delay);
+        if let Some(start) = end.checked_sub(delay) {
+            ready.push(Interval { start, end });
+        }
+    };
+    if let Some(wait) = task.initial_queue_wait().filter(|wait| wait.worker == worker) {
+        record_delay(wait.activated_at.ticks(), duration_nanos(wait.duration));
+    }
     for poll in task.polls().iter().filter(|poll| poll.worker() == worker) {
         let interval = Interval {
             start: poll.started_at().ticks(),
@@ -1134,17 +1156,9 @@ fn task_metrics(task: &Task, worker: Option<WorkerId>) -> ExecutionMetrics {
             }),
         });
         if let Some(delay) = scheduling {
-            ready_samples.push(delay);
-            ready.push(Interval {
-                start: interval.start.saturating_sub(delay),
-                end: interval.start,
-            });
+            record_delay(interval.start, delay);
         }
     }
-    metrics.ready = union(&ready).into();
-    metrics.ready_samples = ready_samples.into();
-    metrics.finish(None);
-    metrics
 }
 
 fn worker_detail(snapshot: &CapturedSnapshot, runtime: &seismograph_model::runtime::Runtime, worker_index: usize) -> RuntimeWorkerSummary {
@@ -1157,31 +1171,7 @@ fn worker_detail(snapshot: &CapturedSnapshot, runtime: &seismograph_model::runti
     let mut outcomes = TaskOutcomeSummary::default();
     for group in worker.task_groups() {
         for task in group.tasks() {
-            for poll in task.polls().iter().filter(|poll| poll.worker() == worker.key().worker_id()) {
-                let interval = Interval {
-                    start: poll.started_at().ticks(),
-                    end: poll.finished_at().ticks(),
-                };
-                let delay = poll.scheduling_delay().map(duration_nanos);
-                metrics.polls.push(interval);
-                metrics.poll_samples.push(duration_nanos(poll.duration()));
-                metrics.poll_executions.push(PollExecution {
-                    interval,
-                    scheduling_delay_nanos: delay,
-                    identity: Some(PollIdentity {
-                        thread_id: poll.id().thread_id().get(),
-                        finish_sequence: poll.id().finish_sequence().get(),
-                    }),
-                });
-                if let Some(delay) = delay {
-                    scheduling.push(delay);
-                    ready.push(Interval {
-                        start: interval.start.saturating_sub(delay),
-                        end: interval.start,
-                    });
-                }
-                extend_window(&mut window, interval);
-            }
+            append_async_metrics(task, worker.key().worker_id(), &mut metrics, &mut ready, &mut scheduling);
             if let Some(execution) = task
                 .execution()
                 .filter(|execution| Some(execution.worker()) == worker.key().worker_id())
@@ -1197,6 +1187,9 @@ fn worker_detail(snapshot: &CapturedSnapshot, runtime: &seismograph_model::runti
                 );
             }
         }
+    }
+    for &interval in metrics.polls.iter().chain(&ready) {
+        extend_window(&mut window, interval);
     }
     metrics.ready = union(&ready).into();
     metrics.ready_samples = scheduling.clone().into();
@@ -1439,7 +1432,7 @@ fn worker_style(row: &WorkerRow, column: usize) -> Style {
         || (column == 10
             && row
                 .maximum_scheduling
-                .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls)))
+                .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.scheduling_samples)))
         || (column == 10
             && row
                 .maximum_queue
@@ -1489,7 +1482,7 @@ fn group_style(row: &GroupRow, column: usize) -> Style {
     let hot = match column {
         6 => row.maximum_wait.is_some_and(|value| {
             let duration = signed_duration(value);
-            config.is_long_async_poll(duration, row.polls_or_runs) || config.is_long_blocking_queue(duration, row.polls_or_runs)
+            config.is_long_async_poll(duration, row.wait_samples) || config.is_long_blocking_queue(duration, row.wait_samples)
         }),
         8 => row.maximum_duration.is_some_and(|value| {
             let duration = signed_duration(value);
@@ -1671,6 +1664,67 @@ mod tests {
             ..seismograph::snapshot::DecodedSnapshot::default()
         })
         .unwrap()
+    }
+
+    #[test]
+    fn scheduling_metrics_include_activation_without_attaching_it_to_the_first_poll() {
+        let timed = |sequence, ticks, kind, task, worker, value| Event {
+            timestamp: EventTimestamp::from_ticks(ticks),
+            ..event(sequence, kind, task, worker, value)
+        };
+        let snapshot = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
+            events: Events {
+                recording: Policies {
+                    runtime_tasks: Policy::all(false),
+                    ..Policies::default()
+                },
+                events: vec![
+                    timed(1, 0, EventKind::WorkerStarted, 1, Some(1), 1),
+                    timed(2, 20_000_000, EventKind::TaskMaterialized, 7, Some(1), 15_000_000),
+                    timed(3, 24_000_000, EventKind::TaskPollStarted, 7, Some(1), 0),
+                    timed(4, 25_000_000, EventKind::TaskPollFinished, 7, Some(1), 1_000_000),
+                    timed(5, 27_000_000, EventKind::TaskReady, 7, None, 0),
+                    timed(6, 28_000_000, EventKind::TaskPollStarted, 7, Some(1), 0),
+                    timed(7, 29_000_000, EventKind::TaskPollFinished, 7, Some(1), 1_000_000),
+                    timed(8, 30_000_000, EventKind::TaskMaterialized, 8, Some(1), 12_000_000),
+                ],
+                ..Events::default()
+            },
+            ..seismograph::snapshot::DecodedSnapshot::default()
+        })
+        .unwrap();
+        let runtime = &snapshot.model().runtime().runtimes()[0];
+        let worker = &runtime.workers()[0];
+        let group = &worker.task_groups()[0];
+        let metrics = task_metrics(group.tasks().next().unwrap(), worker.key().worker_id());
+        assert_eq!(&*metrics.ready_samples, &[15_000_000, 1_000_000]);
+        assert_eq!(
+            &*metrics.ready,
+            &[
+                Interval {
+                    start: 5_000_000,
+                    end: 20_000_000
+                },
+                Interval {
+                    start: 27_000_000,
+                    end: 28_000_000
+                }
+            ]
+        );
+        assert_eq!(metrics.poll_executions[0].scheduling_delay_nanos, None);
+        assert_eq!(metrics.poll_executions[1].scheduling_delay_nanos, Some(1_000_000));
+        let detail = worker_detail(&snapshot, runtime, 0);
+        assert_eq!(detail.scheduling_samples, [15_000_000, 1_000_000, 12_000_000]);
+        assert_eq!(
+            detail.window,
+            Some(TimeWindow {
+                start: 5_000_000,
+                end: 30_000_000
+            })
+        );
+        // Three waits cross the highlight threshold even though only two polls finished.
+        assert_eq!(worker_style(&worker_row(0, worker), 10).fg, Some(Color::Yellow));
+        assert_eq!(group_style(&group_row(0, group), 6).fg, Some(Color::Yellow));
     }
 
     #[test]
