@@ -593,7 +593,7 @@ impl<A: Allocator + Clone> Arena<A> {
 
 #[cfg(test)]
 mod tests {
-    use super::Arena;
+    use super::{Alloc, Arena};
 
     #[test]
     fn fill_iter_raw_uses_existing_chunk() {
@@ -603,5 +603,17 @@ mod tests {
         let slice = arena.alloc_slice_fill_iter_raw(3, [1_u8, 2, 3].into_iter()).unwrap();
 
         assert_eq!(slice, [1, 2, 3]);
+    }
+
+    #[test]
+    fn oversized_clone_returns_the_initialized_slice_in_one_attempt() {
+        let arena = Arena::builder().max_normal_alloc(4096).build();
+        let input = alloc::vec![alloc::string::String::from("first"); 512];
+
+        let slice = arena.refill_or_alloc_oversized_slice_clone(&input).unwrap().unwrap();
+        // SAFETY: the helper returns a fresh slice of initialized elements with no other owner.
+        let slice = unsafe { Alloc::from_mut(slice) };
+
+        assert_eq!(&*slice, input.as_slice());
     }
 }

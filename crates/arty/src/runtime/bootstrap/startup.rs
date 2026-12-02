@@ -11,6 +11,7 @@ use crate::runtime::config::RuntimeConfig;
 use crate::runtime::dispatch::{DispatcherClient, DispatcherCore};
 use crate::runtime::error::Error;
 use crate::runtime::handle::Runtime;
+use crate::runtime::monitoring::Monitoring;
 use crate::runtime::shutdown::Shutdown;
 use crate::runtime::worker::{WorkerJoiner, asynchronous};
 
@@ -40,36 +41,22 @@ fn build_with_processors(
             .expect("the number is either hardcoded or validated in the builder, so can never be zero"),
         prepared.shutdown,
         prepared.hook_registrations,
+        Some(prepared.monitoring),
     );
     let dispatcher_client = DispatcherClient::new(dispatcher);
-    #[cfg(any(test, feature = "monitor"))]
-    dispatcher_client.set_diagnostics(
-        prepared
-            .diagnostics
-            .as_ref()
-            .map(crate::runtime::monitoring::RuntimeDiagnostics::handle),
-    );
     let mut join_handles = Vec::with_capacity(workers.len());
     for worker in workers {
         join_handles.push(worker.activate(dispatcher_client.clone()));
     }
     let worker_joiner = WorkerJoiner::new(join_handles);
-    let runtime = Runtime::with_dispatcher(dispatcher_client, worker_joiner);
-    #[cfg(any(test, feature = "monitor"))]
-    let runtime = {
-        let mut runtime = runtime;
-        runtime.set_diagnostics(prepared.diagnostics);
-        runtime
-    };
-    Ok(runtime)
+    Ok(Runtime::with_dispatcher(dispatcher_client, worker_joiner))
 }
 
 struct PreparedWorkers<W> {
     workers: Vec<W>,
     shutdown: Shutdown,
     hook_registrations: Vec<crate::runtime::hook::HookRegistration>,
-    #[cfg(any(test, feature = "monitor"))]
-    diagnostics: Option<crate::runtime::monitoring::RuntimeDiagnostics>,
+    monitoring: Monitoring,
 }
 
 fn prepare_workers<W>(
@@ -80,30 +67,26 @@ fn prepare_workers<W>(
     environment: impl FnOnce(&str) -> Option<String>,
     mut start: impl FnMut(asynchronous::StartOptions) -> W,
 ) -> Result<PreparedWorkers<W>, Error> {
-    let name = processor_config.name;
-    name.validate()?;
+    processor_config.name.validate()?;
     let processors = processor_config.workers_policy.select(available)?;
 
     let worker_count = processors.len();
     let mut workers = Vec::with_capacity(worker_count);
+    let monitoring = Monitoring::from_config(&processor_config, worker_count)?;
+    let RuntimeConfig {
+        name,
+        stack_size,
+        blocking_pool_policy,
+        hook_registrations,
+        ..
+    } = processor_config;
 
     // Respect the RUST_MIN_STACK environment variable if set and larger than the configured stack size.
-    let stack_size = select_stack_size(processor_config.stack_size, environment);
-    let monitor_options = processor_config.monitor_options;
-    let hook_registrations = processor_config
-        .hook_registrations
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stack_size = select_stack_size(stack_size, environment);
+    let hook_registrations = hook_registrations.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     let shutdown = Shutdown::default();
     let io_runtime = IoRuntime::new(observed::Sink::noop());
-    let blocking_pools = processor_config.blocking_pool_policy.into_pools(name.clone())?;
-    #[cfg(any(test, feature = "monitor"))]
-    let (diagnostics, monitor_options) = {
-        let diagnostics = crate::runtime::monitoring::RuntimeDiagnostics::start(monitor_options.policy(), &name, worker_count)?;
-        let mut monitor_options = monitor_options;
-        monitor_options.set_runtime(diagnostics.as_ref().map(crate::runtime::monitoring::RuntimeDiagnostics::handle));
-        (diagnostics, monitor_options)
-    };
+    let blocking_pools = blocking_pool_policy.into_pools(name.clone())?;
 
     for (worker_index, processor) in processors.into_iter().enumerate() {
         workers.push(start(asynchronous::StartOptions {
@@ -116,7 +99,6 @@ fn prepare_workers<W>(
             blocking_pools: blocking_pools.clone(),
             shutdown: shutdown.clone(),
             io_runtime: io_runtime.clone(),
-            monitor_options: monitor_options.for_worker(),
             hook_registrations: hook_registrations.clone(),
         }));
     }
@@ -125,8 +107,7 @@ fn prepare_workers<W>(
         workers,
         shutdown,
         hook_registrations,
-        #[cfg(any(test, feature = "monitor"))]
-        diagnostics,
+        monitoring,
     })
 }
 
@@ -176,14 +157,14 @@ mod tests {
         );
         let started = std::cell::Cell::new(false);
         let hardware = fake_hardware(1);
-        let result = crate::runtime::monitoring::RuntimeDiagnostics::with_test_io(io, || {
+        let result = crate::runtime::monitoring::Monitoring::with_test_io(io, || {
             prepare_workers(
                 RuntimeConfig {
                     name: crate::runtime::config::RuntimeName::default(),
                     workers_policy: WorkersPolicy::exactly(1),
                     stack_size: NonZero::new(16_384).unwrap(),
                     blocking_pool_policy: BlockingPoolPolicy::shared(),
-                    monitor_options: MonitorPolicy::enabled().into(),
+                    monitor_policy: MonitorPolicy::enabled(),
                     hook_registrations: std::sync::Mutex::new(Vec::new()),
                 },
                 &InactiveClock::new_isolated(),
@@ -213,7 +194,7 @@ mod tests {
                     workers_policy: WorkersPolicy::at_most(2),
                     stack_size: NonZero::new(16_385).unwrap(),
                     blocking_pool_policy: BlockingPoolPolicy::shared(),
-                    monitor_options: MonitorOptions::default(),
+                    monitor_policy: MonitorPolicy::default(),
                     hook_registrations: std::sync::Mutex::new(Vec::new()),
                 },
                 &InactiveClock::new_isolated(),
@@ -265,7 +246,6 @@ mod tests {
     use thread_aware::{Thread, ThreadAware};
 
     use super::*;
-    use crate::runtime::config::MonitorOptions;
     use crate::runtime::policy::{BlockingPoolPolicy, MonitorPolicy, WorkersPolicy};
 
     thread_local! {
@@ -339,11 +319,7 @@ mod tests {
         const WORKERS: usize = 16;
 
         let hardware = fake_hardware(PROCESSORS);
-        let runtime = runtime_with_processors(
-            WorkersPolicy::exactly(WORKERS),
-            MonitorPolicy::disabled().into(),
-            &hardware.processors(),
-        );
+        let runtime = runtime_with_processors(WorkersPolicy::exactly(WORKERS), MonitorPolicy::disabled(), &hardware.processors());
         let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
         let scheduler = cx.scheduler().clone();
         let counts = DriverCounts {
@@ -399,7 +375,7 @@ mod tests {
         const PROCESSORS: usize = 4;
 
         let hardware = fake_hardware(PROCESSORS);
-        let runtime = runtime_with_processors(WorkersPolicy::at_most(16), MonitorPolicy::disabled().into(), &hardware.processors());
+        let runtime = runtime_with_processors(WorkersPolicy::at_most(16), MonitorPolicy::disabled(), &hardware.processors());
         let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
         let workers: HashSet<_> = cx
             .control()
@@ -419,7 +395,7 @@ mod tests {
         const PROCESSORS: usize = 4;
 
         let hardware = fake_hardware(PROCESSORS);
-        let runtime = runtime_with_processors(WorkersPolicy::all(), MonitorPolicy::disabled().into(), &hardware.processors());
+        let runtime = runtime_with_processors(WorkersPolicy::all(), MonitorPolicy::disabled(), &hardware.processors());
         let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
         let workers: HashSet<_> = cx
             .control()
@@ -439,14 +415,14 @@ mod tests {
         ))
     }
 
-    fn runtime_with_processors(policy: WorkersPolicy, monitor_options: MonitorOptions, processors: &ProcessorSet) -> Runtime {
+    fn runtime_with_processors(policy: WorkersPolicy, monitor_policy: MonitorPolicy, processors: &ProcessorSet) -> Runtime {
         build_with_processors(
             RuntimeConfig {
                 name: crate::runtime::config::RuntimeName::default(),
                 workers_policy: policy,
                 stack_size: NonZero::new(2 * 1024 * 1024).unwrap(),
                 blocking_pool_policy: BlockingPoolPolicy::shared(),
-                monitor_options,
+                monitor_policy,
                 hook_registrations: std::sync::Mutex::new(Vec::new()),
             },
             &InactiveClock::new_isolated(),

@@ -336,22 +336,18 @@ BqPhJRu3mmiSimquZzZdlYs=\n\
     }
 
     #[test]
-    #[cfg(windows)]
     #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn gamma_round2_windows_connector_retains_protocol_alpn_and_identity() {
+    fn connector_builder_receives_protocol_alpn_and_identity() {
         let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).unwrap();
         let tls = TlsOptions::builder_native_tls()
             .client_identity(identity)
             .supported_http_versions(&[http::Version::HTTP_11])
             .build();
-        let backend = crate::TlsBackendBuilder::new().build_backend(tls).unwrap();
-        let crate::TlsBackend::NativeTls(backend) = backend else {
-            panic!("explicit native options must produce a native connector");
-        };
-        let state = format!("{:?}", backend.connector());
-        assert!(state.contains("min_protocol: Some(Tlsv12)"), "{state}");
-        assert!(state.contains("cert: Some("), "{state}");
-        assert!(state.contains("alpn: [\"http/1.1\"]"), "{state}");
+        let (backend, observed) = calls::record(false, || crate::TlsBackendBuilder::new().build_backend(tls));
+        assert!(matches!(backend.unwrap(), crate::TlsBackend::NativeTls(_)));
+        assert!(matches!(observed.min_protocol, Some(native_tls::Protocol::Tlsv12)));
+        assert_eq!(observed.identity_calls, 1);
+        assert_eq!(observed.alpns, ["http/1.1"]);
     }
 
     #[test]

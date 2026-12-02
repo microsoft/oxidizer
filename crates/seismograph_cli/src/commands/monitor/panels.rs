@@ -6,15 +6,17 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders};
 
-use super::app::{AllocatorBackend, App, MonitorTab, RuntimeFocus, Screen};
+use super::app::{AllocatorBackend, App, MonitorTab, Screen};
 
-pub(super) const TABS: [(MonitorTab, &str); 8] = [
+pub(super) const TABS: [(MonitorTab, &str); 10] = [
     (MonitorTab::Info, "  Info  "),
-    (MonitorTab::Heaps, " Native v4 "),
+    (MonitorTab::Hotspots, " Hotspots "),
+    (MonitorTab::Heaps, " Allocator "),
     (MonitorTab::Allocations, "  Allocations  "),
     (MonitorTab::Primitives, "  Primitives  "),
     (MonitorTab::Threads, "  Threads  "),
     (MonitorTab::Runtime, "  Runtime  "),
+    (MonitorTab::RuntimeTask, " Runtime Task "),
     (MonitorTab::Io, "  I/O  "),
     (MonitorTab::Cache, "  Cache  "),
 ];
@@ -52,21 +54,28 @@ enum Split {
     ThreadStack,
     RuntimeRows,
     RuntimeColumns,
-    RuntimeActivityRows,
-    RuntimeStatistics,
+    RuntimeTaskColumns,
+    RuntimeTaskDetails,
+    RuntimeTaskRows,
+    RuntimeTaskSummaryRows,
+    RuntimeTaskPollColumns,
+    RuntimeTaskDurationColumns,
+    RuntimeTaskEventColumns,
+    RuntimeTaskStackColumns,
     Io,
     Cache,
+    Hotspots,
 }
 
 #[derive(Default)]
 pub(super) struct Panels {
     pub(super) rows: super::mouse::MouseRows,
-    sizes: [Option<Constraint>; 19],
+    sizes: [Option<Constraint>; 26],
     dragging: Option<(MonitorTab, Split)>,
 }
 
 pub(super) struct Arrangement {
-    pub(super) areas: [Rect; 5],
+    pub(super) areas: [Rect; 8],
     dividers: Vec<Divider>,
 }
 
@@ -78,32 +87,19 @@ struct Divider {
 }
 
 impl Panels {
-    pub(super) fn runtime_compact(area: Rect) -> bool {
-        area.width < 110 || area.height < 32
-    }
-
-    /// The renderer and mouse routing use the same focus-dependent geometry.
-    pub(super) fn arrange_runtime(&self, area: Rect, focus: RuntimeFocus) -> Arrangement {
-        if !Self::runtime_compact(area) {
-            return self.arrange(MonitorTab::Runtime, area);
-        }
-        let mut areas = [Rect::default(); 5];
-        areas[match focus {
-            RuntimeFocus::Workers => 0,
-            RuntimeFocus::Tasks => 1,
-            RuntimeFocus::Activity => 3,
-            RuntimeFocus::Events => 4,
-        }] = area;
-        Arrangement {
-            areas,
-            dividers: Vec::new(),
-        }
+    /// Places Worker Activity beside the selected worker list.
+    pub(super) fn arrange_runtime(&self, area: Rect) -> Arrangement {
+        self.arrange(MonitorTab::Runtime, area)
     }
 
     pub(super) fn cancel_drag(&mut self) {
         self.dragging = None;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one layout dispatcher keeps every tab's draggable split hierarchy together"
+    )]
     pub(super) fn arrange(&self, tab: MonitorTab, area: Rect) -> Arrangement {
         let mut dividers = Vec::new();
         let mut split = |id, direction, parent, default| {
@@ -123,7 +119,7 @@ impl Panels {
             }
             [first, second]
         };
-        let mut areas = [Rect::default(); 5];
+        let mut areas = [Rect::default(); 8];
         match tab {
             MonitorTab::Info => {
                 let [activity, bottom] = split(Split::Info, Direction::Vertical, area, Constraint::Percentage(45));
@@ -135,7 +131,7 @@ impl Panels {
                 let [tiers, details] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(rest);
                 let [buckets, side] = split(Split::HeapColumns, Direction::Horizontal, details, Constraint::Percentage(52));
                 let [hotspots, stack] = split(Split::HeapStack, Direction::Vertical, side, Constraint::Percentage(52));
-                areas = [summary, tiers, buckets, hotspots, stack];
+                areas[..5].copy_from_slice(&[summary, tiers, buckets, hotspots, stack]);
             }
             MonitorTab::Allocations => {
                 [areas[0], areas[1]] = split(Split::Allocations, Direction::Vertical, area, Constraint::Percentage(58));
@@ -148,24 +144,70 @@ impl Panels {
             }
             MonitorTab::Threads => {
                 let [top, bottom] = split(Split::ThreadRows, Direction::Vertical, area, Constraint::Percentage(42));
-                let [threads, operations] = split(Split::ThreadColumns, Direction::Horizontal, top, Constraint::Percentage(36));
-                let [participants, rest] = split(Split::ThreadParticipants, Direction::Horizontal, bottom, Constraint::Percentage(30));
+                let [threads, operations] = split(Split::ThreadColumns, Direction::Horizontal, top, Constraint::Percentage(45));
+                let [participants, rest] = split(Split::ThreadParticipants, Direction::Horizontal, bottom, Constraint::Percentage(38));
                 let [objects, stack] = split(Split::ThreadStack, Direction::Horizontal, rest, Constraint::Percentage(43));
-                areas = [threads, operations, participants, objects, stack];
+                areas[..5].copy_from_slice(&[threads, operations, participants, objects, stack]);
             }
             MonitorTab::Runtime => {
-                let [workers, rest] = split(Split::RuntimeRows, Direction::Vertical, area, Constraint::Length(10));
-                let [middle, events] = split(Split::RuntimeActivityRows, Direction::Vertical, rest, Constraint::Percentage(45));
-                let [tasks, charts] = split(Split::RuntimeColumns, Direction::Horizontal, middle, Constraint::Percentage(55));
-                let [worker_activity, statistics] =
-                    split(Split::RuntimeStatistics, Direction::Horizontal, charts, Constraint::Percentage(50));
-                areas = [workers, tasks, worker_activity, statistics, events];
+                let [top, bottom] = split(Split::RuntimeRows, Direction::Vertical, area, Constraint::Percentage(38));
+                let [workers, activity] = split(Split::RuntimeColumns, Direction::Horizontal, top, Constraint::Percentage(60));
+                let [types, lower] = split(Split::RuntimeTaskColumns, Direction::Vertical, bottom, Constraint::Length(10));
+                let [tasks, preview] = split(Split::RuntimeTaskDetails, Direction::Horizontal, lower, Constraint::Percentage(55));
+                areas[..5].copy_from_slice(&[workers, activity, types, tasks, preview]);
+            }
+            MonitorTab::RuntimeTask => {
+                let [top, bottom] = split(Split::RuntimeTaskRows, Direction::Vertical, area, Constraint::Percentage(48));
+                let [summary, metrics] = split(Split::RuntimeTaskSummaryRows, Direction::Vertical, top, Constraint::Percentage(45));
+                let [polls, durations] = split(
+                    Split::RuntimeTaskPollColumns,
+                    Direction::Horizontal,
+                    metrics,
+                    Constraint::Length(42),
+                );
+                let [poll_duration, scheduling_delay] = split(
+                    Split::RuntimeTaskDurationColumns,
+                    Direction::Horizontal,
+                    durations,
+                    Constraint::Percentage(50),
+                );
+                let [notice, events] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(bottom);
+                let [operations, event_details] = split(
+                    Split::RuntimeTaskEventColumns,
+                    Direction::Horizontal,
+                    events,
+                    Constraint::Length(32),
+                );
+                let [occurrences, stack] = split(
+                    Split::RuntimeTaskStackColumns,
+                    Direction::Horizontal,
+                    event_details,
+                    Constraint::Percentage(55),
+                );
+                areas = [
+                    summary,
+                    polls,
+                    poll_duration,
+                    scheduling_delay,
+                    notice,
+                    operations,
+                    occurrences,
+                    stack,
+                ];
             }
             MonitorTab::Io => {
-                [areas[0], areas[1]] = split(Split::Io, Direction::Horizontal, area, Constraint::Percentage(48));
+                [areas[0], areas[1]] = split(Split::Io, Direction::Vertical, area, Constraint::Percentage(35));
             }
             MonitorTab::Cache => {
-                [areas[0], areas[1]] = split(Split::Cache, Direction::Horizontal, area, Constraint::Percentage(55));
+                [areas[0], areas[1]] = split(Split::Cache, Direction::Vertical, area, Constraint::Percentage(35));
+            }
+            MonitorTab::Hotspots => {
+                let direction = if area.width >= 110 {
+                    Direction::Horizontal
+                } else {
+                    Direction::Vertical
+                };
+                [areas[0], areas[1]] = split(Split::Hotspots, direction, area, Constraint::Percentage(44));
             }
         }
         Arrangement { areas, dividers }
@@ -212,7 +254,11 @@ impl App {
             self.panels.cancel_drag();
             return;
         }
-        if self.recording_configuration_popup.is_some() || self.filters.popup.is_some() || self.capture_started_at.is_some() {
+        if self.recording_configuration_popup.is_some()
+            || self.task_search_popup.is_some()
+            || self.filters.popup.is_some()
+            || self.capture_started_at.is_some()
+        {
             self.panels.dragging = None;
             return;
         }
@@ -266,11 +312,7 @@ impl App {
             }
             return;
         }
-        if tab == MonitorTab::Runtime && Panels::runtime_compact(content) {
-            self.panels.cancel_drag();
-        } else {
-            self.panels.handle_mouse(event, tab, content);
-        }
+        self.panels.handle_mouse(event, tab, content);
         if self.panels.dragging.is_none() {
             self.handle_row_click(event, area);
         }
@@ -311,7 +353,7 @@ mod tests {
         let mut panels = Panels::default();
         panels.sizes[Split::Io as usize] = Some(Constraint::Length(99));
         let layout = panels.arrange(MonitorTab::Io, Rect::new(0, 0, 100, 20));
-        assert_eq!((layout.areas[0].width, layout.areas[1].width), (97, 3));
+        assert_eq!((layout.areas[0].height, layout.areas[1].height), (17, 3));
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         let mut app = App::with_io(io);
         app.panels.dragging = Some((MonitorTab::Io, Split::Io));
@@ -337,7 +379,7 @@ mod tests {
 
     #[test]
     fn gamma_survivor_tab_mouse_rows_match_tiny_connected_layout() {
-        for (height, expected) in [(3, MonitorTab::Info), (4, MonitorTab::Heaps)] {
+        for (height, expected) in [(3, MonitorTab::Info), (4, MonitorTab::Hotspots)] {
             let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
             let mut app = App::with_io(io);
             app.screen = Screen::Offline {
@@ -375,7 +417,7 @@ mod tests {
         let mut panels = Panels::default();
         let area = Rect::new(5, 3, 100, 40);
         let before = panels.arrange(MonitorTab::Runtime, area).areas;
-        let divider = before[1].y;
+        let divider = before[2].y;
         panels.handle_mouse(
             mouse(MouseEventKind::Down(MouseButton::Left), 10, divider),
             MonitorTab::Runtime,
@@ -392,6 +434,49 @@ mod tests {
         );
         panels.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 10, 5), MonitorTab::Runtime, area);
         assert_eq!(panels.arrange(MonitorTab::Runtime, area).areas, after);
+    }
+
+    #[test]
+    fn every_runtime_task_view_divider_is_draggable() {
+        let area = Rect::new(0, 0, 180, 60);
+        let expected = [
+            Split::RuntimeTaskRows,
+            Split::RuntimeTaskSummaryRows,
+            Split::RuntimeTaskPollColumns,
+            Split::RuntimeTaskDurationColumns,
+            Split::RuntimeTaskEventColumns,
+            Split::RuntimeTaskStackColumns,
+        ];
+        let arrangement = Panels::default().arrange(MonitorTab::RuntimeTask, area);
+        assert_eq!(
+            arrangement.dividers.iter().map(|divider| divider.split).collect::<Vec<_>>(),
+            expected
+        );
+
+        for expected_split in expected {
+            let mut panels = Panels::default();
+            let arrangement = panels.arrange(MonitorTab::RuntimeTask, area);
+            let divider = arrangement.dividers.iter().find(|divider| divider.split == expected_split).unwrap();
+            let down = match divider.direction {
+                Direction::Horizontal => (divider.hit.x, divider.parent.y + divider.parent.height / 2),
+                Direction::Vertical => (divider.parent.x + divider.parent.width / 2, divider.hit.y),
+            };
+            let drag = match divider.direction {
+                Direction::Horizontal => (divider.hit.x.saturating_add(8).min(divider.parent.right() - 1), divider.hit.y),
+                Direction::Vertical => (divider.hit.x, divider.hit.y.saturating_add(5).min(divider.parent.bottom() - 1)),
+            };
+            panels.handle_mouse(
+                mouse(MouseEventKind::Down(MouseButton::Left), down.0, down.1),
+                MonitorTab::RuntimeTask,
+                area,
+            );
+            panels.handle_mouse(
+                mouse(MouseEventKind::Drag(MouseButton::Left), drag.0, drag.1),
+                MonitorTab::RuntimeTask,
+                area,
+            );
+            assert!(panels.sizes[expected_split as usize].is_some());
+        }
     }
 
     #[test]
@@ -429,6 +514,7 @@ mod tests {
                 MonitorTab::Runtime,
                 MonitorTab::Io,
                 MonitorTab::Cache,
+                MonitorTab::Hotspots,
             ] {
                 assert!(
                     panels
@@ -483,16 +569,16 @@ mod tests {
         let terminal = Rect::new(0, 0, 180, 44);
         let content = Rect::new(0, 3, 180, 40);
         let before = app.panels.arrange(MonitorTab::Runtime, content).areas;
-        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 10, before[1].y), terminal);
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 10, before[2].y), terminal);
         assert!(app.panels.dragging.is_some());
         app.handle_key(KeyCode::F(1));
         assert!(app.panels.dragging.is_none());
         app.panels.rows.begin(terminal);
         app.panels
             .rows
-            .register(before[0], 1, 0, 1, super::super::mouse::ListTarget::RuntimeWorkers);
+            .register(before[0], 1, 0, 1, super::super::mouse::ListTarget::AsynchronousWorkers);
         app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 2, before[0].y + 2), terminal);
-        assert_eq!(app.runtime_view.focus, super::super::app::RuntimeFocus::Workers);
+        assert_eq!(app.runtime_view.focus, super::super::app::RuntimeWorkersFocus::Asynchronous);
         app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 10, 33), terminal);
         app.handle_key(KeyCode::Esc);
         app.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 10, 33), terminal);
@@ -548,35 +634,27 @@ mod tests {
                 tab_at(area, 24, 9),
                 tab_at(Rect::new(0, 0, 1, 1), 0, 0),
             ],
-            [None, None, None, None, Some(MonitorTab::Info), Some(MonitorTab::Heaps), None, None],
+            [
+                None,
+                None,
+                None,
+                None,
+                Some(MonitorTab::Info),
+                Some(MonitorTab::Hotspots),
+                None,
+                None
+            ],
         );
     }
 
     #[test]
-    fn runtime_narrow_focus_collapses_without_overlaps_or_drag_targets() {
-        let panels = Panels::default();
-        let area = Rect::new(3, 4, 80, 20);
-        for (focus, index) in [
-            (RuntimeFocus::Workers, 0),
-            (RuntimeFocus::Tasks, 1),
-            (RuntimeFocus::Activity, 3),
-            (RuntimeFocus::Events, 4),
-        ] {
-            let arrangement = panels.arrange_runtime(area, focus);
-            assert_eq!(arrangement.areas[index], area);
-            assert_eq!(arrangement.areas.iter().filter(|area| !area.is_empty()).count(), 1);
-            assert!(arrangement.dividers.is_empty());
-        }
-    }
-
-    #[test]
-    fn task_events_do_not_replace_the_dashboard_when_focused() {
+    fn runtime_layout_keeps_activity_beside_workers_and_tasks_below_types() {
         let panels = Panels::default();
         let area = Rect::new(0, 3, 180, 56);
-        assert_eq!(
-            panels.arrange_runtime(area, RuntimeFocus::Events).areas,
-            panels.arrange_runtime(area, RuntimeFocus::Tasks).areas,
-        );
+        let areas = panels.arrange_runtime(area).areas;
+        assert_eq!((areas[0].y, areas[1].y, areas[0].height), (areas[1].y, areas[0].y, areas[1].height));
+        assert_eq!((areas[2].x, areas[3].x, areas[2].width), (area.x, area.x, area.width));
+        assert_eq!(areas[2].bottom(), areas[3].y);
     }
 
     #[test]
@@ -601,61 +679,5 @@ mod tests {
         let after = panels.arrange(MonitorTab::Info, area).areas;
         assert_eq!(after[0], before[0]);
         assert_eq!(after[2].width, before[2].width + 10);
-    }
-
-    #[test]
-    fn statistics_divider_resizes_only_the_two_compact_charts() {
-        let mut panels = Panels::default();
-        let area = Rect::new(0, 3, 180, 56);
-        let before = panels.arrange_runtime(area, RuntimeFocus::Events).areas;
-        let divider = (before[3].x, before[3].y + 2);
-        panels.handle_mouse(
-            mouse(MouseEventKind::Down(MouseButton::Left), divider.0, divider.1),
-            MonitorTab::Runtime,
-            area,
-        );
-        panels.handle_mouse(
-            mouse(MouseEventKind::Drag(MouseButton::Left), divider.0 + 8, divider.1),
-            MonitorTab::Runtime,
-            area,
-        );
-        panels.handle_mouse(
-            mouse(MouseEventKind::Up(MouseButton::Left), divider.0 + 8, divider.1),
-            MonitorTab::Runtime,
-            area,
-        );
-        let after = panels.arrange_runtime(area, RuntimeFocus::Events).areas;
-        assert_eq!((after[0], after[1], after[4]), (before[0], before[1], before[4]));
-        assert_eq!((after[2].width, after[3].width), (before[2].width + 8, before[3].width - 8));
-        assert_eq!(after[2].right(), after[3].x);
-    }
-
-    #[test]
-    fn runtime_dashboard_places_half_width_charts_above_events_and_retains_dragging() {
-        let mut panels = Panels::default();
-        let area = Rect::new(0, 3, 180, 56);
-        let before = panels.arrange_runtime(area, RuntimeFocus::Tasks).areas;
-        assert_eq!((before[0].height, before[4].width), (10, 180));
-        assert_eq!(before[2].right(), before[3].x);
-        assert!(before[2].width.abs_diff(before[3].width) <= 1);
-        assert!(before[2].width <= 41);
-        assert_eq!(
-            (before[1].bottom(), before[2].bottom(), before[3].bottom()),
-            (before[4].y, before[4].y, before[4].y)
-        );
-        panels.handle_mouse(
-            mouse(MouseEventKind::Down(MouseButton::Left), 5, before[4].y),
-            MonitorTab::Runtime,
-            area,
-        );
-        panels.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 5, 35), MonitorTab::Runtime, area);
-        panels.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 5, 35), MonitorTab::Runtime, area);
-        let after = panels.arrange_runtime(area, RuntimeFocus::Activity).areas;
-        assert_eq!(after[0], before[0]);
-        assert_eq!(
-            (after[1].bottom(), after[2].bottom(), after[3].bottom(), after[4].y),
-            (35, 35, 35, 35)
-        );
-        assert_eq!(after[4].right(), area.right());
     }
 }
