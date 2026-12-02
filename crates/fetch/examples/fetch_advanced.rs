@@ -39,7 +39,8 @@ async fn main() -> Result<(), ohno::AppError> {
     utils::init_tracing();
 
     // Create a client with custom transport and resilience options.
-    let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::default())
+    // The sink prints the request events and the connection events.
+    let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::new(utils::print_sink()))
         // Use a custom rustls certificate verifier.
         .tls_options(TlsOptions::builder_rustls().server_certificate_verifier(custom_verifier).build())
         // Keep active and idle connections alive with periodic probes.
