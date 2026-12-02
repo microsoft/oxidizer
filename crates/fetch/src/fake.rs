@@ -12,8 +12,9 @@ use bytesbuf::mem::{MemoryShared, OpaqueMemory};
 #[doc(no_inline)]
 pub use http_extensions::FakeHandler;
 use http_extensions::HttpBodyBuilder;
+use observed::Sink;
 use thread_aware::ThreadAware;
-use tick::Clock;
+use tick::{Clock, ClockControl};
 
 use crate::custom::{CustomContext, CustomDeps, Isolation};
 use crate::handlers::TransportHandler;
@@ -21,35 +22,45 @@ use crate::{HttpClient, HttpClientBuilder};
 
 /// Dependencies for fake HTTP operations.
 ///
-/// The test binary supplies the clock and memory provider.
+/// Fake clients require a clock and an `observed` sink. `FakeDeps::default()` and
+/// `FakeDeps::from(&clock)` use [`Sink::noop()`](Sink::noop), which drops every event.
 #[derive(Debug, Clone, ThreadAware)]
 pub struct FakeDeps {
     /// Clock for testing time-based operations.
     pub clock: Clock,
     /// Memory provider for fake HTTP body allocations.
     pub memory: OpaqueMemory,
-}
-
-impl FakeDeps {
-    /// Creates fake-client dependencies from application-owned test resources.
-    #[must_use]
-    pub fn new(clock: &Clock, memory: impl MemoryShared) -> Self {
-        Self {
-            clock: clock.clone(),
-            memory: OpaqueMemory::new(memory),
-        }
-    }
+    /// Sink for `observed` telemetry.
+    pub sink: Sink,
 }
 
 impl Default for FakeDeps {
     fn default() -> Self {
-        Self::new(&tick::ClockControl::new().to_clock(), HttpBodyBuilder::new_fake())
+        Self::with_clock(&ClockControl::new().to_clock(), Sink::noop())
     }
 }
 
 impl From<&Clock> for FakeDeps {
     fn from(clock: &Clock) -> Self {
-        Self::new(clock, HttpBodyBuilder::new_fake())
+        Self::with_clock(clock, Sink::noop())
+    }
+}
+
+impl FakeDeps {
+    /// Creates fake-client dependencies with application-owned test resources.
+    #[must_use]
+    pub fn new(clock: &Clock, memory: impl MemoryShared, sink: Sink) -> Self {
+        Self {
+            clock: clock.clone(),
+            memory: OpaqueMemory::new(memory),
+            sink,
+        }
+    }
+
+    /// Creates demo fake-client dependencies with the shared test memory provider.
+    #[must_use]
+    pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
+        Self::new(clock, HttpBodyBuilder::new_fake(), sink)
     }
 }
 
@@ -63,13 +74,10 @@ impl HttpClient {
     /// ```
     /// # use std::time::Duration;
     /// # use fetch::HttpClient;
-    /// # use fetch::fake::FakeDeps;
     /// # use http::StatusCode;
-    /// # use bytesbuf::mem::GlobalPool;
-    /// # use tick::Clock;
+    /// # use fetch::fake::FakeDeps;
     /// async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// # let deps = FakeDeps::new(&Clock::new_frozen(), GlobalPool::new());
-    /// let client = HttpClient::builder_fake(StatusCode::NOT_FOUND, deps)
+    /// let client = HttpClient::builder_fake(StatusCode::NOT_FOUND, FakeDeps::default())
     ///     .connect_timeout(Duration::from_millis(100))
     ///     .insecure_allow_http()
     ///     .build();
@@ -94,6 +102,7 @@ impl HttpClient {
             CustomDeps {
                 clock: deps.clock,
                 memory: deps.memory,
+                sink: deps.sink,
                 extras: handler,
             },
         )
@@ -179,12 +188,12 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn fake_builder_custom_clock() {
-        let system_time = SystemTime::UNIX_EPOCH + Duration::from_secs(2);
-        let clock = tick::ClockControl::new_at(system_time).to_clock();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let clock = tick::ClockControl::new_at(time).to_clock();
 
         let _client = HttpClient::builder_fake(FakeHandler::never_completes(), &clock)
             .custom_pipeline(move |root, ctx| {
-                assert_eq!(ctx.clock().system_time(), system_time);
+                assert_eq!(ctx.clock().system_time(), time);
                 root
             })
             .build();

@@ -65,10 +65,24 @@ The runtime has four supporting service groups:
   shutdown.
 - Worker clocks wake tasks when their timers expire.
 - Monitoring owns one Seismograph connection and runtime registration per enabled
-  runtime. Workers collect live tasks from native storage on request. Event
-  recording is process-wide and separate from each runtime's connection.
+  runtime. Runtime task state is reconstructed from retained lifecycle events.
+  A task that does not emit an event after recording starts is not visible.
+  Event recording is process-wide and separate from each runtime's connection.
   The [runtime API documentation](https://docs.rs/arty/latest/arty/runtime/index.html)
   describes collection and recording.
+
+A task created while runtime-task recording is off has no spawn, queue, or
+materialization event. If recording starts later, Arty records its individual
+polls and registers its task identity. Cancellation is recorded only after a
+poll was recorded. Arty deliberately keeps the task's unmonitored executor state
+empty. It does not retain a monitoring token or invent missing creation events.
+
+Arty owns the invariants that an executor task identity matches its monitoring
+token and that the token and worker come from the same runtime. Seismograph
+Runtime and `arty_executor` intentionally do not check these invariants during
+task transitions. A mismatch is an Arty integration defect and can attribute
+events to the wrong task or runtime. Do not add runtime checks to these hot
+paths. They cannot repair the integration and only add work.
 
 ## Shutdown and failure
 

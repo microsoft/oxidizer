@@ -5,10 +5,8 @@ use std::borrow::Cow;
 use std::fmt::Debug;
 use std::time::Duration;
 
-use data_privacy::RedactionEngine;
 use http_extensions::routing::{BaseUriConflict, Router};
 use http_extensions::{HttpBodyOptions, HttpRequest, HttpResponse};
-use opentelemetry::metrics::{Meter, MeterProvider};
 use seatbelt::ResilienceContext;
 use thread_aware::ThreadAware;
 
@@ -20,7 +18,6 @@ use crate::handlers::Dispatch;
 use crate::options::{ClientOptions, ConnectionKeepAlive, ConnectionPoolOptions, DecompressionOptions, Http2Options, RequestFilter};
 use crate::pipeline::{CustomPipeline, Pipeline, PipelineBuilder, PipelineContext, StandardRequestPipeline};
 use crate::resilience::HttpResilienceContext;
-use crate::telemetry::Metering;
 use crate::tls::TlsOptions;
 use crate::{BaseUri, RequestHandler};
 
@@ -41,7 +38,6 @@ use crate::{BaseUri, RequestHandler};
 pub struct HttpClientBuilder {
     pub(crate) options: ClientOptions,
     pipeline_builder: PipelineBuilder,
-    metering: Metering,
     transport: Transport,
     resilience_context: HttpResilienceContext,
 }
@@ -51,13 +47,11 @@ impl HttpClientBuilder {
         let clock = transport.clock().clone();
 
         Self {
-            options: ClientOptions::default(),
+            options: ClientOptions {
+                client_name: Cow::Borrowed(DEFAULT_HTTP_CLIENT_NAME),
+                ..ClientOptions::default()
+            },
             pipeline_builder: PipelineBuilder::default(),
-            metering: Metering::new(
-                transport.runtime().clone(),
-                transport.name().clone(),
-                Cow::Borrowed(DEFAULT_HTTP_CLIENT_NAME),
-            ),
             transport,
             resilience_context: HttpResilienceContext::new(&clock).name(DEFAULT_HTTP_CLIENT_NAME).use_logs(),
         }
@@ -69,8 +63,8 @@ impl HttpClientBuilder {
     /// is `http_client`.
     pub fn name(mut self, name: impl Into<Cow<'static, str>>) -> Self {
         let name = name.into();
-        self.metering = self.metering.with_client_name(name.clone());
-        self.resilience_context = self.resilience_context.name(name);
+        self.resilience_context = self.resilience_context.name(name.clone());
+        self.options.client_name = name;
         self
     }
 
@@ -221,18 +215,15 @@ impl HttpClientBuilder {
     ///
     /// ```rust
     /// # use fetch::*;
-    /// # use fetch::handlers::*;
     /// # use fetch::resilience::retry::{HttpRetry, HttpRetryLayerExt};
     /// # use layered::Stack;
     /// fn configure_builder(mut builder: HttpClientBuilder) -> HttpClientBuilder {
     ///     builder.custom_pipeline(move |dispatch, ctx| {
     ///         let stack = (
-    ///             Logging::layer()
-    ///                 .redaction_engine(ctx.redaction_engine())
-    ///                 .clock(ctx.clock()),
     ///             HttpRetry::layer("my_retry", ctx.resilience_context())
     ///                 .http_configure_defaults()
     ///                 .max_retry_attempts(1),
+    ///             ctx.telemetry_layer(),
     ///             dispatch,
     ///         );
     ///         stack.into_service()
@@ -279,27 +270,6 @@ impl HttpClientBuilder {
     /// The default versions are HTTP/1.1 and HTTP/2.
     pub fn supported_http_versions(mut self, versions: &[http::Version]) -> Self {
         self.options.transport.supported_http_versions = versions.to_vec();
-        self
-    }
-
-    /// Sets a custom OpenTelemetry meter provider for the client.
-    ///
-    /// The client uses the global meter provider by default. This method sets a provider for this
-    /// client.
-    ///
-    /// The client creates the scoped meter when [`build`][Self::build] runs. A
-    /// [`name`][Self::name] set before or after this call appears in the metrics.
-    ///
-    /// # Performance
-    ///
-    /// For a thread-isolated runtime, use a per-thread meter provider to avoid contention on the
-    /// global provider.
-    ///
-    /// [`MeterProvider`]: https://docs.rs/opentelemetry/latest/opentelemetry/metrics/trait.MeterProvider.html
-    pub fn meter_provider<P: MeterProvider + Send + Sync + 'static>(mut self, meter_provider: P) -> Self {
-        // Use the provider for both resilience and HTTP metrics.
-        self.resilience_context = self.resilience_context.use_metrics(&meter_provider);
-        self.metering = self.metering.with_provider(meter_provider);
         self
     }
 
@@ -453,15 +423,6 @@ impl HttpClientBuilder {
         self
     }
 
-    /// Sets the redaction engine for the client.
-    ///
-    /// Logging and telemetry use the [`RedactionEngine`] to remove sensitive request and response
-    /// data.
-    pub fn redaction_engine(mut self, redaction_engine: &RedactionEngine) -> Self {
-        self.options.redaction_engine = redaction_engine.clone();
-        self
-    }
-
     /// Builds the configured [`HttpClient`](crate::HttpClient).
     ///
     /// The returned client uses every setting on this builder.
@@ -474,7 +435,6 @@ impl HttpClientBuilder {
             pipeline: self.pipeline_builder,
             options: self.options,
             resilience_context: self.resilience_context,
-            metering: self.metering,
         };
         let body_builder = aware.transport.create_body_builder(&aware.options);
         let pipeline = match aware.transport.isolation() {
@@ -488,8 +448,6 @@ impl HttpClientBuilder {
 
 #[derive(Debug, Clone, ThreadAware)]
 struct Aware {
-    #[thread_aware(skip)]
-    metering: Metering,
     pipeline: PipelineBuilder,
     #[thread_aware(skip)]
     options: ClientOptions,
@@ -499,15 +457,13 @@ struct Aware {
 
 impl Aware {
     fn into_pipeline(self) -> Pipeline {
-        let meter: Meter = self.metering.into();
         let body_builder = self.transport.create_body_builder(&self.options);
-        let dispatch = create_dispatch_handler(&meter, self.options.clone(), &self.transport);
+        let dispatch = create_dispatch_handler(self.options.clone(), &self.transport, &body_builder);
         let context = PipelineContext::new(
             self.resilience_context,
-            &meter,
-            self.options.redaction_engine,
+            &self.transport,
+            self.options.client_name,
             body_builder,
-            self.transport.clock().clone(),
             self.options.router,
         );
 
@@ -520,22 +476,16 @@ impl Aware {
 mod tests {
     use http::StatusCode;
     use http_extensions::{HttpBodyBuilder, HttpBodyOptions};
-    use opentelemetry::metrics::NoopMeterProvider;
 
     use crate::fake::FakeDeps;
     use crate::options::{ConnectionIdleTimeout, ConnectionPoolOptions, Http2Options};
     use crate::{HttpClient, HttpClientBuilder};
 
     #[test]
-    fn gamma_round2_name_and_meter_are_forwarded_to_resilience_context() {
+    fn gamma_round2_name_is_forwarded_to_resilience_context() {
         let builder = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default()).name("gamma_round2_pipeline");
-        let before = format!("{:?}", builder.resilience_context);
-        assert!(before.contains("name: \"gamma_round2_pipeline\""), "{before}");
-        assert!(before.contains("meter: None"), "{before}");
-        let builder = builder.meter_provider(NoopMeterProvider::new());
-        let after = format!("{:?}", builder.resilience_context);
-        assert!(after.contains("meter: Some("), "{after}");
-        assert!(after.contains("name: \"gamma_round2_pipeline\""), "{after}");
+        let debug = format!("{:?}", builder.resilience_context);
+        assert!(debug.contains("name: \"gamma_round2_pipeline\""), "{debug}");
     }
 
     static_assertions::assert_impl_all!(HttpClientBuilder: Send, Sync, Clone);
@@ -579,23 +529,6 @@ mod tests {
 
         let response = client.get("https://example.com").fetch().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[test]
-    fn redaction_engine_sets_option() {
-        use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
-        use data_privacy::{RedactedToString, RedactionEngine};
-        use templated_uri::{PathAndQuery, Uri};
-
-        let engine = RedactionEngine::builder()
-            .add_class_redactor(Uri::DATA_CLASS, SimpleRedactor::with_mode(SimpleRedactorMode::Passthrough))
-            .build();
-
-        let builder = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default()).redaction_engine(&engine);
-
-        // A passthrough redactor leaves the path unchanged.
-        let redacted = PathAndQuery::from_static("/path").to_redacted_string(&builder.options.redaction_engine);
-        assert_eq!(redacted, "/path");
     }
 
     #[test]
@@ -766,17 +699,5 @@ mod tests {
             panic!("expected multiple pools to be configured");
         };
         assert_eq!(pool_count, 5);
-    }
-
-    #[cfg_attr(miri, ignore)] // SdkMeterProvider uses operations unsupported by Miri.
-    #[test]
-    fn meter_provider_updates_all_fields() {
-        let provider = opentelemetry_sdk::metrics::SdkMeterProvider::default();
-
-        let builder = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default());
-        assert!(!builder.metering.has_custom_provider());
-
-        let builder = builder.meter_provider(provider);
-        assert!(builder.metering.has_custom_provider());
     }
 }

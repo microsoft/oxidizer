@@ -85,6 +85,9 @@ fn gamma_survivor_malformed_event_and_dimension_arguments() {
         quote!(#[counter(a name = "override")]),
         quote!(#[counter(name =)]),
         quote!(#[counter(desc = "d", unit =)]),
+        quote!(#[counter(a, name "override")]),
+        quote!(#[counter(true = "override")]),
+        quote!(#[histogram(a, boundaries =)]),
     ] {
         assert!(event(quote!("example"), quote!(#attr struct Example { a: u32 })).is_err(), "{attr}");
     }

@@ -52,10 +52,6 @@ impl WinHttpDeps {
         &self.memory
     }
 
-    pub(crate) fn sink(&self) -> &Sink {
-        &self.sink
-    }
-
     pub(crate) fn tls(&self) -> &WinHttpTlsConfig {
         &self.tls
     }
@@ -145,11 +141,14 @@ fn create_handler(context: CustomContext<WinHttpDeps>, bindings: BindingsFacade)
         body_builder: context.body_builder,
         clock: context.clock,
         memory: context.extras.memory().clone(),
-        sink: context.extras.sink().clone(),
+        sink: context.sink,
+        runtime: context.runtime,
+        transport: context.transport,
+        client_name: context.client_name,
         options: context.options,
         tls: context.extras.tls().clone(),
     };
-    let _ = (context.pool_index, context.tls, context.meter);
+    let _ = (context.pool_index, context.tls);
 
     WinHttpTransport::new(inputs, bindings)
 }
@@ -158,6 +157,7 @@ fn into_custom_deps(deps: WinHttpDeps) -> CustomDeps<WinHttpDeps> {
     CustomDeps {
         clock: deps.clock.clone(),
         memory: deps.memory.clone(),
+        sink: deps.sink.clone(),
         extras: deps,
     }
 }
@@ -176,7 +176,8 @@ mod tests {
     use fetch::options::{ConnectionLifetime, ConnectionPoolOptions, Http2Options, PoolSelection};
     use fetch::tls::TlsOptions;
     use fetch::{Recovery, RecoveryInfo};
-    use observed::Sink;
+    use observed::{Severity, Sink, SinkId};
+    use observed_testing::{ExpectedEvent, TEST_ID, test_emitter};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use thread_aware::{Relocator, ThreadAware, unaware};
     use tick::{Clock, ClockControl};
@@ -184,6 +185,7 @@ mod tests {
     use super::{WinHttpDeps, WinHttpDepsBuilder, create_builder_with_bindings, into_custom_deps};
     use crate::WinHttpTlsConfig;
     use crate::bindings::{BindingsFacade, MockBindings};
+    use crate::error::{WinHttpError, WinHttpOperation};
     use crate::handle::RawHandle;
     use crate::mocks::drive;
     use crate::session::SESSION_OPTIONS_WITHOUT_KEEP_ALIVE;
@@ -211,11 +213,44 @@ mod tests {
             .build();
         let custom_deps = into_custom_deps(deps);
 
-        assert_eq!(custom_deps.extras.sink().id(), Sink::noop().id());
         assert!(custom_deps.extras.tls().accepts_invalid_certs());
 
         let _body_pool_buffer = custom_deps.memory.reserve(1);
         let _transport_pool_buffer = custom_deps.extras.memory().reserve(1);
+    }
+
+    #[test]
+    fn into_custom_deps_forwards_sink() {
+        let deps = WinHttpDeps::builder(clock(), crate::testing::MEMORY.clone(), Sink::builder("winhttp_test").build()).build();
+
+        assert_eq!(into_custom_deps(deps).sink.id(), SinkId::new("winhttp_test"));
+    }
+
+    #[test]
+    fn transport_events_have_the_client_attributes() {
+        let (sink, processor) = test_emitter(TEST_ID);
+        let mut bindings = MockBindings::new();
+        bindings
+            .expect_open()
+            .times(1)
+            .returning(|_, _| Err(WinHttpError::new(12029, WinHttpOperation::Open)));
+        let deps = WinHttpDeps::builder(clock(), crate::testing::MEMORY.clone(), sink).build();
+
+        let _client = create_builder_with_bindings(deps, BindingsFacade::mock(Arc::new(bindings)))
+            .name("books")
+            .minimal_pipeline()
+            .build();
+
+        assert_eq!(
+            processor.single_event(),
+            ExpectedEvent::new("fetch.winhttp.session.initialization.failure", Severity::Error)
+                .body("WinHTTP transport initialization failed")
+                .dimension("winhttp.operation", "open")
+                .dimension("winhttp.error_code", 12029_u32)
+                .dimension("fetch.runtime", "winhttp")
+                .dimension("fetch.transport", "winhttp")
+                .dimension("http.client.name", "books"),
+        );
     }
 
     /// Observes provider forwarding and cloning without calling the Windows API.

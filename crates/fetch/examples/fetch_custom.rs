@@ -4,19 +4,22 @@
 //! Adds `EchoHandler` as a custom transport through [`fetch::custom::create_builder`]. The response
 //! contains the request body without changes.
 
-use bytesbuf::mem::GlobalPool;
+use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch::custom::{CustomDeps, Isolation, create_builder};
 use fetch::{HttpRequest, HttpResponse, HttpResponseBuilder};
 use http::StatusCode;
 use http_extensions::HttpBodyBuilder;
 use layered::Service;
+use observed::Sink;
 use tick::Clock;
 
 #[tokio::main]
 async fn main() -> Result<(), ohno::AppError> {
     let deps = CustomDeps {
         clock: Clock::new_tokio(),
-        memory: GlobalPool::new().into(),
+        memory: OpaqueMemory::new(GlobalPool::new()),
+        // An application passes its own sink. `Sink::noop()` drops every event.
+        sink: Sink::noop(),
         extras: (),
     };
 

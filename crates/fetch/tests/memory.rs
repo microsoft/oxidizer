@@ -16,6 +16,7 @@ use fetch::{HttpBodyBuilder, HttpClient, HttpRequest, HttpResponse};
 use futures::executor::block_on;
 use http_extensions::HttpBodyOptions;
 use layered::Service;
+use observed::Sink;
 use ohno::Labeled as _;
 use thread_aware::{Relocator, Thread, ThreadAware};
 use tick::Clock;
@@ -104,6 +105,7 @@ fn client(isolation: Isolation, reservations: &Arc<Mutex<Vec<Reservation>>>, opt
                 generation: 0,
                 relocated: false,
             }),
+            sink: Sink::noop(),
             extras: (),
         },
     )
@@ -148,6 +150,7 @@ fn fake_memory_reaches_request_bodies_and_client_memory() {
                 generation: 0,
                 relocated: false,
             },
+            Sink::noop(),
         ),
     )
     .minimal_pipeline()

@@ -12,6 +12,7 @@ use fetch::{HttpClient, HttpResponseBuilder};
 use http::{Method, StatusCode};
 use http_extensions::HttpError;
 use layered::Stack;
+use observed::Sink;
 use ohno::ErrorExt;
 use seatbelt::Recovery;
 use seatbelt::retry::Attempt;
@@ -66,14 +67,17 @@ async fn retry_defaults_restore_requests() {
         HttpError::unavailable(format!("unavailable-{index}")).with_request(req)
     });
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
-    let client = HttpClient::builder_fake(handler, FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake()))
-        .custom_pipeline(move |dispatch, context| {
-            let layer = HttpRetry::layer("dummy", context.resilience_context())
-                .http_configure_defaults()
-                .handle_unavailable(true);
-            (layer, dispatch).into_service()
-        })
-        .build();
+    let client = HttpClient::builder_fake(
+        handler,
+        FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
+    )
+    .custom_pipeline(move |dispatch, context| {
+        let layer = HttpRetry::layer("dummy", context.resilience_context())
+            .http_configure_defaults()
+            .handle_unavailable(true);
+        (layer, dispatch).into_service()
+    })
+    .build();
 
     // Send a non-cloneable body and restore the request from the error.
     let error = client
@@ -102,14 +106,17 @@ async fn retry_defaults_non_cloneable_body() {
 
 fn create_retry_client(status: StatusCode) -> HttpClient {
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
-    HttpClient::builder_fake(status, FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake()))
-        .custom_pipeline(move |dispatch, context| {
-            let layer = HttpRetry::layer("dummy", context.resilience_context())
-                .http_configure_defaults()
-                .handle_unavailable(true);
-            (layer, dispatch).into_service()
-        })
-        .build()
+    HttpClient::builder_fake(
+        status,
+        FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
+    )
+    .custom_pipeline(move |dispatch, context| {
+        let layer = HttpRetry::layer("dummy", context.resilience_context())
+            .http_configure_defaults()
+            .handle_unavailable(true);
+        (layer, dispatch).into_service()
+    })
+    .build()
 }
 
 // Circuit-breaker integration tests.
@@ -167,15 +174,18 @@ async fn breaker_rejected_request_error_attaches_request() {
 fn create_breaker_client(status: StatusCode) -> HttpClient {
     let handler = FakeHandler::from(HttpResponseBuilder::new_fake().status(status).build().unwrap());
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
-    HttpClient::builder_fake(handler, FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake()))
-        .custom_pipeline(move |dispatch, context| {
-            let layer = HttpBreaker::layer("test", context.resilience_context())
-                .http_configure_defaults()
-                .min_throughput(100)
-                .failure_threshold(0.5);
-            (layer, dispatch).into_service()
-        })
-        .build()
+    HttpClient::builder_fake(
+        handler,
+        FakeDeps::new(&clock, http_extensions::HttpBodyBuilder::new_fake(), Sink::noop()),
+    )
+    .custom_pipeline(move |dispatch, context| {
+        let layer = HttpBreaker::layer("test", context.resilience_context())
+            .http_configure_defaults()
+            .min_throughput(100)
+            .failure_threshold(0.5);
+        (layer, dispatch).into_service()
+    })
+    .build()
 }
 
 testing_aids::init_tracing!();

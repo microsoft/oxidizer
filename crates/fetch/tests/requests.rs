@@ -14,6 +14,7 @@ use fetch::tokio::TokioDeps;
 use fetch::{HttpClient, HttpClientBuilder};
 use http::{StatusCode, Version};
 use http_extensions::HttpBodyOptions;
+use observed::Sink;
 use ohno::{ErrorExt, assert_error_message};
 use tick::ClockControl;
 use wiremock::matchers::{method, path};
@@ -166,7 +167,7 @@ async fn json_borrowed() {
 async fn connection_info_attached_and_recreated_after_max_lifetime() {
     let control = ClockControl::new();
     let max_age = Duration::from_mins(1);
-    let client = HttpClient::builder_tokio(TokioDeps::new(&control.to_clock(), MEMORY.clone()))
+    let client = HttpClient::builder_tokio(TokioDeps::new(&control.to_clock(), MEMORY.clone(), Sink::noop()))
         .insecure_allow_http()
         .connection_pool_options(ConnectionPoolOptions::default().connection_lifetime(ConnectionLifetime::fixed(max_age)))
         .build();
@@ -207,7 +208,7 @@ async fn connection_info_attached_and_recreated_after_max_lifetime() {
 }
 
 fn create_builder() -> HttpClientBuilder {
-    HttpClient::builder_tokio(TokioDeps::new(&ClockControl::new().to_clock(), MEMORY.clone())).insecure_allow_http()
+    HttpClient::builder_tokio(TokioDeps::new(&ClockControl::new().to_clock(), MEMORY.clone(), Sink::noop())).insecure_allow_http()
 }
 
 async fn serve(body: impl Into<Bytes>) -> MockServer {

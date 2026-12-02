@@ -351,6 +351,7 @@ mod tests {
     use http::{Method, StatusCode, Version};
     use http_extensions::{HttpBodyBuilder, HttpRequestBuilder};
     use layered::Service as _;
+    use observed::Sink;
     use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use seatbelt::{Recovery, RecoveryKind};
@@ -844,6 +845,7 @@ mod tests {
             Clock::new_tokio(),
             HttpBodyBuilder::new_fake(),
             transport_options,
+            Sink::noop(),
         )
         .build(server.backend(&endpoint, expected_server_name, &[Version::HTTP_11]));
         let body_builder = HttpBodyBuilder::new_fake();

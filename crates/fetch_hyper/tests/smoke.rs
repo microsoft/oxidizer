@@ -18,6 +18,7 @@ use http::{Method, StatusCode, Version};
 use http_extensions::{HttpBodyBuilder, HttpRequestBuilder, Result};
 use hyper_util::rt::TokioIo;
 use layered::Service as _;
+use observed::Sink;
 use ohno::ErrorExt;
 use templated_uri::BaseUri;
 use tick::{Clock, ClockControl};
@@ -78,6 +79,7 @@ async fn real_http_request_succeeds() {
         test_clock(),
         HttpBodyBuilder::new_fake(),
         options(&[]),
+        Sink::noop(),
     )
     .build(build_tls());
 
@@ -107,6 +109,7 @@ async fn https_only_filter_rejects_http_request() {
         test_clock(),
         HttpBodyBuilder::new_fake(),
         opts,
+        Sink::noop(),
     )
     .build(build_tls());
 
@@ -136,6 +139,7 @@ async fn http2_only_rejected_when_server_negotiates_http1() {
         test_clock(),
         HttpBodyBuilder::new_fake(),
         options(&[Version::HTTP_2, Version::HTTP_3]),
+        Sink::noop(),
     )
     .build(build_tls());
 
@@ -177,6 +181,7 @@ async fn http2_only_with_single_supported_version_uses_prior_knowledge() {
         test_clock(),
         HttpBodyBuilder::new_fake(),
         options(&[Version::HTTP_2]),
+        Sink::noop(),
     )
     .build(build_tls());
 
@@ -206,6 +211,7 @@ async fn single_http1_version_does_not_enable_http2_only() {
         test_clock(),
         HttpBodyBuilder::new_fake(),
         options(&[Version::HTTP_11]),
+        Sink::noop(),
     )
     .build(build_tls());
 
@@ -246,6 +252,7 @@ async fn zero_lifetime_poisons_connection_after_request() {
         Clock::new_tokio(),
         HttpBodyBuilder::new_fake(),
         opts,
+        Sink::noop(),
     )
     .build(build_tls());
 
@@ -264,5 +271,3 @@ async fn zero_lifetime_poisons_connection_after_request() {
     let info = response.extensions().get::<ConnectionInfo>().unwrap();
     assert!(info.is_poisoned(), "connection should have been poisoned by zero lifetime");
 }
-
-testing_aids::init_tracing!();

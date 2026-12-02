@@ -17,7 +17,7 @@ static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 fn native_only_unpinned_tls_builds_with_explicit_transport_options_and_alpn() {
     for version in [http::Version::HTTP_11, http::Version::HTTP_2] {
         let client = fetch::HttpClient::builder_tokio_with_options(
-            fetch::tokio::TokioDeps::new(&tick::Clock::new_frozen(), MEMORY.clone()),
+            fetch::tokio::TokioDeps::new(&tick::Clock::new_frozen(), MEMORY.clone(), observed::Sink::noop()),
             fetch::tokio::TokioTransportOptions::default().socket(fetch::options::SocketOptions::default().no_delay(false)),
         )
         .tls_options(fetch::tls::TlsOptions::default())
