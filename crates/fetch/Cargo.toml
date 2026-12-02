@@ -98,7 +98,6 @@ compressors = { workspace = true, optional = true }
 http_compression = { workspace = true, optional = true }
 
 # external
-bytes = { workspace = true }
 bytesbuf = { workspace = true, features = ["std"] }
 fetch_hyper = { workspace = true, optional = true }
 fetch_options = { workspace = true }
@@ -143,6 +142,7 @@ alloc_tracker = { workspace = true }
 anyspawn = { path = "../anyspawn", features = ["tokio"] }
 argh = { workspace = true }
 benchmarking = { path = "../benchmarking" }
+bytes = { workspace = true }
 compressors = { path = "../compressors", features = [
     "brotli",
     "futures-stream",
