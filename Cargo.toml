@@ -155,6 +155,7 @@ http_extensions = { path = "crates/http_extensions", default-features = false, v
 http_headers = { path = "crates/http_headers", default-features = false, version = "0.1.3" }
 http_headers_simd = { path = "crates/http_headers_simd", default-features = false, version = "=0.1.3" }
 http_path_template = { path = "crates/http_path_template", default-features = false, version = "0.2.4" }
+http_telemetry = { path = "crates/http_telemetry", default-features = false, version = "0.2.0" }
 httpdate = { version = "1.0.3", default-features = false }
 hyper = { version = "1.10.1", default-features = false }
 hyper-rustls = { version = "0.27.9", default-features = false }
@@ -198,7 +199,6 @@ observed_utils = { path = "crates/observed_utils", default-features = false, ver
 ohno = { default-features = false, version = "0.5.4" }
 once_cell = { version = "1.21.3", default-features = false }
 opentelemetry = { version = "0.33.0", default-features = false }
-opentelemetry-semantic-conventions = { version = "0.33.0", default-features = false }
 opentelemetry_sdk = { version = "0.33.0", default-features = false }
 opool = { version = "0.2.0", default-features = false }
 parking_lot = { version = "0.13.0", default-features = false }
