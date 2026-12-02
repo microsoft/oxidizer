@@ -92,7 +92,7 @@ pub struct ObjectHistory {
     id: HistoryId,
     family: Family,
     object_id: u64,
-    events: Box<[HistoryEvent]>,
+    events: HistoryEvents,
 }
 
 /// One operation event in a related object history.
@@ -132,16 +132,18 @@ struct Draft {
     ambiguous: bool,
 }
 
-#[derive(Clone, Copy)]
-enum ActorSelection {
-    Unassigned,
-    Assigned(usize),
-    Ambiguous,
-}
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct ActorSelection(u32);
 
 struct ActorIndex {
     facts: Vec<Actor>,
     by_event: Vec<ActorSelection>,
+}
+
+#[derive(Debug)]
+enum HistoryEvents {
+    One(HistoryEvent),
+    Many(Box<[HistoryEvent]>),
 }
 
 impl Model {
@@ -171,11 +173,12 @@ impl Model {
             };
             let event_id = event.id();
             let (actor, ambiguous) = match actors.selection(&event_id) {
-                ActorSelection::Unassigned => {
+                ActorSelection::UNASSIGNED => {
                     summary.unassigned = summary.unassigned.saturating_add(1);
                     (None, false)
                 }
-                ActorSelection::Assigned(actor) => {
+                selection if selection.index().is_some() => {
+                    let actor = selection.index().expect("the assigned actor index was checked");
                     if actors.facts[actor].task.is_some() {
                         summary.attributed = summary.attributed.saturating_add(1);
                     } else {
@@ -183,10 +186,11 @@ impl Model {
                     }
                     (Some(actor), false)
                 }
-                ActorSelection::Ambiguous => {
+                ActorSelection::AMBIGUOUS => {
                     summary.ambiguous = summary.ambiguous.saturating_add(1);
                     (None, true)
                 }
+                _ => unreachable!("actor selections use only assigned and reserved values"),
             };
 
             let key = if operation.family() == Family::Allocation {
@@ -273,7 +277,7 @@ impl Model {
                     id,
                     family,
                     object_id,
-                    events: history_events.into_boxed_slice(),
+                    events: HistoryEvents::from_vec(history_events),
                 });
             }
             group_start = group_end;
@@ -281,7 +285,7 @@ impl Model {
 
         let mut tasks = BTreeMap::<TaskKey, BTreeMap<Operation, Vec<Occurrence>>>::new();
         for history in &histories {
-            for event in &history.events {
+            for event in history.events.as_slice() {
                 let Some(task) = event.actor.as_ref().filter(|_| !event.ambiguous) else {
                     continue;
                 };
@@ -453,7 +457,7 @@ impl ObjectHistory {
     /// Returns related events in chronological order.
     #[must_use]
     pub fn events(&self) -> &[HistoryEvent] {
-        &self.events
+        self.events.as_slice()
     }
 }
 
@@ -498,7 +502,7 @@ impl HistoryEvent {
 fn actors(runtime: &RuntimeModel, event_count: usize) -> ActorIndex {
     let mut actors = ActorIndex {
         facts: Vec::new(),
-        by_event: vec![ActorSelection::Unassigned; event_count],
+        by_event: vec![ActorSelection::UNASSIGNED; event_count],
     };
     for runtime in runtime.runtimes() {
         for task in runtime.tasks() {
@@ -551,10 +555,12 @@ fn insert_actor(actors: &mut ActorIndex, event_id: &EventId, actor: usize) {
         return;
     };
     match *selection {
-        ActorSelection::Unassigned => *selection = ActorSelection::Assigned(actor),
-        ActorSelection::Assigned(current)
-            if actors.facts[current].task == actors.facts[actor].task && actors.facts[current].poll_id == actors.facts[actor].poll_id => {}
-        ActorSelection::Assigned(_) | ActorSelection::Ambiguous => *selection = ActorSelection::Ambiguous,
+        ActorSelection::UNASSIGNED => *selection = ActorSelection::assigned(actor),
+        current
+            if current.index().is_some_and(|current| {
+                actors.facts[current].task == actors.facts[actor].task && actors.facts[current].poll_id == actors.facts[actor].poll_id
+            }) => {}
+        _ => *selection = ActorSelection::AMBIGUOUS,
     }
 }
 
@@ -564,7 +570,37 @@ impl ActorIndex {
             .ok()
             .and_then(|index| self.by_event.get(index))
             .copied()
-            .unwrap_or(ActorSelection::Unassigned)
+            .unwrap_or(ActorSelection::UNASSIGNED)
+    }
+}
+
+impl ActorSelection {
+    const AMBIGUOUS: Self = Self(u32::MAX - 1);
+    const UNASSIGNED: Self = Self(u32::MAX);
+
+    fn assigned(index: usize) -> Self {
+        Self(u32::try_from(index).expect("actor count cannot exceed the validated event count"))
+    }
+
+    fn index(self) -> Option<usize> {
+        (self.0 < Self::AMBIGUOUS.0).then(|| usize::try_from(self.0).expect("u32 fits in usize"))
+    }
+}
+
+impl HistoryEvents {
+    fn from_vec(mut events: Vec<HistoryEvent>) -> Self {
+        if events.len() == 1 {
+            Self::One(events.pop().expect("the length was checked to be one"))
+        } else {
+            Self::Many(events.into_boxed_slice())
+        }
+    }
+
+    fn as_slice(&self) -> &[HistoryEvent] {
+        match self {
+            Self::One(event) => std::slice::from_ref(event),
+            Self::Many(events) => events,
+        }
     }
 }
 

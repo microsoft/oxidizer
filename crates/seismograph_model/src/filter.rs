@@ -225,9 +225,10 @@ pub struct SelectionSummary {
 
 pub(crate) struct Index {
     provenances: Box<[StackProvenance]>,
-    event_provenance: Box<[usize]>,
-    spawn_provenance: HashMap<TaskKey, usize>,
-    actor_by_event: Box<[Option<TaskKey>]>,
+    event_provenance: Box<[u32]>,
+    spawn_provenance: HashMap<TaskKey, u32>,
+    task_keys: Box<[TaskKey]>,
+    actor_by_event: Box<[u32]>,
     pub(crate) runtime_source: Option<seismograph_runtime::snapshot::Snapshot>,
 }
 
@@ -241,7 +242,7 @@ impl Index {
         storage: &Storage,
         runtime_source: Option<seismograph_runtime::snapshot::Snapshot>,
         runtime_model: &runtime::Model,
-    ) -> Self {
+    ) -> Result<Self, crate::Error> {
         let symbols = storage
             .symbols
             .iter()
@@ -255,13 +256,18 @@ impl Index {
                 .iter()
                 .map(|stack| StackProvenance::from_symbols(stack.iter().map(|address| symbols.get(address).copied().flatten()))),
         );
-        let direct = |stack: Option<&crate::StackId>| {
-            stack
+        let direct = |stack: Option<&crate::StackId>| -> Result<u32, crate::Error> {
+            let index = stack
                 .and_then(|id| usize::try_from(id.get()).ok())
                 .and_then(|index| index.checked_add(1))
-                .unwrap_or(0)
+                .unwrap_or(0);
+            u32::try_from(index).map_err(|source| crate::Error::source("stack provenance index exceeds 32 bits", source))
         };
-        let mut event_provenance = storage.events.iter().map(|event| direct(event.stack.as_ref())).collect::<Vec<_>>();
+        let mut event_provenance = storage
+            .events
+            .iter()
+            .map(|event| direct(event.stack.as_ref()))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let mut io_events = HashMap::<IoOperationId, Vec<usize>>::new();
         for (index, event) in storage.events.iter().enumerate() {
@@ -270,8 +276,13 @@ impl Index {
             }
         }
         for indices in io_events.into_values() {
-            let provenance = StackProvenance::merged(indices.iter().map(|&index| &provenances[event_provenance[index]]));
-            let provenance_index = provenances.len();
+            let provenance = StackProvenance::merged(
+                indices
+                    .iter()
+                    .map(|&index| &provenances[usize::try_from(event_provenance[index]).expect("u32 fits in usize")]),
+            );
+            let provenance_index = u32::try_from(provenances.len())
+                .map_err(|source| crate::Error::source("stack provenance index exceeds 32 bits", source))?;
             provenances.push(provenance);
             for index in indices {
                 event_provenance[index] = provenance_index;
@@ -279,28 +290,36 @@ impl Index {
         }
 
         let mut spawn_provenance = HashMap::new();
-        let mut actor_by_event = vec![None; storage.events.len()];
+        let mut task_keys = Vec::new();
+        let mut actor_by_event = vec![u32::MAX; storage.events.len()];
         for runtime in runtime_model.runtimes() {
             for task in runtime.tasks() {
                 let key = task.key().clone();
-                spawn_provenance.insert(key.clone(), direct(task.spawn_stack().as_ref()));
+                let task_index =
+                    u32::try_from(task_keys.len()).map_err(|source| crate::Error::source("runtime task index exceeds 32 bits", source))?;
+                if task_index == u32::MAX {
+                    return Err(crate::Error::message("runtime task count cannot use the reserved maximum value"));
+                }
+                task_keys.push(key.clone());
+                spawn_provenance.insert(key, direct(task.spawn_stack().as_ref())?);
                 for event in task.events().iter() {
                     if let Ok(index) = usize::try_from(event.id().get())
                         && let Some(actor) = actor_by_event.get_mut(index)
                     {
-                        *actor = Some(key.clone());
+                        *actor = task_index;
                     }
                 }
             }
         }
 
-        Self {
+        Ok(Self {
             provenances: provenances.into_boxed_slice(),
             event_provenance: event_provenance.into_boxed_slice(),
             spawn_provenance,
+            task_keys: task_keys.into_boxed_slice(),
             actor_by_event: actor_by_event.into_boxed_slice(),
             runtime_source,
-        }
+        })
     }
 
     pub(crate) fn select(&self, storage: &Storage, filter: &Filter) -> Selection {
@@ -316,7 +335,12 @@ impl Index {
         let mut visible_tasks = self
             .spawn_provenance
             .iter()
-            .filter_map(|(key, &provenance)| summary.tasks.observe(filter, &classifications[provenance]).then_some(key.clone()))
+            .filter_map(|(key, &provenance)| {
+                summary
+                    .tasks
+                    .observe(filter, &classifications[usize::try_from(provenance).expect("u32 fits in usize")])
+                    .then_some(key.clone())
+            })
             .collect::<HashSet<_>>();
         let mut events = Vec::new();
         for (index, event) in storage.events.iter().enumerate() {
@@ -329,6 +353,7 @@ impl Index {
             } else {
                 self.event_provenance[index]
             };
+            let provenance = usize::try_from(provenance).expect("u32 fits in usize");
             let selected = summary.events.observe(filter, &classifications[provenance]);
             if event.kind == EventKind::Allocation {
                 summary.allocations.observe(filter, &classifications[provenance]);
@@ -336,7 +361,11 @@ impl Index {
             if !selected {
                 continue;
             }
-            if let Some(task) = task.or_else(|| self.actor_by_event[index].clone()) {
+            let actor = usize::try_from(self.actor_by_event[index])
+                .ok()
+                .and_then(|task_index| self.task_keys.get(task_index))
+                .cloned();
+            if let Some(task) = task.or(actor) {
                 visible_tasks.insert(task);
             }
             events.push(index);

@@ -80,6 +80,7 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
         sources,
         symbols,
     } = snapshot;
+    u32::try_from(events.events.len()).map_err(|source| Error::source("retained event count exceeds 32 bits", source))?;
     let source_metadata = source::decode(&sources)?;
     let runtime_source = source_metadata.runtime.clone();
     let mut builders = Builders::new(&events.threads, runtime_source.as_ref(), events.recording, false);
@@ -118,7 +119,7 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     let threads = builders.threads.finish(&storage, events_summary, &allocations, &primitives);
     let runtime = builders.runtime.finish(&storage, storage.events.len());
     let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
-    let filter = Arc::new(filter::Index::new(&storage, runtime_source, &runtime));
+    let filter = Arc::new(filter::Index::new(&storage, runtime_source, &runtime)?);
     let selection = filter.full_summary(&storage);
     Ok(ModelData {
         capture,

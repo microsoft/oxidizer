@@ -97,15 +97,22 @@ pub struct RelatedObject {
     identity: ObjectIdentity,
     own_events: u64,
     related_events: u64,
-    own_stacks: Arc<[StackGroup]>,
-    related_stacks: Arc<[StackGroup]>,
+    own_stacks: StackGroups,
+    related_stacks: StackGroups,
 }
 
 /// Exact raw stack membership for one side of a relationship.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StackGroup {
     stack_id: Option<StackId>,
     events: u64,
+}
+
+#[derive(Clone, Debug)]
+enum StackGroups {
+    Empty,
+    One(StackGroup),
+    Many(Arc<[StackGroup]>),
 }
 
 pub(crate) struct Builder {
@@ -299,7 +306,7 @@ struct FactGroup {
 struct ParticipantHistory {
     thread_id: ThreadId,
     events: u64,
-    stacks: Arc<[StackGroup]>,
+    stacks: StackGroups,
 }
 
 #[derive(Default)]
@@ -426,8 +433,8 @@ fn add_relationship_object(
                     identity: object.identity(),
                     own_events,
                     related_events: history.events,
-                    own_stacks: Arc::clone(&own_stacks),
-                    related_stacks: Arc::clone(&history.stacks),
+                    own_stacks: own_stacks.clone(),
+                    related_stacks: history.stacks.clone(),
                 });
             }
         }
@@ -482,7 +489,7 @@ fn related_histories(operation: Operation, groups: &[FactGroup]) -> Vec<Particip
     histories
 }
 
-fn stack_groups<'a>(groups: impl IntoIterator<Item = &'a FactGroup>) -> Arc<[StackGroup]> {
+fn stack_groups<'a>(groups: impl IntoIterator<Item = &'a FactGroup>) -> StackGroups {
     let mut counts = groups
         .into_iter()
         .map(|group| (group.stack_id.clone(), group.events))
@@ -498,7 +505,7 @@ fn stack_groups<'a>(groups: impl IntoIterator<Item = &'a FactGroup>) -> Arc<[Sta
         }
         stacks.push(StackGroup { stack_id, events });
     }
-    Arc::from(stacks)
+    StackGroups::from_vec(stacks)
 }
 
 impl RelationshipObject {
@@ -584,13 +591,39 @@ impl RelatedObject {
     /// Returns owning-side raw stack groups.
     #[must_use]
     pub fn own_stacks(&self) -> &[StackGroup] {
-        &self.own_stacks
+        self.own_stacks.as_slice()
     }
 
     /// Returns participant-side raw stack groups.
     #[must_use]
     pub fn related_stacks(&self) -> &[StackGroup] {
-        &self.related_stacks
+        self.related_stacks.as_slice()
+    }
+}
+
+impl StackGroups {
+    fn from_vec(mut stacks: Vec<StackGroup>) -> Self {
+        match stacks.len() {
+            0 => Self::Empty,
+            1 => Self::One(stacks.pop().expect("the length was checked to be one")),
+            _ => Self::Many(Arc::from(stacks)),
+        }
+    }
+
+    fn as_slice(&self) -> &[StackGroup] {
+        match self {
+            Self::Empty => &[],
+            Self::One(stack) => std::slice::from_ref(stack),
+            Self::Many(stacks) => stacks,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, StackGroup> {
+        self.as_slice().iter()
     }
 }
 
