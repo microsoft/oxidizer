@@ -10,6 +10,9 @@ use native_tls::{Certificate, Error, Identity, Protocol, TlsConnector, TlsConnec
 #[derive(Default)]
 pub(super) struct Recording {
     pub(super) roots: Vec<Vec<u8>>,
+    pub(super) alpns: Vec<String>,
+    pub(super) min_protocol: Option<Protocol>,
+    pub(super) identity_calls: usize,
     pub(super) build_calls: usize,
     reject_build: bool,
 }
@@ -51,11 +54,21 @@ impl Builder {
     }
 
     pub(super) fn request_alpns(&mut self, protocols: &[&str]) -> &mut Self {
+        RECORDING.with(|slot| {
+            if let Some(recording) = slot.borrow_mut().as_mut() {
+                recording.alpns = protocols.iter().map(|protocol| (*protocol).to_owned()).collect();
+            }
+        });
         self.0.request_alpns(protocols);
         self
     }
 
     pub(super) fn min_protocol_version(&mut self, protocol: Option<Protocol>) -> &mut Self {
+        RECORDING.with(|slot| {
+            if let Some(recording) = slot.borrow_mut().as_mut() {
+                recording.min_protocol = protocol;
+            }
+        });
         self.0.min_protocol_version(protocol);
         self
     }
@@ -71,6 +84,11 @@ impl Builder {
     }
 
     pub(super) fn identity(&mut self, identity: Identity) -> &mut Self {
+        RECORDING.with(|slot| {
+            if let Some(recording) = slot.borrow_mut().as_mut() {
+                recording.identity_calls += 1;
+            }
+        });
         self.0.identity(identity);
         self
     }

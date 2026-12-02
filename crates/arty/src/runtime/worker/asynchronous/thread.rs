@@ -14,7 +14,7 @@ use thread_aware::{Thread as ThreadCoordinate, ThreadAware, ThreadBuilder};
 use tick::runtime::InactiveClock;
 
 use crate::io::{Io, RuntimeDriverHost};
-use crate::runtime::config::{MonitorOptions, RuntimeName};
+use crate::runtime::config::RuntimeName;
 use crate::runtime::dispatch::{DispatcherClient, WorkerEndpoint};
 use crate::runtime::error::Error;
 use crate::runtime::hook::HookRegistration;
@@ -33,7 +33,6 @@ pub(crate) struct StartOptions {
     pub(crate) blocking_pools: blocking::Pools,
     pub(crate) shutdown: Shutdown,
     pub(crate) io_runtime: IoRuntime,
-    pub(crate) monitor_options: MonitorOptions,
     pub(crate) hook_registrations: Vec<HookRegistration>,
 }
 
@@ -137,7 +136,6 @@ impl ThreadEntry {
             blocking_pools,
             shutdown,
             io_runtime,
-            monitor_options,
             hook_registrations,
             ..
         } = options;
@@ -146,16 +144,11 @@ impl ThreadEntry {
         let thread_builder = thread_builder.with_numa_node(processor.processors().first().memory_region_id());
         processor.pin_current_thread_to();
         let current = thread_builder.build(thread::current().id());
-        asynchronous::LocalWorker::attach();
-
         let clock = prepare_worker_clock(inactive_clock, &current);
 
         let signal = Arc::new(asynchronous::Signal::default());
         let worker_waker = asynchronous::Signal::waker(&signal);
         let blocking_pool = blocking_pools.pool_for_worker(worker_index);
-        if let Some(runtime) = monitor_options.runtime() {
-            blocking_pool.enable_monitoring(runtime);
-        }
         let blocking_worker = blocking::Worker::new(blocking_pool, shutdown);
 
         {
@@ -173,8 +166,13 @@ impl ThreadEntry {
         let dispatcher = futures::executor::block_on(activation_rx)
             .expect("RuntimeBuilder failed between initializing and activating a worker")
             .dispatcher;
+        blocking_worker.start(dispatcher.monitoring());
+        let monitoring_worker = dispatcher
+            .monitoring()
+            .async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
         let io = Io::new(io_runtime.clone(), dispatcher.clone(), current.clone());
-        let driver_waker = RuntimeDriverHost::install(&io_runtime, dispatcher.clone(), &current, asynchronous::Signal::waker(&signal));
+        let (driver_host, driver_waker) =
+            RuntimeDriverHost::new(&io_runtime, dispatcher.clone(), &current, asynchronous::Signal::waker(&signal));
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         signal.set_driver_waker(driver_waker);
 
@@ -185,7 +183,8 @@ impl ThreadEntry {
             io,
             clock,
             asynchronous::WorkerSignal(signal),
-            &monitor_options,
+            monitoring_worker,
+            driver_host,
             hook_registrations,
         );
 

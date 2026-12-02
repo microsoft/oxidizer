@@ -217,7 +217,6 @@ observed_utils = { path = "crates/observed_utils", default-features = false, ver
 ohno = { default-features = false, version = "0.5.4" }
 once_cell = { version = "1.21.3", default-features = false }
 opentelemetry = { version = "0.33.0", default-features = false }
-opentelemetry-semantic-conventions = { version = "0.33.0", default-features = false }
 opentelemetry_sdk = { version = "0.33.0", default-features = false }
 opool = { version = "0.2.0", default-features = false }
 parking_lot = { version = "0.13.0", default-features = false }
@@ -312,7 +311,6 @@ tracing = { version = "0.1.41", default-features = false }
 tracing-appender = { version = "0.2.5", default-features = false }
 tracing-subscriber = { version = "0.3.20", default-features = false }
 trait-variant = { version = "0.1.2", default-features = false }
-trybuild = { version = "1.0.114", default-features = false }
 typeid = { version = "1.0.3", default-features = false }
 unicode-ident = { version = "1.0.22", default-features = false }
 unicode-width = { version = "0.2.2", default-features = false }

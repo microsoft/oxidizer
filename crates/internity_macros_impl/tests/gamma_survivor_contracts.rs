@@ -3,10 +3,21 @@
 
 //! In-process derive contract tests.
 
+use std::ops::Range;
+
 use internity_macros_impl::{derive_deserialize_in, derive_serialize_in};
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use syn::parse_quote;
+use syn::{ItemMacro, LitStr, parse_quote, parse2};
+
+/// A macro-owned diagnostic and the source range that it marks.
+#[derive(Debug, Eq, PartialEq)]
+struct Diagnostic {
+    /// The literal text emitted by `compile_error!`.
+    message: String,
+    /// The byte range covered by the diagnostic span.
+    range: Range<usize>,
+}
 
 #[test]
 fn gamma_round2_unknown_byte_names_and_numeric_indices_are_ignored_by_default() {
@@ -28,7 +39,16 @@ fn gamma_round2_unknown_byte_names_and_numeric_indices_are_ignored_by_default() 
     syn::parse2::<syn::File>(output).unwrap();
 }
 
-#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test fixture failures use unwrap for concise backtraces")]
+fn decode_diagnostic(output: TokenStream) -> (Ident, LitStr) {
+    let item: ItemMacro = parse2(output).unwrap();
+    let ident = item.mac.path.segments.last().unwrap().ident.clone();
+    assert_eq!(ident, "compile_error");
+    let message: LitStr = parse2(item.mac.tokens).unwrap();
+
+    (ident, message)
+}
+
 fn diagnostic(input: TokenStream, serialize: bool) -> String {
     let root = parse_quote!(::internity);
     let output = if serialize {
@@ -36,9 +56,25 @@ fn diagnostic(input: TokenStream, serialize: bool) -> String {
     } else {
         derive_deserialize_in(input, &root)
     };
-    let item: syn::ItemMacro = syn::parse2(output).unwrap();
-    assert_eq!(item.mac.path.segments.last().unwrap().ident, "compile_error");
-    syn::parse2::<syn::LitStr>(item.mac.tokens).unwrap().value()
+    decode_diagnostic(output).1.value()
+}
+
+/// Parses source text so reported byte offsets remain tied to the same input.
+#[expect(clippy::unwrap_used, reason = "test fixture failures use unwrap for concise backtraces")]
+fn diagnostic_from_str(input: &str) -> Diagnostic {
+    let root = parse_quote!(::internity);
+    let input = input.parse().unwrap();
+    let output = derive_serialize_in(input, &root);
+    let (ident, message) = decode_diagnostic(output);
+
+    // Syn stores the first input token's span on `compile_error` and the
+    // last input token's span on the message. Both endpoints reconstruct
+    // the source range for a multi-token field type.
+    // https://docs.rs/syn/3.0.9/src/syn/error.rs.html#360-406
+    Diagnostic {
+        message: message.value(),
+        range: ident.span().byte_range().start..message.span().byte_range().end,
+    }
 }
 
 #[test]
@@ -482,5 +518,29 @@ fn gamma_survivor_missing_attribute_values_return_diagnostics() {
             diagnostic(quote!(#attrs struct Example { a: u32 }), false),
             "expected string literal"
         );
+    }
+}
+
+#[test]
+fn serialize_in_reports_skip_serializing_if_on_named_and_tuple_fields() {
+    let expected = "internity::SerializeIn does not support serde `skip_serializing_if`: a runtime skip predicate would diverge from the type's ordinary Serde wire schema. Remove the attribute, or use `#[serde(skip_serializing)]` to always omit the field.";
+
+    for (input, range_text) in [
+        (
+            r#"struct Named {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<Sym>,
+}"#,
+            "value",
+        ),
+        (
+            r#"struct Tuple(#[serde(skip_serializing_if = "Option::is_none")] Option<Sym>);"#,
+            "Option<Sym>",
+        ),
+    ] {
+        let start = input.find(range_text).unwrap();
+        let actual = diagnostic_from_str(input);
+        assert_eq!(actual.message.as_str(), expected);
+        assert_eq!(actual.range, start..start + range_text.len());
     }
 }

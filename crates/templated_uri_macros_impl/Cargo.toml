@@ -37,6 +37,7 @@ syn = { workspace = true }
 [dev-dependencies]
 insta = { workspace = true }
 prettyplease = { workspace = true }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -10,16 +10,18 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Axis, Block, Borders, Chart, Clear, Dataset, Gauge, GraphType, List, ListItem, ListState, Paragraph, Tabs};
+use ratatui::widgets::{Axis, Block, Borders, Chart, Clear, Dataset, Gauge, GraphType, List, ListItem, ListState, Paragraph, Tabs, Wrap};
 use seismograph_protocol::message::{RecorderStatistics, RecordingConfiguration, RecordingPolicy};
 use seismograph_protocol::monitor::MonitorDescriptor;
 
 #[cfg(test)]
 use super::app::HeapFocus;
 use super::app::{
-    ActivitySample, AllocationViewState, AllocatorBackend, App, CacheFocus, CacheViewState, CaptureMode, CaptureStep, HeapViewState,
-    IoFocus, IoViewState, MonitorTab, PrimitiveFocus, PrimitiveViewState, RecordingConfigurationPopup, RuntimeViewState, Screen,
-    ThreadFocus, ThreadViewState, format_sampling_percentage, recording_policy_label,
+    ActivitySample, AllocationViewState, AllocatorBackend, App, CacheFocus, CacheOperationSort, CacheTierSort, CacheViewState, CaptureMode,
+    CaptureStep, HeapViewState, HotspotViewState, IoFocus, IoOperationSort, IoResourceSort, IoViewState, MonitorTab, PrimitiveFocus,
+    PrimitiveHotspotSort, PrimitiveTypeSort, PrimitiveViewState, RecordingConfigurationPopup, RuntimeViewState, Screen, TaskSearchPopup,
+    ThreadFocus, ThreadListSort, ThreadObjectSort, ThreadOperationSort, ThreadParticipantSort, ThreadViewState, format_sampling_percentage,
+    recording_policy_label,
 };
 use super::data::{
     AllocationHotspot, AllocationSnapshot, AllocationSort, AllocationStackFilter, CapturedSnapshot, PrimitiveSnapshot, PrimitiveSort,
@@ -27,18 +29,30 @@ use super::data::{
 };
 #[cfg(test)]
 use super::data::{MemorySnapshot, MemoryTier};
+use super::formatting::{format_bytes, format_count, format_runtime_duration};
 use super::live_activity::LiveActivity;
 use super::mouse::{ListTarget, MouseRows};
+use super::table_ui;
 
+#[path = "hotspots_ui.rs"]
+mod hotspots_ui;
 #[path = "info_ui.rs"]
 mod info_ui;
+#[path = "runtime_group_ui.rs"]
+mod runtime_group_ui;
+#[path = "runtime_task_detail_ui.rs"]
+mod runtime_task_detail_ui;
+#[path = "runtime_tasks_ui.rs"]
+mod runtime_tasks_ui;
 #[path = "runtime_ui.rs"]
 mod runtime_ui;
 #[path = "task_events_ui.rs"]
-mod task_events_ui;
+pub(super) mod task_events_ui;
 
 const KEY_COLOR: Color = Color::Cyan;
 const CONTENTION_COLOR: Color = Color::Yellow;
+const INFO_LABEL_WIDTH: usize = 18;
+const THREAD_ID_WIDTH: usize = 10;
 
 impl App {
     pub(super) fn screen_areas(&self, area: Rect) -> [Rect; 3] {
@@ -105,6 +119,7 @@ impl App {
                     runtime_view: self.runtime_view,
                     io_view: self.io_view,
                     cache_view: self.cache_view,
+                    hotspot_view: self.hotspot_view,
                     panels: &self.panels,
                     activity_samples: &self.activity_samples,
                     recorder_statistics: self.recorder_statistics.as_ref(),
@@ -116,7 +131,7 @@ impl App {
         let line = match &self.screen {
             Screen::Browse => browse_footer(&self.status),
             Screen::Offline { .. } => Line::from(format!(
-                " F1 help · Offline · read-only · F filters · Tab/1–8 tabs · drag borders to resize · q/Esc quit · {}",
+                " F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit · {}",
                 self.status
             )),
             Screen::Connected { recording, snapshot, .. } => {
@@ -138,6 +153,9 @@ impl App {
             Self::draw_recording_configuration_popup(frame, popup);
         }
         self.draw_filter_popup(frame);
+        if let Some(popup) = &self.task_search_popup {
+            Self::draw_task_search_popup(frame, popup);
+        }
         if let Some(help) = &self.help {
             help.draw(frame);
         }
@@ -158,7 +176,7 @@ impl App {
         });
         let list = List::new(items)
             .block(Block::default().title(" Seismograph applications ").borders(Borders::ALL))
-            .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD))
+            .highlight_style(table_ui::selection_style(true).add_modifier(Modifier::BOLD))
             .highlight_symbol("> ");
         let mut state = ListState::default().with_selected((!self.instances.is_empty()).then_some(self.selected));
         frame.render_stateful_widget(list, area, &mut state);
@@ -221,11 +239,27 @@ impl App {
                     .title_bottom(" F1 help · ↑/↓ field · ←/→ change · Enter apply · Esc cancel ")
                     .borders(Borders::ALL),
             )
-            .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD))
+            .highlight_style(table_ui::selection_style(true).add_modifier(Modifier::BOLD))
             .highlight_symbol("> ");
         let mut state = ListState::default().with_selected(Some(popup.selected));
         frame.render_widget(Clear, popup_area);
         frame.render_stateful_widget(list, popup_area, &mut state);
+    }
+
+    fn draw_task_search_popup(frame: &mut ratatui::Frame<'_>, popup: &TaskSearchPopup) {
+        let area = centered_rect(frame.area(), 54, 7);
+        let block = Block::default().title(" Find Runtime Task ").borders(Borders::ALL);
+        let inner = block.inner(area);
+        frame.render_widget(Clear, area);
+        frame.render_widget(block, area);
+        let [field, status] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+        frame.render_widget(Paragraph::new(format!("Task ID: {}|", popup.task_id)), field);
+        frame.render_widget(
+            Paragraph::new(popup.error.as_deref().unwrap_or("Enter a retained numeric task ID."))
+                .style(Style::default().fg(if popup.error.is_some() { Color::Red } else { Color::Gray }))
+                .wrap(Wrap { trim: false }),
+            status,
+        );
     }
 }
 
@@ -245,6 +279,7 @@ struct ConnectedView<'a> {
     runtime_view: RuntimeViewState,
     io_view: IoViewState,
     cache_view: CacheViewState,
+    hotspot_view: HotspotViewState,
     panels: &'a super::panels::Panels,
     activity_samples: &'a VecDeque<ActivitySample>,
     recorder_statistics: Option<&'a RecorderStatistics>,
@@ -273,6 +308,10 @@ fn row_is_selected(first: usize, index: usize, selected: usize) -> bool {
     first.checked_add(index) == Some(selected)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one exhaustive dispatcher keeps every top-level monitor tab visible"
+)]
 fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, view: &ConnectedView<'_>) {
     let [tabs, content] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(area);
     let tabs_block = Block::default().borders(Borders::ALL);
@@ -285,7 +324,7 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
             .padding("", "")
             .select(view.tab.index())
             .block(tabs_block)
-            .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD))
+            .highlight_style(table_ui::selection_style(true).add_modifier(Modifier::BOLD))
             .divider("│"),
         tabs,
     );
@@ -337,19 +376,72 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
         MonitorTab::Threads => draw_threads(
             frame,
             &view.panels.rows,
-            panels,
+            [panels[0], panels[1], panels[2], panels[3], panels[4]],
             view.snapshot.map(|snapshot| &snapshot.threads),
             view.snapshot_error,
             view.thread_view,
         ),
-        MonitorTab::Runtime => runtime_ui::draw(
-            frame,
-            &view.panels.rows,
-            view.panels.arrange_runtime(content, view.runtime_view.focus).areas,
-            view.snapshot,
-            view.snapshot_error,
-            view.runtime_view,
-        ),
+        MonitorTab::Runtime => {
+            let areas = view.panels.arrange_runtime(content).areas;
+            let runtime = view.snapshot.map(|snapshot| &snapshot.runtime);
+            runtime_ui::draw(
+                frame,
+                &view.panels.rows,
+                [areas[0], areas[1]],
+                runtime,
+                view.snapshot_error,
+                view.runtime_view,
+            );
+            runtime_tasks_ui::draw(frame, &view.panels.rows, areas[2], runtime, view.snapshot_error, view.runtime_view);
+            let selected_task =
+                runtime_group_ui::draw_task_list(frame, &view.panels.rows, areas[3], runtime, view.snapshot_error, view.runtime_view);
+            if matches!(
+                view.runtime_view.detail_mode,
+                super::app::RuntimeDetailMode::Task | super::app::RuntimeDetailMode::Polls
+            ) {
+                runtime_task_detail_ui::draw(frame, areas[4], selected_task, runtime, view.runtime_view);
+            } else if view.runtime_view.group_selected_explicitly {
+                runtime_group_ui::draw_statistics(frame, areas[4], runtime, view.snapshot_error, view.runtime_view);
+            } else {
+                draw_empty_panel_with_message(frame, areas[4], " Selection Details ", Some("Select a task type or task."));
+            }
+        }
+        MonitorTab::RuntimeTask => {
+            let runtime = view.snapshot.map(|snapshot| &snapshot.runtime);
+            if view.runtime_view.detail_mode == super::app::RuntimeDetailMode::Group && view.runtime_view.group_selected_explicitly {
+                runtime_group_ui::draw_statistics(frame, content, runtime, view.snapshot_error, view.runtime_view);
+                return;
+            }
+            let Some(task) = view
+                .snapshot
+                .and_then(|snapshot| super::app::selected_runtime_task(&snapshot.runtime, &view.runtime_view))
+            else {
+                draw_empty_panel_with_message(
+                    frame,
+                    content,
+                    " Runtime Task ",
+                    Some("No task selected. Press Ctrl+F to find a retained task by ID, or select one in Runtime."),
+                );
+                return;
+            };
+            let areas = view.panels.arrange(MonitorTab::RuntimeTask, content).areas;
+            runtime_task_detail_ui::draw_resizable(
+                frame,
+                &view.panels.rows,
+                [areas[0], areas[1], areas[2], areas[3]],
+                task,
+                runtime,
+                view.runtime_view,
+            );
+            task_events_ui::draw(
+                frame,
+                &view.panels.rows,
+                [areas[4], areas[5], areas[6], areas[7]],
+                Some(task),
+                view.snapshot.map(|snapshot| &snapshot.task_events),
+                view.runtime_view,
+            );
+        }
         MonitorTab::Io => draw_io(
             frame,
             &view.panels.rows,
@@ -365,6 +457,14 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
             view.snapshot.map(|snapshot| &snapshot.cache),
             view.snapshot_error,
             view.cache_view,
+        ),
+        MonitorTab::Hotspots => hotspots_ui::draw(
+            frame,
+            &view.panels.rows,
+            [panels[0], panels[1]],
+            view.snapshot,
+            view.snapshot_error,
+            view.hotspot_view,
         ),
     }
 }
@@ -383,32 +483,86 @@ fn draw_snapshot_info(frame: &mut ratatui::Frame<'_>, area: Rect, view: &Connect
         ),
         ViewOrigin::Offline(path) => {
             let mut lines = vec![
-                Line::from(format!("Monitor (seismograph_cli): {}", view.monitor_version)),
-                Line::from(format!("Server (seismograph): {}", view.server_version)),
-                Line::from(path.display().to_string()),
-                Line::from("Offline snapshot · read-only"),
-                Line::from("Capture time: not recorded in the snapshot"),
-                Line::from("No process connection; recording and capture controls are disabled."),
+                info_heading("Snapshot"),
+                metric_line("Monitor version", view.monitor_version.into()),
+                metric_line("Server version", view.server_version.into()),
+                metric_line("File", fit_tail(path.display().to_string(), info_value_width(area.width))),
+                metric_line("Mode", "offline snapshot · read-only".into()),
+                metric_line("Capture time", "not recorded in the snapshot".into()),
+                metric_line("Connection", "none; recording and capture controls are disabled".into()),
             ];
             if let Some(snapshot) = view.snapshot {
-                lines.push(Line::from(format!(
-                    "Source events: {} accepted · {} overwritten · {} threads",
-                    format_count(snapshot.primitives.total_events),
-                    format_count(snapshot.primitives.lost_events),
-                    snapshot.threads.threads.len(),
-                )));
+                lines.push(info_heading("Contents"));
+                lines.push(metric_line(
+                    "Source events",
+                    format!(
+                        "{} accepted · {} overwritten · {} threads",
+                        format_count(snapshot.primitives.total_events),
+                        format_count(snapshot.primitives.lost_events),
+                        snapshot.threads.threads.len(),
+                    ),
+                ));
                 if let Some(error) = &snapshot.heap_error {
-                    lines.push(Line::from(error.as_str()));
+                    lines.push(metric_line("Heap status", error.clone()));
                 }
             } else {
-                lines.push(Line::from(view.snapshot_error.unwrap_or("Loading and decoding snapshot…")));
+                lines.push(info_heading("Status"));
+                lines.push(metric_line(
+                    "Status",
+                    view.snapshot_error.unwrap_or("Loading and decoding snapshot…").into(),
+                ));
             }
             frame.render_widget(
-                Paragraph::new(lines).block(Block::default().title(" Snapshot file ").borders(Borders::ALL)),
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .block(Block::default().title(" Snapshot file ").borders(Borders::ALL)),
                 area,
             );
         }
     }
+}
+
+pub(super) fn sorted_io_resources(io: &super::data::IoMonitorSnapshot, view: IoViewState) -> Vec<&super::data::IoResourceSummary> {
+    let mut resources = io.resources.iter().collect::<Vec<_>>();
+    resources.sort_unstable_by(|left, right| {
+        let ordering = match view.resource_sort {
+            IoResourceSort::Resource => left.resource_id.cmp(&right.resource_id),
+            IoResourceSort::Kind => io_resource_kind_label(left.kind).cmp(io_resource_kind_label(right.kind)),
+            IoResourceSort::Reads => left.reads.cmp(&right.reads),
+            IoResourceSort::Writes => left.writes.cmp(&right.writes),
+            IoResourceSort::Requested => left.requested_bytes.cmp(&right.requested_bytes),
+            IoResourceSort::Completed => left.completed_bytes.cmp(&right.completed_bytes),
+            IoResourceSort::Errors => left
+                .errors
+                .saturating_add(left.canceled)
+                .cmp(&right.errors.saturating_add(right.canceled)),
+        };
+        table_ui::directed(ordering, view.resource_descending)
+    });
+    resources
+}
+
+pub(super) fn sorted_io_operations(resource: &super::data::IoResourceSummary, view: IoViewState) -> Vec<&super::data::IoOperationSummary> {
+    let mut operations = resource.operations.iter().collect::<Vec<_>>();
+    operations.sort_unstable_by(|left, right| {
+        let optional = |left: Option<u64>, right: Option<u64>| match (left, right) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (None, None) => std::cmp::Ordering::Equal,
+        };
+        let ordering = match view.operation_sort {
+            IoOperationSort::Operation => left.operation_id.cmp(&right.operation_id),
+            IoOperationSort::Type => left.kind.label().cmp(right.kind.label()),
+            IoOperationSort::Outcome => io_outcome_label(left.outcome).cmp(io_outcome_label(right.outcome)),
+            IoOperationSort::Thread => left.thread_id.cmp(&right.thread_id),
+            IoOperationSort::Requested => left.requested_bytes.cmp(&right.requested_bytes),
+            IoOperationSort::Completed => left.completed_bytes.cmp(&right.completed_bytes),
+            IoOperationSort::Duration => optional(left.duration_nanos, right.duration_nanos),
+        };
+        table_ui::directed(ordering, view.operation_descending)
+    });
+    operations
 }
 
 #[expect(
@@ -428,21 +582,44 @@ fn draw_io(
         draw_empty_panel_with_message(frame, operations_area, " Operations ", unavailable);
         return;
     };
+    if io.resources.is_empty() {
+        draw_empty_panel_with_message(
+            frame,
+            resources_area,
+            " I/O Resources ",
+            Some("No instrumented I/O was retained in this capture."),
+        );
+        draw_empty_panel_with_message(
+            frame,
+            operations_area,
+            " Operations ",
+            Some("Capture a workload that performs instrumented I/O."),
+        );
+        return;
+    }
 
-    let resource_selected = view.resource_selected.min(io.resources.len().saturating_sub(1));
-    let resource = io.resources.get(resource_selected);
+    let resources = sorted_io_resources(io, view);
+    let resource_selected = view.resource_selected.min(resources.len().saturating_sub(1));
+    let resource = resources.get(resource_selected).copied();
     let visible_resources = usize::from(resources_area.height.saturating_sub(3));
     let first_resource = resource_selected.saturating_sub(visible_resources.saturating_sub(1));
-    mouse_rows.register(resources_area, 1, first_resource, io.resources.len(), ListTarget::IoResources);
+    mouse_rows.register(resources_area, 1, first_resource, resources.len(), ListTarget::IoResources);
+    let resource_heading = |label: &str, sort| table_ui::sort_heading(label, view.resource_sort == sort, view.resource_descending);
     let mut resource_lines = vec![Line::from(Span::styled(
         format!(
             "{:<12} {:<12} {:>7} {:>7} {:>10} {:>10} {:>7}",
-            "Resource", "Kind", "Reads", "Writes", "Requested", "Completed", "Errors"
+            resource_heading("Resource", IoResourceSort::Resource),
+            resource_heading("Kind", IoResourceSort::Kind),
+            resource_heading("Reads", IoResourceSort::Reads),
+            resource_heading("Writes", IoResourceSort::Writes),
+            resource_heading("Requested", IoResourceSort::Requested),
+            resource_heading("Completed", IoResourceSort::Completed),
+            resource_heading("Errors", IoResourceSort::Errors),
         ),
         Style::default().add_modifier(Modifier::BOLD),
     ))];
     resource_lines.extend(
-        io.resources
+        resources
             .iter()
             .skip(first_resource)
             .take(visible_resources)
@@ -467,31 +644,48 @@ fn draw_io(
     frame.render_widget(
         Paragraph::new(resource_lines).block(
             Block::default()
-                .title(Line::from(vec![
-                    Span::raw(format!(
-                        " I/O Resources · source retained {} / {} accepted · {} overwritten ({}) · ",
-                        format_count(io.retained_events),
-                        format_count(io.total_events),
-                        format_count(io.lost_events),
-                        format_event_loss(io.lost_events, io.total_events),
-                    )),
-                    key_span("Enter"),
-                    Span::raw(" operations "),
-                ]))
+                .title(Line::from(vec![Span::raw(format!(
+                    " I/O Resources · {} retained I/O events · capture: {} accepted, {} overwritten ({}) ",
+                    format_count(io.retained_events),
+                    format_count(io.total_events),
+                    format_count(io.lost_events),
+                    format_event_loss(io.lost_events, io.total_events),
+                ))]))
                 .borders(Borders::ALL),
         ),
         resources_area,
     );
+    register_fixed_headers(
+        mouse_rows,
+        resources_area,
+        &[12, 12, 7, 7, 10, 10, 7],
+        &[
+            ListTarget::IoResourceHeader(IoResourceSort::Resource),
+            ListTarget::IoResourceHeader(IoResourceSort::Kind),
+            ListTarget::IoResourceHeader(IoResourceSort::Reads),
+            ListTarget::IoResourceHeader(IoResourceSort::Writes),
+            ListTarget::IoResourceHeader(IoResourceSort::Requested),
+            ListTarget::IoResourceHeader(IoResourceSort::Completed),
+            ListTarget::IoResourceHeader(IoResourceSort::Errors),
+        ],
+    );
 
-    let operations = resource.map_or(&[][..], |resource| resource.operations.as_slice());
+    let operations = resource.map_or_else(Vec::new, |resource| sorted_io_operations(resource, view));
     let operation_selected = view.operation_selected.min(operations.len().saturating_sub(1));
     let visible_operations = usize::from(operations_area.height.saturating_sub(3));
     let first_operation = operation_selected.saturating_sub(visible_operations.saturating_sub(1));
     mouse_rows.register(operations_area, 1, first_operation, operations.len(), ListTarget::IoOperations);
+    let operation_heading = |label: &str, sort| table_ui::sort_heading(label, view.operation_sort == sort, view.operation_descending);
     let mut operation_lines = vec![Line::from(Span::styled(
         format!(
             "{:<11} {:<6} {:<12} {:>8} {:>10} {:>10} {:>10}",
-            "Operation", "Type", "Outcome", "Thread", "Requested", "Completed", "Duration"
+            operation_heading("Operation", IoOperationSort::Operation),
+            operation_heading("Type", IoOperationSort::Type),
+            operation_heading("Outcome", IoOperationSort::Outcome),
+            operation_heading("Thread", IoOperationSort::Thread),
+            operation_heading("Requested", IoOperationSort::Requested),
+            operation_heading("Completed", IoOperationSort::Completed),
+            operation_heading("Interval", IoOperationSort::Duration),
         ),
         Style::default().add_modifier(Modifier::BOLD),
     ))];
@@ -534,15 +728,61 @@ fn draw_io(
         Paragraph::new(operation_lines).block(
             Block::default()
                 .title(" Operations ")
-                .title_bottom(Line::from(vec![
-                    Span::raw(format!(" {details} · ")),
-                    key_span("Backspace"),
-                    Span::raw(" resources "),
-                ]))
+                .title_bottom(format!(" {details} "))
                 .borders(Borders::ALL),
         ),
         operations_area,
     );
+    register_fixed_headers(
+        mouse_rows,
+        operations_area,
+        &[11, 6, 12, 8, 10, 10, 10],
+        &[
+            ListTarget::IoOperationHeader(IoOperationSort::Operation),
+            ListTarget::IoOperationHeader(IoOperationSort::Type),
+            ListTarget::IoOperationHeader(IoOperationSort::Outcome),
+            ListTarget::IoOperationHeader(IoOperationSort::Thread),
+            ListTarget::IoOperationHeader(IoOperationSort::Requested),
+            ListTarget::IoOperationHeader(IoOperationSort::Completed),
+            ListTarget::IoOperationHeader(IoOperationSort::Duration),
+        ],
+    );
+}
+
+pub(super) fn sorted_cache_tiers(cache: &super::data::CacheMonitorSnapshot, view: CacheViewState) -> Vec<&super::data::CacheTierSummary> {
+    let mut tiers = cache.tiers.iter().collect::<Vec<_>>();
+    tiers.sort_unstable_by(|left, right| {
+        let left_lookups = left.hits.saturating_add(left.misses).saturating_add(left.errors);
+        let right_lookups = right.hits.saturating_add(right.misses).saturating_add(right.errors);
+        let ordering = match view.tier_sort {
+            CacheTierSort::Identity => left.tier_id.cmp(&right.tier_id),
+            CacheTierSort::Role => left.fallback.cmp(&right.fallback),
+            CacheTierSort::Events => left.events.cmp(&right.events),
+            CacheTierSort::Hits => left.hits.cmp(&right.hits),
+            CacheTierSort::Misses => left.misses.cmp(&right.misses),
+            CacheTierSort::Errors => left.errors.cmp(&right.errors),
+            CacheTierSort::HitRate => {
+                (u128::from(left.hits) * u128::from(right_lookups.max(1))).cmp(&(u128::from(right.hits) * u128::from(left_lookups.max(1))))
+            }
+        };
+        table_ui::directed(ordering, view.tier_descending)
+    });
+    tiers
+}
+
+pub(super) fn sorted_cache_operations(
+    tier: &super::data::CacheTierSummary,
+    view: CacheViewState,
+) -> Vec<&super::data::CacheOperationSummary> {
+    let mut operations = tier.operations.iter().collect::<Vec<_>>();
+    operations.sort_unstable_by(|left, right| {
+        let ordering = match view.operation_sort {
+            CacheOperationSort::Outcome => cache_event_label(left.kind).cmp(cache_event_label(right.kind)),
+            CacheOperationSort::Events => left.events.cmp(&right.events),
+        };
+        table_ui::directed(ordering, view.operation_descending)
+    });
+    operations
 }
 
 #[expect(
@@ -562,75 +802,105 @@ fn draw_cache(
         draw_empty_panel_with_message(frame, operations_area, " Outcomes ", unavailable);
         return;
     };
+    if cache.tiers.is_empty() {
+        draw_empty_panel_with_message(
+            frame,
+            tiers_area,
+            " Cache Tiers ",
+            Some("No instrumented cache activity was retained in this capture."),
+        );
+        draw_empty_panel_with_message(
+            frame,
+            operations_area,
+            " Outcomes ",
+            Some("Capture a workload that uses an instrumented cache."),
+        );
+        return;
+    }
 
-    let tier_selected = view.tier_selected.min(cache.tiers.len().saturating_sub(1));
-    let tier = cache.tiers.get(tier_selected);
+    let tiers = sorted_cache_tiers(cache, view);
+    let tier_selected = view.tier_selected.min(tiers.len().saturating_sub(1));
+    let tier = tiers.get(tier_selected).copied();
     let visible_tiers = usize::from(tiers_area.height.saturating_sub(3));
     let first_tier = tier_selected.saturating_sub(visible_tiers.saturating_sub(1));
-    mouse_rows.register(tiers_area, 1, first_tier, cache.tiers.len(), ListTarget::CacheTiers);
+    mouse_rows.register(tiers_area, 1, first_tier, tiers.len(), ListTarget::CacheTiers);
+    let tier_heading = |label: &str, sort| table_ui::sort_heading(label, view.tier_sort == sort, view.tier_descending);
     let mut tier_lines = vec![Line::from(Span::styled(
         format!(
             "{:<19} {:<10} {:>9} {:>9} {:>9} {:>9} {:>9}",
-            "Tier identity", "Role", "Events", "Hits", "Misses", "Errors", "Hit rate"
+            tier_heading("Tier identity", CacheTierSort::Identity),
+            tier_heading("Role", CacheTierSort::Role),
+            tier_heading("Events", CacheTierSort::Events),
+            tier_heading("Hits", CacheTierSort::Hits),
+            tier_heading("Misses", CacheTierSort::Misses),
+            tier_heading("Errors", CacheTierSort::Errors),
+            tier_heading("Hit rate", CacheTierSort::HitRate),
         ),
         Style::default().add_modifier(Modifier::BOLD),
     ))];
-    tier_lines.extend(
-        cache
-            .tiers
-            .iter()
-            .skip(first_tier)
-            .take(visible_tiers)
-            .enumerate()
-            .map(|(index, tier)| {
-                let lookups = tier.hits.saturating_add(tier.misses).saturating_add(tier.errors);
-                let hit_rate = if lookups == 0 {
-                    "-".into()
-                } else {
-                    format_hit_rate(tier.hits, lookups)
-                };
-                primitive_selection_line(
-                    Line::from(format!(
-                        "0x{:<17x} {:<10} {:>9} {:>9} {:>9} {:>9} {:>9}",
-                        tier.tier_id,
-                        if tier.fallback { "fallback" } else { "primary" },
-                        format_count(tier.events),
-                        format_count(tier.hits),
-                        format_count(tier.misses),
-                        format_count(tier.errors),
-                        hit_rate,
-                    )),
-                    row_is_selected(first_tier, index, tier_selected),
-                    view.focus == CacheFocus::Tiers,
-                )
-            }),
-    );
+    tier_lines.extend(tiers.iter().skip(first_tier).take(visible_tiers).enumerate().map(|(index, tier)| {
+        let lookups = tier.hits.saturating_add(tier.misses).saturating_add(tier.errors);
+        let hit_rate = if lookups == 0 {
+            "-".into()
+        } else {
+            format_hit_rate(tier.hits, lookups)
+        };
+        primitive_selection_line(
+            Line::from(format!(
+                "0x{:<17x} {:<10} {:>9} {:>9} {:>9} {:>9} {:>9}",
+                tier.tier_id,
+                if tier.fallback { "fallback" } else { "primary" },
+                format_count(tier.events),
+                format_count(tier.hits),
+                format_count(tier.misses),
+                format_count(tier.errors),
+                hit_rate,
+            )),
+            row_is_selected(first_tier, index, tier_selected),
+            view.focus == CacheFocus::Tiers,
+        )
+    }));
     frame.render_widget(
         Paragraph::new(tier_lines).block(
             Block::default()
-                .title(Line::from(vec![
-                    Span::raw(format!(
-                        " Cache Tiers · source retained {} / {} accepted · {} overwritten ({}) · ",
-                        format_count(cache.retained_events),
-                        format_count(cache.total_events),
-                        format_count(cache.lost_events),
-                        format_event_loss(cache.lost_events, cache.total_events),
-                    )),
-                    key_span("Enter"),
-                    Span::raw(" outcomes "),
-                ]))
+                .title(Line::from(vec![Span::raw(format!(
+                    " Cache Tiers · {} retained cache events · capture: {} accepted, {} overwritten ({}) ",
+                    format_count(cache.retained_events),
+                    format_count(cache.total_events),
+                    format_count(cache.lost_events),
+                    format_event_loss(cache.lost_events, cache.total_events),
+                ))]))
                 .borders(Borders::ALL),
         ),
         tiers_area,
     );
+    register_fixed_headers(
+        mouse_rows,
+        tiers_area,
+        &[19, 10, 9, 9, 9, 9, 9],
+        &[
+            ListTarget::CacheTierHeader(CacheTierSort::Identity),
+            ListTarget::CacheTierHeader(CacheTierSort::Role),
+            ListTarget::CacheTierHeader(CacheTierSort::Events),
+            ListTarget::CacheTierHeader(CacheTierSort::Hits),
+            ListTarget::CacheTierHeader(CacheTierSort::Misses),
+            ListTarget::CacheTierHeader(CacheTierSort::Errors),
+            ListTarget::CacheTierHeader(CacheTierSort::HitRate),
+        ],
+    );
 
-    let operations = tier.map_or(&[][..], |tier| tier.operations.as_slice());
+    let operations = tier.map_or_else(Vec::new, |tier| sorted_cache_operations(tier, view));
     let operation_selected = view.operation_selected.min(operations.len().saturating_sub(1));
     let visible_operations = usize::from(operations_area.height.saturating_sub(3));
     let first_operation = operation_selected.saturating_sub(visible_operations.saturating_sub(1));
     mouse_rows.register(operations_area, 1, first_operation, operations.len(), ListTarget::CacheOperations);
+    let operation_heading = |label: &str, sort| table_ui::sort_heading(label, view.operation_sort == sort, view.operation_descending);
     let mut operation_lines = vec![Line::from(Span::styled(
-        format!("{:<28} {:>12}", "Outcome", "Events"),
+        format!(
+            "{:<28} {:>12}",
+            operation_heading("Outcome", CacheOperationSort::Outcome),
+            operation_heading("Events", CacheOperationSort::Events)
+        ),
         Style::default().add_modifier(Modifier::BOLD),
     ))];
     operation_lines.extend(
@@ -652,13 +922,17 @@ fn draw_cache(
             }),
     );
     frame.render_widget(
-        Paragraph::new(operation_lines).block(
-            Block::default()
-                .title(" Outcomes ")
-                .title_bottom(Line::from(vec![key_span("Backspace"), Span::raw(" tiers ")]))
-                .borders(Borders::ALL),
-        ),
+        Paragraph::new(operation_lines).block(Block::default().title(" Outcomes ").borders(Borders::ALL)),
         operations_area,
+    );
+    register_fixed_headers(
+        mouse_rows,
+        operations_area,
+        &[28, 12],
+        &[
+            ListTarget::CacheOperationHeader(CacheOperationSort::Outcome),
+            ListTarget::CacheOperationHeader(CacheOperationSort::Events),
+        ],
     );
 }
 
@@ -720,24 +994,6 @@ fn format_hit_rate(hits: u64, lookups: u64) -> String {
     format!("{}.{:01}%", tenths / 10, tenths % 10)
 }
 
-fn format_runtime_duration(nanos: u64) -> String {
-    if nanos >= 1_000_000_000 {
-        format_decimal_duration(nanos, 1_000_000_000, "s")
-    } else if nanos >= 1_000_000 {
-        format_decimal_duration(nanos, 1_000_000, "ms")
-    } else if nanos >= 1_000 {
-        format_decimal_duration(nanos, 1_000, "us")
-    } else {
-        format!("{nanos}ns")
-    }
-}
-
-fn format_decimal_duration(nanos: u64, unit_nanos: u64, suffix: &str) -> String {
-    let whole = nanos / unit_nanos;
-    let hundredths = nanos % unit_nanos * 100 / unit_nanos;
-    format!("{whole}.{hundredths:02}{suffix}")
-}
-
 fn format_event_loss(lost_events: u64, total_events: u64) -> String {
     if total_events == 0 {
         return "0.0%".into();
@@ -746,6 +1002,15 @@ fn format_event_loss(lost_events: u64, total_events: u64) -> String {
     format!("{}.{:01}%", tenths / 10, tenths % 10)
 }
 
+fn register_fixed_headers(mouse: &MouseRows, area: Rect, widths: &[u16], targets: &[ListTarget]) {
+    let widths = widths.iter().copied().map(Constraint::Length).collect::<Vec<_>>();
+    table_ui::register_headers(mouse, area, &widths, targets);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "allocation rows, sortable headings, source scope, selection, and stack drilldown are one coordinated panel"
+)]
 fn draw_allocations(
     frame: &mut ratatui::Frame<'_>,
     mouse_rows: &MouseRows,
@@ -770,11 +1035,16 @@ fn draw_allocations(
     let visible_hotspots = usize::from(hotspots_area.height.saturating_sub(3));
     let first_hotspot = selected.saturating_sub(visible_hotspots.saturating_sub(1));
     mouse_rows.register(hotspots_area, 1, first_hotspot, allocations.hotspots.len(), ListTarget::Allocations);
-    let heading = |label, width, column| {
+    let heading = |label: &str, width: usize, column: AllocationSort| {
         let style = if view.sort == column {
             key_style()
         } else {
             Style::default().add_modifier(Modifier::BOLD)
+        };
+        let label = if view.sort == column {
+            format!("{label}{}", if view.descending { "▼" } else { "▲" })
+        } else {
+            label.into()
         };
         Span::styled(format!("{label:>width$}"), style)
     };
@@ -784,6 +1054,8 @@ fn draw_allocations(
         heading("Allocated", BYTES_WIDTH, AllocationSort::AllocatedBytes),
         Span::raw(" "),
         heading("Average", BYTES_WIDTH, AllocationSort::AverageBytes),
+        Span::raw(" "),
+        heading("Maximum", BYTES_WIDTH, AllocationSort::MaximumBytes),
         Span::raw(" "),
         heading("Unmatched", COUNT_WIDTH, AllocationSort::LiveAllocations),
         Span::raw(" "),
@@ -799,17 +1071,18 @@ fn draw_allocations(
             .map(|(index, hotspot)| {
                 let hotspot_index = first_hotspot + index;
                 let line = Line::from(format!(
-                    "{count:>COUNT_WIDTH$} {bytes:>BYTES_WIDTH$} {average:>BYTES_WIDTH$} \
+                    "{count:>COUNT_WIDTH$} {bytes:>BYTES_WIDTH$} {average:>BYTES_WIDTH$} {maximum:>BYTES_WIDTH$} \
                      {live:>COUNT_WIDTH$} {live_bytes:>BYTES_WIDTH$}  {location}",
                     count = format_count(hotspot.allocations),
                     bytes = format_bytes(hotspot.allocated_bytes),
                     average = format_bytes(hotspot.allocated_bytes.checked_div(hotspot.allocations).unwrap_or_default()),
+                    maximum = format_bytes(hotspot.max_allocation_bytes),
                     live = format_count(hotspot.live_allocations),
                     live_bytes = format_bytes(hotspot.live_bytes),
                     location = hotspot.location(view.stack_filter),
                 ));
                 if hotspot_index == selected {
-                    line.style(Style::default().fg(Color::Black).bg(Color::Cyan))
+                    line.style(table_ui::selection_style(true))
                 } else {
                     line
                 }
@@ -823,26 +1096,34 @@ fn draw_allocations(
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
-                .title(Line::from(vec![
-                    Span::raw(" Hotspots · e events • sort "),
-                    key_span("["),
-                    Span::raw(" previous • "),
-                    key_span("]"),
-                    Span::raw(" next • "),
-                    key_span("[r]"),
-                    Span::raw(" reverse • select "),
-                    key_span("↑/↓"),
-                    Span::raw(format!(
-                        " • all-class source: {} accepted • {} overwritten ",
-                        format_count(allocations.total_events),
-                        format_count(allocations.lost_events)
-                    )),
-                ]))
+                .title(Line::from(vec![Span::raw(format!(
+                    " Hotspots · source {} accepted / {} overwritten ",
+                    format_count(allocations.total_events),
+                    format_count(allocations.lost_events)
+                ))]))
                 .title_bottom(" Unmatched retained allocations are not proven live allocations or leaks, even with zero overwrites ")
                 .borders(Borders::ALL),
         ),
         hotspots_area,
     );
+    let inner = Block::default().borders(Borders::ALL).inner(hotspots_area);
+    let allocation_columns = [
+        (AllocationSort::Allocations, u16::try_from(COUNT_WIDTH).unwrap_or(u16::MAX)),
+        (AllocationSort::AllocatedBytes, u16::try_from(BYTES_WIDTH).unwrap_or(u16::MAX)),
+        (AllocationSort::AverageBytes, u16::try_from(BYTES_WIDTH).unwrap_or(u16::MAX)),
+        (AllocationSort::MaximumBytes, u16::try_from(BYTES_WIDTH).unwrap_or(u16::MAX)),
+        (AllocationSort::LiveAllocations, u16::try_from(COUNT_WIDTH).unwrap_or(u16::MAX)),
+        (AllocationSort::LiveBytes, u16::try_from(BYTES_WIDTH).unwrap_or(u16::MAX)),
+    ];
+    let mut x = inner.x;
+    for (sort, width) in allocation_columns {
+        mouse_rows.register_item(
+            Rect::new(x, inner.y, width.min(inner.right().saturating_sub(x)), 1),
+            ListTarget::AllocationHeader(sort),
+            0,
+        );
+        x = x.saturating_add(width).saturating_add(1);
+    }
     let Some(hotspot) = hotspots.get(selected) else {
         draw_empty_panel(frame, stack_area, " Stack Trace ");
         return;
@@ -876,7 +1157,7 @@ fn draw_allocation_records(
                 .title_bottom(" View IDs correlate retained evidence only; orphan frees/resizes remain explicit ")
                 .borders(Borders::ALL),
         )
-        .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan))
+        .highlight_style(table_ui::selection_style(true))
         .highlight_symbol("> "),
         records_area,
         &mut state,
@@ -900,9 +1181,7 @@ fn draw_allocation_records(
     frame.render_widget(
         wrapped_detail_paragraph(
             &lines,
-            Block::default()
-                .title(" Operation detail / stack · f frames · PgUp/PgDn scroll ")
-                .borders(Borders::ALL),
+            Block::default().title(" Operation detail / stack ").borders(Borders::ALL),
             stack_area,
             view.stack_scroll,
         ),
@@ -953,19 +1232,14 @@ fn draw_allocation_stack(
     frame.render_widget(
         Paragraph::new(stack).block(
             Block::default()
-                .title(Line::from(vec![
-                    Span::raw(" Stack Trace • "),
-                    key_span("[f]"),
-                    Span::raw(format!(
-                        " {} • ",
-                        match view.stack_filter {
-                            AllocationStackFilter::Application => "application frames",
-                            AllocationStackFilter::All => "all frames",
-                        }
-                    )),
-                    key_span("PgUp/PgDn"),
-                    Span::raw(format!(" scroll • {} ", hotspot.location(view.stack_filter))),
-                ]))
+                .title(Line::from(vec![Span::raw(format!(
+                    " Stack Trace · {} · {} ",
+                    match view.stack_filter {
+                        AllocationStackFilter::Application => "application frames",
+                        AllocationStackFilter::All => "all frames",
+                    },
+                    hotspot.location(view.stack_filter),
+                ))]))
                 .borders(Borders::ALL),
         ),
         area,
@@ -996,22 +1270,26 @@ fn draw_info(
         .and_then(|bytes| u64::try_from(bytes).ok())
         .unwrap_or(u64::MAX);
     let mut lines = vec![
-        Line::from(format!("Monitor (seismograph_cli): {}", view.monitor_version)),
-        Line::from(format!("Server (seismograph): {}", view.server_version)),
+        info_heading("Connection"),
+        metric_line("Monitor version", view.monitor_version.into()),
+        metric_line("Server version", view.server_version.into()),
         metric_line("Name", descriptor.name.clone()),
         metric_line("Instance", descriptor.instance.clone().unwrap_or_else(|| "-".into())),
         metric_line("PID", descriptor.process_id.to_string()),
         metric_line("OS owner", descriptor.owner.to_string()),
-        metric_line("Endpoint", descriptor.endpoint.to_string()),
-        Line::from(""),
-        metric_line("Event ring buffer", format!("{} events / thread", format_count(event_capacity))),
+        metric_line(
+            "Endpoint",
+            fit_tail(descriptor.endpoint.to_string(), info_value_width(details_area.width)),
+        ),
+        info_heading("Recording"),
+        metric_line("Event buffer", format!("{} events / thread", format_count(event_capacity))),
         recording_policy_line("Allocations", recording.allocations),
         recording_policy_line("General events", recording.general_events),
         recording_policy_line("Arc dereferences", recording.arc_dereferences),
         recording_policy_line("Runtime tasks", recording.runtime_tasks),
         recording_policy_line("I/O", recording.io),
         recording_policy_line("Cache", recording.cache),
-        metric_line("Telemetry memory / thread", format_bytes(memory_per_thread)),
+        metric_line("Memory / thread", format_bytes(memory_per_thread)),
     ];
     if view.recording_unknown {
         lines.truncate(8);
@@ -1019,33 +1297,39 @@ fn draw_info(
             "Recording state UNKNOWN; waiting for authoritative server configuration.",
         ));
         frame.render_widget(
-            Paragraph::new(Text::from(lines)).block(Block::default().title(" Info ").borders(Borders::ALL)),
+            Paragraph::new(Text::from(lines))
+                .wrap(Wrap { trim: false })
+                .block(Block::default().title(" Info ").borders(Borders::ALL)),
             details_area,
         );
         return;
     }
     if let Some(statistics) = view.recorder_statistics {
+        lines.push(info_heading("Statistics"));
         lines.extend([
-            metric_line("Telemetry threads", format_count(statistics.thread_count)),
-            metric_line("Telemetry memory total", format_bytes(statistics.allocated_bytes)),
-            metric_line("Accepted telemetry events", format_count(statistics.total_events)),
-            metric_line("Retained telemetry events", format_count(statistics.retained_events)),
-            metric_line("Overwritten telemetry events", format_count(statistics.lost_events)),
+            metric_line("Recorder threads", format_count(statistics.thread_count)),
+            metric_line("Telemetry memory", format_bytes(statistics.allocated_bytes)),
+            metric_line("Accepted events", format_count(statistics.total_events)),
+            metric_line("Retained events", format_count(statistics.retained_events)),
+            metric_line("Overwritten events", format_count(statistics.lost_events)),
         ]);
     } else if let Some(allocations) = view.snapshot.and_then(|capture| capture.allocations.as_ref()) {
+        lines.push(info_heading("Captured statistics"));
         lines.extend([
-            metric_line("Telemetry threads", format_count(allocations.thread_count)),
+            metric_line("Captured threads", format_count(allocations.thread_count)),
             metric_line(
-                "Telemetry memory total",
+                "Estimated memory",
                 format_bytes(memory_per_thread.saturating_mul(allocations.thread_count)),
             ),
-            metric_line("All-class source accepted", format_count(allocations.total_events)),
-            metric_line("Retained allocator events", format_count(allocations.retained_events)),
-            metric_line("All-class source overwritten", format_count(allocations.lost_events)),
+            metric_line("Source accepted", format_count(allocations.total_events)),
+            metric_line("Allocator retained", format_count(allocations.retained_events)),
+            metric_line("Source overwritten", format_count(allocations.lost_events)),
         ]);
     }
     frame.render_widget(
-        Paragraph::new(Text::from(lines)).block(Block::default().title(" Info ").borders(Borders::ALL)),
+        Paragraph::new(Text::from(lines))
+            .wrap(Wrap { trim: false })
+            .block(Block::default().title(" Info ").borders(Borders::ALL)),
         details_area,
     );
 }
@@ -1114,18 +1398,37 @@ fn draw_primitives(
         draw_empty_panel_with_message(frame, stack_area, " Stack Trace ", unavailable);
         return;
     };
-    draw_primitive_types(frame, mouse_rows, types_area, primitives, view);
-    let group = primitives
-        .groups
-        .get(view.primitive_selected.min(primitives.groups.len().saturating_sub(1)));
+    let groups = sorted_primitive_groups(primitives, view);
+    draw_primitive_types(frame, mouse_rows, types_area, primitives, &groups, view);
+    let group = groups.get(view.primitive_selected.min(groups.len().saturating_sub(1))).copied();
     let operations = group.map(|group| group.sorted_operations(view.sort, view.descending));
     draw_primitive_operations(frame, mouse_rows, operations_area, operations.as_deref(), view);
     let operation = operations
         .as_ref()
         .and_then(|operations| operations.get(view.operation_selected.min(operations.len().saturating_sub(1))))
         .copied();
-    draw_primitive_hotspots(frame, mouse_rows, hotspots_area, operation, view);
-    draw_primitive_stack(frame, stack_area, operation, view);
+    let hotspots = operation.map(|operation| sorted_primitive_hotspots(operation, view));
+    draw_primitive_hotspots(frame, mouse_rows, hotspots_area, hotspots.as_deref(), view);
+    let hotspot = hotspots
+        .as_ref()
+        .and_then(|hotspots| hotspots.get(view.hotspot_selected.min(hotspots.len().saturating_sub(1))))
+        .copied();
+    draw_primitive_stack(frame, stack_area, hotspot, view);
+}
+
+fn sorted_primitive_groups(primitives: &PrimitiveSnapshot, view: PrimitiveViewState) -> Vec<&super::data::PrimitiveGroup> {
+    let mut groups = primitives.groups.iter().collect::<Vec<_>>();
+    groups.sort_unstable_by(|left, right| {
+        let ordering = match view.type_sort {
+            PrimitiveTypeSort::Type => left.kind.label().cmp(right.kind.label()),
+            PrimitiveTypeSort::Events => left.events.cmp(&right.events),
+            PrimitiveTypeSort::Objects => left.objects.cmp(&right.objects),
+            PrimitiveTypeSort::Contentions => left.contentions.cmp(&right.contentions),
+        };
+        let ordering = table_ui::directed(ordering, view.type_descending);
+        ordering.then_with(|| left.kind.label().cmp(right.kind.label()))
+    });
+    groups
 }
 
 fn draw_primitive_types(
@@ -1133,62 +1436,67 @@ fn draw_primitive_types(
     mouse_rows: &MouseRows,
     area: Rect,
     primitives: &PrimitiveSnapshot,
+    groups: &[&super::data::PrimitiveGroup],
     view: PrimitiveViewState,
 ) {
     const TYPE_WIDTH: usize = 19;
 
     let visible = usize::from(area.height.saturating_sub(3));
-    let selected = view.primitive_selected.min(primitives.groups.len().saturating_sub(1));
+    let selected = view.primitive_selected.min(groups.len().saturating_sub(1));
     let first = selected.saturating_sub(visible.saturating_sub(1));
-    mouse_rows.register(area, 1, first, primitives.groups.len(), ListTarget::PrimitiveTypes);
+    mouse_rows.register(area, 1, first, groups.len(), ListTarget::PrimitiveTypes);
+    let heading = |label: &str, sort| table_ui::sort_heading(label, view.type_sort == sort, view.type_descending);
     let mut lines = vec![Line::from(Span::styled(
-        format!("{:<TYPE_WIDTH$} {:>14} {:>14} {:>14}", "Type", "Events", "Objects", "Contentions"),
+        format!(
+            "{:<TYPE_WIDTH$} {:>14} {:>14} {:>14}",
+            heading("Type", PrimitiveTypeSort::Type),
+            heading("Events", PrimitiveTypeSort::Events),
+            heading("Objects", PrimitiveTypeSort::Objects),
+            heading("Contentions", PrimitiveTypeSort::Contentions)
+        ),
         Style::default().add_modifier(Modifier::BOLD),
     ))];
-    lines.extend(
-        primitives
-            .groups
-            .iter()
-            .skip(first)
-            .take(visible)
-            .enumerate()
-            .map(|(index, group)| {
-                primitive_selection_line(
-                    Line::from(vec![
-                        Span::raw(format!(
-                            "{:<TYPE_WIDTH$} {:>14} {:>14} ",
-                            group.kind.label(),
-                            format_count(group.events),
-                            format_count(group.objects),
-                        )),
-                        Span::styled(
-                            format!("{:>14}", format_count(group.contentions)),
-                            Style::default().fg(CONTENTION_COLOR),
-                        ),
-                    ]),
-                    row_is_selected(first, index, selected),
-                    view.focus == PrimitiveFocus::Types,
-                )
-            }),
-    );
+    lines.extend(groups.iter().skip(first).take(visible).enumerate().map(|(index, group)| {
+        primitive_selection_line(
+            Line::from(vec![
+                Span::raw(format!(
+                    "{:<TYPE_WIDTH$} {:>14} {:>14} ",
+                    group.kind.label(),
+                    format_count(group.events),
+                    format_count(group.objects),
+                )),
+                Span::styled(
+                    format!("{:>14}", format_count(group.contentions)),
+                    Style::default().fg(CONTENTION_COLOR),
+                ),
+            ]),
+            row_is_selected(first, index, selected),
+            view.focus == PrimitiveFocus::Types,
+        )
+    }));
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
-                .title(Line::from(vec![
-                    Span::raw(" Primitive Types · "),
-                    key_span("↑/↓"),
-                    Span::raw(" select · "),
-                    key_span("Enter"),
-                    Span::raw(format!(
-                        " details · {} retained primitive · {} source accepted · {} overwritten ",
-                        format_count(primitives.groups.iter().map(|group| group.events).sum()),
-                        format_count(primitives.total_events),
-                        format_count(primitives.lost_events)
-                    )),
-                ]))
+                .title(Line::from(vec![Span::raw(format!(
+                    " Primitive Types · {} retained primitive · {} source accepted · {} overwritten ",
+                    format_count(primitives.groups.iter().map(|group| group.events).sum()),
+                    format_count(primitives.total_events),
+                    format_count(primitives.lost_events)
+                ))]))
                 .borders(Borders::ALL),
         ),
         area,
+    );
+    register_fixed_headers(
+        mouse_rows,
+        area,
+        &[u16::try_from(TYPE_WIDTH).unwrap_or(u16::MAX), 14, 14, 14],
+        &[
+            ListTarget::PrimitiveTypeHeader(PrimitiveTypeSort::Type),
+            ListTarget::PrimitiveTypeHeader(PrimitiveTypeSort::Events),
+            ListTarget::PrimitiveTypeHeader(PrimitiveTypeSort::Objects),
+            ListTarget::PrimitiveTypeHeader(PrimitiveTypeSort::Contentions),
+        ],
     );
 }
 
@@ -1201,13 +1509,7 @@ fn draw_primitive_operations(
 ) {
     const OPERATION_WIDTH: usize = 28;
 
-    let heading = |label: &str, sort| {
-        if view.sort == sort {
-            format!("{label} {}", if view.descending { "↓" } else { "↑" })
-        } else {
-            label.to_owned()
-        }
-    };
+    let heading = |label: &str, sort| table_ui::sort_heading(label, view.sort == sort, view.descending);
     let mut lines = vec![Line::from(Span::styled(
         format!(
             "{:<OPERATION_WIDTH$} {:>14} {:>12} {:>12} {:>12}",
@@ -1246,92 +1548,97 @@ fn draw_primitive_operations(
         }));
     }
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .title(Line::from(vec![
-                    Span::raw(" Operations · "),
-                    key_span("Enter"),
-                    Span::raw(" hotspots · "),
-                    key_span("["),
-                    Span::raw(" / "),
-                    key_span("]"),
-                    Span::raw(" sort · "),
-                    key_span("[r]"),
-                    Span::raw(" reverse · "),
-                    key_span("Backspace"),
-                    Span::raw(" up "),
-                ]))
-                .borders(Borders::ALL),
-        ),
+        Paragraph::new(lines).block(Block::default().title(" Operations ").borders(Borders::ALL)),
         area,
     );
+    let inner = Block::default().borders(Borders::ALL).inner(area);
+    let primitive_columns = [
+        (PrimitiveSort::Events, u16::try_from(OPERATION_WIDTH).unwrap_or(u16::MAX)),
+        (PrimitiveSort::Events, 14),
+        (PrimitiveSort::Objects, 12),
+        (PrimitiveSort::Threads, 12),
+        (PrimitiveSort::Hotspots, 12),
+    ];
+    let mut x = inner.x;
+    for (index, (sort, width)) in primitive_columns.into_iter().enumerate() {
+        if index != 0 {
+            mouse_rows.register_item(
+                Rect::new(x, inner.y, width.min(inner.right().saturating_sub(x)), 1),
+                ListTarget::PrimitiveOperationHeader(sort),
+                0,
+            );
+        }
+        x = x.saturating_add(width).saturating_add(1);
+    }
+}
+
+fn sorted_primitive_hotspots(operation: &super::data::PrimitiveOperation, view: PrimitiveViewState) -> Vec<&super::data::PrimitiveHotspot> {
+    let mut hotspots = operation.hotspots.iter().collect::<Vec<_>>();
+    hotspots.sort_unstable_by(|left, right| {
+        let ordering = match view.hotspot_sort {
+            PrimitiveHotspotSort::Events => left.count.cmp(&right.count),
+            PrimitiveHotspotSort::Location => left.location(view.stack_filter).cmp(right.location(view.stack_filter)),
+        };
+        let ordering = table_ui::directed(ordering, view.hotspot_descending);
+        ordering.then_with(|| left.location(view.stack_filter).cmp(right.location(view.stack_filter)))
+    });
+    hotspots
 }
 
 fn draw_primitive_hotspots(
     frame: &mut ratatui::Frame<'_>,
     mouse_rows: &MouseRows,
     area: Rect,
-    operation: Option<&super::data::PrimitiveOperation>,
+    hotspots: Option<&[&super::data::PrimitiveHotspot]>,
     view: PrimitiveViewState,
 ) {
     let visible = usize::from(area.height.saturating_sub(3));
-    let selected = operation.map_or(0, |operation| view.hotspot_selected.min(operation.hotspots.len().saturating_sub(1)));
+    let selected = hotspots.map_or(0, |hotspots| view.hotspot_selected.min(hotspots.len().saturating_sub(1)));
     let first = selected.saturating_sub(visible.saturating_sub(1));
+    let heading = |label: &str, sort| table_ui::sort_heading(label, view.hotspot_sort == sort, view.hotspot_descending);
     let mut lines = vec![Line::from(Span::styled(
-        format!("{:>12}  Location", "Events"),
+        format!(
+            "{:>12}  {}",
+            heading("Events", PrimitiveHotspotSort::Events),
+            heading("Location", PrimitiveHotspotSort::Location)
+        ),
         Style::default().add_modifier(Modifier::BOLD),
     ))];
-    if let Some(operation) = operation {
-        mouse_rows.register(area, 1, first, operation.hotspots.len(), ListTarget::PrimitiveHotspots);
-        lines.extend(
-            operation
-                .hotspots
-                .iter()
-                .skip(first)
-                .take(visible)
-                .enumerate()
-                .map(|(index, hotspot)| {
-                    primitive_selection_line(
-                        Line::from(format!(
-                            "{:>12}  {}",
-                            format_count(hotspot.count),
-                            hotspot.location(view.stack_filter)
-                        )),
-                        row_is_selected(first, index, selected),
-                        view.focus == PrimitiveFocus::Hotspots,
-                    )
-                }),
-        );
+    if let Some(hotspots) = hotspots {
+        mouse_rows.register(area, 1, first, hotspots.len(), ListTarget::PrimitiveHotspots);
+        lines.extend(hotspots.iter().skip(first).take(visible).enumerate().map(|(index, hotspot)| {
+            primitive_selection_line(
+                Line::from(format!(
+                    "{:>12}  {}",
+                    format_count(hotspot.count),
+                    hotspot.location(view.stack_filter)
+                )),
+                row_is_selected(first, index, selected),
+                view.focus == PrimitiveFocus::Hotspots,
+            )
+        }));
     }
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .title(Line::from(vec![
-                    Span::raw(" Hotspots · "),
-                    key_span("↑/↓"),
-                    Span::raw(" select · "),
-                    key_span("[f]"),
-                    Span::raw(" application/all frames · "),
-                    key_span("Backspace"),
-                    Span::raw(" up "),
-                ]))
-                .borders(Borders::ALL),
-        ),
+        Paragraph::new(lines).block(Block::default().title(" Hotspots ").borders(Borders::ALL)),
         area,
+    );
+    register_fixed_headers(
+        mouse_rows,
+        area,
+        &[12, area.width.saturating_sub(15)],
+        &[
+            ListTarget::PrimitiveHotspotHeader(PrimitiveHotspotSort::Events),
+            ListTarget::PrimitiveHotspotHeader(PrimitiveHotspotSort::Location),
+        ],
     );
 }
 
 fn draw_primitive_stack(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
-    operation: Option<&super::data::PrimitiveOperation>,
+    hotspot: Option<&super::data::PrimitiveHotspot>,
     view: PrimitiveViewState,
 ) {
-    let hotspot = operation.and_then(|operation| {
-        operation
-            .hotspots
-            .get(view.hotspot_selected.min(operation.hotspots.len().saturating_sub(1)))
-    });
     let Some(hotspot) = hotspot else {
         draw_empty_panel(frame, area, " Stack Trace ");
         return;
@@ -1353,11 +1660,7 @@ fn draw_primitive_stack(
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
-                .title(Line::from(vec![
-                    Span::raw(" Stack Trace · "),
-                    key_span("PgUp/PgDn"),
-                    Span::raw(format!(" scroll · {} ", hotspot.location(view.stack_filter))),
-                ]))
+                .title(format!(" Stack Trace · {} ", hotspot.location(view.stack_filter)))
                 .borders(Borders::ALL),
         ),
         area,
@@ -1380,52 +1683,136 @@ fn draw_threads(
         draw_empty_panel_with_message(frame, stack_area, " Stack Trace ", unavailable);
         return;
     };
-    draw_thread_list(frame, mouse_rows, threads_area, threads, view);
-    let thread = threads
-        .threads
-        .get(view.thread_selected.min(threads.threads.len().saturating_sub(1)));
-    draw_thread_operations(frame, mouse_rows, operations_area, thread, view);
-    let operation = thread.and_then(|thread| {
-        thread
-            .operations
-            .get(view.operation_selected.min(thread.operations.len().saturating_sub(1)))
-    });
+    let sorted_threads = sorted_threads(threads, view);
+    draw_thread_list(frame, mouse_rows, threads_area, threads, &sorted_threads, view);
+    let thread = sorted_threads
+        .get(view.thread_selected.min(sorted_threads.len().saturating_sub(1)))
+        .copied();
+    let operations = thread.map(|thread| sorted_thread_operations(thread, view));
+    draw_thread_operations(frame, mouse_rows, operations_area, operations.as_deref(), view);
+    let operation = operations
+        .as_ref()
+        .and_then(|operations| operations.get(view.operation_selected.min(operations.len().saturating_sub(1))))
+        .copied();
+    let participants = operation.map(|operation| sorted_thread_participants(operation, view));
     draw_thread_participants(
         frame,
         mouse_rows,
         participants_area,
         operation,
+        participants.as_deref(),
         thread.map(|thread| thread.thread_id),
         view,
     );
-    let participant = operation.and_then(|operation| {
-        operation
-            .participants
-            .get(view.participant_selected.min(operation.participants.len().saturating_sub(1)))
-    });
-    draw_thread_objects(frame, mouse_rows, objects_area, participant, view);
-    let object = participant.and_then(|participant| {
-        participant
-            .objects
-            .get(view.object_selected.min(participant.objects.len().saturating_sub(1)))
-    });
+    let participant = participants
+        .as_ref()
+        .and_then(|participants| participants.get(view.participant_selected.min(participants.len().saturating_sub(1))))
+        .copied();
+    let objects = participant.map(|participant| sorted_thread_objects(participant, view));
+    draw_thread_objects(frame, mouse_rows, objects_area, participant, objects.as_deref(), view);
+    let object = objects
+        .as_ref()
+        .and_then(|objects| objects.get(view.object_selected.min(objects.len().saturating_sub(1))))
+        .copied();
     draw_thread_stack(frame, stack_area, object, view);
 }
 
-fn draw_thread_list(frame: &mut ratatui::Frame<'_>, mouse_rows: &MouseRows, area: Rect, threads: &ThreadSnapshot, view: ThreadViewState) {
-    let selected = view.thread_selected.min(threads.threads.len().saturating_sub(1));
+pub(super) fn sorted_threads(threads: &ThreadSnapshot, view: ThreadViewState) -> Vec<&super::data::ThreadSummary> {
+    let mut sorted = threads.threads.iter().collect::<Vec<_>>();
+    sorted.sort_unstable_by(|left, right| {
+        let ordering = match view.thread_sort {
+            ThreadListSort::Id => left.thread_id.cmp(&right.thread_id),
+            ThreadListSort::Name => (&left.name, left.thread_id).cmp(&(&right.name, right.thread_id)),
+            ThreadListSort::Retained => left.retained_events.cmp(&right.retained_events),
+            ThreadListSort::Overwritten => left.lost_events.cmp(&right.lost_events),
+        };
+        let ordering = table_ui::directed(ordering, view.thread_descending);
+        ordering.then_with(|| left.thread_id.cmp(&right.thread_id))
+    });
+    sorted
+}
+
+pub(super) fn sorted_thread_operations(thread: &super::data::ThreadSummary, view: ThreadViewState) -> Vec<&super::data::ThreadOperation> {
+    let mut sorted = thread.operations.iter().collect::<Vec<_>>();
+    sorted.sort_unstable_by(|left, right| {
+        let ordering = match view.operation_sort {
+            ThreadOperationSort::Operation => left.kind.label().cmp(right.kind.label()),
+            ThreadOperationSort::Events => left.events.cmp(&right.events),
+            ThreadOperationSort::Objects => left.objects.cmp(&right.objects),
+            ThreadOperationSort::Threads => left.participants.len().cmp(&right.participants.len()),
+        };
+        let ordering = table_ui::directed(ordering, view.operation_descending);
+        ordering.then_with(|| left.kind.label().cmp(right.kind.label()))
+    });
+    sorted
+}
+
+pub(super) fn sorted_thread_participants(
+    operation: &super::data::ThreadOperation,
+    view: ThreadViewState,
+) -> Vec<&super::data::ThreadParticipant> {
+    let mut sorted = operation.participants.iter().collect::<Vec<_>>();
+    sorted.sort_unstable_by(|left, right| {
+        let ordering = match view.participant_sort {
+            ThreadParticipantSort::Id => left.thread_id.cmp(&right.thread_id),
+            ThreadParticipantSort::Name => (&left.name, left.thread_id).cmp(&(&right.name, right.thread_id)),
+            ThreadParticipantSort::Objects => left.objects.len().cmp(&right.objects.len()),
+            ThreadParticipantSort::Events => left.events.cmp(&right.events),
+        };
+        let ordering = table_ui::directed(ordering, view.participant_descending);
+        ordering.then_with(|| left.thread_id.cmp(&right.thread_id))
+    });
+    sorted
+}
+
+pub(super) fn sorted_thread_objects(
+    participant: &super::data::ThreadParticipant,
+    view: ThreadViewState,
+) -> Vec<&super::data::ThreadObject> {
+    let mut sorted = participant.objects.iter().collect::<Vec<_>>();
+    sorted.sort_unstable_by(|left, right| {
+        let ordering = match view.object_sort {
+            ThreadObjectSort::Object => left.object_id.cmp(&right.object_id),
+            ThreadObjectSort::Own => left.selected_events.cmp(&right.selected_events),
+            ThreadObjectSort::Related => left.related_events.cmp(&right.related_events),
+            ThreadObjectSort::Total => left.hotness().cmp(&right.hotness()),
+        };
+        let ordering = table_ui::directed(ordering, view.object_descending);
+        ordering.then_with(|| left.object_id.cmp(&right.object_id))
+    });
+    sorted
+}
+
+fn draw_thread_list(
+    frame: &mut ratatui::Frame<'_>,
+    mouse_rows: &MouseRows,
+    area: Rect,
+    snapshot: &ThreadSnapshot,
+    threads: &[&super::data::ThreadSummary],
+    view: ThreadViewState,
+) {
+    let selected = view.thread_selected.min(threads.len().saturating_sub(1));
     let visible = usize::from(area.height.saturating_sub(3));
     let first = selected.saturating_sub(visible.saturating_sub(1));
-    mouse_rows.register(area, 1, first, threads.threads.len(), ListTarget::Threads);
+    mouse_rows.register(area, 1, first, threads.len(), ListTarget::Threads);
+    let name_width = usize::from(area.width.saturating_sub(35)).max(12);
+    let heading = |label: &str, sort| table_ui::sort_heading(label, view.thread_sort == sort, view.thread_descending);
     let mut lines = vec![Line::from(Span::styled(
-        format!("{:<18} {:>9} {:>11}", "Thread", "Retained", "Overwritten"),
+        format!(
+            "{:<THREAD_ID_WIDTH$} {:<name_width$} {:>9} {:>11}",
+            heading("ID", ThreadListSort::Id),
+            heading("Name", ThreadListSort::Name),
+            heading("Retained", ThreadListSort::Retained),
+            heading("Overwritten", ThreadListSort::Overwritten)
+        ),
         Style::default().add_modifier(Modifier::BOLD),
     ))];
-    lines.extend(threads.threads.iter().skip(first).take(visible).enumerate().map(|(index, thread)| {
+    lines.extend(threads.iter().skip(first).take(visible).enumerate().map(|(index, thread)| {
         primitive_selection_line(
             Line::from(format!(
-                "{:<18} {:>9} {:>11}",
-                thread_label(thread.thread_id, &thread.name, 18),
+                "{:<THREAD_ID_WIDTH$} {:<name_width$} {:>9} {:>11}",
+                format!("#{}", thread.thread_id),
+                truncated_name(&thread.name, name_width),
                 format_count(thread.retained_events),
                 format_count(thread.lost_events),
             )),
@@ -1433,19 +1820,30 @@ fn draw_thread_list(frame: &mut ratatui::Frame<'_>, mouse_rows: &MouseRows, area
             view.focus == ThreadFocus::Threads,
         )
     }));
+    let hidden = if snapshot.hidden_internal_threads != 0 {
+        format!(" · {} telemetry sources hidden", snapshot.hidden_internal_threads)
+    } else {
+        String::new()
+    };
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .title(Line::from(vec![
-                    Span::raw(" Threads · "),
-                    key_span("↑/↓"),
-                    Span::raw(" select · "),
-                    key_span("Enter"),
-                    Span::raw(" operations · sorted by recorder ID "),
-                ]))
-                .borders(Borders::ALL),
-        ),
+        Paragraph::new(lines).block(Block::default().title(format!(" Threads{hidden} ")).borders(Borders::ALL)),
         area,
+    );
+    register_fixed_headers(
+        mouse_rows,
+        area,
+        &[
+            u16::try_from(THREAD_ID_WIDTH).unwrap_or(u16::MAX),
+            u16::try_from(name_width).unwrap_or(u16::MAX),
+            9,
+            11,
+        ],
+        &[
+            ListTarget::ThreadHeader(ThreadListSort::Id),
+            ListTarget::ThreadHeader(ThreadListSort::Name),
+            ListTarget::ThreadHeader(ThreadListSort::Retained),
+            ListTarget::ThreadHeader(ThreadListSort::Overwritten),
+        ],
     );
 }
 
@@ -1453,27 +1851,34 @@ fn draw_thread_operations(
     frame: &mut ratatui::Frame<'_>,
     mouse_rows: &MouseRows,
     area: Rect,
-    thread: Option<&super::data::ThreadSummary>,
+    operations: Option<&[&super::data::ThreadOperation]>,
     view: ThreadViewState,
 ) {
-    let selected = thread.map_or(0, |thread| view.operation_selected.min(thread.operations.len().saturating_sub(1)));
+    let selected = operations.map_or(0, |operations| view.operation_selected.min(operations.len().saturating_sub(1)));
     let visible = usize::from(area.height.saturating_sub(3));
     let first = selected.saturating_sub(visible.saturating_sub(1));
     mouse_rows.register(
         area,
         1,
         first,
-        thread.map_or(0, |thread| thread.operations.len()),
+        operations.map_or(0, <[&super::data::ThreadOperation]>::len),
         ListTarget::ThreadOperations,
     );
+    let heading = |label: &str, sort| table_ui::sort_heading(label, view.operation_sort == sort, view.operation_descending);
     let mut lines = vec![Line::from(Span::styled(
-        format!("{:<28} {:>10} {:>10} {:>13}", "Operation", "Events", "Objects", "Threads"),
+        format!(
+            "{:<28} {:>10} {:>10} {:>13}",
+            heading("Operation", ThreadOperationSort::Operation),
+            heading("Events", ThreadOperationSort::Events),
+            heading("Objects", ThreadOperationSort::Objects),
+            heading("Threads", ThreadOperationSort::Threads)
+        ),
         Style::default().add_modifier(Modifier::BOLD),
     ))];
     lines.extend(
-        thread
+        operations
             .into_iter()
-            .flat_map(|thread| &thread.operations)
+            .flat_map(|operations| operations.iter().copied())
             .skip(first)
             .take(visible)
             .enumerate()
@@ -1494,20 +1899,19 @@ fn draw_thread_operations(
             }),
     );
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .title(Line::from(vec![
-                    Span::raw(" Operations · "),
-                    key_span("↑/↓"),
-                    Span::raw(" select · "),
-                    key_span("Enter"),
-                    Span::raw(" related threads · "),
-                    key_span("Backspace"),
-                    Span::raw(" threads "),
-                ]))
-                .borders(Borders::ALL),
-        ),
+        Paragraph::new(lines).block(Block::default().title(" Operations ").borders(Borders::ALL)),
         area,
+    );
+    register_fixed_headers(
+        mouse_rows,
+        area,
+        &[28, 10, 10, 13],
+        &[
+            ListTarget::ThreadOperationHeader(ThreadOperationSort::Operation),
+            ListTarget::ThreadOperationHeader(ThreadOperationSort::Events),
+            ListTarget::ThreadOperationHeader(ThreadOperationSort::Objects),
+            ListTarget::ThreadOperationHeader(ThreadOperationSort::Threads),
+        ],
     );
 }
 
@@ -1516,6 +1920,7 @@ fn draw_thread_participants(
     mouse_rows: &MouseRows,
     area: Rect,
     operation: Option<&super::data::ThreadOperation>,
+    participants: Option<&[&super::data::ThreadParticipant]>,
     selected_thread_id: Option<u64>,
     view: ThreadViewState,
 ) {
@@ -1523,17 +1928,25 @@ fn draw_thread_participants(
         draw_empty_panel(frame, area, " Related Threads ");
         return;
     };
-    let selected = view.participant_selected.min(operation.participants.len().saturating_sub(1));
+    let participants = participants.unwrap_or_default();
+    let selected = view.participant_selected.min(participants.len().saturating_sub(1));
     let visible = usize::from(area.height.saturating_sub(3));
     let first = selected.saturating_sub(visible.saturating_sub(1));
-    mouse_rows.register(area, 1, first, operation.participants.len(), ListTarget::ThreadParticipants);
+    mouse_rows.register(area, 1, first, participants.len(), ListTarget::ThreadParticipants);
+    let name_width = usize::from(area.width.saturating_sub(29)).max(12);
+    let heading = |label: &str, sort| table_ui::sort_heading(label, view.participant_sort == sort, view.participant_descending);
     let mut lines = vec![Line::from(Span::styled(
-        format!("{:<14} {:>7} {:>7}", "Thread", "Objects", "Events"),
+        format!(
+            "{:<THREAD_ID_WIDTH$} {:<name_width$} {:>7} {:>7}",
+            heading("ID", ThreadParticipantSort::Id),
+            heading("Name", ThreadParticipantSort::Name),
+            heading("Objects", ThreadParticipantSort::Objects),
+            heading("Events", ThreadParticipantSort::Events)
+        ),
         Style::default().add_modifier(Modifier::BOLD),
     ))];
     lines.extend(
-        operation
-            .participants
+        participants
             .iter()
             .skip(first)
             .take(visible)
@@ -1541,12 +1954,16 @@ fn draw_thread_participants(
             .map(|(index, participant)| {
                 primitive_selection_line(
                     Line::from(format!(
-                        "{:<14} {:>7} {:>7}",
-                        if Some(participant.thread_id) == selected_thread_id {
-                            format!("{} (self)", participant.thread_id)
-                        } else {
-                            thread_label(participant.thread_id, &participant.name, 14)
-                        },
+                        "{:<THREAD_ID_WIDTH$} {:<name_width$} {:>7} {:>7}",
+                        format!("#{}", participant.thread_id),
+                        truncated_name(
+                            &if Some(participant.thread_id) == selected_thread_id {
+                                format!("{} (self)", participant.name)
+                            } else {
+                                participant.name.clone()
+                            },
+                            name_width,
+                        ),
                         format_count(u64::try_from(participant.objects.len()).unwrap_or(u64::MAX)),
                         format_count(participant.events),
                     )),
@@ -1555,22 +1972,32 @@ fn draw_thread_participants(
                 )
             }),
     );
-    if operation.participants.is_empty() {
+    if participants.is_empty() {
         lines.push(Line::from("No related retained thread activity for these objects."));
     }
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
-                .title(Line::from(vec![
-                    Span::raw(format!(" {} · ", operation.kind.relationship_label())),
-                    key_span("Enter"),
-                    Span::raw(" objects · "),
-                    key_span("Backspace"),
-                    Span::raw(" operations "),
-                ]))
+                .title(format!(" {} ", operation.kind.relationship_label()))
                 .borders(Borders::ALL),
         ),
         area,
+    );
+    register_fixed_headers(
+        mouse_rows,
+        area,
+        &[
+            u16::try_from(THREAD_ID_WIDTH).unwrap_or(u16::MAX),
+            u16::try_from(name_width).unwrap_or(u16::MAX),
+            7,
+            7,
+        ],
+        &[
+            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Id),
+            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Name),
+            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Objects),
+            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Events),
+        ],
     );
 }
 
@@ -1579,56 +2006,59 @@ fn draw_thread_objects(
     mouse_rows: &MouseRows,
     area: Rect,
     participant: Option<&super::data::ThreadParticipant>,
+    objects: Option<&[&super::data::ThreadObject]>,
     view: ThreadViewState,
 ) {
-    let Some(participant) = participant else {
+    if participant.is_none() {
         draw_empty_panel(frame, area, " Objects ");
         return;
-    };
-    let selected = view.object_selected.min(participant.objects.len().saturating_sub(1));
+    }
+    let objects = objects.unwrap_or_default();
+    let selected = view.object_selected.min(objects.len().saturating_sub(1));
     let visible = usize::from(area.height.saturating_sub(3));
     let first = selected.saturating_sub(visible.saturating_sub(1));
-    mouse_rows.register(area, 1, first, participant.objects.len(), ListTarget::ThreadObjects);
+    mouse_rows.register(area, 1, first, objects.len(), ListTarget::ThreadObjects);
+    let heading = |label: &str, sort| table_ui::sort_heading(label, view.object_sort == sort, view.object_descending);
     let mut lines = vec![Line::from(Span::styled(
-        format!("{:<16} {:>6} {:>7}", "Object", "Own", "Related"),
+        format!(
+            "{:<16} {:>5} {:>5} {:>5}",
+            heading("Object", ThreadObjectSort::Object),
+            heading("Own", ThreadObjectSort::Own),
+            heading("Rel", ThreadObjectSort::Related),
+            heading("Total", ThreadObjectSort::Total)
+        ),
         Style::default().add_modifier(Modifier::BOLD),
     ))];
-    lines.extend(
-        participant
-            .objects
-            .iter()
-            .skip(first)
-            .take(visible)
-            .enumerate()
-            .map(|(index, object)| {
-                primitive_selection_line(
-                    Line::from(format!(
-                        "{:016x} {:>6} {:>6}",
-                        object.object_id,
-                        format_count(object.selected_events),
-                        format_count(object.related_events),
-                    )),
-                    row_is_selected(first, index, selected),
-                    view.focus == ThreadFocus::Objects,
-                )
-            }),
-    );
-    if participant.objects.is_empty() {
+    lines.extend(objects.iter().skip(first).take(visible).enumerate().map(|(index, object)| {
+        primitive_selection_line(
+            Line::from(format!(
+                "{:016x} {:>5} {:>5} {:>5}",
+                object.object_id,
+                format_count(object.selected_events),
+                format_count(object.related_events),
+                format_count(object.hotness()),
+            )),
+            row_is_selected(first, index, selected),
+            view.focus == ThreadFocus::Objects,
+        )
+    }));
+    if objects.is_empty() {
         lines.push(Line::from("No shared retained objects."));
     }
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .title(Line::from(vec![
-                    Span::raw(" Objects · ranked by hotness · "),
-                    key_span("↑/↓"),
-                    Span::raw(" select · "),
-                    key_span("Backspace"),
-                    Span::raw(" threads "),
-                ]))
-                .borders(Borders::ALL),
-        ),
+        Paragraph::new(lines).block(Block::default().title(" Objects ").borders(Borders::ALL)),
         area,
+    );
+    register_fixed_headers(
+        mouse_rows,
+        area,
+        &[16, 5, 5, 5],
+        &[
+            ListTarget::ThreadObjectHeader(ThreadObjectSort::Object),
+            ListTarget::ThreadObjectHeader(ThreadObjectSort::Own),
+            ListTarget::ThreadObjectHeader(ThreadObjectSort::Related),
+            ListTarget::ThreadObjectHeader(ThreadObjectSort::Total),
+        ],
     );
 }
 
@@ -1646,13 +2076,7 @@ fn draw_thread_stack(frame: &mut ratatui::Frame<'_>, area: Rect, object: Option<
     frame.render_widget(
         Paragraph::new(lines.into_iter().skip(scroll).take(visible).collect::<Vec<_>>()).block(
             Block::default()
-                .title(Line::from(vec![
-                    Span::raw(format!(" Stack Trace · object 0x{:016x} · ", object.object_id)),
-                    key_span("[f]"),
-                    Span::raw(" application/all · "),
-                    key_span("PgUp/PgDn"),
-                    Span::raw(" scroll "),
-                ]))
+                .title(format!(" Stack Trace · object 0x{:016x} ", object.object_id))
                 .borders(Borders::ALL),
         ),
         area,
@@ -1687,24 +2111,19 @@ fn append_thread_stack(
     }
 }
 
-fn thread_label(thread_id: u64, name: &str, width: usize) -> String {
-    let label = if name.is_empty() {
-        format!("#{thread_id}")
+fn truncated_name(name: &str, width: usize) -> String {
+    if name.is_empty() {
+        "-".into()
     } else {
-        format!("#{thread_id} {name}")
-    };
-    label.chars().take(width).collect()
+        name.chars().take(width).collect()
+    }
 }
 
 fn primitive_selection_line(line: Line<'static>, selected: bool, focused: bool) -> Line<'static> {
     if !selected {
         return line;
     }
-    if focused {
-        line.style(Style::default().fg(Color::Black).bg(Color::Cyan))
-    } else {
-        line.style(Style::default().bg(Color::DarkGray))
-    }
+    line.style(table_ui::selection_style(focused))
 }
 
 fn draw_allocator(
@@ -1715,6 +2134,17 @@ fn draw_allocator(
     unavailable: Option<&str>,
     view: HeapViewState,
 ) {
+    if snapshot.is_some_and(|capture| capture.native.is_none() && capture.mimalloc.is_none()) {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(unavailable.unwrap_or("The selected allocator does not expose a native state snapshot.")),
+                Line::from("Use the Allocations tab to inspect allocation events and stacks."),
+            ])
+            .block(Block::default().title(" Native allocator unavailable ").borders(Borders::ALL)),
+            area,
+        );
+        return;
+    }
     let backend = view.backend(snapshot);
     let area = if snapshot.is_some_and(|capture| capture.native.is_some() && capture.mimalloc.is_some()) {
         let [selector, content] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
@@ -1768,10 +2198,7 @@ fn draw_empty_panel_with_message(
     title: &'static str,
     unavailable: Option<&str>,
 ) {
-    let line = unavailable.map_or_else(
-        || Line::from(vec![Span::raw("Press "), key_span("[s]"), Span::raw(" to capture a snapshot.")]),
-        |message| Line::from(message.to_owned()),
-    );
+    let line = unavailable.map_or_else(|| Line::from("No snapshot captured."), |message| Line::from(message.to_owned()));
     frame.render_widget(
         Paragraph::new(line)
             .style(Style::default().fg(Color::DarkGray))
@@ -1782,9 +2209,31 @@ fn draw_empty_panel_with_message(
 
 fn metric_line(label: &'static str, value: String) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("{label}: "), Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!("{label:INFO_LABEL_WIDTH$}: "),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
         Span::raw(value),
     ])
+}
+
+fn info_heading(label: &'static str) -> Line<'static> {
+    Line::from(Span::styled(label, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)))
+}
+
+fn info_value_width(area_width: u16) -> usize {
+    usize::from(area_width.saturating_sub(2)).saturating_sub(INFO_LABEL_WIDTH + 2)
+}
+
+fn fit_tail(value: String, width: usize) -> String {
+    let count = value.chars().count();
+    if count <= width {
+        return value;
+    }
+    if width == 0 {
+        return String::new();
+    }
+    format!("…{}", value.chars().skip(count - width.saturating_sub(1)).collect::<String>())
 }
 
 fn recording_policy_line(label: &'static str, policy: RecordingPolicy) -> Line<'static> {
@@ -1798,39 +2247,6 @@ fn recording_policy_line(label: &'static str, policy: RecordingPolicy) -> Line<'
             format_sampling_percentage(policy.sampling_one_in),
         ),
     )
-}
-
-fn format_count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index != 0 && (digits.len() - index).is_multiple_of(3) {
-            formatted.push(',');
-        }
-        formatted.push(digit);
-    }
-    formatted
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const KIBIBYTE: u64 = 1024;
-    const MEBIBYTE: u64 = KIBIBYTE * 1024;
-    const GIBIBYTE: u64 = MEBIBYTE * 1024;
-    if bytes >= GIBIBYTE {
-        format_scaled_bytes(bytes, GIBIBYTE, "GiB")
-    } else if bytes >= MEBIBYTE {
-        format_scaled_bytes(bytes, MEBIBYTE, "MiB")
-    } else if bytes >= KIBIBYTE {
-        format_scaled_bytes(bytes, KIBIBYTE, "KiB")
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn format_scaled_bytes(bytes: u64, unit: u64, suffix: &str) -> String {
-    let whole = bytes / unit;
-    let hundredths = bytes % unit * 100 / unit;
-    format!("{whole}.{hundredths:02} {suffix}")
 }
 
 fn browse_footer(status: &str) -> Line<'static> {
@@ -1915,7 +2331,7 @@ fn connected_footer(
         spans.push(Span::raw(format!(" {snapshot_time}")));
     }
     if !status.is_empty() {
-        spans.insert(if unknown { 3 } else { 9 }, Span::raw(format!(" │ {status} │")));
+        spans.push(Span::raw(format!(" │ {status}")));
     }
     Line::from(spans)
 }
@@ -2138,13 +2554,13 @@ mod tests {
             for label in ["PID", "OS owner", "Endpoint"] {
                 assert!(output.contains(label), "{label}");
             }
-            assert_eq!(output.contains("Event ring buffer"), !unknown);
+            assert_eq!(output.contains("Event buffer"), !unknown);
             for label in [
-                "Telemetry threads",
-                "Telemetry memory total",
-                "Accepted telemetry events",
-                "Retained telemetry events",
-                "Overwritten telemetry events",
+                "Recorder threads",
+                "Telemetry memory",
+                "Accepted events",
+                "Retained events",
+                "Overwritten events",
             ] {
                 assert_eq!(output.contains(label), !unknown, "{label}: {output}");
             }
@@ -2152,11 +2568,11 @@ mod tests {
                 assert!(output.contains("17"));
                 assert!(output.contains("987 B"));
                 let positions = [
-                    "Telemetry threads",
-                    "Telemetry memory total",
-                    "Accepted telemetry events",
-                    "Retained telemetry events",
-                    "Overwritten telemetry events",
+                    "Recorder threads",
+                    "Telemetry memory",
+                    "Accepted events",
+                    "Retained events",
+                    "Overwritten events",
                 ]
                 .map(|label| output.find(label).unwrap());
                 assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
@@ -2189,11 +2605,12 @@ mod tests {
         use super::{CaptureMode, Color, RecordingConfiguration, connected_footer};
         let unknown = connected_footer(None, CaptureMode::Continue, Some("captured"), "pending");
         assert_eq!(
-            &unknown.spans[..4].iter().map(|span| span.content.as_ref()).collect::<Vec<_>>(),
-            &[" F1", " help │", " Recording UNKNOWN: ", " │ pending │"]
+            &unknown.spans[..3].iter().map(|span| span.content.as_ref()).collect::<Vec<_>>(),
+            &[" F1", " help │", " Recording UNKNOWN: "]
         );
         assert!(!unknown.spans.iter().any(|span| span.style.fg == Some(Color::Red)));
-        assert_eq!(unknown.spans.last().unwrap().content, " captured");
+        assert_eq!(unknown.spans[unknown.spans.len() - 2].content, " captured");
+        assert_eq!(unknown.spans.last().unwrap().content, " │ pending");
         let mut configuration = RecordingConfiguration::default();
         configuration.allocations.enabled = true;
         configuration.runtime_tasks.enabled = true;
@@ -2205,7 +2622,7 @@ mod tests {
         );
         assert_eq!(known.spans[3].style.fg, Some(Color::Green));
         assert_eq!(known.spans[4].style.fg, Some(Color::Red));
-        assert_eq!(known.spans[9].content, " │ done │");
+        assert_eq!(known.spans.last().unwrap().content, " │ done");
     }
 
     #[test]
@@ -2213,16 +2630,16 @@ mod tests {
         for (nanos, expected) in [
             (0, "0ns"),
             (999, "999ns"),
-            (1000, "1.00us"),
-            (1001, "1.00us"),
-            (1019, "1.01us"),
-            (999_999, "999.99us"),
+            (1000, "1.00µs"),
+            (1001, "1.00µs"),
+            (1019, "1.02µs"),
+            (999_999, "1.00ms"),
             (1_000_000, "1.00ms"),
             (1_000_001, "1.00ms"),
-            (1_009_999, "1.00ms"),
-            (999_999_999, "999.99ms"),
+            (1_009_999, "1.01ms"),
+            (999_999_999, "1.00s"),
             (1_000_000_000, "1.00s"),
-            (1_009_999_999, "1.00s"),
+            (1_009_999_999, "1.01s"),
         ] {
             assert_eq!(super::format_runtime_duration(nanos), expected, "{nanos}");
         }
@@ -2237,14 +2654,14 @@ mod tests {
         Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
     };
     use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
     use seismograph::recorder::thread::{ThreadId, ThreadLog};
     use seismograph_rallocator::callers::{
         AddressLookup, AddressLookupFields, Callers, CallersFields, Event as AllocationEvent, EventFields as AllocationEventFields,
         EventKind as AllocationEventKind, HeapKind,
     };
 
-    use super::super::app::{RuntimeFocus, TaskEventsFocus, TaskHistogram};
+    use super::super::app::RuntimeWorkersFocus;
     use super::*;
     use crate::allocator_topology::{Segment, Slice, SliceKind, TopologyRegion};
     use crate::allocator_view::{Estimate, Region, SizeClass, Snapshot};
@@ -2501,9 +2918,10 @@ mod tests {
                     EventPayload::Runtime(RuntimeEvent {
                         runtime_id: RuntimeId::from_raw(1).unwrap(),
                         worker_id: None,
+                        type_id: TypeDescriptorId::from_raw(11),
                         subject_id: 10,
                         related_id: 0,
-                        value_0: 11,
+                        value_0: 10,
                         value_1: 0,
                     }),
                     &[0x1000],
@@ -2515,10 +2933,11 @@ mod tests {
                     EventPayload::Runtime(RuntimeEvent {
                         runtime_id: RuntimeId::from_raw(1).unwrap(),
                         worker_id: Some(WorkerId::from_raw(2).unwrap()),
+                        type_id: TypeDescriptorId::from_raw(11),
                         subject_id: 10,
                         related_id: 0,
                         value_0: 25,
-                        value_1: 1,
+                        value_1: 0,
                     }),
                     &[],
                 ),
@@ -2529,6 +2948,7 @@ mod tests {
                     EventPayload::Runtime(RuntimeEvent {
                         runtime_id: RuntimeId::from_raw(1).unwrap(),
                         worker_id: Some(WorkerId::from_raw(2).unwrap()),
+                        type_id: TypeDescriptorId::from_raw(11),
                         subject_id: 10,
                         related_id: 0,
                         value_0: 200,
@@ -2543,9 +2963,70 @@ mod tests {
                     EventPayload::Runtime(RuntimeEvent {
                         runtime_id: RuntimeId::from_raw(1).unwrap(),
                         worker_id: Some(WorkerId::from_raw(2).unwrap()),
+                        type_id: TypeDescriptorId::from_raw(11),
                         subject_id: 10,
                         related_id: 0,
                         value_0: 0,
+                        value_1: 0,
+                    }),
+                    &[],
+                ),
+                runtime_event(
+                    3,
+                    10,
+                    EventKind::WorkerStarted,
+                    EventPayload::Runtime(RuntimeEvent {
+                        runtime_id: RuntimeId::from_raw(1).unwrap(),
+                        worker_id: Some(WorkerId::from_raw(3).unwrap()),
+                        type_id: None,
+                        subject_id: 3,
+                        related_id: 0,
+                        value_0: 2,
+                        value_1: u64::from(u32::MAX),
+                    }),
+                    &[],
+                ),
+                runtime_event(
+                    1,
+                    11,
+                    EventKind::BlockingTaskEnqueued,
+                    EventPayload::Runtime(RuntimeEvent {
+                        runtime_id: RuntimeId::from_raw(1).unwrap(),
+                        worker_id: None,
+                        type_id: TypeDescriptorId::from_raw(12),
+                        subject_id: 20,
+                        related_id: 0,
+                        value_0: 0,
+                        value_1: 0,
+                    }),
+                    &[0x1000],
+                ),
+                runtime_event(
+                    3,
+                    12,
+                    EventKind::BlockingTaskStarted,
+                    EventPayload::Runtime(RuntimeEvent {
+                        runtime_id: RuntimeId::from_raw(1).unwrap(),
+                        worker_id: Some(WorkerId::from_raw(3).unwrap()),
+                        type_id: TypeDescriptorId::from_raw(12),
+                        subject_id: 20,
+                        related_id: 0,
+                        value_0: 50,
+                        value_1: 16,
+                    }),
+                    &[],
+                ),
+                runtime_event(
+                    3,
+                    13,
+                    EventKind::BlockingTaskCompleted,
+                    EventPayload::Runtime(RuntimeEvent {
+                        runtime_id: RuntimeId::from_raw(1).unwrap(),
+                        worker_id: Some(WorkerId::from_raw(3).unwrap()),
+                        type_id: TypeDescriptorId::from_raw(12),
+                        subject_id: 20,
+                        related_id: 0,
+                        value_0: 300,
                         value_1: 0,
                     }),
                     &[],
@@ -2571,6 +3052,7 @@ mod tests {
             task_events: runtime.task_events,
             io: runtime.io,
             cache: runtime.cache,
+            hotspots: std::sync::OnceLock::new(),
             threads: runtime.threads,
             captured_at: Some(SystemTime::UNIX_EPOCH),
             captured_instant: Some(Instant::now()),
@@ -2605,8 +3087,8 @@ mod tests {
             server_version: Some("12.34.56-rc.7".into()),
         });
         let browser = render(&app);
-        assert!(!browser.contains("Monitor (seismograph_cli):"));
-        assert!(!browser.contains("Server (seismograph):"));
+        assert!(!browser.contains(&format!("{:<18}: ", "Monitor version")));
+        assert!(!browser.contains(&format!("{:<18}: ", "Server version")));
         app.handle_key(KeyCode::Enter);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
@@ -2620,9 +3102,10 @@ mod tests {
             .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(output.contains("Monitor (seismograph_cli): 98.76.54"), "{output}");
-        assert!(output.contains("Server (seismograph): 12.34.56-rc.7"), "{output}");
-        assert!(!output.contains("Server (seismograph): 98.76.54"));
+        assert!(output.contains(&format!("{:<18}: 98.76.54", "Monitor version")), "{output}");
+        assert!(output.contains(&format!("{:<18}: 12.34.56-rc.7", "Server version")), "{output}");
+        assert!(output.contains("…010101010101.sock"), "{output}");
+        assert!(!output.contains(&format!("{:<18}: 98.76.54", "Server version")));
         assert!(matches!(app.screen, Screen::Connected { snapshot: None, .. }));
 
         // Selecting another instance must not retain the previous server version.
@@ -2630,7 +3113,7 @@ mod tests {
         app.instances[0].server_version = None;
         app.handle_key(KeyCode::Enter);
         let output = render(&app);
-        assert!(output.contains("Server (seismograph): unknown"));
+        assert!(output.contains(&format!("{:<18}: unknown", "Server version")));
         assert!(!output.contains("12.34.56-rc.7"));
     }
 
@@ -2642,8 +3125,8 @@ mod tests {
                 app.finish_offline_load(representative_capture());
             }
             let output = render(&app);
-            assert!(output.contains(&format!("Monitor (seismograph_cli): {}", env!("CARGO_PKG_VERSION"))));
-            assert!(output.contains("Server (seismograph): unknown (not recorded in snapshot)"));
+            assert!(output.contains(&format!("{:<18}: {}", "Monitor version", env!("CARGO_PKG_VERSION"))));
+            assert!(output.contains(&format!("{:<18}: unknown (not recorded in snapshot)", "Server version")));
         }
     }
 
@@ -2654,94 +3137,6 @@ mod tests {
             row,
             modifiers: crossterm::event::KeyModifiers::NONE,
         }
-    }
-
-    #[test]
-    fn mouse_scrolled_rows_follow_resized_panes_and_filter_banner() {
-        use crossterm::event::{MouseButton, MouseEventKind};
-        let mut capture = representative_capture();
-        let worker = capture.runtime.workers[0].clone();
-        capture.runtime.workers = (0..60)
-            .map(|index| {
-                let mut worker = worker.clone();
-                worker.runtime_name = format!("worker-{index:02}");
-                let task = worker.tasks[0].clone();
-                worker.tasks = (0..70)
-                    .map(|index| {
-                        let mut task = task.clone();
-                        task.task_id = 1000 + index;
-                        task
-                    })
-                    .collect();
-                worker
-            })
-            .collect();
-        let mut app = App::offline("click-test.seismograph".into());
-        app.screen = Screen::Offline {
-            path: "click-test.seismograph".into(),
-            tab: MonitorTab::Runtime,
-            snapshot: Some(capture),
-        };
-        app.runtime_view.worker_selected = 45;
-        app.runtime_view.task_selected = 55;
-        app.filters.applied =
-            super::super::filter::FilterSpec::parse("crate:worker", "", true, super::super::filter::RuntimeStackMode::Event).unwrap();
-        let area = Rect::new(0, 0, 180, 60);
-        let content = Rect::new(0, 3, 180, 52);
-        let panels = app.panels.arrange(MonitorTab::Runtime, content).areas;
-        for (kind, column, row) in [
-            (MouseEventKind::Down(MouseButton::Left), 5, panels[1].y),
-            (MouseEventKind::Drag(MouseButton::Left), 5, 14),
-            (MouseEventKind::Up(MouseButton::Left), 5, 14),
-        ] {
-            app.handle_mouse(mouse_event(kind, column, row), area);
-        }
-        let panels = app.panels.arrange(MonitorTab::Runtime, content).areas;
-        for (kind, column) in [
-            (MouseEventKind::Down(MouseButton::Left), panels[2].x),
-            (MouseEventKind::Drag(MouseButton::Left), 68),
-            (MouseEventKind::Up(MouseButton::Left), 68),
-        ] {
-            app.handle_mouse(mouse_event(kind, column, panels[1].y + 2), area);
-        }
-        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
-        let panels = app.panels.arrange(MonitorTab::Runtime, content).areas;
-        assert_eq!(panels[1].width, 68);
-        for (pane, target) in [(panels[0], ListTarget::RuntimeWorkers), (panels[1], ListTarget::RuntimeTasks)] {
-            let first_row = pane.y + 2;
-            let first_column = pane.x + 1;
-            assert_eq!(app.panels.rows.at(area, first_column, first_row - 1), None);
-            let mut visible = 0;
-            for row in first_row..pane.bottom() - 1 {
-                let (found, index) = app.panels.rows.at(area, first_column, row).unwrap();
-                assert_eq!(found, target);
-                assert!(index > 0);
-                let text = (pane.x..pane.right())
-                    .map(|column| terminal.backend().buffer()[(column, row)].symbol())
-                    .collect::<String>();
-                let label = if target == ListTarget::RuntimeWorkers {
-                    format!("worker-{index:02}")
-                } else {
-                    format!("#{}", 1000 + index)
-                };
-                assert!(text.contains(&label), "{target:?} index {index}: {text}");
-                visible += 1;
-            }
-            assert!(visible > 0);
-        }
-        for row in 55..60 {
-            assert_eq!(app.panels.rows.at(area, 1, row), None);
-        }
-        let (_, index) = app.panels.rows.at(area, panels[1].x + 1, panels[1].y + 2).unwrap();
-        app.handle_mouse(
-            mouse_event(MouseEventKind::Down(MouseButton::Left), panels[1].x + 1, panels[1].y + 2),
-            area,
-        );
-        assert_eq!(
-            (app.runtime_view.task_selected, app.runtime_view.focus),
-            (index, RuntimeFocus::Activity)
-        );
     }
 
     #[test]
@@ -2809,8 +3204,6 @@ mod tests {
             (MonitorTab::Threads, ListTarget::ThreadOperations),
             (MonitorTab::Threads, ListTarget::ThreadParticipants),
             (MonitorTab::Threads, ListTarget::ThreadObjects),
-            (MonitorTab::Runtime, ListTarget::RuntimeWorkers),
-            (MonitorTab::Runtime, ListTarget::RuntimeTasks),
             (MonitorTab::Io, ListTarget::IoResources),
             (MonitorTab::Io, ListTarget::IoOperations),
             (MonitorTab::Cache, ListTarget::CacheTiers),
@@ -2833,7 +3226,6 @@ mod tests {
                 ListTarget::ThreadOperations => keyboard.thread_view.focus = ThreadFocus::Operations,
                 ListTarget::ThreadParticipants => keyboard.thread_view.focus = ThreadFocus::Participants,
                 ListTarget::ThreadObjects => keyboard.thread_view.focus = ThreadFocus::Objects,
-                ListTarget::RuntimeTasks => keyboard.runtime_view.focus = RuntimeFocus::Tasks,
                 ListTarget::IoOperations => keyboard.io_view.focus = IoFocus::Operations,
                 ListTarget::CacheOperations => keyboard.cache_view.focus = CacheFocus::Operations,
                 _ => {}
@@ -3155,7 +3547,8 @@ mod tests {
             snapshot: Some(capture),
         };
         let output = render(&app);
-        assert!(output.contains("[Error]") && output.contains("native payload decode failed: invalid class tag"));
+        assert!(output.contains("native payload decode failed: invalid class tag"));
+        assert!(output.contains("Native allocator unavailable"));
         app.snapshot_error = Some("capture unavailable: transport disconnected".into());
         let output = render(&app);
         assert!(output.contains("capture unavailable: transport disconnected"));
@@ -3229,8 +3622,7 @@ mod tests {
     }
 
     #[test]
-    fn native_missing_source_navigation_preserves_unknown_and_back_hierarchy() {
-        use crossterm::event::KeyCode;
+    fn native_missing_source_renders_compact_unavailable_state() {
         let mut capture = representative_capture();
         capture.native = None;
         let mut app = App::offline("missing-native.seismograph".into());
@@ -3239,16 +3631,9 @@ mod tests {
             tab: MonitorTab::Heaps,
             snapshot: Some(capture),
         };
-        app.handle_key(KeyCode::Enter);
-        app.handle_key(KeyCode::End);
-        assert!(render(&app).contains("Swapped · F1"));
-        assert!(render(&app).contains("— [Unknown]"));
-        assert!(!app.handle_key(KeyCode::Esc));
-        app.handle_key(KeyCode::Down);
-        app.handle_key(KeyCode::Enter);
-        assert!(render(&app).contains("Global backend"));
-        assert!(!app.handle_key(KeyCode::Backspace));
-        assert!(app.handle_key(KeyCode::Esc));
+        let output = render(&app);
+        assert!(output.contains("Native allocator unavailable"));
+        assert!(output.contains("Use the Allocations tab"));
     }
 
     #[test]
@@ -3332,7 +3717,7 @@ mod tests {
         };
         let area = Rect::new(0, 0, 180, 60);
         render(&app);
-        let (column, row, _) = rendered_target(&app, ListTarget::RuntimeWorkers);
+        let (column, row, _) = rendered_target(&app, ListTarget::AsynchronousWorkers);
         for kind in [
             MouseEventKind::Moved,
             MouseEventKind::Up(MouseButton::Left),
@@ -3341,14 +3726,14 @@ mod tests {
         ] {
             app.handle_mouse(mouse_event(kind, column, row), area);
         }
-        assert_eq!(app.runtime_view.focus, RuntimeFocus::Workers);
+        assert_eq!(app.runtime_view.focus, RuntimeWorkersFocus::Asynchronous);
         app.recording_configuration_popup = Some(RecordingConfigurationPopup::new(RecordingConfiguration::default()));
         app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
-        assert_eq!(app.runtime_view.focus, RuntimeFocus::Workers);
+        assert_eq!(app.runtime_view.focus, RuntimeWorkersFocus::Asynchronous);
         app.recording_configuration_popup = None;
         app.capture_started_at = Some(Instant::now());
         app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
-        assert_eq!(app.runtime_view.focus, RuntimeFocus::Workers);
+        assert_eq!(app.runtime_view.focus, RuntimeWorkersFocus::Asynchronous);
         app.capture_started_at = None;
         if let Screen::Offline {
             snapshot: Some(snapshot), ..
@@ -3365,7 +3750,7 @@ mod tests {
         app.handle_key(KeyCode::Char('F'));
         assert!(app.filters.popup.is_some());
         app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
-        assert_eq!(app.runtime_view.focus, RuntimeFocus::Workers);
+        assert_eq!(app.runtime_view.focus, RuntimeWorkersFocus::Asynchronous);
     }
 
     #[test]
@@ -3377,8 +3762,10 @@ mod tests {
             MonitorTab::Primitives,
             MonitorTab::Threads,
             MonitorTab::Runtime,
+            MonitorTab::RuntimeTask,
             MonitorTab::Io,
             MonitorTab::Cache,
+            MonitorTab::Hotspots,
         ] {
             let mut app = App::new();
             app.screen = Screen::Connected {
@@ -3397,10 +3784,10 @@ mod tests {
                 snapshot,
             };
             let offline = render(&app);
-            assert!(!live.contains("Monitor (seismograph_cli):"), "{tab:?}");
-            assert!(!live.contains("Server (seismograph):"), "{tab:?}");
-            assert!(!offline.contains("Monitor (seismograph_cli):"), "{tab:?}");
-            assert!(!offline.contains("Server (seismograph):"), "{tab:?}");
+            assert!(!live.contains(&format!("{:<18}: ", "Monitor version")), "{tab:?}");
+            assert!(!live.contains(&format!("{:<18}: ", "Server version")), "{tab:?}");
+            assert!(!offline.contains(&format!("{:<18}: ", "Monitor version")), "{tab:?}");
+            assert!(!offline.contains(&format!("{:<18}: ", "Server version")), "{tab:?}");
             // Only the tab border and footer differ; compare every content cell.
             let content = |text: &str| text.chars().skip(180 * 3).take(180 * 56).collect::<String>();
             assert_eq!(content(&offline), content(&live), "{tab:?}");
@@ -3424,7 +3811,7 @@ mod tests {
         app.finish_offline_load(representative_capture());
         let output = render(&app);
         assert!(output.contains("blob capture.seismograph"));
-        assert!(output.contains("Capture time: not recorded"));
+        assert!(output.contains(&format!("{:<18}: not recorded", "Capture time")));
         assert!(!output.contains("Waiting for the first"));
         assert!(!output.contains("Recording configuration"));
     }
@@ -3441,7 +3828,7 @@ mod tests {
         let output = render(&app);
         assert_eq!(
             (
-                output.contains(&format!("Source events: 12 accepted · 3 overwritten · {threads} threads")),
+                output.contains(&format!("{:<18}: 12 accepted · 3 overwritten · {threads} threads", "Source events")),
                 output.contains("allocator source was not recorded"),
             ),
             (true, true),
@@ -3466,6 +3853,7 @@ mod tests {
             runtime_view: app.runtime_view,
             io_view: app.io_view,
             cache_view: app.cache_view,
+            hotspot_view: app.hotspot_view,
             panels: &app.panels,
             activity_samples: &app.activity_samples,
             recorder_statistics: None,
@@ -3476,8 +3864,8 @@ mod tests {
         assert_eq!(
             (
                 output.contains("pending.seismograph"),
-                output.contains("Offline snapshot · read-only"),
-                output.contains("Source events:"),
+                output.contains(&format!("{:<18}: offline snapshot · read-only", "Mode")),
+                output.contains(&format!("{:<18}: ", "Source events")),
             ),
             (true, true, false),
         );
@@ -3588,8 +3976,8 @@ mod tests {
             assert!(!offline.contains(note), "offline: {note}");
             assert!(!live.contains(note), "live: {note}");
         }
-        assert!(live.contains("All-class source accepted"));
-        assert!(live.contains("All-class source overwritten"));
+        assert!(live.contains("Source accepted"));
+        assert!(live.contains("Source overwritten"));
     }
 
     #[test]
@@ -3608,7 +3996,8 @@ mod tests {
             );
         });
         assert!(output.contains("Unmatched B"));
-        assert!(output.contains("all-class source:"));
+        assert!(output.contains("source "));
+        assert!(output.contains("accepted /"));
         assert!(output.contains("not proven live allocations or leaks, even with zero overwrites"));
         assert!(!output.contains("Live bytes"));
     }
@@ -3659,6 +4048,7 @@ mod tests {
             MonitorTab::Runtime,
             MonitorTab::Io,
             MonitorTab::Cache,
+            MonitorTab::Hotspots,
         ] {
             if let Screen::Offline { tab: selected, .. } = &mut app.screen {
                 *selected = tab;
@@ -3669,7 +4059,7 @@ mod tests {
                 let [body, ..] = app.screen_areas(terminal_area);
                 let [_, content] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(body);
                 let second = app.panels.arrange(tab, content).areas[1];
-                let (column, row) = if matches!(tab, MonitorTab::Threads | MonitorTab::Io | MonitorTab::Cache) {
+                let (column, row) = if matches!(tab, MonitorTab::Threads | MonitorTab::Io | MonitorTab::Cache | MonitorTab::Hotspots) {
                     (second.x, second.y.saturating_add(1))
                 } else {
                     (second.x.saturating_add(1), second.y)
@@ -3695,537 +4085,34 @@ mod tests {
     }
 
     #[test]
+    fn medium_width_io_and_cache_keep_their_diagnostic_columns() {
+        let mut app = App::offline("capture.seismograph".into());
+        app.finish_offline_load(representative_capture());
+        for (tab, expected) in [
+            (MonitorTab::Io, ["Errors", "Interval"]),
+            (MonitorTab::Cache, ["Hit rate", "Outcome"]),
+        ] {
+            if let Screen::Offline { tab: selected, .. } = &mut app.screen {
+                *selected = tab;
+            }
+            let output = render_native_sized(&app, 100, 30);
+            for label in expected {
+                assert!(output.contains(label), "{tab:?}: missing {label}");
+            }
+        }
+    }
+
+    #[test]
+    fn medium_width_tabs_keep_hotspots_visible() {
+        let mut app = App::offline("capture.seismograph".into());
+        app.finish_offline_load(representative_capture());
+
+        assert!(render_native_sized(&app, 100, 30).contains("Hotspots"));
+    }
+
+    #[test]
     fn disabled_recording_state_is_readable() {
         assert_eq!(recording_label(RecordingPolicy::default()), "off");
-    }
-
-    #[test]
-    fn runtime_medians_distinguish_missing_samples_from_measured_zero() {
-        for (median, expected, samples) in [(None, "-", Vec::new()), (Some(0), "0ns", vec![0]), (Some(7), "7ns", vec![7; 3])] {
-            let mut capture = representative_capture();
-            let runtime = &mut capture.runtime;
-            runtime.workers.truncate(1);
-            runtime.workers[0].tasks.truncate(1);
-            let task = &mut runtime.workers[0].tasks[0];
-            task.metrics.poll_count = u64::try_from(samples.len()).unwrap();
-            task.metrics.median_poll_nanos = median;
-            task.metrics.max_poll_nanos = median;
-            task.metrics.poll_samples = samples;
-            let output = render_frame(|frame| {
-                runtime_ui::draw(
-                    frame,
-                    &MouseRows::default(),
-                    [
-                        Rect::new(0, 0, 180, 4),
-                        Rect::new(0, 4, 180, 6),
-                        Rect::default(),
-                        Rect::new(0, 10, 180, 50),
-                        Rect::default(),
-                    ],
-                    Some(&capture),
-                    None,
-                    App::new().runtime_view,
-                );
-            });
-            assert!(output.contains("Median poll"));
-            assert!(output.contains(expected));
-            assert!(!output.contains("Median resume"));
-            assert!(!output.contains("Median stall"));
-        }
-    }
-
-    #[test]
-    fn runtime_task_columns_align_across_states_and_large_values() {
-        use super::super::data::RuntimeTaskSort;
-
-        let mut capture = representative_capture();
-        let runtime = &mut capture.runtime;
-        runtime.workers.truncate(1);
-        let template = runtime.workers[0].tasks[0].clone();
-        runtime.workers[0].tasks = [(1, "Pending", 12), (2, "Materialized", 345), (u64::MAX, "Completed", u64::MAX)]
-            .map(|(task_id, state, poll_count)| {
-                let mut task = template.clone();
-                task.task_id = task_id;
-                task.state = state.into();
-                task.activity.state = state.into();
-                task.metrics.poll_count = poll_count;
-                task.metrics.median_poll_nanos = Some(11);
-                task.metrics.max_poll_nanos = Some(22);
-                task
-            })
-            .to_vec();
-        let mut view = App::new().runtime_view;
-        view.focus = RuntimeFocus::Tasks;
-        view.task_sort = RuntimeTaskSort::Task;
-        view.task_sort_descending = false;
-        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let mouse_rows = MouseRows::default();
-        terminal
-            .draw(|frame| {
-                mouse_rows.begin(frame.area());
-                runtime_ui::draw(
-                    frame,
-                    &mouse_rows,
-                    [
-                        Rect::new(0, 0, 120, 3),
-                        Rect::new(0, 3, 120, 8),
-                        Rect::default(),
-                        Rect::default(),
-                        Rect::default(),
-                    ],
-                    Some(&capture),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        let line = |y| (0..120).map(|x| terminal.backend().buffer()[(x, y)].symbol()).collect::<String>();
-        let header = line(4);
-        let rows = [line(5), line(6), line(7)];
-        let expected = (
-            header.find("State").unwrap(),
-            header.find("Median poll").unwrap() + "Median poll".len(),
-            header.find("Max poll").unwrap() + "Max poll".len(),
-        );
-        assert_eq!(
-            std::array::from_fn::<_, 3, _>(|index| {
-                let row = &rows[index];
-                (
-                    row.find(["Pending", "Materialized", "Completed"][index]).unwrap(),
-                    row.find("11ns").unwrap() + "11ns".len(),
-                    row.find("22ns").unwrap() + "22ns".len(),
-                )
-            }),
-            [expected; 3],
-        );
-        assert_eq!(
-            [5, 6, 7].map(|y| mouse_rows.at(Rect::new(0, 0, 120, 12), 2, y)),
-            [0, 1, 2].map(|index| Some((ListTarget::RuntimeTasks, index))),
-        );
-    }
-
-    #[test]
-    fn future_size_column_shows_exact_bytes_and_unknown() {
-        let mut capture = representative_capture();
-        let template = capture.runtime.workers[0].tasks[0].clone();
-        capture.runtime.workers.truncate(1);
-        capture.runtime.workers[0].tasks = [Some(0), Some(16384), None]
-            .into_iter()
-            .enumerate()
-            .map(|(index, future_size_bytes)| super::super::data::RuntimeTaskSummary {
-                task_id: u64::try_from(index).unwrap() + 1,
-                future_size_bytes,
-                ..template.clone()
-            })
-            .collect();
-        let mut app = App::offline("sizes.seismograph".into());
-        app.screen = Screen::Offline {
-            path: "sizes.seismograph".into(),
-            tab: MonitorTab::Runtime,
-            snapshot: Some(capture),
-        };
-        app.runtime_view.focus = RuntimeFocus::Tasks;
-        app.runtime_view.task_sort = super::super::data::RuntimeTaskSort::FutureSize;
-        app.runtime_view.task_sort_descending = false;
-        let text = render(&app);
-        assert!(text.contains("Future B"));
-        let lines = text.chars().collect::<Vec<_>>();
-        let rows = lines
-            .chunks(180)
-            .map(|line| line.iter().collect::<String>())
-            .filter(|line| line.contains("Completed") && line.contains('#'))
-            .collect::<Vec<_>>();
-        assert_eq!(rows.len(), 3);
-        assert!(rows[0].contains("#1") && rows[0].contains(" 0 "));
-        assert!(rows[1].contains("#2") && rows[1].contains("16384"));
-        assert!(rows[2].contains("#3") && rows[2].contains(" - "));
-    }
-
-    fn task_event_capture() -> Box<CapturedSnapshot> {
-        let poll = |sequence, kind, task, duration| {
-            runtime_event(
-                1,
-                sequence,
-                kind,
-                EventPayload::Runtime(RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: WorkerId::from_raw(1),
-                    subject_id: task,
-                    related_id: 0,
-                    value_0: duration,
-                    value_1: 0,
-                }),
-                &[0x7770, 0x9000, 0x9001],
-            )
-        };
-        let operation = |sequence, kind| {
-            let frame = if kind == EventKind::MutexContention { 0x1001 } else { 0x1000 };
-            runtime_event(
-                1,
-                sequence,
-                kind,
-                EventPayload::Object(ObjectId::new(8)),
-                &[frame, 0x2000, 0x9000, 0x9001],
-            )
-        };
-        let decoded = seismograph::snapshot::DecodedSnapshot {
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                total_events: 8,
-                recording: Policies {
-                    runtime_tasks: seismograph::recorder::Policy::all(true),
-                    general_events: seismograph::recorder::Policy::all(true),
-                    ..Policies::default()
-                },
-                threads: vec![ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 8,
-                    lost_events: 0,
-                    name: "worker".into(),
-                }],
-                events: vec![
-                    poll(1, EventKind::TaskPollStarted, 1, 0),
-                    operation(2, EventKind::MutexAccess),
-                    operation(3, EventKind::MutexContention),
-                    poll(4, EventKind::TaskPollFinished, 1, 300),
-                    poll(5, EventKind::TaskPollStarted, 2, 0),
-                    operation(6, EventKind::MutexAccess),
-                    operation(7, EventKind::MutexRelease),
-                    poll(8, EventKind::TaskPollFinished, 2, 300),
-                ],
-                ..Events::default()
-            },
-            ..seismograph::snapshot::DecodedSnapshot::default()
-        };
-        let addresses = [
-            (0x1000, "app::operation"),
-            (0x1001, "app::contended_operation"),
-            (0x2000, "app::task_future::poll"),
-            (0x7770, "seismograph_runtime::worker::poll_started"),
-            (0x9000, "oxidizer_executor::ExecutorCore::poll"),
-            (0x9001, "oxidizer_executor::ExecutorCore::run"),
-        ]
-        .map(|(address, symbol)| {
-            AddressLookup::from_fields(AddressLookupFields {
-                address,
-                symbol: Some(symbol.into()),
-                filename: None,
-                line: None,
-                column: None,
-            })
-        });
-        let runtime = super::super::data::RuntimeSnapshot::from_events(&decoded, &addresses, None);
-        assert_eq!(runtime.task_events.tasks.get(&(1, 1)).map(|task| task.inferred_events), Some(2),);
-        let mut capture = representative_capture();
-        capture.runtime = runtime.runtime;
-        capture.task_events = runtime.task_events;
-        capture
-    }
-
-    #[test]
-    fn dashboard_occurrences_and_stacks_include_only_this_task_and_operation() {
-        use crossterm::event::KeyCode;
-
-        let mut app = App::offline("tasks.seismograph".into());
-        app.screen = Screen::Offline {
-            path: "tasks.seismograph".into(),
-            tab: MonitorTab::Runtime,
-            snapshot: Some(task_event_capture()),
-        };
-        app.runtime_view.focus = RuntimeFocus::Tasks;
-        app.handle_key(KeyCode::Char('e'));
-        let text = render(&app);
-        assert!(text.contains("2 inferred events across workers"));
-        assert!(text.contains("Mutex"));
-        app.handle_key(KeyCode::Enter);
-        assert_eq!(app.runtime_view.events.focus, TaskEventsFocus::Occurrences);
-        let text = render(&app);
-        assert!(text.contains("app::task_future::poll"));
-        assert!(text.contains("Task-relative application stack"));
-        assert!(!text.contains("oxidizer_executor::ExecutorCore::run"));
-        app.handle_key(KeyCode::Char('f'));
-        assert!(render(&app).contains("oxidizer_executor::ExecutorCore::run"));
-        app.handle_key(KeyCode::Down);
-        app.handle_key(KeyCode::Down);
-        let text = render(&app);
-        assert_eq!(app.runtime_view.events.event_selected, 0);
-        assert!(text.contains("MutexAccess"));
-        assert!(!text.contains("MutexRelease"));
-        assert!(text.contains("Worker Activity"));
-        assert!(text.contains("Statistics"));
-        assert!(!text.contains("Object history"));
-        let rows = text.chars().collect::<Vec<_>>();
-        let lines = rows.chunks(180).map(|row| row.iter().collect::<String>()).collect::<Vec<_>>();
-        let header = lines.iter().find(|line| line.contains("Task occurrences")).unwrap();
-        assert!(header.find("Operations").unwrap() < header.find("Task occurrences").unwrap());
-        assert!(header.find("Task occurrences").unwrap() < header.find("Event stack").unwrap());
-        let area = Rect::new(0, 0, 180, 60);
-        let occurrences = (0..60)
-            .filter_map(|y| {
-                (0..180).find_map(|x| match app.panels.rows.at(area, x, y) {
-                    Some((ListTarget::TaskOccurrences, index)) => Some(index),
-                    _ => None,
-                })
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(occurrences, [0]);
-        app.handle_key(KeyCode::Backspace);
-        app.handle_key(KeyCode::Down);
-        app.handle_key(KeyCode::Enter);
-        let text = render(&app);
-        assert!(text.contains("MutexContention") && text.contains("app::contended_operation"));
-        assert!(!text.contains("app::operation"));
-        assert_eq!(
-            (app.runtime_view.events.event_selected, app.runtime_view.events.stack_scroll),
-            (0, 0)
-        );
-    }
-
-    #[test]
-    fn dashboard_mouse_targets_toggle_histograms_and_select_task_occurrences_at_all_sizes() {
-        use crossterm::event::{MouseButton, MouseEventKind};
-        let mut app = App::offline("tasks.seismograph".into());
-        app.screen = Screen::Offline {
-            path: "tasks.seismograph".into(),
-            tab: MonitorTab::Runtime,
-            snapshot: Some(task_event_capture()),
-        };
-        for (width, height) in [(180, 60), (80, 24)] {
-            app.runtime_view.focus = RuntimeFocus::Activity;
-            app.runtime_view.task_histogram = TaskHistogram::Poll;
-            app.runtime_view.events.focus = TaskEventsFocus::Operations;
-            let area = Rect::new(0, 0, width, height);
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal.draw(|frame| app.draw(frame)).unwrap();
-            let target = (0..height)
-                .find_map(|y| {
-                    (0..width).find_map(|x| {
-                        (app.panels.rows.at(area, x, y) == Some((ListTarget::RuntimeHistogram(TaskHistogram::Ready), 0))).then_some((x, y))
-                    })
-                })
-                .unwrap();
-            app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), target.0, target.1), area);
-            assert_eq!(app.runtime_view.task_histogram, TaskHistogram::Ready);
-            app.handle_key(crossterm::event::KeyCode::Char('e'));
-            terminal.draw(|frame| app.draw(frame)).unwrap();
-            let target = (0..height)
-                .find_map(|y| {
-                    (0..width).find_map(|x| (app.panels.rows.at(area, x, y) == Some((ListTarget::TaskOperations, 0))).then_some((x, y)))
-                })
-                .unwrap();
-            app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), target.0, target.1), area);
-            assert_eq!(app.runtime_view.events.focus, TaskEventsFocus::Occurrences);
-            terminal.draw(|frame| app.draw(frame)).unwrap();
-            let target = (0..height)
-                .find_map(|y| {
-                    (0..width).find_map(|x| (app.panels.rows.at(area, x, y) == Some((ListTarget::TaskOccurrences, 0))).then_some((x, y)))
-                })
-                .unwrap();
-            app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), target.0, target.1), area);
-            assert_eq!(
-                (app.runtime_view.events.focus, app.runtime_view.events.event_selected),
-                (TaskEventsFocus::Occurrences, 0)
-            );
-        }
-    }
-
-    #[test]
-    fn empty_runtime_view_explains_missing_instrumentation() {
-        let mut capture = representative_capture();
-        capture.runtime = super::super::data::RuntimeMonitorSnapshot::default();
-        let mut app = App::new();
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Runtime,
-            snapshot: Some(capture),
-        };
-        let text = render(&app);
-        assert!(text.contains("0 runtime events"));
-        assert!(text.contains("No runtime source or runtime events"));
-        assert!(text.contains("the recorder alone does not instrument executors"));
-        if let Screen::Connected {
-            snapshot: Some(snapshot), ..
-        } = &mut app.screen
-        {
-            snapshot.runtime.source_present = true;
-        }
-        let text = render(&app);
-        assert!(text.contains("capture instrumented activity"));
-        assert!(!text.contains("No runtime source or runtime events"));
-    }
-
-    #[test]
-    fn empty_filtered_runtime_view_explains_selection_not_instrumentation() {
-        for source_present in [false, true] {
-            let mut capture = representative_capture();
-            capture.runtime = super::super::data::RuntimeMonitorSnapshot {
-                source_present,
-                ..super::super::data::RuntimeMonitorSnapshot::default()
-            };
-            capture.filter_summary.active = true;
-            let mut app = App::new();
-            app.screen = Screen::Offline {
-                path: "filtered.seismograph".into(),
-                tab: MonitorTab::Runtime,
-                snapshot: Some(capture),
-            };
-            let text = render(&app);
-            assert!(text.contains("No matching runtime activity."));
-            assert!(text.contains("Press F to change or clear stack filters"));
-            assert!(!text.contains("No runtime source or runtime events"));
-            assert!(!text.contains("instrument executors"));
-            assert!(!text.contains("Capture while instrumented"));
-        }
-    }
-
-    #[test]
-    fn unassigned_runtime_tasks_render_without_inventing_worker_metrics() {
-        let mut capture = representative_capture();
-        let worker = &mut capture.runtime.workers[0];
-        worker.worker_id = None;
-        worker.thread_id = None;
-        worker.role = "Unbound".into();
-        worker.observed_tasks = 0;
-        worker.window = None;
-        worker.metrics.executing_fraction = None;
-        worker.metrics.poll_count = 0;
-        worker.metrics.median_poll_nanos = None;
-        worker.metrics.max_poll_nanos = None;
-        worker.metrics.polls.clear();
-        worker.metrics.poll_samples.clear();
-        let mut app = App::new();
-        app.screen = Screen::Offline {
-            path: "capture.seismograph".into(),
-            tab: MonitorTab::Runtime,
-            snapshot: Some(capture),
-        };
-        let text = render(&app);
-        assert!(text.contains("unassigned"));
-        assert!(text.contains("Unbound"));
-        assert!(text.contains("Task Statistics"));
-        assert!(text.contains("Window unobserved"));
-        assert!(text.contains("No completed samples"));
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one render fixture exercises wide and compact geometry with matching mouse navigation"
-    )]
-    fn runtime_layouts_render_observed_execution_and_preserve_mouse_navigation() {
-        use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
-
-        use super::super::runtime_timeline::{Interval, TimeWindow};
-
-        for (width, height) in [(80, 24), (180, 60)] {
-            let mut capture = representative_capture();
-            capture.runtime.workers.truncate(1);
-            let worker = &mut capture.runtime.workers[0];
-            worker.window = Some(TimeWindow {
-                start: 100,
-                end: 12_000_000_200,
-            });
-            worker.observed_tasks = 1;
-            worker.metrics.polls = vec![Interval {
-                start: 200,
-                end: 12_000_000_200,
-            }];
-            worker.metrics.executing_fraction = Some(12_000_000_000.0 / 12_000_000_100.0);
-            worker.metrics.poll_count = 0;
-            worker.metrics.median_poll_nanos = None;
-            worker.metrics.max_poll_nanos = None;
-            worker.metrics.poll_samples.clear();
-            worker.tasks.truncate(1);
-            let task = &mut worker.tasks[0];
-            task.state = "Running".into();
-            task.metrics.polls = worker.metrics.polls.clone();
-            task.metrics.ready = vec![Interval { start: 100, end: 200 }].into();
-            task.metrics.poll_count = 0;
-            task.metrics.median_poll_nanos = None;
-            task.metrics.max_poll_nanos = None;
-            task.metrics.executing_fraction = worker.metrics.executing_fraction;
-            task.metrics.poll_samples.clear();
-            task.metrics.ready_samples = vec![0, 3, 7, 63].into();
-            task.activity.state = "Running".into();
-            task.activity.running_for = Some(12_000_000_000);
-            task.activity.ready_for = None;
-            task.activity.repoll_requested = true;
-            let mut app = App::offline("runtime-ui.seismograph".into());
-            app.screen = Screen::Offline {
-                path: "runtime-ui.seismograph".into(),
-                tab: MonitorTab::Runtime,
-                snapshot: Some(capture),
-            };
-            let area = Rect::new(0, 0, width, height);
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            for (focus, target, next) in [
-                (RuntimeFocus::Workers, ListTarget::RuntimeWorkers, RuntimeFocus::Tasks),
-                (RuntimeFocus::Tasks, ListTarget::RuntimeTasks, RuntimeFocus::Activity),
-            ] {
-                terminal.draw(|frame| app.draw(frame)).unwrap();
-                assert_eq!(app.runtime_view.focus, focus);
-                let (column, row) = (0..height)
-                    .find_map(|row| {
-                        (0..width).find_map(|column| (app.panels.rows.at(area, column, row) == Some((target, 0))).then_some((column, row)))
-                    })
-                    .unwrap();
-                app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
-                assert_eq!(app.runtime_view.focus, next);
-            }
-            terminal.draw(|frame| app.draw(frame)).unwrap();
-            let text = (0..height)
-                .map(|row| {
-                    (0..width)
-                        .map(|column| terminal.backend().buffer()[(column, row)].symbol())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            println!("{width}x{height} Runtime Activity:\n{text}");
-            for expected in [
-                "Running for 12s",
-                "State global · repoll",
-                "Window 12.00s · lower bound",
-                "Ready global",
-                "No completed samples",
-                "log10 100s+",
-            ] {
-                assert!(text.contains(expected), "{width}x{height}: missing {expected}\n{text}");
-            }
-            assert!(!text.contains("Spawn Stack"));
-            let (column, row, index) = (0..height)
-                .rev()
-                .find_map(|row| {
-                    (0..width).find_map(|column| {
-                        app.panels
-                            .rows
-                            .at(area, column, row)
-                            .and_then(|(target, index)| (target == ListTarget::RuntimeActivity).then_some((column, row, index)))
-                    })
-                })
-                .unwrap();
-            app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
-            assert_eq!(app.runtime_view.activity_scroll, index);
-            let before = app.runtime_view;
-            app.handle_key(KeyCode::F(1));
-            terminal.draw(|frame| app.draw(frame)).unwrap();
-            assert!(app.help.is_some());
-            let help_text = terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .map(ratatui::buffer::Cell::symbol)
-                .collect::<String>();
-            assert!(help_text.contains("F1 Help: Runtime task details"));
-            app.handle_key(KeyCode::F(1));
-            assert_eq!(app.runtime_view, before);
-            app.handle_key(KeyCode::Backspace);
-            assert_eq!(app.runtime_view.focus, RuntimeFocus::Tasks);
-            app.handle_key(KeyCode::Backspace);
-            assert_eq!(app.runtime_view.focus, RuntimeFocus::Workers);
-        }
     }
 
     #[test]
@@ -4327,8 +4214,8 @@ mod tests {
             ],
             [
                 "1ns".to_owned(),
-                "1.00us".to_owned(),
-                "1.23us".to_owned(),
+                "1.00µs".to_owned(),
+                "1.23µs".to_owned(),
                 "1.00ms".to_owned(),
                 "1.00s".to_owned(),
                 "0.0%".to_owned(),
@@ -4349,14 +4236,59 @@ mod tests {
     }
 
     #[test]
+    fn info_values_keep_the_identifying_tail_within_the_available_width() {
+        assert_eq!(fit_tail("short".into(), 5), "short");
+        assert_eq!(fit_tail("abcdef".into(), 5), "…cdef");
+        assert_eq!(fit_tail("abcdef".into(), 1), "…");
+        assert_eq!(fit_tail("abcdef".into(), 0), "");
+    }
+
+    #[test]
+    fn runtime_task_search_popup_shows_input_and_errors() {
+        let mut app = App::new();
+        app.screen = Screen::Connected {
+            descriptor: descriptor(),
+            recording: RecordingConfiguration::default(),
+            tab: MonitorTab::Runtime,
+            snapshot: Some(representative_capture()),
+        };
+        app.handle_key_with_modifiers(crossterm::event::KeyCode::Char('f'), crossterm::event::KeyModifiers::CONTROL);
+        assert!(app.task_search_popup.is_none());
+        if let Screen::Connected { tab, .. } = &mut app.screen {
+            *tab = MonitorTab::RuntimeTask;
+        }
+        assert!(render(&app).contains("Ctrl+F"));
+        app.handle_key_with_modifiers(crossterm::event::KeyCode::Char('f'), crossterm::event::KeyModifiers::CONTROL);
+        app.handle_key(crossterm::event::KeyCode::Char('4'));
+        app.handle_key(crossterm::event::KeyCode::Char('2'));
+        app.task_search_popup.as_mut().unwrap().error = Some("Task #42 is not retained.".into());
+
+        let output = render(&app);
+
+        assert!(output.contains("Find Runtime Task"));
+        assert!(output.contains("Task ID: 42"));
+        assert!(output.contains("Task #42 is not retained."));
+    }
+
+    #[test]
+    fn hotspot_analysis_is_initialized_only_when_requested() {
+        let capture = representative_capture();
+        assert!(capture.hotspots.get().is_none());
+
+        let _report = capture.hotspots();
+
+        assert!(capture.hotspots.get().is_some());
+    }
+
+    #[test]
     fn labels_and_visual_helpers_cover_empty_and_active_states() {
         assert_eq!(
             (
-                thread_label(7, "", 3),
-                thread_label(7, "worker", 5),
+                truncated_name("", 3),
+                truncated_name("worker", 5),
                 recording_configuration_label(RecordingConfiguration::default()),
             ),
-            ("#7".into(), "#7 wo".into(), "off",)
+            ("-".into(), "worke".into(), "off",)
         );
         assert_eq!(
             (
@@ -4384,8 +4316,8 @@ mod tests {
                 true,
                 false,
                 "row".to_owned(),
-                "Metric: 42".to_owned(),
-                "Policy: custom; backtraces on; sample 1/8 (12.5%)".to_owned(),
+                format!("{:<18}: 42", "Metric"),
+                format!("{:<18}: custom; backtraces on; sample 1/8 (12.5%)", "Policy"),
                 " F1 help  ready  ↑/↓ select  Enter connect  r refresh  q quit".to_owned(),
                 "key".to_owned(),
                 Style::default().fg(KEY_COLOR).add_modifier(Modifier::BOLD),
@@ -4591,7 +4523,12 @@ mod tests {
         assert!(render(&app).contains("Stack Trace"));
 
         let capture = representative_capture();
-        let operation = capture.primitives.groups[0]
+        let operation = capture
+            .primitives
+            .groups
+            .iter()
+            .find(|group| group.kind == super::super::data::PrimitiveKind::Arc)
+            .unwrap()
             .operations
             .iter()
             .find(|operation| operation.kind == super::super::data::PrimitiveOperationKind::ArcDrop)
@@ -4600,7 +4537,7 @@ mod tests {
         primitive_view.stack_filter = AllocationStackFilter::All;
         assert!(
             render_frame(|frame| {
-                draw_primitive_stack(frame, frame.area(), Some(operation), primitive_view);
+                draw_primitive_stack(frame, frame.area(), operation.hotspots.first(), primitive_view);
             })
             .contains("Backtraces were not captured")
         );
@@ -4659,52 +4596,6 @@ mod tests {
         assert!(stack_lines.len() >= 4);
 
         let mut capture = representative_capture();
-        capture.runtime.workers[0].tasks[0].activity.state = "Running".into();
-        capture.runtime.workers[0].tasks[0].activity.running_for = Some(5_000_000_000);
-        app.runtime_view.focus = RuntimeFocus::Activity;
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Runtime,
-            snapshot: Some(capture),
-        };
-        assert!(render(&app).contains("Running for 5s"));
-
-        let mut capture = representative_capture();
-        capture.runtime.workers[0].tasks[0].spawn_stack = vec!["app::spawn".into()];
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Runtime,
-            snapshot: Some(capture),
-        };
-        let rendered = render(&app);
-        assert!(rendered.contains("Task Statistics"));
-        assert!(!rendered.contains("app::spawn"));
-        assert!(!rendered.contains("Backtrace not captured"));
-
-        let mut capture = representative_capture();
-        capture.runtime.workers[0].tasks[0].spawn_stack.clear();
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Runtime,
-            snapshot: Some(capture),
-        };
-        app.runtime_view.task_histogram = TaskHistogram::Ready;
-        assert!(render(&app).contains("Wake-to-poll (raw)"));
-
-        let mut capture = representative_capture();
-        capture.runtime.workers[0].tasks.clear();
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Runtime,
-            snapshot: Some(capture),
-        };
-        assert!(!render(&app).is_empty());
-
-        let mut capture = representative_capture();
         capture.io.resources[0].operations.clear();
         app.screen = Screen::Connected {
             descriptor: descriptor(),
@@ -4760,7 +4651,7 @@ mod tests {
                 let area = frame.area();
                 draw_empty_panel(frame, area, " Empty ");
             })
-            .contains("Press")
+            .contains("No snapshot captured")
         );
 
         let clear = connected_footer(Some(RecordingConfiguration::default()), CaptureMode::Continue, None, "ready");
@@ -4780,13 +4671,23 @@ mod tests {
             kind: super::super::data::ThreadOperationKind::MutexAccess,
             events: 1,
             objects: 0,
-            participants: vec![super::super::data::ThreadParticipant {
-                thread_id: 7,
-                name: "worker".into(),
-                events: 1,
-                objects: Vec::new(),
-            }],
+            participants: vec![
+                super::super::data::ThreadParticipant {
+                    thread_id: 7,
+                    name: "worker".into(),
+                    events: 1,
+                    objects: Vec::new(),
+                },
+                super::super::data::ThreadParticipant {
+                    thread_id: 8,
+                    name: "background-runtime-worker".into(),
+                    events: 1,
+                    objects: Vec::new(),
+                },
+            ],
         };
+        let participants = operation.participants.iter().collect::<Vec<_>>();
+        let thread_view = App::new().thread_view;
         let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
         let mouse = MouseRows::default();
         terminal
@@ -4797,16 +4698,9 @@ mod tests {
                     &mouse,
                     frame.area(),
                     Some(&operation),
+                    Some(&participants),
                     Some(7),
-                    ThreadViewState {
-                        focus: ThreadFocus::Threads,
-                        thread_selected: 0,
-                        operation_selected: 0,
-                        participant_selected: 0,
-                        object_selected: 0,
-                        stack_scroll: 0,
-                        stack_filter: AllocationStackFilter::Application,
-                    },
+                    thread_view,
                 );
             })
             .unwrap();
@@ -4817,7 +4711,9 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
-        assert!(text.contains("7 (self)"));
+        assert!(text.contains("#7"));
+        assert!(text.contains("worker (self)"));
+        assert!(text.contains("background-runtime-worker"));
     }
 
     #[test]
@@ -4869,6 +4765,7 @@ mod tests {
             MonitorTab::Runtime,
             MonitorTab::Io,
             MonitorTab::Cache,
+            MonitorTab::Hotspots,
         ] {
             app.screen = Screen::Connected {
                 descriptor: descriptor(),
@@ -4925,7 +4822,7 @@ mod tests {
                 tab: MonitorTab::Heaps,
                 snapshot: Some(representative_capture()),
             };
-            assert!(render(&app).contains("Native v4"));
+            assert!(render(&app).contains("Allocator"));
         }
 
         app.allocation_view.stack_filter = AllocationStackFilter::All;
@@ -4969,12 +4866,7 @@ mod tests {
             assert!(render(&app).contains("Threads"));
         }
 
-        for focus in [
-            RuntimeFocus::Workers,
-            RuntimeFocus::Tasks,
-            RuntimeFocus::Activity,
-            RuntimeFocus::Events,
-        ] {
+        for focus in [RuntimeWorkersFocus::Asynchronous, RuntimeWorkersFocus::Blocking] {
             app.runtime_view.focus = focus;
             app.runtime_view.activity_scroll = usize::MAX;
             app.screen = Screen::Connected {
@@ -5038,6 +4930,7 @@ mod tests {
             MonitorTab::Runtime,
             MonitorTab::Io,
             MonitorTab::Cache,
+            MonitorTab::Hotspots,
         ] {
             app.screen = Screen::Connected {
                 descriptor: descriptor(),
@@ -5079,12 +4972,7 @@ mod tests {
                 app.draw_with_version(frame, |_| "12:34:56 (now)".into(), "98.76.54");
             }));
         }
-        for focus in [
-            RuntimeFocus::Workers,
-            RuntimeFocus::Tasks,
-            RuntimeFocus::Activity,
-            RuntimeFocus::Events,
-        ] {
+        for focus in [RuntimeWorkersFocus::Asynchronous, RuntimeWorkersFocus::Blocking] {
             app.runtime_view.focus = focus;
             app.screen = Screen::Connected {
                 descriptor: descriptor(),
@@ -5121,6 +5009,6 @@ mod tests {
             }));
         }
 
-        assert_eq!(stable_digest(&output), (690_177, 2_507_612_830_443_821_740));
+        assert_eq!(stable_digest(&output), (491_298, 1_825_928_455_224_679_273));
     }
 }
