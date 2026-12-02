@@ -47,10 +47,14 @@
 //!
 //! | Event | Severity | Message | Emitted when | Metric |
 //! |-------|----------|---------|--------------|--------|
-//! | `http.client.connection.start` | Debug | `connecting to a remote endpoint` | The transport starts to connect to a server | none |
+//! | `http.client.connection.start` | Debug | `connecting to a remote endpoint` | The Tokio transport starts to connect to a server | none |
 //! | `http.client.connection.success` | Info | `connected to server` | The connection is set up before the connect timeout | [`http.client.connection.setup.duration`](#httpclientconnectionsetupduration) |
 //! | `http.client.connection.error` | Warn | `server connection failed` | The connection fails, or the connect timeout passes | [`http.client.connection.setup.duration`](#httpclientconnectionsetupduration) |
+//! | `http.client.connection.abandoned` | Warn | `server connection abandoned` | The connection setup is dropped before its result, for example because an outer timeout passed | [`http.client.connection.setup.duration`](#httpclientconnectionsetupduration) |
 //! | `http.client.connection.closed` | Debug | `connection closed` | A connection is closed (the underlying stream is dropped) | [`http.client.connection.duration`](#httpclientconnectionduration) |
+//!
+//! The Tokio transport emits no `http.client.connection.abandoned` or `http.client.connection.closed` event while the
+//! thread panics.
 //!
 //! The events have these fields:
 //!
@@ -59,11 +63,11 @@
 //! | `server.address` | all | Hostname of the target server | `"api.example.com"` |
 //! | `server.port` | all, if the port is known | Port number of the target server | `443` |
 //! | `url.scheme` | all | URI scheme | `"https"` |
-//! | `url.full` | start, success, error | Base URI of the connection | `"https://api.example.com/"` |
+//! | `url.full` | start, success, error, abandoned | Base URI of the connection | `"https://api.example.com/"` |
 //! | `network.protocol.version` | success, closed | Negotiated protocol version (`"2"` for HTTP/2, `"1"` for HTTP/1) | `"2"` |
-//! | `error.type` | error | Label classifying the failure | `"connect"` |
+//! | `error.type` | error, abandoned | Label classifying the failure, or `"abandoned"` | `"connect"` |
 //! | `exception.message` | error | Text of the error | `"server connection timeout, endpoint: https://api.example.com/, connection timeout(s): 30"` |
-//! | `http.client.connection.setup.duration` | success, error | Seconds from the start of the connection to its result | `0.012` |
+//! | `http.client.connection.setup.duration` | success, error, abandoned | Seconds from the start of the connection to its result, or to the drop of the setup | `0.012` |
 //! | `http.client.connection.duration` | closed | Seconds from the connection to the drop of its stream | `30.5` |
 //!
 //! Each event also has the [client attributes](#client-attributes).
@@ -73,7 +77,7 @@
 //! ## `http.client.connection.setup.duration`
 //!
 //! Measures name resolution and TCP connection setup. For HTTPS, it also measures the TLS
-//! handshake. It records success and failure.
+//! handshake. It records successful, failed and abandoned setups.
 //!
 //! Histogram boundaries in seconds: `0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0, 25.0, 50.0`.
 //!
@@ -85,7 +89,7 @@
 //! | `server.port` | if the port is known | Port number of the target server | `443` |
 //! | `url.scheme` | always | URI scheme | `"https"` |
 //! | `network.protocol.version` | on success | Negotiated protocol version (`"2"` for HTTP/2, `"1"` for HTTP/1) | `"2"` |
-//! | `error.type` | on failure | Label classifying the failure | `"connect"` |
+//! | `error.type` | on failure or abandonment | Label classifying the failure, or `"abandoned"` | `"connect"` |
 //!
 //! ---
 //!

@@ -145,6 +145,50 @@ pub(crate) struct ConnectionError<'a> {
     pub(crate) client_name: Option<Text>,
 }
 
+/// Produces the event `http.client.connection.abandoned` when the connection setup is dropped before its result, for
+/// example because an outer timeout passed.
+#[event("http.client.connection.abandoned")]
+#[warning("server connection abandoned")]
+#[histogram(
+    setup_duration_secs,
+    name = "http.client.connection.setup.duration",
+    desc = "The duration of setting up the connection.",
+    unit = "s",
+    boundaries = SETUP_DURATION_BOUNDARIES
+)]
+pub(crate) struct ConnectionAbandoned<'a> {
+    #[dimension(log = "server.address", metric = "server.address")]
+    #[unredacted]
+    pub(crate) server_address: &'a str,
+    #[dimension(log = "server.port", metric = "server.port")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) server_port: Option<u16>,
+    #[dimension(log = "url.scheme", metric = "url.scheme")]
+    #[unredacted]
+    pub(crate) scheme: &'a str,
+    #[dimension(log = "url.full")]
+    pub(crate) url_full: &'a BaseUri,
+    #[dimension(log = "error.type", metric = "error.type")]
+    #[unredacted]
+    pub(crate) error_type: &'static str,
+    #[dimension(log = "http.client.connection.setup.duration")]
+    #[unredacted]
+    pub(crate) setup_duration_secs: f64,
+    #[dimension(log = "fetch.runtime", metric = "fetch.runtime")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) runtime: Option<Text>,
+    #[dimension(log = "fetch.transport", metric = "fetch.transport")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) transport: Option<Text>,
+    #[dimension(log = "http.client.name", metric = "http.client.name")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) client_name: Option<Text>,
+}
+
 /// Produces the event `http.client.connection.closed` when the stream of a connection is dropped.
 #[event("http.client.connection.closed")]
 #[debug("connection closed")]
@@ -224,6 +268,7 @@ mod tests {
     );
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "one test covers every connection event")]
     fn metric_dimensions_and_instruments_of_each_event() {
         let base_uri = BaseUri::from_static("https://example.test");
         let start = ConnectionStart {
@@ -258,6 +303,17 @@ mod tests {
             transport: Some(Text::from("hyper")),
             client_name: Some(Text::from("books")),
         };
+        let abandoned = ConnectionAbandoned {
+            server_address: "example.test",
+            server_port: Some(443),
+            scheme: "https",
+            url_full: &base_uri,
+            error_type: "abandoned",
+            setup_duration_secs: 0.0,
+            runtime: Some(Text::from("tokio")),
+            transport: Some(Text::from("hyper")),
+            client_name: Some(Text::from("books")),
+        };
         let closed = ConnectionClosed {
             server_address: "example.test",
             server_port: Some(443),
@@ -287,6 +343,21 @@ mod tests {
         );
         assert_eq!(
             metric_fields(&error),
+            (
+                vec![
+                    "server.address",
+                    "server.port",
+                    "url.scheme",
+                    "error.type",
+                    "fetch.runtime",
+                    "fetch.transport",
+                    "http.client.name"
+                ],
+                vec![SETUP_DURATION]
+            )
+        );
+        assert_eq!(
+            metric_fields(&abandoned),
             (
                 vec![
                     "server.address",

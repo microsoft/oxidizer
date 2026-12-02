@@ -1853,6 +1853,7 @@ dependencies = [
  "bytesbuf",
  "fetch_options",
  "fetch_tls",
+ "future_assert",
  "futures",
  "http",
  "http-body-util",

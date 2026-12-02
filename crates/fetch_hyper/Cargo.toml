@@ -78,6 +78,7 @@ anyspawn = { path = "../anyspawn", features = ["tokio"] }
 bytes = { workspace = true }
 fetch_options = { path = "../fetch_options" }
 fetch_tls = { path = "../fetch_tls", features = ["rustls", "native-tls"] }
+future_assert = { path = "../future_assert" }
 futures = { workspace = true, features = ["std", "executor"] }
 http_extensions = { path = "../http_extensions", features = ["test-util"] }
 hyper-rustls = { workspace = true, features = ["http1", "http2"] }
@@ -96,6 +97,10 @@ wiremock = { workspace = true }
 
 [[test]]
 name = "smoke"
+required-features = ["native-tls"]
+
+[[test]]
+name = "connection_telemetry"
 required-features = ["native-tls"]
 
 # >>> anvil-managed: anvil-lints

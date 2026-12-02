@@ -12,16 +12,17 @@ use fetch_options::{ConnectionInfo, ConnectionLifetime, PoolIndex};
 use http::Version;
 use http_extensions::{HttpError, Result};
 use hyper_util::client::legacy::connect::{Connected, Connection};
+use observed::context::Transfer;
 use observed::{Sink, Text, emit};
 use seatbelt::RecoveryInfo;
 use templated_uri::BaseUri;
-use tick::{Clock, FutureExt};
+use tick::{Clock, FutureExt, Stopwatch};
 
 use crate::connection::connect::Connect;
 use crate::connection::io::HyperIo;
 use crate::connection::tracked_stream::TrackedStream;
 use crate::error_labels::{LABEL_CONNECT, LABEL_HTTP_VERSION_UNSUPPORTED, collect_error_labels};
-use crate::telemetry::{ClientAttributes, ConnectionError, ConnectionStart, ConnectionSuccess, protocol_version};
+use crate::telemetry::{ClientAttributes, ConnectionAbandoned, ConnectionError, ConnectionStart, ConnectionSuccess, protocol_version};
 
 /// A connector service that applies connect-timeout, version verification,
 /// and lifecycle tracking on top of a user-supplied [`Connect`].
@@ -148,9 +149,9 @@ where
         }
     );
 
-    let stopwatch = clock.stopwatch();
+    let mut guard = ConnectionSetupGuard::new(&base_uri, clock, sink, client_attributes);
     let result = future.timeout(clock, connect_timeout).await;
-    let setup_duration_secs = stopwatch.elapsed().as_secs_f64();
+    let setup_duration_secs = guard.finish();
 
     let error = match result {
         Ok(Ok(connection)) => {
@@ -199,6 +200,57 @@ where
     );
 
     Err(error)
+}
+
+/// Emits `http.client.connection.abandoned` if the connection setup is dropped before its result.
+struct ConnectionSetupGuard<'a> {
+    base_uri: &'a BaseUri,
+    sink: &'a Sink,
+    client_attributes: Option<&'a ClientAttributes>,
+    stopwatch: Stopwatch,
+    context_transfer: Transfer,
+    finished: bool,
+}
+
+impl<'a> ConnectionSetupGuard<'a> {
+    fn new(base_uri: &'a BaseUri, clock: &Clock, sink: &'a Sink, client_attributes: Option<&'a ClientAttributes>) -> Self {
+        Self {
+            base_uri,
+            sink,
+            client_attributes,
+            stopwatch: clock.stopwatch(),
+            context_transfer: sink.transfer_context(),
+            finished: false,
+        }
+    }
+
+    fn finish(&mut self) -> f64 {
+        self.finished = true;
+        self.stopwatch.elapsed().as_secs_f64()
+    }
+}
+
+impl Drop for ConnectionSetupGuard<'_> {
+    fn drop(&mut self) {
+        if self.finished || std::thread::panicking() {
+            return;
+        }
+        let _enrichment = self.context_transfer.apply_current_thread();
+        emit!(
+            self.sink,
+            ConnectionAbandoned {
+                server_address: self.base_uri.host(),
+                server_port: self.base_uri.effective_port(),
+                scheme: self.base_uri.scheme().as_str(),
+                url_full: self.base_uri,
+                error_type: "abandoned",
+                setup_duration_secs: self.stopwatch.elapsed().as_secs_f64(),
+                runtime: self.client_attributes.map(|attributes| attributes.runtime.clone()),
+                transport: self.client_attributes.map(|attributes| attributes.transport.clone()),
+                client_name: self.client_attributes.map(|attributes| attributes.client_name.clone()),
+            }
+        );
+    }
 }
 
 fn verify_protocol_version(info: &Connected, base_uri: &BaseUri, versions: &[Version]) -> Result<()> {
