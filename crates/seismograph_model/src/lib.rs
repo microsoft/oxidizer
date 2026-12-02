@@ -26,6 +26,8 @@
 //! Use [`Label::label`] for recorder event kinds and I/O outcomes.
 //! The [`hotspot`] module analyzes retained evidence. Its [`hotspot::Config`]
 //! supports Serde and Jiff duration strings for saved analyzer configuration.
+//! The optional [`recording`] module targets a monitored process, applies a
+//! recording profile, captures one encoded snapshot, and stops recording.
 
 pub mod allocations;
 mod build;
@@ -40,6 +42,8 @@ pub mod hotspot;
 pub mod io;
 pub mod operations;
 pub mod primitives;
+#[cfg(feature = "recording")]
+pub mod recording;
 pub mod runtime;
 mod source;
 pub mod task_history;

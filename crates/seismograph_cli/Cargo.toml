@@ -42,6 +42,7 @@ monitor = [
     "dep:seismograph_protocol",
     "dep:seismograph_rallocator",
     "dep:seismograph_runtime",
+    "seismograph_model/recording",
 ]
 
 [dependencies]
@@ -63,6 +64,7 @@ insta.workspace = true
 jiff = { workspace = true, default-features = true }
 performables = { path = "../performables", features = ["seismograph"] }
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
+seismograph_model = { path = "../seismograph_model", features = ["recording", "test-util"] }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 seismograph_rallocator = { path = "../seismograph_rallocator" }
 seismograph_runtime = { path = "../seismograph_runtime" }

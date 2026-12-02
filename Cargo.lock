@@ -5272,6 +5272,7 @@ dependencies = [
  "insta",
  "jiff",
  "seismograph",
+ "seismograph_protocol",
  "seismograph_rallocator",
  "seismograph_runtime",
  "serde",

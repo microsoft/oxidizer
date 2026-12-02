@@ -212,6 +212,7 @@ impl<W: Write, D: FnMut() -> io::Result<()>> Drop for TerminalGuard<W, D> {
 #[derive(Debug)]
 pub(crate) enum Error {
     Io(io::Error),
+    Model(seismograph_model::recording::Error),
     Protocol(seismograph_protocol::Error),
     #[cfg(test)]
     MemorySnapshot(seismograph_rallocator::Error),
@@ -237,6 +238,7 @@ impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(formatter, "{error}"),
+            Self::Model(error) => write!(formatter, "{error}"),
             Self::Protocol(error) => write!(formatter, "{error}"),
             #[cfg(test)]
             Self::MemorySnapshot(error) => write!(formatter, "invalid rallocator snapshot: {error}"),
@@ -252,6 +254,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
+            Self::Model(error) => Some(error),
             Self::Protocol(error) => Some(error),
             #[cfg(test)]
             Self::MemorySnapshot(error) => Some(error),

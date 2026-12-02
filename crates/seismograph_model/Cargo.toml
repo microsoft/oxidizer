@@ -35,21 +35,30 @@ allowed_external_types = [
     "seismograph_rallocator::native::Ranges",
     "seismograph_rallocator::native::RemoteState",
     "seismograph_runtime::*",
+    "seismograph_protocol::io::MonitorIo",
+    "seismograph_protocol::message::RecordingConfiguration",
+    "seismograph_protocol::monitor::MonitorDescriptor",
 ]
 
 [package.metadata.docs.rs]
 all-features = true
 
+[features]
+recording = ["dep:seismograph_protocol"]
+test-util = ["recording", "seismograph_protocol/test-util"]
+
 [dependencies]
 foldhash = { workspace = true, features = ["std"] }
 jiff = { workspace = true, features = ["serde"] }
 seismograph.workspace = true
+seismograph_protocol = { workspace = true, optional = true }
 seismograph_rallocator.workspace = true
 seismograph_runtime.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 insta.workspace = true
+seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 serde_json = { workspace = true, features = ["std"] }
 
 # >>> anvil-managed: anvil-lints

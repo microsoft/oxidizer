@@ -35,6 +35,8 @@ Model enums expose `label()` methods with predefined display text.
 Use [`Label::label`][__link6] for recorder event kinds and I/O outcomes.
 The [`hotspot`][__link7] module analyzes retained evidence. Its [`hotspot::Config`][__link8]
 supports Serde and Jiff duration strings for saved analyzer configuration.
+The optional [`recording`][__link9] module targets a monitored process, applies a
+recording profile, captures one encoded snapshot, and stops recording.
 
 
 <hr/>
@@ -42,7 +44,7 @@ supports Serde and Jiff duration strings for saved analyzer configuration.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_model">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbefwuCyuyzm0b7e26oK1SAQAb8x1E0r8oBZsb8MqLlsMGiAphZIGCcXNlaXNtb2dyYXBoX21vZGVsZTAuMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbJD7vpvSTtGob92unrDXTszEbN5ovCo_tAPAbM1PmwYCdSr9hZIGCcXNlaXNtb2dyYXBoX21vZGVsZTAuMS4w
  [__link0]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Model::from_snapshot
  [__link1]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/struct.Model.html
  [__link2]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=EventCollection::get
@@ -52,3 +54,4 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link6]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=Label::label
  [__link7]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/hotspot/index.html
  [__link8]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=hotspot::Config
+ [__link9]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/recording/index.html

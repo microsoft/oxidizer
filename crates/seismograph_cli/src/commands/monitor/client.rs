@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use seismograph_model::recording::Client as RecordingClient;
 use seismograph_protocol::io::MonitorIo;
 use seismograph_protocol::message::{RecorderActivity, RecordingConfiguration, Request, Response, SnapshotOptions};
 use seismograph_protocol::monitor::MonitorDescriptor;
@@ -36,13 +37,25 @@ impl From<Vec<Instance>> for Discovery {
 }
 
 pub(super) fn discover(io: &MonitorIo) -> Result<Discovery, Error> {
-    let directories = seismograph_protocol::discovery::directories(io).map_err(Error::Protocol)?;
-    let mut discovery = Discovery::default();
-    for directory in directories {
-        match directory {
-            Ok(directory) => discover_directory(io, &directory, &mut discovery),
-            Err(error) => discovery.warnings.push(error.to_string()),
-        }
+    let shared = RecordingClient::with_io(io.clone()).discover().map_err(Error::Model)?;
+    let mut discovery = Discovery {
+        warnings: shared.warnings().to_vec(),
+        ..Discovery::default()
+    };
+    for process in shared.processes() {
+        let descriptor = process.descriptor().clone();
+        let server_version = match server_version(io, &descriptor) {
+            Ok(version) => version,
+            Err(error) => {
+                discovery.warnings.push(format!("{}: {error}", descriptor.endpoint));
+                continue;
+            }
+        };
+        discovery.instances.push(Instance {
+            descriptor,
+            recording: process.recording_configuration(),
+            server_version: Some(server_version),
+        });
     }
     sort_instances(&mut discovery.instances);
     Ok(discovery)
@@ -64,6 +77,7 @@ fn discover_in(io: &MonitorIo, directory: &std::path::Path) -> Result<Discovery,
     Ok(discovery)
 }
 
+#[cfg(test)]
 fn discover_directory(io: &MonitorIo, directory: &seismograph_protocol::discovery::Directory, discovery: &mut Discovery) {
     let descriptors = match directory.descriptors() {
         Ok(descriptors) => descriptors,
