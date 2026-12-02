@@ -1859,7 +1859,6 @@ dependencies = [
  "anyspawn",
  "bytes",
  "bytesbuf",
- "ctor",
  "fetch_options",
  "fetch_tls",
  "future_assert",
