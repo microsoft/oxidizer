@@ -127,6 +127,7 @@ async fn retry_recovery_ensure_retries_exhausted(#[case] use_tower: bool) {
     let clock = ClockControl::default().auto_advance_timers(true).to_clock();
     let counter = Arc::new(AtomicU32::new(0));
     let counter_clone = Arc::clone(&counter);
+    let recoveries = Arc::clone(&counter);
 
     let context: ResilienceContext<String, Result<String, String>> = ResilienceContext::new(&clock).name("test_pipeline");
     let stack = (
@@ -135,7 +136,13 @@ async fn retry_recovery_ensure_retries_exhausted(#[case] use_tower: bool) {
                 counter_clone.fetch_add(1, Ordering::SeqCst);
                 Some(input.clone())
             })
-            .recovery_with(move |_input: &Result<String, String>, _args| RecoveryInfo::retry())
+            .recovery_with(move |_input: &Result<String, String>, _args| {
+                if recoveries.load(Ordering::SeqCst) <= 5 {
+                    RecoveryInfo::retry()
+                } else {
+                    RecoveryInfo::never()
+                }
+            })
             .max_retry_attempts(4),
         Execute::new(move |v: String| async move { Ok::<_, String>(v) }),
     );
@@ -202,7 +209,9 @@ async fn retry_recovery_ensure_correct_attempts(#[case] use_tower: bool) {
     let stack = (
         Retry::layer("test_retry", &context)
             .clone_input_with(move |input: &mut String, args| {
-                attempts_for_clone_clone.lock().unwrap().push(args.attempt());
+                let mut history = attempts_for_clone_clone.lock().unwrap();
+                assert!(history.len() < 5, "the retry budget permits five calls");
+                history.push((args.attempt(), args.previous_recovery().cloned()));
                 Some(input.clone())
             })
             .recovery_with(move |_input: &Result<String, String>, _args| RecoveryInfo::retry())
@@ -219,11 +228,11 @@ async fn retry_recovery_ensure_correct_attempts(#[case] use_tower: bool) {
     assert_eq!(
         attempts_for_clone.lock().unwrap().to_vec(),
         vec![
-            Attempt::new(0, false),
-            Attempt::new(1, false),
-            Attempt::new(2, false),
-            Attempt::new(3, false),
-            Attempt::new(4, true),
+            (Attempt::new(0, false), None),
+            (Attempt::new(1, false), Some(RecoveryInfo::retry())),
+            (Attempt::new(2, false), Some(RecoveryInfo::retry())),
+            (Attempt::new(3, false), Some(RecoveryInfo::retry())),
+            (Attempt::new(4, true), Some(RecoveryInfo::retry())),
         ]
     );
 
@@ -412,6 +421,7 @@ async fn clone_service_works_independently(#[case] use_tower: bool) {
             .max_retry_attempts(2),
         Execute::new(move |input: String| {
             let count = call_count_clone.fetch_add(1, Ordering::SeqCst);
+            assert!(count < 6, "each service permits three calls");
             async move {
                 if count < 2 {
                     Ok::<_, String>(format!("attempt_{count}:{input}"))
