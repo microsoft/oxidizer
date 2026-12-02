@@ -110,6 +110,10 @@ run nor its no-default-features run selects these combinations. The recipe check
 that each required regression test is present before it runs the tests.
 Both jobs participate in `Required repository checks`.
 
+The Metabench native contract job selects Rust 1.95 through `RUSTUP_TOOLCHAIN`
+before Anvil setup runs. Setup installs that compiler for both the benchmark
+runner installation and the contract tests.
+
 The handwritten `repository-checks.yml` also verifies the
 `http_headers_simd` `no_std` contract with package-isolated unit and integration
 tests on AArch64 and x86-family Linux. The generated Anvil test groups can select the
