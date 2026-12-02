@@ -2,6 +2,8 @@
 
 ## [0.31.1] - 2026-12-02
 
+- Add optional histogram bucket boundaries to `MetricDescription` and the `event` macro.
+- Reject non-finite or unordered explicit boundaries. Existing descriptions without boundaries keep their previous behavior.
 - Align the version with the `observed` package family.
 - Update the local requirement for `observed_macros` from `=0.31.0` to `=0.31.1`.
 - Use published `ohno` `^0.5.4` instead of local `^0.5.5`.

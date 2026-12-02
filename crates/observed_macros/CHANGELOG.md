@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.31.1] - 2026-12-02
 
+- Accept an optional `boundaries` expression on histogram attributes without changing existing event invocations.
 - Align the version with the `observed` package family.
 - Update the local requirement for `observed_macros_impl` from `=0.31.0` to `=0.31.1`.
 

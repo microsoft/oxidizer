@@ -2,6 +2,9 @@
 
 ## [0.3.0] - 2026-12-02
 
+- Breaking: Update explicit server layer types from `TelemetryLayer` to `TelemetryLayer<Server>`. `Telemetry::server` remains the construction method.
+- Add `Telemetry::client` for outgoing request events, total-duration layers, and optional body logging.
+- Record HTTP duration histogram boundaries through Observed metric descriptions.
 - Breaking: Update crates that exchange types from `bytesbuf` and `http_extensions` together. This release uses incompatible dependency versions.
 - Extend event-interest and body-inspection tests and document an equivalent mutation without changing production behavior.
 - Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
