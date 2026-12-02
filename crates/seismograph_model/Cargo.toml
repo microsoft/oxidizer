@@ -35,6 +35,7 @@ allowed_external_types = [
     "seismograph_rallocator::native::Ranges",
     "seismograph_rallocator::native::RemoteState",
     "seismograph_runtime::*",
+    "seismograph_protocol::Error",
     "seismograph_protocol::io::MonitorIo",
     "seismograph_protocol::message::RecordingConfiguration",
     "seismograph_protocol::monitor::MonitorDescriptor",

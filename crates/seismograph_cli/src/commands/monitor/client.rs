@@ -44,20 +44,17 @@ pub(super) fn discover(io: &MonitorIo) -> Result<Discovery, Error> {
     };
     for process in shared.processes() {
         let descriptor = process.descriptor().clone();
-        let server_version = match server_version(io, &descriptor) {
-            Ok(version) => version,
+        match server_version(io, &descriptor) {
+            Ok(server_version) => discovery.instances.push(Instance {
+                descriptor,
+                recording: process.recording_configuration(),
+                server_version: Some(server_version),
+            }),
             Err(error) => {
                 discovery.warnings.push(format!("{}: {error}", descriptor.endpoint));
-                continue;
             }
-        };
-        discovery.instances.push(Instance {
-            descriptor,
-            recording: process.recording_configuration(),
-            server_version: Some(server_version),
-        });
+        }
     }
-    sort_instances(&mut discovery.instances);
     Ok(discovery)
 }
 
@@ -117,6 +114,7 @@ fn discover_directory(io: &MonitorIo, directory: &seismograph_protocol::discover
     }
 }
 
+#[cfg(test)]
 fn sort_instances(instances: &mut [Instance]) {
     instances.sort_by(|left, right| {
         (

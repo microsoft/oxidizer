@@ -295,11 +295,14 @@ mod tests {
     #[test]
     fn monitor_error_sources_only_wrap_upstream_errors() {
         let io = Error::Io(io::Error::from(io::ErrorKind::BrokenPipe));
+        let model = Error::Model(seismograph_model::recording::Error::InvalidProcessId);
         let protocol = Error::Protocol(seismograph_protocol::read_response(&mut &[][..]).unwrap_err());
         let memory = Error::MemorySnapshot(seismograph_rallocator::decode(b"invalid").unwrap_err());
         assert!(io.source().is_some());
+        assert!(model.source().is_some());
         assert!(protocol.source().is_some());
         assert!(memory.source().is_some());
+        assert_eq!(model.to_string(), "process ID must be greater than zero");
         assert!(!protocol.to_string().is_empty());
         assert!(!memory.to_string().is_empty());
         assert!(Error::Remote("denied".into()).source().is_none());

@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use seismograph_protocol::io::MonitorIo;
@@ -12,56 +13,192 @@ use seismograph_protocol::message::{RecordingConfiguration, RecordingPolicy, Req
 use seismograph_protocol::monitor::MonitorDescriptor;
 use seismograph_protocol::transport::Connection;
 use seismograph_protocol::{read_control_response, read_response, write_request};
+use serde::{Deserialize, Serialize};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Selects a predefined recording configuration.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum Profile {
-    /// Records every supported category with backtraces.
-    #[default]
-    Full,
-    /// Records allocation lifecycle events with backtraces.
-    Allocations,
-    /// Records general primitive events with backtraces.
-    GeneralEvents,
-    /// Records `Arc` dereference events with backtraces.
-    ArcDereferences,
-    /// Records runtime task and scheduling events with backtraces.
-    RuntimeTasks,
-    /// Records I/O operation events with backtraces.
-    Io,
-    /// Records cache operation events with backtraces.
-    Cache,
+/// A serializable recording configuration with builder-style setters.
+///
+/// The default profile records nothing. Preset constructors enable one or all
+/// categories. Setters can combine categories:
+///
+/// ```
+/// use seismograph_model::recording::Profile;
+///
+/// let profile = Profile::default()
+///     .runtime_tasks(true)
+///     .io(true)
+///     .backtraces(true);
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Profile(ProfileData);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProfileData {
+    allocations: Enabled,
+    general_events: Enabled,
+    arc_dereferences: Enabled,
+    runtime_tasks: Enabled,
+    io: Enabled,
+    cache: Enabled,
+    backtraces: Enabled,
+    sampling_one_in: NonZeroU32,
+    event_capacity_per_thread: NonZeroU32,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Enabled(bool);
+
 impl Profile {
+    /// Records every supported category with backtraces.
+    #[must_use]
+    pub fn full() -> Self {
+        Self::default()
+            .allocations(true)
+            .general_events(true)
+            .arc_dereferences(true)
+            .runtime_tasks(true)
+            .io(true)
+            .cache(true)
+            .backtraces(true)
+    }
+
+    /// Records allocation lifecycle events with backtraces.
+    #[must_use]
+    pub fn allocations_only() -> Self {
+        Self::default().allocations(true).backtraces(true)
+    }
+
+    /// Records general primitive events with backtraces.
+    #[must_use]
+    pub fn general_events_only() -> Self {
+        Self::default().general_events(true).backtraces(true)
+    }
+
+    /// Records `Arc` dereference events with backtraces.
+    #[must_use]
+    pub fn arc_dereferences_only() -> Self {
+        Self::default().arc_dereferences(true).backtraces(true)
+    }
+
+    /// Records runtime task and scheduling events with backtraces.
+    #[must_use]
+    pub fn runtime_tasks_only() -> Self {
+        Self::default().runtime_tasks(true).backtraces(true)
+    }
+
+    /// Records I/O operation events with backtraces.
+    #[must_use]
+    pub fn io_only() -> Self {
+        Self::default().io(true).backtraces(true)
+    }
+
+    /// Records cache operation events with backtraces.
+    #[must_use]
+    pub fn cache_only() -> Self {
+        Self::default().cache(true).backtraces(true)
+    }
+
+    /// Enables or disables allocation lifecycle events.
+    #[must_use]
+    pub const fn allocations(mut self, enabled: bool) -> Self {
+        self.0.allocations = Enabled(enabled);
+        self
+    }
+
+    /// Enables or disables general primitive events.
+    #[must_use]
+    pub const fn general_events(mut self, enabled: bool) -> Self {
+        self.0.general_events = Enabled(enabled);
+        self
+    }
+
+    /// Enables or disables `Arc` dereference events.
+    #[must_use]
+    pub const fn arc_dereferences(mut self, enabled: bool) -> Self {
+        self.0.arc_dereferences = Enabled(enabled);
+        self
+    }
+
+    /// Enables or disables runtime task and scheduling events.
+    #[must_use]
+    pub const fn runtime_tasks(mut self, enabled: bool) -> Self {
+        self.0.runtime_tasks = Enabled(enabled);
+        self
+    }
+
+    /// Enables or disables I/O operation events.
+    #[must_use]
+    pub const fn io(mut self, enabled: bool) -> Self {
+        self.0.io = Enabled(enabled);
+        self
+    }
+
+    /// Enables or disables cache operation events.
+    #[must_use]
+    pub const fn cache(mut self, enabled: bool) -> Self {
+        self.0.cache = Enabled(enabled);
+        self
+    }
+
+    /// Enables or disables backtraces for every recorded category.
+    #[must_use]
+    pub const fn backtraces(mut self, enabled: bool) -> Self {
+        self.0.backtraces = Enabled(enabled);
+        self
+    }
+
+    /// Sets the object sampling rate for every recorded category.
+    #[must_use]
+    pub const fn sampling_one_in(mut self, sampling_one_in: NonZeroU32) -> Self {
+        self.0.sampling_one_in = sampling_one_in;
+        self
+    }
+
+    /// Sets the event capacity for each participating thread.
+    #[must_use]
+    pub const fn event_capacity_per_thread(mut self, event_capacity_per_thread: NonZeroU32) -> Self {
+        self.0.event_capacity_per_thread = event_capacity_per_thread;
+        self
+    }
+
     fn configuration(self) -> RecordingConfiguration {
-        let enabled = RecordingPolicy {
-            enabled: true,
-            capture_backtraces: true,
-            sampling_one_in: 1,
+        let policy = |enabled| RecordingPolicy {
+            enabled,
+            capture_backtraces: enabled && self.0.backtraces.0,
+            sampling_one_in: if enabled { self.0.sampling_one_in.get() } else { 1 },
         };
-        let mut configuration = RecordingConfiguration::default();
-        match self {
-            Self::Full => {
-                configuration.allocations = enabled;
-                configuration.general_events = enabled;
-                configuration.arc_dereferences = enabled;
-                configuration.runtime_tasks = enabled;
-                configuration.io = enabled;
-                configuration.cache = enabled;
-            }
-            Self::Allocations => configuration.allocations = enabled,
-            Self::GeneralEvents => configuration.general_events = enabled,
-            Self::ArcDereferences => configuration.arc_dereferences = enabled,
-            Self::RuntimeTasks => configuration.runtime_tasks = enabled,
-            Self::Io => configuration.io = enabled,
-            Self::Cache => configuration.cache = enabled,
+        RecordingConfiguration {
+            allocations: policy(self.0.allocations.0),
+            general_events: policy(self.0.general_events.0),
+            arc_dereferences: policy(self.0.arc_dereferences.0),
+            runtime_tasks: policy(self.0.runtime_tasks.0),
+            io: policy(self.0.io.0),
+            cache: policy(self.0.cache.0),
+            event_capacity_per_thread: self.0.event_capacity_per_thread.get(),
         }
-        configuration
+    }
+}
+
+impl Default for ProfileData {
+    fn default() -> Self {
+        let configuration = RecordingConfiguration::default();
+        Self {
+            allocations: Enabled::default(),
+            general_events: Enabled::default(),
+            arc_dereferences: Enabled::default(),
+            runtime_tasks: Enabled::default(),
+            io: Enabled::default(),
+            cache: Enabled::default(),
+            backtraces: Enabled::default(),
+            sampling_one_in: NonZeroU32::new(1).expect("one is nonzero"),
+            event_capacity_per_thread: NonZeroU32::new(configuration.event_capacity_per_thread)
+                .expect("the protocol default event capacity is nonzero"),
+        }
     }
 }
 
@@ -146,12 +283,12 @@ impl Client {
                         continue;
                     }
                 };
-                if process_id.is_some_and(|process_id| descriptor.process_id != process_id) {
+                if !matches_process(process_id, descriptor.process_id) {
                     continue;
                 }
                 match handshake(&self.io, &descriptor) {
                     Ok(recording) => {
-                        discovery.processes.push(Process {
+                        discovery.add_process(Process {
                             io: self.io.clone(),
                             descriptor,
                             recording,
@@ -163,22 +300,12 @@ impl Client {
                 }
             }
         }
-        discovery.processes.sort_by(|left, right| {
-            (
-                &left.descriptor.owner,
-                &left.descriptor.name,
-                &left.descriptor.instance,
-                left.descriptor.process_id,
-            )
-                .cmp(&(
-                    &right.descriptor.owner,
-                    &right.descriptor.name,
-                    &right.descriptor.instance,
-                    right.descriptor.process_id,
-                ))
-        });
         Ok(discovery)
     }
+}
+
+fn matches_process(expected: Option<u32>, actual: u32) -> bool {
+    expected.is_none_or(|expected| expected == actual)
 }
 
 impl Default for Client {
@@ -201,6 +328,28 @@ pub struct Discovery {
 }
 
 impl Discovery {
+    fn add_process(&mut self, process: Process) {
+        let key = (
+            &process.descriptor.owner,
+            &process.descriptor.name,
+            &process.descriptor.instance,
+            process.descriptor.process_id,
+        );
+        let index = self
+            .processes
+            .binary_search_by(|candidate| {
+                (
+                    &candidate.descriptor.owner,
+                    &candidate.descriptor.name,
+                    &candidate.descriptor.instance,
+                    candidate.descriptor.process_id,
+                )
+                    .cmp(&key)
+            })
+            .unwrap_or_else(|index| index);
+        self.processes.insert(index, process);
+    }
+
     /// Returns the discovered process instances.
     #[must_use]
     pub fn processes(&self) -> &[Process] {
@@ -573,5 +722,264 @@ impl Write for ClientConnection {
 
     fn flush(&mut self) -> io::Result<()> {
         self.stream.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+    use std::io::{Read as _, Write as _};
+
+    use seismograph_protocol::io::{IoOperation, MonitorIoControl};
+    use seismograph_protocol::monitor::{InstanceId, MonitorEndpoint};
+
+    use super::*;
+
+    #[test]
+    fn profiles_enable_only_their_documented_categories() {
+        let enabled = RecordingPolicy {
+            enabled: true,
+            capture_backtraces: true,
+            sampling_one_in: 1,
+        };
+        let disabled = RecordingPolicy::default();
+        for (profile, expected) in [
+            (
+                Profile::full(),
+                RecordingConfiguration {
+                    allocations: enabled,
+                    general_events: enabled,
+                    arc_dereferences: enabled,
+                    runtime_tasks: enabled,
+                    io: enabled,
+                    cache: enabled,
+                    ..RecordingConfiguration::default()
+                },
+            ),
+            (
+                Profile::allocations_only(),
+                RecordingConfiguration {
+                    allocations: enabled,
+                    ..RecordingConfiguration::default()
+                },
+            ),
+            (
+                Profile::general_events_only(),
+                RecordingConfiguration {
+                    general_events: enabled,
+                    ..RecordingConfiguration::default()
+                },
+            ),
+            (
+                Profile::arc_dereferences_only(),
+                RecordingConfiguration {
+                    arc_dereferences: enabled,
+                    ..RecordingConfiguration::default()
+                },
+            ),
+            (
+                Profile::runtime_tasks_only(),
+                RecordingConfiguration {
+                    runtime_tasks: enabled,
+                    ..RecordingConfiguration::default()
+                },
+            ),
+            (
+                Profile::io_only(),
+                RecordingConfiguration {
+                    io: enabled,
+                    ..RecordingConfiguration::default()
+                },
+            ),
+            (
+                Profile::cache_only(),
+                RecordingConfiguration {
+                    cache: enabled,
+                    ..RecordingConfiguration::default()
+                },
+            ),
+        ] {
+            let actual = profile.configuration();
+            assert_eq!(actual, expected, "{profile:?}");
+            for policy in [
+                actual.allocations,
+                actual.general_events,
+                actual.arc_dereferences,
+                actual.runtime_tasks,
+                actual.io,
+                actual.cache,
+            ] {
+                assert!(policy == enabled || policy == disabled);
+            }
+        }
+
+        let custom = Profile::default()
+            .runtime_tasks(true)
+            .io(true)
+            .backtraces(true)
+            .sampling_one_in(NonZeroU32::new(10).unwrap());
+        let actual = custom.configuration();
+        assert_eq!(
+            actual.runtime_tasks,
+            RecordingPolicy {
+                enabled: true,
+                capture_backtraces: true,
+                sampling_one_in: 10,
+            }
+        );
+        assert_eq!(actual.io, actual.runtime_tasks);
+        assert_eq!(actual.allocations, RecordingPolicy::default());
+        assert_eq!(actual.cache, RecordingPolicy::default());
+        assert_eq!(
+            Profile::default().runtime_tasks(true).configuration().runtime_tasks,
+            RecordingPolicy {
+                enabled: true,
+                capture_backtraces: false,
+                sampling_one_in: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn recording_errors_preserve_messages_and_sources() {
+        let io = Error::Io(io::Error::other("transport failed"));
+        let protocol = Error::Protocol(seismograph_protocol::Error::InvalidMessage);
+        assert_eq!(io.to_string(), "transport failed");
+        assert_eq!(protocol.to_string(), "invalid Seismograph monitor message");
+        assert!(io.source().is_some());
+        assert!(protocol.source().is_some());
+        assert_eq!(Error::Remote("busy".into()).to_string(), "monitor rejected the request: busy");
+        assert_eq!(Error::UnexpectedResponse.to_string(), "monitor returned an unexpected response");
+        assert_eq!(
+            Error::ConfigurationMismatch.to_string(),
+            "monitor did not retain the requested recording configuration"
+        );
+        assert_eq!(
+            Error::ProcessNotFound(42).to_string(),
+            "no live Seismograph monitor found for process 42"
+        );
+        assert_eq!(Error::InvalidProcessId.to_string(), "process ID must be greater than zero");
+        for error in [
+            Error::Remote("busy".into()),
+            Error::UnexpectedResponse,
+            Error::ConfigurationMismatch,
+            Error::ProcessNotFound(42),
+            Error::InvalidProcessId,
+        ] {
+            assert!(error.source().is_none());
+        }
+
+        assert!(Error::Io(io::ErrorKind::NotFound.into()).is_stale_endpoint());
+        assert!(Error::Io(io::ErrorKind::ConnectionRefused.into()).is_stale_endpoint());
+        assert!(!Error::Io(io::ErrorKind::PermissionDenied.into()).is_stale_endpoint());
+        assert!(!Error::Protocol(seismograph_protocol::Error::InvalidMessage).is_stale_endpoint());
+    }
+
+    #[test]
+    fn process_filtering_and_insertion_are_deterministic() {
+        assert!(matches_process(None, 42));
+        assert!(matches_process(Some(42), 42));
+        assert!(!matches_process(Some(41), 42));
+
+        let (io, _) = MonitorIo::new_mocked();
+        let owner = io.current_owner().unwrap();
+        let process = |name: &str, process_id, instance_id| Process {
+            io: io.clone(),
+            descriptor: MonitorDescriptor {
+                name: name.into(),
+                instance: None,
+                process_id,
+                instance_id: InstanceId::from_bytes([instance_id; 16]),
+                endpoint: MonitorEndpoint::for_instance(
+                    std::path::Path::new(r"C:\seismograph-mock"),
+                    &owner,
+                    process_id,
+                    InstanceId::from_bytes([instance_id; 16]),
+                ),
+                owner: owner.clone(),
+            },
+            recording: RecordingConfiguration::default(),
+        };
+        let mut discovery = Discovery::default();
+        discovery.add_process(process("zeta", 42, 2));
+        discovery.add_process(process("alpha", 43, 3));
+        discovery.add_process(process("alpha", 41, 1));
+        assert_eq!(
+            discovery
+                .processes()
+                .iter()
+                .map(|process| (process.name().to_owned(), process.process_id()))
+                .collect::<Vec<_>>(),
+            [("alpha".into(), 41), ("alpha".into(), 43), ("zeta".into(), 42)]
+        );
+    }
+
+    fn connection_fixture() -> (ClientConnection, Connection, MonitorIoControl) {
+        let (io, control) = MonitorIo::new_mocked();
+        let (client, peer) = control.connected_pair();
+        (ClientConnection::new(&io, client).unwrap(), peer, control)
+    }
+
+    #[test]
+    fn client_connection_tracks_deadlines_and_rejects_elapsed_or_unbounded_timeouts() {
+        let (mut connection, _peer, control) = connection_fixture();
+        assert_eq!(connection.remaining().unwrap(), Some(IO_TIMEOUT));
+        connection.set_read_timeout(None).unwrap();
+        assert_eq!(connection.remaining().unwrap(), None);
+        connection.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        control.advance_time(Duration::from_secs(1));
+        let error = connection.remaining().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.to_string(), "monitor response timed out");
+
+        let error = connection.set_read_timeout(Some(Duration::MAX)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(error.to_string(), "monitor response deadline is too large");
+    }
+
+    #[test]
+    fn client_connection_forwards_bytes_and_every_io_failure() {
+        let (mut connection, mut peer, _control) = connection_fixture();
+        connection.write_all(b"request").unwrap();
+        let mut bytes = [0; 7];
+        peer.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"request");
+        peer.write_all(b"response").unwrap();
+        let mut bytes = [0; 8];
+        connection.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"response");
+
+        for (operation, call) in [
+            (
+                IoOperation::ReadTimeout,
+                Box::new(|connection: &mut ClientConnection| {
+                    let mut byte = [0];
+                    connection.read(&mut byte).map(|_read| ())
+                }) as Box<dyn Fn(&mut ClientConnection) -> io::Result<()>>,
+            ),
+            (
+                IoOperation::WriteTimeout,
+                Box::new(|connection: &mut ClientConnection| connection.write(b"x").map(|_written| ())),
+            ),
+            (IoOperation::Flush, Box::new(ClientConnection::flush)),
+            (IoOperation::Close, Box::new(|connection: &mut ClientConnection| connection.close())),
+        ] {
+            let (mut connection, _peer, control) = connection_fixture();
+            control.fail_next(operation, io::Error::other("injected failure"));
+            assert_eq!(call(&mut connection).unwrap_err().to_string(), "injected failure");
+        }
+    }
+
+    #[test]
+    fn client_connection_construction_propagates_timeout_setup_failures() {
+        for operation in [IoOperation::ReadTimeout, IoOperation::WriteTimeout] {
+            let (io, control) = MonitorIo::new_mocked();
+            let (client, _peer) = control.connected_pair();
+            control.fail_next(operation, io::Error::other("timeout setup failed"));
+            assert_eq!(
+                ClientConnection::new(&io, client).err().unwrap().to_string(),
+                "timeout setup failed"
+            );
+        }
     }
 }

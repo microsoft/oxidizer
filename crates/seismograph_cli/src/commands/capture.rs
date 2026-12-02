@@ -36,9 +36,8 @@ pub(crate) struct StartArgs {
     /// Operating-system process ID with an active Seismograph monitor.
     #[arg(value_name = "PROCESS-ID")]
     pub(crate) process_id: u32,
-    /// Recording profile to apply.
-    #[arg(long, value_enum, default_value_t)]
-    pub(crate) profile: ProfileArg,
+    #[command(flatten)]
+    pub(crate) profile: ProfileArgs,
 }
 
 #[derive(Args, Debug)]
@@ -72,9 +71,18 @@ pub(crate) struct TimedArgs {
     /// Snapshot output path. The command adds .seismograph when needed.
     #[arg(short, long, value_name = "SNAPSHOT", value_parser = parse_output_path)]
     pub(crate) output: Option<PathBuf>,
-    /// Recording profile to apply.
-    #[arg(long, value_enum, default_value_t)]
-    pub(crate) profile: ProfileArg,
+    #[command(flatten)]
+    pub(crate) profile: ProfileArgs,
+}
+
+#[derive(Args, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ProfileArgs {
+    /// Built-in profile to apply when --profile-file is absent. Defaults to full.
+    #[arg(long = "profile", value_enum, conflicts_with = "profile_file")]
+    pub(crate) preset: Option<ProfileArg>,
+    /// JSON recording profile to load.
+    #[arg(long, value_name = "PROFILE-FILE", conflicts_with = "preset")]
+    pub(crate) profile_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -92,13 +100,13 @@ pub(crate) enum ProfileArg {
 impl From<ProfileArg> for Profile {
     fn from(profile: ProfileArg) -> Self {
         match profile {
-            ProfileArg::Full => Self::Full,
-            ProfileArg::Allocations => Self::Allocations,
-            ProfileArg::GeneralEvents => Self::GeneralEvents,
-            ProfileArg::ArcDereferences => Self::ArcDereferences,
-            ProfileArg::RuntimeTasks => Self::RuntimeTasks,
-            ProfileArg::Io => Self::Io,
-            ProfileArg::Cache => Self::Cache,
+            ProfileArg::Full => Self::full(),
+            ProfileArg::Allocations => Self::allocations_only(),
+            ProfileArg::GeneralEvents => Self::general_events_only(),
+            ProfileArg::ArcDereferences => Self::arc_dereferences_only(),
+            ProfileArg::RuntimeTasks => Self::runtime_tasks_only(),
+            ProfileArg::Io => Self::io_only(),
+            ProfileArg::Cache => Self::cache_only(),
         }
     }
 }
@@ -128,9 +136,10 @@ pub(crate) fn verb(args: VerbArgs) -> Result<(), Error> {
 }
 
 fn start(args: &StartArgs, client: &Client) -> Result<(), Error> {
+    let profile = load_profile(&args.profile)?;
     let process = target(client, args.process_id)?;
     let recording = process
-        .start_recording(args.profile.into())
+        .start_recording(profile)
         .map_err(|error| Error::stage("start recording", error))?;
     println!("recording started for process {}", recording.process().process_id());
     drop(recording);
@@ -160,13 +169,19 @@ fn stop(args: &StopArgs, client: &Client) -> Result<(), Error> {
 }
 
 fn timed(args: &TimedArgs, client: &Client) -> Result<(), Error> {
+    timed_with(args, client, std::thread::sleep)
+}
+
+fn timed_with(args: &TimedArgs, client: &Client, sleep: impl FnOnce(Duration)) -> Result<(), Error> {
+    let profile = load_profile(&args.profile)?;
     let process = target(client, args.process_id)?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Without explicit output this only fails when the live system clock predates the Unix epoch; snapshot_path_with tests that injectable error path")]
     let path = snapshot_path(&process, args.output.as_deref())?;
     prepare_output(&path)?;
     let recording = process
-        .start_recording(args.profile.into())
+        .start_recording(profile)
         .map_err(|error| Error::stage("start recording", error))?;
-    std::thread::sleep(args.duration.0);
+    sleep(args.duration.0);
     let capture = capture_to(recording.process(), path);
     let path = finish(capture, recording.stop())?;
     println!("{}", path.display());
@@ -177,6 +192,14 @@ fn target(client: &Client, process_id: u32) -> Result<Process, Error> {
     client.target(process_id).map_err(|error| Error::stage("target process", error))
 }
 
+fn load_profile(args: &ProfileArgs) -> Result<Profile, Error> {
+    let Some(path) = &args.profile_file else {
+        return Ok(args.preset.unwrap_or_default().into());
+    };
+    let bytes = std::fs::read(path).map_err(|error| Error::profile_file("read", path, error))?;
+    serde_json::from_slice(&bytes).map_err(|error| Error::profile_file("parse", path, error))
+}
+
 fn prepare_output(output: &Path) -> Result<(), Error> {
     let Some(parent) = output.parent().filter(|parent| !parent.as_os_str().is_empty()) else {
         return Ok(());
@@ -185,10 +208,14 @@ fn prepare_output(output: &Path) -> Result<(), Error> {
 }
 
 fn snapshot_path(process: &Process, output: Option<&Path>) -> Result<PathBuf, Error> {
+    snapshot_path_with(process, output, SystemTime::now)
+}
+
+fn snapshot_path_with(process: &Process, output: Option<&Path>, now: impl FnOnce() -> SystemTime) -> Result<PathBuf, Error> {
     if let Some(output) = output {
         return Ok(output.to_owned());
     }
-    let timestamp = SystemTime::now()
+    let timestamp = now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| Error::stage("read system clock", error))?
         .as_nanos();
@@ -261,6 +288,12 @@ impl Error {
         }
     }
 
+    fn profile_file(operation: &str, path: &Path, error: impl fmt::Display) -> Self {
+        Self {
+            message: format!("failed to {operation} profile file '{}': {error}", path.display()),
+        }
+    }
+
     fn with_stop_failure(mut self, stop: impl fmt::Display) -> Self {
         write!(&mut self.message, ". Also failed to stop recording: {stop}").expect("writing formatted text to a String cannot fail");
         self
@@ -277,6 +310,18 @@ impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::io::Read as _;
+    use std::sync::mpsc;
+    use std::thread;
+
+    use seismograph_protocol::discovery::Directory;
+    use seismograph_protocol::io::MonitorIo;
+    use seismograph_protocol::message::{RecordingConfiguration, RecordingPolicy, Request, Response, SnapshotOptions};
+    use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoint};
+    use seismograph_protocol::transport::Listener;
+    use seismograph_protocol::{read_request, write_response};
+
     use super::*;
 
     #[test]
@@ -316,11 +361,648 @@ mod tests {
     }
 
     #[test]
+    fn every_cli_profile_maps_to_the_matching_model_profile() {
+        for (argument, profile) in [
+            (ProfileArg::Full, Profile::full()),
+            (ProfileArg::Allocations, Profile::allocations_only()),
+            (ProfileArg::GeneralEvents, Profile::general_events_only()),
+            (ProfileArg::ArcDereferences, Profile::arc_dereferences_only()),
+            (ProfileArg::RuntimeTasks, Profile::runtime_tasks_only()),
+            (ProfileArg::Io, Profile::io_only()),
+            (ProfileArg::Cache, Profile::cache_only()),
+        ] {
+            assert_eq!(Profile::from(argument), profile);
+        }
+    }
+
+    #[test]
+    fn profile_files_load_custom_builders_and_report_file_errors() {
+        let directory = test_path("profiles");
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("runtime-io.json");
+        let profile = Profile::default().runtime_tasks(true).io(true).backtraces(true);
+        std::fs::write(&path, serde_json::to_vec(&profile).unwrap()).unwrap();
+        assert_eq!(
+            load_profile(&ProfileArgs {
+                preset: None,
+                profile_file: Some(path.clone()),
+            })
+            .unwrap(),
+            profile
+        );
+        assert_eq!(load_profile(&ProfileArgs::default()).unwrap(), Profile::full());
+
+        let missing = directory.join("missing.json");
+        assert!(
+            load_profile(&ProfileArgs {
+                preset: None,
+                profile_file: Some(missing.clone()),
+            })
+            .unwrap_err()
+            .to_string()
+            .contains(&format!("failed to read profile file '{}'", missing.display()))
+        );
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(
+            load_profile(&ProfileArgs {
+                preset: None,
+                profile_file: Some(path.clone()),
+            })
+            .unwrap_err()
+            .to_string()
+            .contains(&format!("failed to parse profile file '{}'", path.display()))
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn snapshot_paths_use_explicit_output_or_the_injected_capture_time() {
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(listener, vec![vec![(1, hello(&descriptor, RecordingConfiguration::default()))]]);
+        let process = client.target(42).unwrap();
+        let explicit = Path::new("capture.seismograph");
+        assert_eq!(
+            snapshot_path_with(&process, Some(explicit), || panic!("explicit output must not read the clock")).unwrap(),
+            explicit
+        );
+        assert_eq!(
+            snapshot_path_with(&process, None, || UNIX_EPOCH + Duration::from_nanos(123_400)).unwrap(),
+            Path::new("worker-42-07070707070707070707070707070707-123400.seismograph")
+        );
+        assert!(
+            snapshot_path_with(&process, None, || UNIX_EPOCH - Duration::from_secs(1))
+                .unwrap_err()
+                .to_string()
+                .contains("failed to read system clock")
+        );
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn capture_commands_drive_separate_and_timed_lifecycles() {
+        let output = test_path("lifecycle");
+        let _ = std::fs::remove_dir_all(&output);
+        std::fs::create_dir_all(&output).unwrap();
+        let full = full_configuration();
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+                vec![
+                    (1, hello(&descriptor, RecordingConfiguration::default())),
+                    (2, Response::Acknowledged),
+                ],
+                vec![(1, hello(&descriptor, full))],
+            ],
+        );
+        start(
+            &StartArgs {
+                process_id: 42,
+                profile: ProfileArgs {
+                    preset: Some(ProfileArg::Full),
+                    profile_file: None,
+                },
+            },
+            &client,
+        )
+        .unwrap();
+        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(observed.contains(&(2, Request::SetRecording(full))));
+        worker.join().unwrap();
+
+        let snapshot_path = output.join("separate.seismograph");
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, full))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Snapshot(vec![1, 2, 3]))],
+            ],
+        );
+        snapshot(
+            &SnapshotArgs {
+                process_id: 42,
+                output: Some(snapshot_path.clone()),
+                stop: false,
+            },
+            &client,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&snapshot_path).unwrap(), [1, 2, 3]);
+        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(observed.last(), Some(&(2, Request::CaptureSnapshot(SnapshotOptions::default()))));
+        assert!(!observed.iter().any(|request| matches!(request, (2, Request::SetRecording(_)))));
+        worker.join().unwrap();
+
+        let timed_path = output.join("timed.seismograph");
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+                vec![
+                    (1, hello(&descriptor, RecordingConfiguration::default())),
+                    (2, Response::Acknowledged),
+                ],
+                vec![(1, hello(&descriptor, full))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Snapshot(vec![4, 5]))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Acknowledged)],
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+            ],
+        );
+        let slept = Cell::new(None);
+        timed_with(
+            &TimedArgs {
+                process_id: 42,
+                duration: WaitDuration(Duration::from_secs(3)),
+                output: Some(timed_path.clone()),
+                profile: ProfileArgs {
+                    preset: Some(ProfileArg::Full),
+                    profile_file: None,
+                },
+            },
+            &client,
+            |duration| slept.set(Some(duration)),
+        )
+        .unwrap();
+        assert_eq!(slept.get(), Some(Duration::from_secs(3)));
+        assert_eq!(std::fs::read(&timed_path).unwrap(), [4, 5]);
+        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            observed
+                .iter()
+                .filter(|request| matches!(request, (2, Request::SetRecording(_))))
+                .count(),
+            2
+        );
+        worker.join().unwrap();
+        std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[test]
+    fn snapshot_stop_and_stop_command_disable_recording() {
+        let output = test_path("stop");
+        let _ = std::fs::remove_dir_all(&output);
+        std::fs::create_dir_all(&output).unwrap();
+        let full = full_configuration();
+
+        let path = output.join("snapshot.seismograph");
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, full))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Snapshot(vec![6]))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Acknowledged)],
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+            ],
+        );
+        snapshot(
+            &SnapshotArgs {
+                process_id: 42,
+                output: Some(path),
+                stop: true,
+            },
+            &client,
+        )
+        .unwrap();
+        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(observed.contains(&(2, Request::SetRecording(RecordingConfiguration::default()))));
+        worker.join().unwrap();
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, full))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Acknowledged)],
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+            ],
+        );
+        stop(&StopArgs { process_id: 42 }, &client).unwrap();
+        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(observed.contains(&(2, Request::SetRecording(RecordingConfiguration::default()))));
+        worker.join().unwrap();
+        std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[test]
+    fn command_failures_name_the_failed_stage_and_still_attempt_requested_stop() {
+        let error = start(
+            &StartArgs {
+                process_id: u32::MAX,
+                profile: ProfileArgs {
+                    preset: Some(ProfileArg::Full),
+                    profile_file: None,
+                },
+            },
+            &Client::with_io(MonitorIo::new_mocked().0),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("failed to target process"));
+
+        let parent = test_path("blocked-parent");
+        let _ = std::fs::remove_file(&parent);
+        let _ = std::fs::remove_dir_all(&parent);
+        std::fs::write(&parent, b"file").unwrap();
+        let error = prepare_output(&parent.join("snapshot.seismograph")).unwrap_err();
+        assert!(error.to_string().contains("failed to prepare output directory"));
+        std::fs::remove_file(parent).unwrap();
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one table-like test covers every command-stage failure label")]
+    fn lifecycle_commands_propagate_profile_target_and_remote_failures() {
+        let missing_profile = test_path("missing-profile.json");
+        let client = Client::with_io(MonitorIo::new_mocked().0);
+        assert!(
+            start(
+                &StartArgs {
+                    process_id: 42,
+                    profile: ProfileArgs {
+                        preset: None,
+                        profile_file: Some(missing_profile.clone()),
+                    },
+                },
+                &client,
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("failed to read profile file")
+        );
+        assert!(
+            timed_with(
+                &TimedArgs {
+                    process_id: 42,
+                    duration: WaitDuration(Duration::ZERO),
+                    output: None,
+                    profile: ProfileArgs {
+                        preset: None,
+                        profile_file: Some(missing_profile),
+                    },
+                },
+                &client,
+                |_duration| panic!("invalid profiles must fail before sleeping"),
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("failed to read profile file")
+        );
+
+        assert!(
+            snapshot(
+                &SnapshotArgs {
+                    process_id: u32::MAX,
+                    output: None,
+                    stop: false,
+                },
+                &client
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("failed to target process")
+        );
+        assert!(
+            stop(&StopArgs { process_id: u32::MAX }, &client)
+                .unwrap_err()
+                .to_string()
+                .contains("failed to target process")
+        );
+        assert!(
+            timed_with(
+                &TimedArgs {
+                    process_id: u32::MAX,
+                    duration: WaitDuration(Duration::ZERO),
+                    output: None,
+                    profile: ProfileArgs::default(),
+                },
+                &client,
+                |_duration| panic!("missing targets must fail before sleeping"),
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("failed to target process")
+        );
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+                vec![
+                    (1, hello(&descriptor, RecordingConfiguration::default())),
+                    (2, Response::Error("start denied".into())),
+                ],
+            ],
+        );
+        let error = start(
+            &StartArgs {
+                process_id: 42,
+                profile: ProfileArgs::default(),
+            },
+            &client,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed to start recording: monitor rejected the request: start denied")
+        );
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+                vec![
+                    (1, hello(&descriptor, RecordingConfiguration::default())),
+                    (2, Response::Error("timed start denied".into())),
+                ],
+            ],
+        );
+        let error = timed_with(
+            &TimedArgs {
+                process_id: 42,
+                duration: WaitDuration(Duration::from_secs(1)),
+                output: Some(test_path("timed-start.seismograph")),
+                profile: ProfileArgs::default(),
+            },
+            &client,
+            |_duration| panic!("failed starts must not sleep"),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed to start recording: monitor rejected the request: timed start denied")
+        );
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, full_configuration()))],
+                vec![
+                    (1, hello(&descriptor, full_configuration())),
+                    (2, Response::Error("stop denied".into())),
+                ],
+            ],
+        );
+        let error = stop(&StopArgs { process_id: 42 }, &client).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed to stop recording: monitor rejected the request: stop denied")
+        );
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one test covers capture, write, preparation, and cleanup failures"
+    )]
+    fn snapshot_failures_report_capture_write_prepare_and_stop_stages() {
+        let output = test_path("failure-stages");
+        let _ = std::fs::remove_dir_all(&output);
+        std::fs::create_dir_all(&output).unwrap();
+        let full = full_configuration();
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, full))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Error("capture denied".into()))],
+            ],
+        );
+        let error = snapshot(
+            &SnapshotArgs {
+                process_id: 42,
+                output: Some(output.join("capture.seismograph")),
+                stop: false,
+            },
+            &client,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed to capture snapshot: monitor rejected the request: capture denied")
+        );
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, full))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Snapshot(vec![1]))],
+            ],
+        );
+        let directory_path = output.join("directory.seismograph");
+        std::fs::create_dir_all(&directory_path).unwrap();
+        let error = snapshot(
+            &SnapshotArgs {
+                process_id: 42,
+                output: Some(directory_path),
+                stop: false,
+            },
+            &client,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("failed to write snapshot"));
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let blocked_parent = output.join("blocked");
+        std::fs::write(&blocked_parent, b"file").unwrap();
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(listener, vec![vec![(1, hello(&descriptor, full))]]);
+        let error = snapshot(
+            &SnapshotArgs {
+                process_id: 42,
+                output: Some(blocked_parent.join("capture.seismograph")),
+                stop: false,
+            },
+            &client,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("failed to prepare output directory"));
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(listener, vec![vec![(1, hello(&descriptor, full))]]);
+        let error = timed_with(
+            &TimedArgs {
+                process_id: 42,
+                duration: WaitDuration(Duration::from_secs(1)),
+                output: Some(blocked_parent.join("timed.seismograph")),
+                profile: ProfileArgs::default(),
+            },
+            &client,
+            |_duration| panic!("invalid output paths must fail before sleeping"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("failed to prepare output directory"));
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, full))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Error("capture denied".into()))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Error("stop denied".into()))],
+            ],
+        );
+        let error = snapshot(
+            &SnapshotArgs {
+                process_id: 42,
+                output: Some(output.join("both.seismograph")),
+                stop: true,
+            },
+            &client,
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("failed to capture snapshot"));
+        assert!(message.contains("failed to stop recording"));
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+                vec![
+                    (1, hello(&descriptor, RecordingConfiguration::default())),
+                    (2, Response::Acknowledged),
+                ],
+                vec![(1, hello(&descriptor, full))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Error("timed capture denied".into()))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Error("timed stop denied".into()))],
+            ],
+        );
+        let error = timed_with(
+            &TimedArgs {
+                process_id: 42,
+                duration: WaitDuration(Duration::ZERO),
+                output: Some(output.join("timed-both.seismograph")),
+                profile: ProfileArgs::default(),
+            },
+            &client,
+            |_duration| {},
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("failed to capture snapshot"));
+        assert!(message.contains("failed to stop recording"));
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+        std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[test]
+    fn output_validation_and_sanitizing_preserve_the_filename_contract() {
+        assert_eq!(parse_output_path("").unwrap_err(), "snapshot output must include a file name");
+        assert_eq!(
+            parse_output_path(std::path::MAIN_SEPARATOR_STR).unwrap_err(),
+            "snapshot output must include a file name"
+        );
+        assert_eq!(sanitize("worker-name_1"), "worker-name_1");
+    }
+
+    #[test]
     fn stage_failures_name_capture_and_stop_separately() {
         let capture = Error::stage("capture snapshot", "capture unavailable");
         let stop = seismograph_model::recording::Error::ProcessNotFound(42);
         let error = finish(Err(capture), Err(stop)).unwrap_err().to_string();
         assert!(error.contains("failed to capture snapshot: capture unavailable"));
         assert!(error.contains("failed to stop recording: no live Seismograph monitor found for process 42"));
+    }
+
+    fn test_path(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("capture-unit-{name}-{}", std::process::id()))
+    }
+
+    fn fixture() -> (Client, MonitorDescriptor, Listener) {
+        let (io, _) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        let owner = directory.owner().clone();
+        let instance_id = InstanceId::from_bytes([7; 16]);
+        let descriptor = MonitorDescriptor {
+            name: "worker".into(),
+            instance: None,
+            process_id: 42,
+            instance_id,
+            endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, 42, instance_id),
+            owner,
+        };
+        io.publish_descriptor(&directory, &descriptor).unwrap();
+        let listener = Listener::bind(&io, &descriptor).unwrap();
+        (Client::with_io(io), descriptor, listener)
+    }
+
+    type Requests = mpsc::Receiver<Vec<(u64, Request)>>;
+
+    fn serve(listener: Listener, conversations: Vec<Vec<(u64, Response)>>) -> (Requests, thread::JoinHandle<()>) {
+        let (sender, receiver) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for conversation in conversations {
+                let mut connection = listener.accept().unwrap();
+                connection.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                for (response_id, response) in conversation {
+                    let request = read_request(&mut connection).unwrap();
+                    requests.push(request);
+                    write_response(&mut connection, response_id, &response).unwrap();
+                }
+                let mut trailing = Vec::new();
+                connection.read_to_end(&mut trailing).unwrap();
+                assert!(trailing.is_empty());
+            }
+            sender.send(requests).unwrap();
+        });
+        (receiver, worker)
+    }
+
+    fn hello(descriptor: &MonitorDescriptor, recording: RecordingConfiguration) -> Response {
+        Response::Hello {
+            instance_id: descriptor.instance_id,
+            recording,
+        }
+    }
+
+    fn full_configuration() -> RecordingConfiguration {
+        let enabled = RecordingPolicy {
+            enabled: true,
+            capture_backtraces: true,
+            sampling_one_in: 1,
+        };
+        RecordingConfiguration {
+            allocations: enabled,
+            general_events: enabled,
+            arc_dereferences: enabled,
+            runtime_tasks: enabled,
+            io: enabled,
+            cache: enabled,
+            ..RecordingConfiguration::default()
+        }
     }
 }

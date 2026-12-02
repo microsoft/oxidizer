@@ -23,6 +23,7 @@
 //!
 //! ```text
 //! seismograph capture start 1234 --profile full
+//! seismograph capture start 1234 --profile-file runtime-io.json
 //! seismograph capture snapshot 1234 --output captures/investigation
 //! seismograph capture stop 1234
 //! seismograph capture timed 1234 --duration 10s --output captures/investigation
@@ -35,6 +36,18 @@
 //! The command adds `.seismograph` to `--output` when needed.
 //! Without `--output`, the generated file name is
 //! `<application>-<process-id>-<instance-id>-<timestamp>.seismograph`.
+//! A profile file is a JSON object. Omitted fields use
+//! [`seismograph_model::recording::Profile::default`]:
+//!
+//! ```json
+//! {
+//!   "runtime_tasks": true,
+//!   "io": true,
+//!   "backtraces": true,
+//!   "sampling_one_in": 10,
+//!   "event_capacity_per_thread": 2048
+//! }
+//! ```
 //!
 //! The `hotspot` command analyzes a saved snapshot and writes a Markdown report
 //! to standard output. It does not need an interactive terminal:
@@ -218,7 +231,34 @@ mod tests {
         assert_eq!(args.process_id, 42);
         assert_eq!(args.duration, "10s".parse().unwrap());
         assert_eq!(args.output.as_deref(), Some(std::path::Path::new("captures/runtime.seismograph")));
-        assert_eq!(args.profile, crate::commands::capture::ProfileArg::RuntimeTasks);
+        assert_eq!(
+            args.profile,
+            crate::commands::capture::ProfileArgs {
+                preset: Some(crate::commands::capture::ProfileArg::RuntimeTasks),
+                profile_file: None,
+            }
+        );
+
+        let cli = Cli::try_parse_from(["seismograph", "capture", "start", "42", "--profile-file", "runtime-io.json"]).unwrap();
+        let super::Command::Capture(args) = cli.command else {
+            panic!("expected capture command");
+        };
+        let crate::commands::capture::Command::Start(args) = args.command else {
+            panic!("expected start capture command");
+        };
+        assert_eq!(args.profile.profile_file.as_deref(), Some(std::path::Path::new("runtime-io.json")));
+        Cli::try_parse_from([
+            "seismograph",
+            "capture",
+            "start",
+            "42",
+            "--profile",
+            "full",
+            "--profile-file",
+            "runtime-io.json",
+        ])
+        .err()
+        .unwrap();
     }
 
     #[test]

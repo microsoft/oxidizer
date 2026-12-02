@@ -4,17 +4,21 @@
 //! Public recording lifecycle contracts.
 
 #![cfg(feature = "test-util")]
+#![expect(clippy::panic, reason = "test fixture failures must stop the worker with their exact I/O error")]
+#![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
 use std::io::Read as _;
-use std::sync::mpsc;
+use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use seismograph_model::recording::{Client, Profile};
 use seismograph_protocol::discovery::Directory;
-use seismograph_protocol::io::MonitorIo;
+use seismograph_protocol::io::{IoOperation, MonitorIo, MonitorIoControl};
 use seismograph_protocol::message::{RecordingConfiguration, RecordingPolicy, Request, Response, SnapshotOptions};
-use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoint};
+use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoint, MonitorOwner};
 use seismograph_protocol::transport::Listener;
 use seismograph_protocol::{read_request, write_response};
 
@@ -61,6 +65,7 @@ fn full_profile_records_every_category_and_supports_the_complete_lifecycle() {
     });
 
     let client = Client::with_io(io);
+    assert_eq!(format!("{:?}", Client::default()), "Client { .. }");
     let discovery = client.discover().unwrap();
     assert!(discovery.warnings().is_empty());
     let process = discovery.into_processes().into_iter().next().unwrap();
@@ -73,11 +78,16 @@ fn full_profile_records_every_category_and_supports_the_complete_lifecycle() {
             "07070707070707070707070707070707".to_owned()
         )
     );
-    let recording = process.start_recording(Profile::Full).unwrap();
-    assert_eq!(recording.profile(), Profile::Full);
-    drop(recording);
-    assert_eq!(process.capture_snapshot().unwrap().into_bytes(), [1, 2, 3]);
-    process.stop_recording().unwrap();
+    assert!(format!("{process:?}").contains("worker west/europe"));
+    let recording = process.start_recording(Profile::full()).unwrap();
+    assert_eq!(recording.profile(), Profile::full());
+    assert_eq!(recording.process().recording_configuration(), full);
+    assert_eq!(recording.process().descriptor(), &descriptor);
+    assert!(format!("{recording:?}").contains("Recording"));
+    let snapshot = recording.capture_snapshot().unwrap();
+    assert_eq!(snapshot.as_bytes(), [1, 2, 3]);
+    assert_eq!(snapshot.into_bytes(), [1, 2, 3]);
+    recording.stop().unwrap();
 
     let requests = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
     worker.join().unwrap();
@@ -109,6 +119,399 @@ fn targeting_rejects_zero_and_reports_a_missing_process() {
     );
 }
 
+#[test]
+fn profiles_build_combine_and_round_trip_through_json() {
+    let profile = Profile::default()
+        .runtime_tasks(true)
+        .io(true)
+        .backtraces(true)
+        .sampling_one_in(NonZeroU32::new(10).unwrap())
+        .event_capacity_per_thread(NonZeroU32::new(2_048).unwrap());
+    let json = serde_json::to_value(profile).unwrap();
+    insta::assert_snapshot!(serde_json::to_string_pretty(&json).unwrap(), @r#"
+    {
+      "allocations": false,
+      "arc_dereferences": false,
+      "backtraces": true,
+      "cache": false,
+      "event_capacity_per_thread": 2048,
+      "general_events": false,
+      "io": true,
+      "runtime_tasks": true,
+      "sampling_one_in": 10
+    }
+    "#);
+    assert_eq!(serde_json::from_value::<Profile>(json).unwrap(), profile);
+    for invalid in [
+        serde_json::json!({"sampling_one_in": 0}),
+        serde_json::json!({"event_capacity_per_thread": 0}),
+        serde_json::json!({"unknown": true}),
+    ] {
+        serde_json::from_value::<Profile>(invalid).unwrap_err();
+    }
+}
+
+#[test]
+fn discovery_reports_invalid_entries_without_hiding_valid_processes() {
+    let (io, control, descriptor, listener) = fixture();
+    let directory = Directory::current(&io).unwrap();
+    control.put_file(
+        &directory.path().join("000-invalid.monitor"),
+        descriptor.owner.clone(),
+        b"invalid".to_vec(),
+    );
+    let (requests, worker) = serve(listener, vec![vec![(1, hello(&descriptor, RecordingConfiguration::default()))]]);
+
+    let discovery = Client::with_io(io).discover().unwrap();
+    assert_eq!(discovery.processes().len(), 1, "{discovery:?}");
+    assert_eq!(discovery.processes()[0].process_id(), 42);
+    assert_eq!(discovery.warnings().len(), 1);
+    assert!(discovery.warnings()[0].contains("invalid Seismograph monitor descriptor"));
+    requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn discovery_reports_directory_enumeration_failures() {
+    let (io, control) = MonitorIo::new_mocked();
+    Directory::current(&io).unwrap();
+    control.fail_next(IoOperation::Enumerate, std::io::Error::other("enumeration failed"));
+    let discovery = Client::with_io(io).discover().unwrap();
+    assert!(discovery.processes().is_empty());
+    assert_eq!(discovery.warnings().len(), 1);
+    assert!(discovery.warnings()[0].contains("enumeration failed"));
+}
+
+#[test]
+fn discovery_continues_to_other_registries_after_directory_failures() {
+    for enumerate_failure in [false, true] {
+        let (io, control) = MonitorIo::new_mocked();
+        let first = Directory::current(&io).unwrap();
+        let first_owner = first.owner().clone();
+        control.put_file(&first.path().join("invalid.monitor"), first.owner().clone(), b"invalid".to_vec());
+        control.set_owner(other_owner(first.owner()));
+        let failing = Directory::current(&io).unwrap();
+        if !enumerate_failure {
+            control.set_secure(failing.path(), false);
+        }
+        control.set_owner(first_owner);
+        control.set_administrator(true);
+        if enumerate_failure {
+            control.fail_next(IoOperation::Enumerate, std::io::Error::other("enumeration failed"));
+        }
+
+        let discovery = Client::with_io(io).discover().unwrap();
+        assert!(discovery.processes().is_empty(), "{discovery:?}");
+        assert_eq!(discovery.warnings().len(), 2, "{discovery:?}");
+        assert!(
+            discovery
+                .warnings()
+                .iter()
+                .any(|warning| warning.contains("invalid Seismograph monitor descriptor"))
+        );
+    }
+}
+
+#[test]
+fn discovery_start_failures_and_stale_descriptors_are_distinct() {
+    let (io, control) = MonitorIo::new_mocked();
+    control.fail_next(IoOperation::DiscoverDirectories, std::io::Error::other("discovery unavailable"));
+    assert!(
+        Client::with_io(io)
+            .discover()
+            .unwrap_err()
+            .to_string()
+            .contains("discovery unavailable")
+    );
+
+    let (io, _control, _descriptor, listener) = fixture();
+    drop(listener);
+    assert_eq!(
+        Client::with_io(io).target(42).unwrap_err().to_string(),
+        "no live Seismograph monitor found for process 42"
+    );
+}
+
+#[test]
+fn discovery_turns_nonstale_handshake_errors_into_warnings() {
+    let (io, _control, _descriptor, listener) = fixture();
+    let (requests, worker) = serve(listener, vec![vec![(1, Response::Error("busy".into()))]]);
+    let discovery = Client::with_io(io).discover().unwrap();
+    assert!(discovery.processes().is_empty());
+    assert_eq!(discovery.warnings().len(), 1);
+    assert!(discovery.warnings()[0].contains("monitor rejected the request: busy"));
+    requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn target_handshake_reports_remote_identity_and_response_errors() {
+    for (response, expected) in [
+        (Response::Error("busy".into()), "monitor rejected the request: busy"),
+        (
+            Response::Hello {
+                instance_id: InstanceId::from_bytes([9; 16]),
+                recording: RecordingConfiguration::default(),
+            },
+            "monitor returned an unexpected response",
+        ),
+        (Response::Acknowledged, "monitor returned an unexpected response"),
+    ] {
+        let (io, _control, _descriptor, listener) = fixture();
+        let (requests, worker) = serve(listener, vec![vec![(1, response)]]);
+        assert_eq!(Client::with_io(io).target(42).unwrap_err().to_string(), expected);
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn recording_updates_reject_wrong_acknowledgments_and_readback() {
+    let full = full_configuration();
+    for (conversations, expected) in [
+        (
+            vec![
+                vec![(
+                    1,
+                    Response::Hello {
+                        instance_id: InstanceId::from_bytes([7; 16]),
+                        recording: RecordingConfiguration::default(),
+                    },
+                )],
+                vec![
+                    (
+                        1,
+                        Response::Hello {
+                            instance_id: InstanceId::from_bytes([7; 16]),
+                            recording: RecordingConfiguration::default(),
+                        },
+                    ),
+                    (2, Response::Snapshot(Vec::new())),
+                ],
+            ],
+            "monitor returned an unexpected response",
+        ),
+        (
+            vec![
+                vec![(
+                    1,
+                    Response::Hello {
+                        instance_id: InstanceId::from_bytes([7; 16]),
+                        recording: RecordingConfiguration::default(),
+                    },
+                )],
+                vec![
+                    (
+                        1,
+                        Response::Hello {
+                            instance_id: InstanceId::from_bytes([7; 16]),
+                            recording: RecordingConfiguration::default(),
+                        },
+                    ),
+                    (2, Response::Acknowledged),
+                ],
+                vec![(
+                    1,
+                    Response::Hello {
+                        instance_id: InstanceId::from_bytes([7; 16]),
+                        recording: RecordingConfiguration::default(),
+                    },
+                )],
+            ],
+            "monitor did not retain the requested recording configuration",
+        ),
+    ] {
+        let (io, _control, descriptor, listener) = fixture();
+        let conversations = conversations
+            .into_iter()
+            .map(|conversation| {
+                conversation
+                    .into_iter()
+                    .map(|(id, response)| {
+                        let response = match response {
+                            Response::Hello { recording, .. } => hello(&descriptor, recording),
+                            response => response,
+                        };
+                        (id, response)
+                    })
+                    .collect()
+            })
+            .collect();
+        let (requests, worker) = serve(listener, conversations);
+        let process = Client::with_io(io).target(42).unwrap();
+        assert_eq!(process.start_recording(Profile::full()).unwrap_err().to_string(), expected);
+        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(observed.contains(&(2, Request::SetRecording(full))));
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn snapshot_capture_rejects_remote_wrong_id_and_wrong_response() {
+    for (response_id, response, expected) in [
+        (
+            2,
+            Response::Error("capture busy".into()),
+            "monitor rejected the request: capture busy",
+        ),
+        (3, Response::Snapshot(vec![1]), "monitor returned an unexpected response"),
+        (2, Response::Acknowledged, "monitor returned an unexpected response"),
+    ] {
+        let (io, _control, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+                vec![(1, hello(&descriptor, RecordingConfiguration::default())), (response_id, response)],
+            ],
+        );
+        let process = Client::with_io(io).target(42).unwrap();
+        assert_eq!(process.capture_snapshot().unwrap_err().to_string(), expected);
+        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(observed.last(), Some(&(2, Request::CaptureSnapshot(SnapshotOptions::default()))));
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn authenticated_commands_reject_remote_and_wrong_handshakes() {
+    for (response, expected) in [
+        (
+            Response::Error("authentication busy".into()),
+            "monitor rejected the request: authentication busy",
+        ),
+        (
+            Response::Hello {
+                instance_id: InstanceId::from_bytes([9; 16]),
+                recording: RecordingConfiguration::default(),
+            },
+            "monitor returned an unexpected response",
+        ),
+    ] {
+        let (io, _control, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+                vec![(1, response)],
+            ],
+        );
+        let process = Client::with_io(io).target(42).unwrap();
+        assert_eq!(process.capture_snapshot().unwrap_err().to_string(), expected);
+        assert_eq!(
+            requests.recv_timeout(Duration::from_secs(2)).unwrap().last(),
+            Some(&(1, Request::Hello))
+        );
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn target_skips_other_live_processes_before_connecting_to_the_requested_one() {
+    let (io, _) = MonitorIo::new_mocked();
+    let directory = Directory::current(&io).unwrap();
+    let owner = directory.owner().clone();
+    let descriptor = |name: &str, process_id, byte| {
+        let instance_id = InstanceId::from_bytes([byte; 16]);
+        MonitorDescriptor {
+            name: name.into(),
+            instance: None,
+            process_id,
+            instance_id,
+            endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, process_id, instance_id),
+            owner: owner.clone(),
+        }
+    };
+    let other = descriptor("other", 41, 1);
+    let requested = descriptor("requested", 42, 2);
+    for descriptor in [&other, &requested] {
+        io.publish_descriptor(&directory, descriptor).unwrap();
+    }
+    let (other_contacted, other_done, other_worker) = serve_optional(Listener::bind(&io, &other).unwrap(), other.clone());
+    let (requested_contacted, requested_done, requested_worker) =
+        serve_optional(Listener::bind(&io, &requested).unwrap(), requested.clone());
+
+    assert_eq!(Client::with_io(io).target(42).unwrap().process_id(), 42);
+    other_done.store(true, Ordering::Release);
+    requested_done.store(true, Ordering::Release);
+    assert!(!other_contacted.recv_timeout(Duration::from_secs(2)).unwrap());
+    assert!(requested_contacted.recv_timeout(Duration::from_secs(2)).unwrap());
+    other_worker.join().unwrap();
+    requested_worker.join().unwrap();
+}
+
+fn fixture() -> (MonitorIo, MonitorIoControl, MonitorDescriptor, Listener) {
+    let (io, control) = MonitorIo::new_mocked();
+    let directory = Directory::current(&io).unwrap();
+    let owner = directory.owner().clone();
+    let instance_id = InstanceId::from_bytes([7; 16]);
+    let descriptor = MonitorDescriptor {
+        name: "worker west/europe".into(),
+        instance: Some("blue".into()),
+        process_id: 42,
+        instance_id,
+        endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, 42, instance_id),
+        owner,
+    };
+    io.publish_descriptor(&directory, &descriptor).unwrap();
+    let listener = Listener::bind(&io, &descriptor).unwrap();
+    (io, control, descriptor, listener)
+}
+
+type Requests = mpsc::Receiver<Vec<(u64, Request)>>;
+
+fn serve(listener: Listener, conversations: Vec<Vec<(u64, Response)>>) -> (Requests, thread::JoinHandle<()>) {
+    let (sender, receiver) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for conversation in conversations {
+            let mut connection = listener.accept().unwrap();
+            connection.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            for (response_id, response) in conversation {
+                let request = read_request(&mut connection).unwrap();
+                requests.push(request);
+                write_response(&mut connection, response_id, &response).unwrap();
+            }
+            let mut trailing = Vec::new();
+            connection.read_to_end(&mut trailing).unwrap();
+            assert!(trailing.is_empty());
+        }
+        sender.send(requests).unwrap();
+    });
+    (receiver, worker)
+}
+
+fn serve_optional(listener: Listener, descriptor: MonitorDescriptor) -> (mpsc::Receiver<bool>, Arc<AtomicBool>, thread::JoinHandle<()>) {
+    listener.set_nonblocking(true).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let done = Arc::new(AtomicBool::new(false));
+    let worker_done = Arc::clone(&done);
+    let worker = thread::spawn(move || {
+        let mut connection = loop {
+            match listener.accept() {
+                Ok(connection) => break Some(connection),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && !worker_done.load(Ordering::Acquire) => {
+                    thread::yield_now();
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break None,
+                Err(error) => panic!("test listener failed: {error}"),
+            }
+        };
+        let Some(mut connection) = connection.take() else {
+            sender.send(false).unwrap();
+            return;
+        };
+        connection.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(read_request(&mut connection).unwrap(), (1, Request::Hello));
+        write_response(&mut connection, 1, &hello(&descriptor, RecordingConfiguration::default())).unwrap();
+        let mut trailing = Vec::new();
+        connection.read_to_end(&mut trailing).unwrap();
+        assert!(trailing.is_empty());
+        sender.send(true).unwrap();
+    });
+    (receiver, done, worker)
+}
+
 fn hello(descriptor: &MonitorDescriptor, recording: RecordingConfiguration) -> Response {
     Response::Hello {
         instance_id: descriptor.instance_id,
@@ -130,5 +533,12 @@ fn full_configuration() -> RecordingConfiguration {
         io: enabled,
         cache: enabled,
         ..RecordingConfiguration::default()
+    }
+}
+
+fn other_owner(owner: &MonitorOwner) -> MonitorOwner {
+    match owner {
+        MonitorOwner::UnixUser(_) => MonitorOwner::UnixUser(1),
+        MonitorOwner::WindowsSid(_) => MonitorOwner::WindowsSid("S-1-5-21-1-2-3-1".into()),
     }
 }

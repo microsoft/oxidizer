@@ -27,6 +27,7 @@ The `capture` command controls recording and live snapshots:
 
 ```text
 seismograph capture start 1234 --profile full
+seismograph capture start 1234 --profile-file runtime-io.json
 seismograph capture snapshot 1234 --output captures/investigation
 seismograph capture stop 1234
 seismograph capture timed 1234 --duration 10s --output captures/investigation
@@ -39,6 +40,18 @@ The default `full` profile records every supported category with backtraces.
 The command adds `.seismograph` to `--output` when needed.
 Without `--output`, the generated file name is
 `<application>-<process-id>-<instance-id>-<timestamp>.seismograph`.
+A profile file is a JSON object. Omitted fields use
+[`seismograph_model::recording::Profile::default`][__link1]:
+
+```json
+{
+  "runtime_tasks": true,
+  "io": true,
+  "backtraces": true,
+  "sampling_one_in": 10,
+  "event_capacity_per_thread": 2048
+}
+```
 
 The `hotspot` command analyzes a saved snapshot and writes a Markdown report
 to standard output. It does not need an interactive terminal:
@@ -73,5 +86,6 @@ Unknown fields and invalid values produce an error. For example:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_cli">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbE3rtSr8iufsb-5MbcdhOxZcbpesRUwLky04bwcajr39hT3FhZIGCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbOWEdj70E3BQbF99K1EBayRobAUHlV8KFgHIb2qu-C7hDVzphZIKCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMIJxc2Vpc21vZ3JhcGhfbW9kZWxlMC4xLjA
  [__link0]: https://docs.rs/seismograph_cli/0.6.0/seismograph_cli/fn.execute.html
+ [__link1]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=recording::Profile::default
