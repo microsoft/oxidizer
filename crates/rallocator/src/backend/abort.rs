@@ -35,12 +35,20 @@ fn write_abort_marker() {
     let _marker_status = std::io::Write::write_all(&mut std::io::stderr(), ABORT_MARKER);
 }
 
-/// Asserts that `action` ends the process through [`abort`].
+/// Returns whether a child process ended through [`abort`].
 ///
-/// The named test reruns itself as a child process that performs `action`.
 /// The child must fail and print [`ABORT_MARKER`]. Its exit status is not
 /// compared with that of a genuine abort: crash reporters on Windows build
 /// machines can replace the fast-fail status `0xC0000409` with `0xDEAD`.
+#[cfg(test)]
+fn ended_through_abort(succeeded: bool, stderr: &[u8]) -> bool {
+    !succeeded && stderr.windows(ABORT_MARKER.len()).any(|bytes| bytes == ABORT_MARKER)
+}
+
+/// Asserts that `action` ends the process through [`abort`].
+///
+/// The named test reruns itself as a child process that performs `action`.
+/// [`ended_through_abort`] then checks how the child ended.
 #[cfg(test)]
 pub(crate) fn assert_aborts(name: &str, action: impl FnOnce()) {
     const CASE: &str = "RALLOCATOR_ABORT_CASE";
@@ -61,9 +69,8 @@ pub(crate) fn assert_aborts(name: &str, action: impl FnOnce()) {
         .env(CASE, name)
         .output()
         .unwrap();
-    let marked = output.stderr.windows(ABORT_MARKER.len()).any(|bytes| bytes == ABORT_MARKER);
     assert!(
-        marked && !output.status.success(),
+        ended_through_abort(output.status.success(), &output.stderr),
         "fatal path must end the process through abort()\nstatus: {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),
@@ -86,32 +93,35 @@ mod tests {
     }
 
     #[test]
-    fn subprocess_oracle_rejects_unwinding() {
-        let unwinding_case = || {
-            assert_aborts("backend::abort::tests::subprocess_oracle_rejects_unwinding", || {
-                panic!("unwind instead of aborting");
-            });
-        };
-        if std::env::var_os("RALLOCATOR_ABORT_CASE").is_some() {
-            unwinding_case();
-        } else {
-            assert!(std::panic::catch_unwind(unwinding_case).is_err());
-        }
-    }
-
-    #[test]
     fn subprocess_oracle_accepts_genuine_abort() {
         assert_aborts("backend::abort::tests::subprocess_oracle_accepts_genuine_abort", || abort());
         require(true);
     }
 
     #[test]
-    fn subprocess_oracle_accepts_replaced_abort_status() {
-        // Models a crash reporter that ends an aborting process with its own status.
-        assert_aborts("backend::abort::tests::subprocess_oracle_accepts_replaced_abort_status", || {
-            write_abort_marker();
-            std::process::exit(0xDEAD);
-        });
+    fn oracle_accepts_failure_with_marker() {
+        // Any failed status counts: a crash reporter can end an aborting child with 0xDEAD.
+        // Output written before the marker, such as a panic message, must not hide it.
+        let stderr = [
+            b"thread 'main' panicked at src/lib.rs:1:1:\nunwind a combining action\n".as_slice(),
+            ABORT_MARKER,
+        ]
+        .concat();
+        assert!(ended_through_abort(false, &stderr));
+    }
+
+    #[test]
+    fn oracle_rejects_failure_without_marker() {
+        // A panic that unwinds instead of aborting fails the child without the marker.
+        assert!(!ended_through_abort(
+            false,
+            b"thread 'main' panicked at src/lib.rs:1:1:\nunwind instead of aborting\n"
+        ));
+    }
+
+    #[test]
+    fn oracle_rejects_successful_exit_with_marker() {
+        assert!(!ended_through_abort(true, ABORT_MARKER));
     }
 
     #[test]
