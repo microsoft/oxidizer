@@ -101,7 +101,7 @@ bytes = { version = "1.11.1", default-features = false }
 bytesbuf = { path = "crates/bytesbuf", default-features = false, version = "0.16.0" }
 bytesbuf_io = { path = "crates/bytesbuf_io", default-features = false, version = "0.16.0" }
 cachet = { path = "crates/cachet", default-features = false, version = "0.20.0" }
-cachet_memory = { path = "crates/cachet_memory", default-features = false, version = "0.10.1" }
+cachet_memory = { path = "crates/cachet_memory", default-features = false, version = "0.11.0" }
 cachet_service = { path = "crates/cachet_service", default-features = false, version = "0.6.3" }
 cachet_tier = { path = "crates/cachet_tier", default-features = false, version = "0.6.3" }
 cc = { version = "1.2", default-features = false }
@@ -204,14 +204,14 @@ nix = { version = "0.32.0", default-features = false }
 nm = { version = "0.1.21", default-features = false }
 nonempty = { version = "0.12.0", default-features = false }
 object-pool = { version = "0.6.0", default-features = false }
-observed = { path = "crates/observed", default-features = false, version = "0.31.1" }
+observed = { path = "crates/observed", default-features = false, version = "0.32.0" }
 observed_destination_core = { path = "crates/observed_destination_core", default-features = false, version = "0.29.4" }
 observed_destination_memory = { path = "crates/observed_destination_memory", default-features = false, version = "0.1.2" }
 observed_destination_stdout = { path = "crates/observed_destination_stdout", default-features = false, version = "0.2.1" }
-observed_macros = { path = "crates/observed_macros", default-features = false, version = "=0.31.1" }
-observed_macros_impl = { path = "crates/observed_macros_impl", default-features = false, version = "=0.31.1" }
+observed_macros = { path = "crates/observed_macros", default-features = false, version = "=0.32.0" }
+observed_macros_impl = { path = "crates/observed_macros_impl", default-features = false, version = "=0.32.0" }
 observed_testing = { path = "crates/observed_testing", default-features = false }
-observed_utils = { path = "crates/observed_utils", default-features = false, version = "0.7.1" }
+observed_utils = { path = "crates/observed_utils", default-features = false, version = "0.8.0" }
 # Use published ohno intentionally so unreleased local changes stay isolated from workspace consumers.
 ohno = { default-features = false, version = "0.5.4" }
 once_cell = { version = "1.21.3", default-features = false }
@@ -232,7 +232,7 @@ postcard = { version = "1.1.3", default-features = false, features = ["use-std"]
 prettyplease = { version = "0.3.0", default-features = false }
 proc-macro-crate = { version = "3.5.0", default-features = false }
 proc-macro2 = { version = "1.0.103", default-features = false }
-process_health = { path = "crates/process_health", default-features = false, version = "0.1.1" }
+process_health = { path = "crates/process_health", default-features = false, version = "0.2.0" }
 prost = { version = "0.14.4", default-features = false }
 prost-build = { version = "0.14.4", default-features = false }
 prost-reflect = { version = "0.16.4", default-features = false }

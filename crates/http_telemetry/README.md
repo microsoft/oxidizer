@@ -346,8 +346,8 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbdBTK-jSt0yAbbL1R7UiVWgAbF_qoBdFYh7MbfoleOyVBjhZhZIeCaGJ5dGVzYnVmZjAuMTYuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJuaHR0cF90ZWxlbWV0cnllMC4zLjCCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMxLjGCbXRlbXBsYXRlZF91cmllMC43LjM
- [__link0]: https://crates.io/crates/observed/0.31.1
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbdBTK-jSt0yAbbL1R7UiVWgAbF_qoBdFYh7MbfoleOyVBjhZhZIeCaGJ5dGVzYnVmZjAuMTYuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTcuMIJuaHR0cF90ZWxlbWV0cnllMC4zLjCCZ2xheWVyZWRmMC4zLjExgmhvYnNlcnZlZGYwLjMyLjCCbXRlbXBsYXRlZF91cmllMC43LjM
+ [__link0]: https://crates.io/crates/observed/0.32.0
  [__link1]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer
  [__link11]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer
@@ -361,7 +361,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link19]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::excluded_paths
  [__link2]: https://docs.rs/layered/0.3.11/layered/?search=Layer
  [__link20]: https://docs.rs/fetch
- [__link21]: https://docs.rs/observed/0.31.1/observed/?search=Sink
+ [__link21]: https://docs.rs/observed/0.32.0/observed/?search=Sink
  [__link22]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::report_total_duration
  [__link23]: https://docs.rs/templated_uri/0.7.3/templated_uri/?search=templated
  [__link24]: https://docs.rs/templated_uri/0.7.3/templated_uri/?search=Uri::DATA_CLASS
@@ -378,7 +378,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link34]: https://docs.rs/http_extensions/0.17.0/http_extensions/?search=UriTemplateLabel
  [__link4]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=Telemetry::client
  [__link5]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::report_total_duration
- [__link6]: https://docs.rs/observed/0.31.1/observed/?search=Sink
+ [__link6]: https://docs.rs/observed/0.32.0/observed/?search=Sink
  [__link7]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
  [__link8]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer
  [__link9]: https://docs.rs/http_telemetry/0.3.0/http_telemetry/?search=TelemetryLayer

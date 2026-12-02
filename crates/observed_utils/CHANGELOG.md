@@ -1,8 +1,9 @@
 # Changelog
 
-## [0.7.1] - 2026-12-02
+## [0.8.0] - 2026-12-02
 
-- Update the local requirement for `observed` from `^0.31.0` to `^0.31.1`.
+- Breaking: Use Observed 0.32 types with the public API.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.32.0`.
 
 ## [0.7.0] - 2026-11-24
 

@@ -2,6 +2,7 @@
 
 ## [0.8.0] - 2026-12-02
 
+- Breaking: Use Observed 0.32 types with the public API.
 - Breaking: Update crates that exchange types from `fetch_winhttp_impl` together. This release uses incompatible dependency versions.
 - Align the version with the `fetch_winhttp` package family.
 - Update the local requirement for `fetch_winhttp_impl` from `=0.7.0` to `=0.8.0` on `cfg(windows)`.

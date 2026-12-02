@@ -3,7 +3,7 @@
 ## [0.8.0] - 2026-12-02
 
 - Align the version with the `arty` package family.
-- Update the local requirement for `observed` from `^0.31.0` to `^0.31.1`.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.32.0`.
 
 ## [0.7.0] - 2026-11-24
 

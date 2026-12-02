@@ -2,9 +2,10 @@
 
 ## [0.13.0] - 2026-12-02
 
+- Breaking: Use Observed 0.32 types with the public API.
 - Breaking: Update crates that exchange types from `arty` together. This release uses incompatible dependency versions.
 - Update the local requirement for `arty` from `^0.7.0` to `^0.8.0`.
-- Update the local requirement for `observed` from `^0.31.0` to `^0.31.1`.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.32.0`.
 - Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
 
 ## [0.12.0] - 2026-11-24

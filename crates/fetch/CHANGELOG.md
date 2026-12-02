@@ -2,6 +2,7 @@
 
 ## [0.23.0] - 2026-12-02
 
+- Breaking: Use Observed 0.32 types with the public API.
 - Breaking: Replace OpenTelemetry meter and tracing configuration with an `observed::Sink` in runtime dependencies.
 - Breaking: Replace `Logging` and `Metrics` pipeline handlers with `PipelineContext::telemetry_layer()`. Configure redaction on the sink.
 - Request telemetry now comes from `http_telemetry` client layers. Plain request paths no longer become URL template labels.

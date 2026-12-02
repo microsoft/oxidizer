@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "cachet_memory"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "cachet_tier",
  "criterion",
@@ -3700,7 +3700,7 @@ dependencies = [
 
 [[package]]
 name = "observed"
-version = "0.31.1"
+version = "0.32.0"
 dependencies = [
  "criterion",
  "data_privacy",
@@ -3761,14 +3761,14 @@ dependencies = [
 
 [[package]]
 name = "observed_macros"
-version = "0.31.1"
+version = "0.32.0"
 dependencies = [
  "observed_macros_impl",
 ]
 
 [[package]]
 name = "observed_macros_impl"
-version = "0.31.1"
+version = "0.32.0"
 dependencies = [
  "criterion",
  "insta",
@@ -3794,7 +3794,7 @@ dependencies = [
 
 [[package]]
 name = "observed_utils"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "arrayvec",
  "const-hex",
@@ -4378,7 +4378,7 @@ dependencies = [
 
 [[package]]
 name = "process_health"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "arc-swap",
  "data_privacy",

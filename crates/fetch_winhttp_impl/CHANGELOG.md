@@ -9,7 +9,7 @@
 - Update the local requirement for `fetch` from `^0.22.0` to `^0.23.0` on `cfg(windows)`.
 - Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0` on `cfg(windows)`.
 - Update the local requirement for `layered` from `^0.3.10` to `^0.3.11` on `cfg(windows)`.
-- Update the local requirement for `observed` from `^0.31.0` to `^0.31.1` on `cfg(windows)`.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.32.0` on `cfg(windows)`.
 - Use published `ohno` `^0.5.4` instead of local `^0.5.5` on `cfg(windows)`.
 - Use published `plurality` `^0.2.4` instead of local `^0.2.5` on `cfg(windows)`.
 - Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2` on `cfg(windows)`.

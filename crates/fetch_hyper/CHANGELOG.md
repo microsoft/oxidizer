@@ -2,6 +2,7 @@
 
 ## [0.14.0] - 2026-12-02
 
+- Breaking: Use Observed 0.32 types with the public API.
 - Breaking: Pass an `observed::Sink` instead of an OpenTelemetry meter to the transport builder.
 - Emit connection events and metrics through the supplied sink with runtime, transport, and client-name attributes.
 - Breaking: Update crates that exchange types from `anyspawn`, `bytesbuf`, and `http_extensions` together. This release uses incompatible dependency versions.

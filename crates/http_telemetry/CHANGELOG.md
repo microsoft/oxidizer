@@ -2,6 +2,7 @@
 
 ## [0.3.0] - 2026-12-02
 
+- Breaking: Use Observed 0.32 types with the public API.
 - Breaking: Update explicit server layer types from `TelemetryLayer` to `TelemetryLayer<Server>`. `Telemetry::server` remains the construction method.
 - Add `Telemetry::client` for outgoing request events, total-duration layers, and optional body logging.
 - Record HTTP duration histogram boundaries through Observed metric descriptions.
@@ -11,7 +12,7 @@
 - Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0`.
 - Update the local requirement for `http_headers` from `^0.1.3` to `^0.1.4`.
 - Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
-- Update the local requirement for `observed` from `^0.31.0` to `^0.31.1`.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.32.0`.
 - Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
 - Update the local requirement for `routerama` from `^0.3.2` to `^0.3.3`.
 - Update the local requirement for `templated_uri` from `^0.7.2` to `^0.7.3`.
