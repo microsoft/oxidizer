@@ -242,6 +242,40 @@ fn io_reassignment_keeps_the_failed_finish_on_its_original_resource() {
 }
 
 #[test]
+fn io_last_failure_uses_chronology_instead_of_source_order() {
+    let mut newer = io_event(EventKind::IoReadFinished, 1, 1, 100, 1);
+    io_payload(&mut newer).unwrap().outcome = IoOutcome::Error;
+    let mut older = io_event(EventKind::IoWriteFinished, 1, 1, 50, 1);
+    older.sequence = EventSequence::new(2);
+    io_payload(&mut older).unwrap().outcome = IoOutcome::Error;
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![newer, older],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let resource = model.io().get(IoResourceId::from_raw(1).unwrap()).unwrap();
+
+    let failure = resource.last_failure_event_id().unwrap();
+
+    assert_eq!(failure.get(), 0);
+    assert_eq!(
+        resource.events().get(&failure).unwrap().timestamp(),
+        EventTimestamp::from_ticks(100)
+    );
+    assert_eq!(
+        model
+            .io()
+            .operation(IoOperationId::from_raw(1).unwrap())
+            .unwrap()
+            .last_failure_event_id(),
+        Some(failure)
+    );
+}
+
+#[test]
 fn io_duration_requires_a_known_clock() {
     let model = Model::from_snapshot(DecodedSnapshot {
         events: Events {

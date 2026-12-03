@@ -1052,6 +1052,31 @@ fn io_failure_analysis_survives_operation_resource_reassignment() {
 }
 
 #[test]
+fn io_failure_analysis_reports_the_latest_timestamp_not_the_latest_source_record() {
+    let mut newer = io_event(EventKind::IoReadFinished, 1, IoOutcome::Error);
+    newer.timestamp = EventTimestamp::from_ticks(100);
+    let mut older = io_event(EventKind::IoWriteFinished, 2, IoOutcome::Error);
+    older.timestamp = EventTimestamp::from_ticks(50);
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![newer, older],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    let report = Analyzer::default().analyze(&model);
+
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::IoFailures)
+        .unwrap();
+    assert!(finding.evidence.contains("Last failure: read operation #1"));
+}
+
+#[test]
 fn detector_specific_contention_advice_and_zero_lookup_caches_remain_distinct() {
     let mut events = Vec::new();
     events.push(Event {
