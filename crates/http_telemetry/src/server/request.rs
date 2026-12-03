@@ -11,6 +11,7 @@ use http_extensions::HttpError;
 use http_headers::SingleValueField;
 use http_headers::headers::{Host, HostView};
 use observed::{Sink, Text, emit};
+use ohno::ErrorExt;
 use routerama::RouteTemplate;
 
 use super::events::{ActiveRequests, RequestAbandoned, RequestComplete, RequestError, RouteParameters};
@@ -180,6 +181,7 @@ impl EmitEvents for ServerRequest {
                     route_parameters,
                     status_code: status_code.map(|status_code| status_code.as_u16()),
                     error_type: Text::from(collect_error_labels(error).into_cow()),
+                    exception_message: Some(Text::from(error.message())),
                     duration_secs,
                     request_headers: Headers(headers.and_then(|headers| headers.request.as_ref())),
                     response_headers: Headers(headers.and_then(|headers| headers.response.as_ref())),
@@ -201,6 +203,7 @@ impl EmitEvents for ServerRequest {
                     route_parameters,
                     status_code: status_code.map(|status_code| status_code.as_u16()),
                     error_type: Text::from("panic"),
+                    exception_message: None,
                     duration_secs,
                     request_headers: Headers(headers.and_then(|headers| headers.request.as_ref())),
                     response_headers: Headers(headers.and_then(|headers| headers.response.as_ref())),

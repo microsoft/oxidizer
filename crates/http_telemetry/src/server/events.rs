@@ -131,6 +131,10 @@ pub(crate) struct RequestError<'a> {
     #[dimension(log = "error.type", metric = "error.type")]
     #[unredacted]
     pub(crate) error_type: Text,
+    #[dimension(log = "exception.message")]
+    #[unredacted]
+    #[if_none(drop)]
+    pub(crate) exception_message: Option<Text>,
     #[dimension(log = "http.server.request.duration")]
     #[unredacted]
     pub(crate) duration_secs: f64,

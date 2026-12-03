@@ -84,10 +84,14 @@ Each event has the [attributes](#metric-httpserverrequestduration) of the metric
 |`http.server.request.duration`|double|HTTP request duration in seconds.|`0.012`|Always|
 |`http.request.method_original`|string|The method as the client sent it.|`PURGE`|If `http.request.method` is `_OTHER`.|
 |`http.route.parameter.<name>`|string|The value of a [configured route parameter][__link7], percent-encoded as in the request, redacted according to its data class.|`1`|If the request matches a route that has the parameter.|
+|`exception.message`|string|The message of the error that the handler or the response body returned.|`the review has no text`|If the handler or the response body returned an error.|
 |`http.request.header.<name>`|string|The value of a [configured request header][__link8], redacted according to its data class. The values of repeated header lines are joined with `, `, and bytes that are not valid UTF-8 become `�`.|`0f3a9c`|If the request has the header.|
 |`http.response.header.<name>`|string|The value of a [configured response header][__link9], as for a request header.|`120`|If the response has the header.|
 |`http.request.body.content`|string|The start of the request body, up to the [size limit][__link10], as text. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. It holds only the bytes that the handler read, unless the body is in memory. See [Bodies](#bodies).|`{"stars":5}`|If the [request body media types][__link11] cover the `Content-Type` of the request.|
 |`http.response.body.content`|string|The start of the response body, up to the [size limit][__link12], as text. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. Empty for a response without content. See [Bodies](#bodies).|`{"book":"1"}`|If the [response body media types][__link13] cover the `Content-Type` of the response.|
+
+The middleware does not redact `exception.message`, so the logs can contain personal data from
+the message of an error.
 
 ### Server metrics
 
@@ -347,7 +351,7 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb9Qoz8BpgdBcbGN0QLAwR8VYbTpsjCvoNsT8b1N5ZxnjGLMthZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb5wYpR6SLp7kbGxdIUiYdYpsbGbQqTPCcMWQb6wu9iV2h9uphZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
  [__link0]: https://crates.io/crates/observed/0.31.0
  [__link1]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer

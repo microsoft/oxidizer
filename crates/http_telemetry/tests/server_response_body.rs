@@ -318,6 +318,7 @@ fn body_error_reports_error_event_with_status() {
                     ("network.protocol.version", Value::from("1.1")),
                     ("http.response.status_code", Value::I64(503)),
                     ("error.type", Value::from("validation")),
+                    ("exception.message", Value::from("the page is missing")),
                     (DURATION, Value::F64(0.0)),
                 ],
                 dimensions: vec![

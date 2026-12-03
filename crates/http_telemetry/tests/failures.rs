@@ -81,6 +81,7 @@ fn server_handler_error_reports_error_event_without_status() {
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
                     ("error.type", Value::from("validation")),
+                    ("exception.message", Value::from("the review has no text")),
                     (DURATION, Value::F64(0.0)),
                 ],
                 dimensions: vec![
