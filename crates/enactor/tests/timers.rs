@@ -121,6 +121,34 @@ async fn timer_message_comes_before_waiting_mailbox_messages(cx: TaskContext, co
 }
 
 #[arty::test]
+async fn shorter_timer_started_later_fires_first(cx: TaskContext, control: ClockControl) {
+    let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
+    actor.tell(Message::StartTimer(Duration::from_secs(5))).await.unwrap();
+    actor.tell(Message::StartTimer(Duration::from_secs(1))).await.unwrap();
+    sync(&actor).await;
+
+    control.advance(Duration::from_secs(1));
+    sync(&actor).await;
+    assert_eq!(received(&events), [Event::Fired]);
+
+    control.advance(Duration::from_secs(4));
+    sync(&actor).await;
+    assert_eq!(received(&events), [Event::Fired]);
+}
+
+#[arty::test]
+async fn timer_past_the_range_of_the_clock_never_fires(cx: TaskContext, control: ClockControl) {
+    let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
+    actor.tell(Message::StartTimer(Duration::MAX)).await.unwrap();
+    actor.tell(Message::Record(Event::Mailbox(1))).await.unwrap();
+    sync(&actor).await;
+
+    control.advance(Duration::from_hours(24 * 365));
+    sync(&actor).await;
+    assert_eq!(received(&events), [Event::Mailbox(1)]);
+}
+
+#[arty::test]
 async fn interval_repeats_without_a_catch_up_burst(cx: TaskContext, control: ClockControl) {
     let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
     actor.tell(Message::StartInterval(Duration::from_secs(1))).await.unwrap();

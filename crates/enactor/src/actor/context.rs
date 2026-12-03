@@ -6,8 +6,6 @@
 use std::fmt;
 use std::time::Duration;
 
-use futures::stream;
-
 use super::{ActorId, ActorRef};
 use crate::inbox::{Control, Signal};
 use crate::timer::{TimerHandle, TimerStarter};
@@ -214,11 +212,7 @@ impl<M: Message> Context<M> {
     /// }
     /// ```
     pub fn start_timer(&self, delay: Duration, message: M) -> TimerHandle {
-        let delay = self.system.clock().delay(delay.max(MIN_DELAY));
-        self.timers.start(stream::once(async move {
-            delay.await;
-            message
-        }))
+        self.timers.start_once(delay.max(MIN_DELAY), message)
     }
 
     /// Sends this actor a message from `make_message` every `period`.
@@ -271,17 +265,7 @@ impl<M: Message> Context<M> {
     where
         F: FnMut() -> M + Send + 'static,
     {
-        let clock = self.system.clock().clone();
-        let period = period.max(MIN_DELAY);
-        // Each period is a new delay that owns its clock. The future of one
-        // item then holds no reference into the stream state across an await.
-        self.timers.start(stream::unfold(make_message, move |mut make_message| {
-            let delay = clock.delay(period);
-            async move {
-                delay.await;
-                Some((make_message(), make_message))
-            }
-        }))
+        self.timers.start_every(period.max(MIN_DELAY), make_message)
     }
 
     /// Stops this actor after the current message.

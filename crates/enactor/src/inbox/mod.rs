@@ -16,6 +16,8 @@ use std::fmt;
 use std::future::poll_fn;
 use std::task::{Context as TaskContext, Poll};
 
+use tick::Clock;
+
 pub(crate) use self::channel::{Receiver, SendError, Sender, TryRecvKind, TrySendError};
 pub(crate) use self::control::{Control, Signal};
 use self::delivery::Delivery;
@@ -74,7 +76,8 @@ async fn yield_now() {
 pub struct Inbox<M: Message> {
     delivery: Delivery<M>,
     control_rx: Receiver<Control>,
-    timers: Timers<M>,
+    /// The timers of the actor. The actor loop creates them with the clock of its worker.
+    timers: Option<Timers<M>>,
     state: Cell<State>,
     /// `recv` calls left before the next cooperative yield.
     recv_budget: u8,
@@ -92,15 +95,17 @@ impl<M: Message> Inbox<M> {
         Self {
             delivery: Delivery::new(message_rx, stream),
             control_rx,
-            timers: Timers::new(),
+            timers: None,
             state: Cell::new(State::Running),
             recv_budget: MESSAGES_PER_YIELD,
         }
     }
 
-    /// Returns a starter that adds timers to this inbox.
-    pub(crate) fn timer_starter(&self) -> TimerStarter<M> {
-        self.timers.starter()
+    /// Creates the timers of this inbox, measured by `clock`, and returns their starter.
+    pub(crate) fn timer_starter(&mut self, clock: Clock) -> TimerStarter<M> {
+        let (timers, starter) = Timers::new(clock);
+        self.timers = Some(timers);
+        starter
     }
 
     /// Waits for the next message.
@@ -153,7 +158,9 @@ impl<M: Message> Inbox<M> {
                 State::Stopped => return Poll::Ready(Err(RecvError::new())),
             }
 
-            if let Poll::Ready(message) = self.timers.poll_next(cx) {
+            if let Some(timers) = &mut self.timers
+                && let Poll::Ready(message) = timers.poll_next(cx)
+            {
                 return Poll::Ready(Ok(message));
             }
             match self.delivery.poll_recv(cx) {

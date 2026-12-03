@@ -369,7 +369,7 @@ where
 {
     let (system, local) = data;
     let (mut inbox, mut actor, actor_ref) = local.into_inner();
-    let timers = inbox.timer_starter();
+    let timers = inbox.timer_starter(system.clock().clone());
     let mut ctx = Context::new(actor_ref, system, timers);
 
     while let Ok(message) = inbox.recv().await {
@@ -391,7 +391,7 @@ where
 {
     let (system, local) = data;
     let (mut inbox, body, actor_ref) = local.into_inner();
-    let timers = inbox.timer_starter();
+    let timers = inbox.timer_starter(system.clock().clone());
     let ctx = Context::new(actor_ref, system, timers);
 
     body(&mut inbox, &ctx).await;
