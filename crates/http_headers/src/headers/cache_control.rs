@@ -1196,7 +1196,7 @@ mod tests {
     )]
 
     #[test]
-    fn gamma_nov6_seven_byte_extension_is_not_max_age() {
+    fn seven_byte_extension_is_not_max_age() {
         let parts = super::parse_directive_parts(b"unknown=37").unwrap();
         assert!(matches!(parts.kind, super::DirectiveKind::Other));
         assert_eq!(parts.name, b"unknown");
@@ -1205,7 +1205,7 @@ mod tests {
     }
 
     #[test]
-    fn project_directive_gamma_afternoon_propagates_invalid_values_on_both_projection_paths() {
+    fn project_directive_propagates_invalid_values_on_both_projection_paths() {
         for bytes in [b"max-age=".as_slice(), b"custom=", b"max-age=\"x\"junk", b"custom=\"x\"junk"] {
             let error = super::project_directive(bytes).err().unwrap();
             assert_eq!(error.header(), &crate::FieldName::CacheControl);
@@ -1227,7 +1227,7 @@ mod tests {
     use crate::DecodeError;
 
     #[test]
-    fn gamma_round2_directive_shortcuts_return_the_complete_helper_projection() {
+    fn directive_shortcuts_return_the_complete_helper_projection() {
         for wire in [
             b"public".as_slice(),
             b"private",
@@ -1261,7 +1261,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_directive_projection_retains_unusual_names_and_empty_slots() {
+    fn directive_projection_retains_unusual_names_and_empty_slots() {
         for wire in [b"max-agx=7".as_slice(), b"max-ageX", b"no-cache=token", b"extension=\"9\""] {
             let parts = project_directive(wire).unwrap();
             let (name, value) = wire
@@ -1283,7 +1283,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_quoted_directive_requires_both_delimiters_and_checks_overflow() {
+    fn quoted_directive_requires_both_delimiters_and_checks_overflow() {
         for wire in [b"".as_slice(), b"\"", b"a\"", b"1\"", b"\"a", b"\"a\"x", b"\"a\\\""] {
             assert!(super::validate_quoted_value(wire, false).is_err(), "{wire:?}");
         }

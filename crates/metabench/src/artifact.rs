@@ -140,7 +140,7 @@ struct EngineRunManifest {
 
 impl ArtifactDirectory {
     #[cfg(test)]
-    pub(crate) fn gamma_round2_in_memory_directory() -> Self {
+    pub(crate) fn in_memory_directory() -> Self {
         Self {
             root: PathBuf::from("unused-artifact-root"),
             run: PathBuf::from("unused-artifact-root").join("run"),
@@ -1442,7 +1442,7 @@ fn open_regular_file(path: &Path) -> Result<RegularFile, Error> {
 }
 
 #[cfg(test)]
-mod november6_file_type_tests {
+mod file_type_tests {
     use super::*;
 
     struct Kind(bool, bool, bool);
@@ -1460,7 +1460,7 @@ mod november6_file_type_tests {
     }
 
     #[test]
-    fn november6_artifact_kind_preserves_symlink_priority_special_files_and_native_errors() {
+    fn artifact_kind_preserves_symlink_priority_special_files_and_native_errors() {
         for (kind, expected) in [
             (Kind(true, false, false), ArtifactKind::SymbolicLink),
             (Kind(true, true, true), ArtifactKind::SymbolicLink),
@@ -1636,7 +1636,7 @@ fn write_json_with<W: io::Write>(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn november_actual_artifact_directory_retains_both_home_owners_and_returns_preparation_errors_without_io() {
+    fn actual_artifact_directory_retains_both_home_owners_and_returns_preparation_errors_without_io() {
         with_in_memory_artifact_run(|| {
             let directory =
                 ArtifactDirectory::create_with_homes(Path::new("root"), Some("criterion-home".into()), Some("gungraun-home".into()))
@@ -1663,7 +1663,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_manifest_wrapper_publishes_exact_success_exit_status_and_command_line_without_files() {
+    fn actual_manifest_wrapper_publishes_exact_success_exit_status_and_command_line_without_files() {
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(windows)]
@@ -1715,7 +1715,7 @@ mod tests {
     }
 
     #[test]
-    fn november_regular_file_admission_preserves_exact_native_requests_metadata_errors_and_owned_resources() {
+    fn regular_file_admission_preserves_exact_native_requests_metadata_errors_and_owned_resources() {
         for case in ["open", "metadata", "not-file", "success"] {
             let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let path = Path::new("memory-only.json");
@@ -1783,7 +1783,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn november_regular_file_admission_rejects_reparse_attributes_before_file_kind_and_releases_owner() {
+    fn regular_file_admission_rejects_reparse_attributes_before_file_kind_and_releases_owner() {
         let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let error = open_regular_file_with(
             Path::new("memory-only"),
@@ -1806,7 +1806,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_regular_reader_preserves_the_exact_configured_limit_without_filesystem_io() {
+    fn actual_regular_reader_preserves_the_exact_configured_limit_without_filesystem_io() {
         with_in_memory_artifact(b"ABC", || {
             assert_eq!(read_regular_file(Path::new("memory-only"), 3, "JSON").unwrap(), b"ABC");
             assert!(matches!(
@@ -1817,7 +1817,7 @@ mod tests {
     }
 
     #[test]
-    fn november_criterion_time_engine_literal_equivalence_preserves_every_serialized_metric_field() {
+    fn criterion_time_engine_literal_equivalence_preserves_every_serialized_metric_field() {
         let expected = serde_json::to_value(Metric::float("criterion", "time", 17.0, MetricDirection::LowerIsBetter)).unwrap();
         assert_eq!(expected["display_name"], "Time");
         for engine in ["", "xyzzy"] {
@@ -1856,7 +1856,7 @@ mod tests {
     }
 
     #[test]
-    fn november_active_run_probe_passes_exact_access_and_distinguishes_lock_outcomes() {
+    fn active_run_probe_passes_exact_access_and_distinguishes_lock_outcomes() {
         let run = Path::new("run");
         for opened in [false, true] {
             for busy in [false, true] {
@@ -1889,7 +1889,7 @@ mod tests {
     }
 
     #[test]
-    fn november_active_run_creation_retains_lock_ownership_and_preserves_every_error_path() {
+    fn active_run_creation_retains_lock_ownership_and_preserves_every_error_path() {
         let run = Path::new("run");
         for failure in 0..=3 {
             let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1961,7 +1961,7 @@ mod tests {
     }
 
     #[test]
-    fn november_retention_prunes_sorted_inactive_runs_and_counts_only_successful_removals() {
+    fn retention_prunes_sorted_inactive_runs_and_counts_only_successful_removals() {
         let runs = Path::new("runs");
         let current = runs.join("00");
         let checked = std::cell::RefCell::new(Vec::new());
@@ -2022,7 +2022,7 @@ mod tests {
     }
 
     #[test]
-    fn november_retention_preserves_exact_listing_and_removal_errors() {
+    fn retention_preserves_exact_listing_and_removal_errors() {
         let runs = Path::new("runs");
         let current = runs.join("23");
         for listing_failure in [false, true] {
@@ -2064,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn november_artifact_discovery_filters_kinds_and_sorts_exact_paths_in_memory() {
+    fn artifact_discovery_filters_kinds_and_sorts_exact_paths_in_memory() {
         let root = Path::new("root");
         let checked = std::cell::RefCell::new(Vec::new());
         let mut entries = vec![
@@ -2107,7 +2107,7 @@ mod tests {
     }
 
     #[test]
-    fn november_artifact_discovery_enforces_directory_and_file_limits_before_extra_io() {
+    fn artifact_discovery_enforces_directory_and_file_limits_before_extra_io() {
         let root = Path::new("root");
         for limit in 0..=3 {
             let visited = std::cell::RefCell::new(Vec::new());
@@ -2186,7 +2186,7 @@ mod tests {
     }
 
     #[test]
-    fn november_artifact_discovery_propagates_each_error_with_its_own_path() {
+    fn artifact_discovery_propagates_each_error_with_its_own_path() {
         let root = Path::new("root");
         let missing = find_artifact_files_with_io(
             root,
@@ -2241,7 +2241,7 @@ mod tests {
     }
 
     #[test]
-    fn november_artifact_discovery_depth_boundary_has_an_exact_error_without_directories() {
+    fn artifact_discovery_depth_boundary_has_an_exact_error_without_directories() {
         let root = Path::new("root");
         for depth in [MAX_ARTIFACT_DIRECTORY_DEPTH, MAX_ARTIFACT_DIRECTORY_DEPTH + 1] {
             let visited = std::cell::Cell::new(0);
@@ -2286,7 +2286,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_regular_file_admission_forwards_exact_reader_policy_and_open_failures() {
+    fn regular_file_admission_forwards_exact_reader_policy_and_open_failures() {
         let path = Path::new("artifact.json");
         let events = std::cell::RefCell::new(Vec::new());
         let bytes = read_regular_file_with(
@@ -2316,7 +2316,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_bounded_file_checks_metadata_and_stream_growth_without_native_files() {
+    fn bounded_file_checks_metadata_and_stream_growth_without_native_files() {
         let path = Path::new("artifact.json");
         assert_eq!(
             read_bounded_file_with(io::Cursor::new(b"abc"), path, 3, "JSON", |_| Ok(3)).unwrap(),
@@ -2338,7 +2338,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_artifact_environment_and_run_names_preserve_inputs_and_sequence() {
+    fn artifact_environment_and_run_names_preserve_inputs_and_sequence() {
         let events = std::cell::RefCell::new(Vec::new());
         ArtifactDirectory::create_with_environment(
             Path::new("root"),
@@ -2350,7 +2350,7 @@ mod tests {
                 assert_eq!(root, Path::new("root"));
                 assert_eq!(criterion, Some("home-CRITERION_HOME".into()));
                 assert_eq!(gungraun, Some("home-GUNGRAUN_HOME".into()));
-                Ok(ArtifactDirectory::gamma_round2_in_memory_directory())
+                Ok(ArtifactDirectory::in_memory_directory())
             },
         )
         .unwrap();
@@ -2371,7 +2371,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_artifact_creation_orders_homes_and_retains_each_distinct_lock() {
+    fn artifact_creation_orders_homes_and_retains_each_distinct_lock() {
         for (criterion_home, gungraun_home) in [
             (None, None),
             (Some("criterion home"), None),
@@ -2433,7 +2433,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_artifact_creation_propagates_each_name_create_mark_and_prune_failure() {
+    fn artifact_creation_propagates_each_name_create_mark_and_prune_failure() {
         let expected = [
             "name", "create", "mark", "prune", "create", "mark", "prune", "create", "mark", "prune",
         ];
@@ -2463,7 +2463,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_manifests_preserve_optional_status_and_discovered_identity_updates() {
+    fn manifests_preserve_optional_status_and_discovered_identity_updates() {
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(windows)]
@@ -2540,7 +2540,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_native_artifact_discovery_errors_propagate_before_reading() {
+    fn native_artifact_discovery_errors_propagate_before_reading() {
         let root = Path::new("artifacts");
         assert!(matches!(parse_criterion_with(root, root, &[], None, |directory, predicate| {
             assert_eq!(directory, root); assert!(predicate(&root.join("new").join("benchmark.json")));
@@ -2564,7 +2564,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_artifact_text_reader_forwards_exact_byte_limit_and_utf8_errors() {
+    fn artifact_text_reader_forwards_exact_byte_limit_and_utf8_errors() {
         let path = Path::new("counter.csv");
         assert_eq!(
             read_artifact_text_with(path, "CSV", |input, limit, format| {
@@ -2585,7 +2585,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_atomic_json_writer_preserves_parent_prefix_bytes_and_commit_error_boundaries() {
+    fn atomic_json_writer_preserves_parent_prefix_bytes_and_commit_error_boundaries() {
         struct MemoryTemporary {
             bytes: Vec<u8>,
             flush_error: bool,
@@ -2680,7 +2680,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_atomic_json_writer_returns_serialization_error_before_sync_or_publication() {
+    fn atomic_json_writer_returns_serialization_error_before_sync_or_publication() {
         struct Invalid;
         impl Serialize for Invalid {
             fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
@@ -2695,7 +2695,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_criterion_inputs_use_new_artifacts_and_preserve_units_and_metrics() {
+    fn criterion_inputs_use_new_artifacts_and_preserve_units_and_metrics() {
         let root = Path::new("artifacts");
         let path = root.join("new").join("benchmark.json");
         assert!(criterion_artifact_path(&path));
@@ -2739,7 +2739,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_gungraun_inputs_validate_read_policy_and_propagate_read_failure() {
+    fn gungraun_inputs_validate_read_policy_and_propagate_read_failure() {
         let root = Path::new("artifacts");
         let path = root.join("summary.json");
         let results = parse_gungraun_paths(vec![path.clone()], root, &[], |read_path, limit, format| {
@@ -2760,7 +2760,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_perf_text_preserves_rows_identity_and_zero_counts() {
+    fn perf_text_preserves_rows_identity_and_zero_counts() {
         let root = Path::new("artifacts");
         let path = root.join("perf.json");
         let result = parse_perf_text(
@@ -2783,7 +2783,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_perf_text_errors_keep_type_path_and_exact_diagnostic() {
+    fn perf_text_errors_keep_type_path_and_exact_diagnostic() {
         let path = Path::new("perf.json");
         for (contents, expected) in [
             ("", "contains no perf event records"),
@@ -2824,7 +2824,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_vtune_text_preserves_columns_aggregation_and_metric_source() {
+    fn vtune_text_preserves_columns_aggregation_and_metric_source() {
         let root = Path::new("artifacts");
         let path = root.join("vtune.csv");
         let result = parse_vtune_text(
@@ -2844,7 +2844,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_vtune_text_rejects_empty_malformed_and_nonfinite_reports() {
+    fn vtune_text_rejects_empty_malformed_and_nonfinite_reports() {
         let header = "Hardware Event Type,Hardware Event Count:Self";
         let path = Path::new("vtune.csv");
         for contents in [String::new(), header.to_owned(), format!("{header}\n \t\n")] {
@@ -2881,7 +2881,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_throughput_and_counter_shapes() {
+    fn throughput_and_counter_shapes() {
         use serde_json::json;
 
         use super::*;
@@ -2911,7 +2911,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_identity_prefix_resolution() {
+    fn identity_prefix_resolution() {
         use super::*;
         let index = CanonicalIdentityIndex {
             criterion: BTreeMap::from([("native".into(), "canonical".into()), ("native/exact".into(), "specific".into())]),
@@ -2926,7 +2926,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_criterion_estimate_error_messages() {
+    fn criterion_estimate_error_messages() {
         use super::*;
         let path = Path::new("estimate.json");
         for (point, lower, upper, message) in [
@@ -2959,7 +2959,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_nonfinite_native_metrics_are_omitted() {
+    fn nonfinite_native_metrics_are_omitted() {
         use super::*;
         let mut metrics: MetricResults<String> = serde_json::from_value(serde_json::json!({
             "finite": {"values": {"new": 1.5}},
@@ -2975,7 +2975,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_bounded_stream_error_and_read_ahead() {
+    fn bounded_stream_error_and_read_ahead() {
         use super::*;
         struct ScriptedReader {
             remaining: usize,
@@ -3002,7 +3002,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_artifact_paths_without_io() {
+    fn artifact_paths_without_io() {
         use super::*;
         let directory = ArtifactDirectory {
             root: "root".into(),

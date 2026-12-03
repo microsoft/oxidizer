@@ -113,7 +113,7 @@ mod tests {
     use super::*;
     use crate::{TransformCodec, TransformEncoder, infallible_owned};
     #[test]
-    fn gamma_survivor_private_transform_adapter_debug_names_every_type_and_inner_tier() {
+    fn private_transform_adapter_debug_names_every_type_and_inner_tier() {
         let adapter = TransformAdapter::from_boxed(
             MockCache::<u64, u64>::new(),
             Box::new(TransformEncoder::infallible(|key: &u32| u64::from(*key))),

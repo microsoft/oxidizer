@@ -44,7 +44,7 @@ where
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod reservation_tests {
     use alloc::string::ToString;
     use core::alloc::Layout;
     use core::cell::Cell;
@@ -92,7 +92,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_slice_visitor_absent_hint_and_allocation_error_stages() {
+    fn slice_visitor_absent_hint_and_allocation_error_stages() {
         let arena = Arena::new_in(Reject);
         let calls = Cell::new(0);
         let empty = SliceVisitor::<u8, _>::new(&arena)

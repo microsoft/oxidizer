@@ -146,13 +146,13 @@ impl ResponseScript {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod script_tests {
     use http::StatusCode;
 
     use super::{ResponsePlan, ResponseScript};
 
     #[test]
-    fn gamma_survivor_response_script_indexes_sequence_and_repeat_without_io() {
+    fn response_script_indexes_sequence_and_repeat_without_io() {
         let script = ResponseScript::Sequence(vec![
             ResponsePlan::status(StatusCode::CREATED),
             ResponsePlan::status(StatusCode::ACCEPTED),

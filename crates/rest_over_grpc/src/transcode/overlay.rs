@@ -479,7 +479,7 @@ enum QueryNode {
 const MAX_QUERY_FIELD_DEPTH: usize = 64;
 
 #[test]
-fn gamma_round2_empty_query_path_iterator_returns_structure_error() {
+fn empty_query_path_iterator_returns_structure_error() {
     let mut map = Vec::new();
     let error = insert_query_node(&mut map, std::iter::empty(), "value".to_owned(), 64).unwrap_err();
     assert!(error.to_string().contains("query parameter has an empty field path"), "{error}");
@@ -487,7 +487,7 @@ fn gamma_round2_empty_query_path_iterator_returns_structure_error() {
 }
 
 #[test]
-fn gamma_round2_body_seed_duplicate_error_survives_without_public_reclassification() {
+fn body_seed_duplicate_error_survives_without_public_reclassification() {
     use serde::de::DeserializeSeed as _;
 
     let mut deserializer = serde_json::Deserializer::from_str(r#"{"foo_bar":1,"fooBar":2}"#);
@@ -653,7 +653,7 @@ impl<'de> MapAccess<'de> for TreeMap<'de> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_nov6_flat_overlay_reports_query_failure_before_body_failure() {
+    fn flat_overlay_reports_query_failure_before_body_failure() {
         let result = super::try_decode_overlay::<serde_json::Value>(&super::RequestBodyKind::Whole, &[("value", "%ZZ")], b"{").unwrap();
         let error = result.unwrap_err();
         assert_eq!(
@@ -671,7 +671,7 @@ mod tests {
     use crate::path::{MAX_QUERY_KEY_BYTES, MAX_QUERY_PAIRS};
 
     #[test]
-    fn gamma_nov4_number_conversion_errors_preserve_the_exact_diagnostic_without_calling_the_visitor() {
+    fn number_conversion_errors_preserve_the_exact_diagnostic_without_calling_the_visitor() {
         struct NumericVisitor<'a>(&'a std::cell::Cell<usize>);
         impl Visitor<'_> for NumericVisitor<'_> {
             type Value = f64;
@@ -695,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_duplicate_query_strings_return_the_cardinality_error() {
+    fn duplicate_query_strings_return_the_cardinality_error() {
         let values = smallvec![Cow::Borrowed("first"), Cow::Borrowed("second")];
         let error = <&str>::deserialize(QueryValue { values }).unwrap_err();
         assert!(error.to_string().contains("repeated"), "{error}");

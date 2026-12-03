@@ -195,7 +195,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_failed_body_releases_chain_and_becomes_terminal() {
+    fn failed_body_releases_chain_and_becomes_terminal() {
         let body = http_extensions::HttpBodyBuilder::new_fake().text("invalid gzip");
         let chain =
             CompressionChain::new(StreamingBody::new(body)).decompress(compressors::gzip::Decompressor::new(&crate::testing::RESOURCES));

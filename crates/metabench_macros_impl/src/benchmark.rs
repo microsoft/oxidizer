@@ -445,7 +445,7 @@ mod tests {
     use super::{BenchmarkArguments, adapter_signature, expand_benchmark, partition_attributes};
 
     #[test]
-    fn gamma_round2_item_parse_errors_follow_successful_dependency_resolution() {
+    fn item_parse_errors_follow_successful_dependency_resolution() {
         let mut resolved = false;
         let error = super::benchmark_with_resolver(
             quote!(IDENTITY, GROUP, "name"),
@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_benchmark_argument_diagnostics() {
+    fn benchmark_argument_diagnostics() {
         for (input, expected) in [
             (
                 "identity = ID, group_name = \"g\", group_name = \"h\", benchmark_name = \"b\"",
@@ -533,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_benchmark_native_names_and_attributes() {
+    fn benchmark_native_names_and_attributes() {
         let output = expand(
             quote!(ID, "g", "b"),
             quote!(

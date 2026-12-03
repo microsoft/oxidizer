@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_address_wait_adapter_forwards_the_exact_state_expected_value_and_infinite_timeout() {
+    fn address_wait_adapter_forwards_the_exact_state_expected_value_and_infinite_timeout() {
         let calls = std::rc::Rc::new(std::cell::Cell::new(0));
         let observed = std::rc::Rc::clone(&calls);
         injection::with_waits(
@@ -213,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_byte_mutex_adapter_dispatches_once_and_does_not_swallow_native_failure() {
+    fn byte_mutex_adapter_dispatches_once_and_does_not_swallow_native_failure() {
         let calls = std::rc::Rc::new(std::cell::Cell::new(0));
         let observed = std::rc::Rc::clone(&calls);
         injection::with_waits(

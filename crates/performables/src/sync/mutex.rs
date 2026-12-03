@@ -539,13 +539,13 @@ impl<T: ?Sized + fmt::Display, M: Mode> fmt::Display for MutexGuard<'_, T, M> {
 mod tests {
     #[test]
     #[cfg(feature = "seismograph")]
-    fn gamma_round2_blocking_async_mutex_pre_records_contention_once_before_waiting() {
+    fn blocking_async_mutex_pre_records_contention_once_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         let mutex = super::Mutex::<_, crate::sync::Async>::new(7);
         let held = mutex.lock();
-        let before = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::MutexContention);
+        let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::MutexContention);
         let guard = mutex.lock_result_with(|mut future| {
             assert!(future.contention_recorded);
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -559,7 +559,7 @@ mod tests {
         });
         assert_eq!(*guard.unwrap(), 7);
         assert_eq!(
-            crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::MutexContention),
+            crate::telemetry_test_util::recorded_test_events(RecordedKind::MutexContention),
             before + 1
         );
     }
@@ -581,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_mutex_ready_completion_drops_private_waiter_before_future_drop() {
+    fn mutex_ready_completion_drops_private_waiter_before_future_drop() {
         let mutex = Mutex::<u32, Async>::new(7);
         let held = mutex.lock();
         let mut future = mutex.lock_async();
@@ -600,7 +600,7 @@ mod tests {
     struct WakeCounter(AtomicUsize);
 
     #[test]
-    fn gamma_round2_registration_success_releases_the_private_waiter_handle() {
+    fn registration_success_releases_the_private_waiter_handle() {
         let mutex = Mutex::<_, Async>::new(17);
         let mut future = MutexLockFuture::new(&mutex);
         let Poll::Ready(Ok(guard)) = future.poll_registered(&Context::from_waker(Waker::noop())) else {

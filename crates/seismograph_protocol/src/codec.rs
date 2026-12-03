@@ -92,7 +92,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nov6_u32_reader_preserves_each_distinct_byte_and_advances_exactly_four_bytes() {
+    fn u32_reader_preserves_each_distinct_byte_and_advances_exactly_four_bytes() {
         let mut reader = SliceReader::new(&[0x12, 0x34, 0x56, 0x78, 0x9a]);
         assert_eq!(reader.u32().unwrap(), 0x7856_3412);
         assert_eq!(reader.u8().unwrap(), 0x9a);
