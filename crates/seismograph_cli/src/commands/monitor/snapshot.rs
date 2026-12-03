@@ -112,6 +112,15 @@ mod tests {
     use super::{prepare, release_chunks, release_stacks};
 
     #[test]
+    fn a_capture_without_heap_sources_explains_which_allocation_data_is_available() {
+        let capture = prepare(DecodedSnapshot::default()).unwrap();
+
+        let warning = capture.heap_error.as_deref().unwrap();
+        assert!(warning.contains("Native allocator source unavailable"), "{warning}");
+        assert!(warning.contains("container allocation events remain available"), "{warning}");
+    }
+
+    #[test]
     fn invalid_runtime_payload_stops_before_ready_without_opening_a_runtime_view() {
         let mut source = runtime_source();
         source.data.clear();

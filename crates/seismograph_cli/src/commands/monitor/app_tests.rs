@@ -1117,7 +1117,17 @@ fn recorder_statistics_polling_reports_stale_and_current_results() {
     let (sender, receiver) = unbounded();
     sender.send(Ok(recorder_update_with_total(10))).unwrap();
     app.statistics_receiver = Some(receiver);
+    app.recording_unknown = true;
     assert!(app.poll_recorder_statistics());
+    assert_eq!(app.recorder_statistics.map(|statistics| statistics.total_events), Some(10));
+    assert!(!app.recording_unknown);
+
+    let (sender, receiver) = unbounded();
+    sender.send(Ok(recorder_update_with_total(20))).unwrap();
+    app.statistics_receiver = Some(receiver);
+    let (_recording_sender, recording_receiver) = unbounded();
+    app.recording_receiver = Some(recording_receiver);
+    assert!(!app.poll_recorder_statistics());
     assert_eq!(app.recorder_statistics.map(|statistics| statistics.total_events), Some(10));
 }
 
@@ -1167,6 +1177,41 @@ fn refreshing_native_heaps_reconciles_invalid_navigation_before_restoring_it() {
     assert_eq!(view.native.root, 0);
     assert_eq!(view.native.selected_owner, None);
     assert_eq!(view.native.depth, super::super::native_ui::Depth::Root);
+}
+
+#[test]
+fn escape_closes_heap_dialogs_before_backing_up_or_leaving() {
+    use super::super::native_ui::Depth;
+
+    let mut app = App::offline("snapshot.seismograph".into());
+    app.finish_offline_load(empty_capture());
+    assert!(!app.handle_key(KeyCode::Char('2')));
+    assert!(!app.handle_key(KeyCode::Enter));
+    assert_eq!(app.heap_view.native.depth, Depth::Memory);
+
+    assert!(!app.handle_key(KeyCode::Char('F')));
+    assert!(app.filters.popup.is_some());
+    assert!(!app.handle_key(KeyCode::Esc));
+    assert!(app.filters.popup.is_none());
+    assert_eq!(app.heap_view.native.depth, Depth::Memory);
+
+    assert!(!app.handle_key(KeyCode::Esc));
+    assert_eq!(app.heap_view.native.depth, Depth::Root);
+    assert!(app.handle_key(KeyCode::Esc));
+
+    let mut app = connected_app(MonitorTab::Heaps);
+    assert!(!app.handle_key(KeyCode::Enter));
+    assert!(!app.handle_key(KeyCode::Char('c')));
+    assert!(app.recording_configuration_popup.is_some());
+    assert!(!app.handle_key(KeyCode::Esc));
+    assert!(app.recording_configuration_popup.is_none());
+    assert_eq!(app.heap_view.native.depth, Depth::Memory);
+
+    assert!(!app.handle_key(KeyCode::Char('1')));
+    let (_sender, receiver) = unbounded();
+    app.discovery_receiver = Some(receiver);
+    assert!(!app.handle_key(KeyCode::Esc));
+    assert!(matches!(app.screen, Screen::Browse));
 }
 
 #[test]
@@ -1663,7 +1708,7 @@ fn recording_fields_have_stable_labels_and_values() {
     configuration.arc_dereferences.capture_backtraces = true;
     configuration.arc_dereferences.sampling_one_in = 100;
     configuration.runtime_tasks.enabled = true;
-    configuration.runtime_tasks.capture_backtraces = true;
+    configuration.runtime_tasks.capture_backtraces = false;
     configuration.io.enabled = true;
     configuration.io.capture_backtraces = true;
     configuration.io.sampling_one_in = 4;
@@ -1673,7 +1718,7 @@ fn recording_fields_have_stable_labels_and_values() {
     configuration.event_capacity_per_thread = 1_024;
 
     let popup = RecordingConfigurationPopup::new(configuration);
-    assert_eq!(RecordingConfigurationField::RuntimeTaskBacktraces.value(popup), "on");
+    assert_eq!(RecordingConfigurationField::RuntimeTaskBacktraces.value(popup), "off");
     assert_eq!(
         popup
             .fields()
@@ -1690,7 +1735,8 @@ fn recording_fields_have_stable_labels_and_values() {
             ("Arc", "custom".into()),
             ("  Backtraces", "on".into()),
             ("  Sampling", "1/100 (1%)".into()),
-            ("Runtime tasks", "on".into()),
+            ("Runtime tasks", "custom".into()),
+            ("  Backtraces", "off".into()),
             ("I/O", "custom".into()),
             ("  Backtraces", "on".into()),
             ("  Sampling", "1/4 (25%)".into()),
@@ -1760,6 +1806,7 @@ fn view_state_resets_restore_navigation_origins() {
     heap.bucket_selected = 3;
     heap.hotspot_selected = 4;
     heap.stack_scroll = 5;
+    heap.native.depth = super::super::native_ui::Depth::MemoryDetail;
     heap.mimalloc.root = 2;
     heap.mimalloc.selected_owner = Some(11);
     heap.mimalloc.class = 73;
@@ -2606,19 +2653,27 @@ fn refresh_schedules_the_next_worker_for_each_screen() {
     let connected_state = (connected.statistics_receiver.is_some(), connected.discovery_receiver.is_none());
 
     assert_eq!((browse_state, connected_state), ((true, true), (true, true)));
-    assert_eq!(
-        [
-            workers_are_idle(false, false, false),
-            workers_are_idle(true, false, false),
-            workers_are_idle(false, true, false),
-            workers_are_idle(false, false, true),
-            workers_are_idle(true, true, false),
-            workers_are_idle(true, false, true),
-            workers_are_idle(false, true, true),
-            workers_are_idle(true, true, true),
-        ],
-        [true, false, false, false, false, false, false, false]
-    );
+}
+
+#[test]
+fn connected_refresh_waits_for_in_flight_statistics_recording_or_capture() {
+    let mut app = connected_app(MonitorTab::Info);
+    let (statistics_sender, statistics) = unbounded();
+    app.statistics_receiver = Some(statistics);
+    assert!(!app.refresh_with(|| panic!("connected discovery"), |_| panic!("duplicate statistics")));
+    statistics_sender.send(Ok(recorder_update_with_total(1))).unwrap();
+    assert!(app.poll_recorder_statistics());
+
+    let (_recording_sender, recording) = unbounded();
+    app.recording_receiver = Some(recording);
+    assert!(!app.refresh_with(|| panic!("connected discovery"), |_| panic!("statistics during recording update")));
+    assert!(app.statistics_receiver.is_none());
+
+    app.recording_receiver = None;
+    let (_capture_sender, capture) = unbounded();
+    app.capture_receiver = Some(capture);
+    assert!(!app.refresh_with(|| panic!("connected discovery"), |_| panic!("statistics during capture")));
+    assert!(app.statistics_receiver.is_none());
 }
 
 #[test]
@@ -2639,12 +2694,39 @@ fn capture_key_is_ignored_while_capture_is_running_or_browsing() {
 }
 
 #[test]
-fn connected_capture_key_starts_background_capture() {
-    let mut app = connected_app(MonitorTab::Info);
+fn capture_replaces_pending_activity_and_only_stop_marks_recording_unknown() {
+    use seismograph_protocol::io::IoOperation;
 
-    app.handle_key(KeyCode::Char('s'));
+    for stop in [false, true] {
+        let (io, control) = MonitorIo::new_mocked();
+        let mut app = connected_app(MonitorTab::Info);
+        app.io = io;
+        app.connection_generation = 2;
+        app.snapshot_error = Some("previous capture failed".into());
+        let (statistics_sender, statistics_receiver) = unbounded();
+        app.statistics_receiver = Some(statistics_receiver);
+        control.fail_next(IoOperation::Connect, std::io::ErrorKind::PermissionDenied.into());
+        if stop {
+            control.fail_next(IoOperation::Connect, std::io::ErrorKind::PermissionDenied.into());
+            app.handle_key(KeyCode::Char('d'));
+        }
 
-    assert!(app.capture_receiver.is_some());
+        app.handle_key(KeyCode::Char('s'));
+
+        assert!(app.snapshot_error.is_none());
+        assert!(app.capture_is_current());
+        assert!(matches!(app.capture_step, Some(CaptureStep::Capture)));
+        assert!(app.has_animated_status());
+        assert_eq!(app.recording_unknown, stop);
+        assert!(statistics_sender.send(Ok(recorder_update_with_total(1))).is_err());
+        let receiver = app.capture_receiver.as_ref().unwrap();
+        let receive = || receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(matches!(receive(), CaptureMessage::Progress(CaptureStep::Capture)));
+        if stop {
+            assert!(matches!(receive(), CaptureMessage::Recording(Err(_))));
+        }
+        assert!(matches!(receive(), CaptureMessage::Complete(Err(_))));
+    }
 }
 
 #[test]
@@ -2697,6 +2779,27 @@ fn allocation_keys_cover_navigation_sorting_and_scroll() {
     assert_eq!(view.selected, 0);
     assert!(!handle_allocation_key(KeyCode::Char('x'), &mut view, None));
     assert!(!view.descending);
+}
+
+#[test]
+fn allocation_keys_reset_the_selected_record_or_stack_as_needed() {
+    let mut view = AllocationViewState::new();
+    assert!(handle_allocation_key(KeyCode::PageDown, &mut view, None));
+    assert_eq!(view.stack_scroll, 1);
+    for key in [KeyCode::Char('['), KeyCode::Char(']'), KeyCode::Char('r')] {
+        view.selected = 2;
+        view.stack_scroll = 3;
+        assert!(handle_allocation_key(key, &mut view, None));
+        assert_eq!((view.selected, view.stack_scroll), (0, 0));
+    }
+    assert_eq!(view.sort, AllocationViewState::new().sort);
+    assert!(!view.descending);
+
+    view.selected = 2;
+    view.stack_scroll = 3;
+    assert!(handle_allocation_key(KeyCode::Char('f'), &mut view, None));
+    assert_eq!(view.stack_filter, AllocationStackFilter::All);
+    assert_eq!((view.selected, view.stack_scroll), (2, 0));
 }
 
 #[test]
@@ -2780,51 +2883,62 @@ fn failed_snapshot_capture_is_available_to_content_panels() {
 
 #[test]
 fn clear_preserves_the_captured_view_and_resets_activity_baselines() {
+    let (io, control) = MonitorIo::new_mocked();
     let mut app = connected_app(MonitorTab::Info);
+    app.io = io;
     assert!(connected_snapshot_ptr(&Screen::Browse).is_none());
     let snapshot_before = connected_snapshot_ptr(&app.screen).unwrap();
     app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-    app.record_activity(RecorderStatistics {
-        total_events: 100,
-        ..Default::default()
-    });
-    app.record_activity(RecorderStatistics {
-        total_events: 110,
-        ..Default::default()
-    });
+    app.clear_in_progress = true;
+    app.record_recorder_update(recorder_update_with_total(100));
+    control.advance_time(Duration::from_secs(1));
+    app.record_recorder_update(recorder_update_with_total(110));
+    app.info_thread_selected = 3;
+    app.recording_unknown = true;
+    let (statistics_sender, statistics_receiver) = unbounded();
+    app.statistics_receiver = Some(statistics_receiver);
+    let mut recording = RecordingConfiguration::default();
+    recording.io.enabled = true;
     let (sender, receiver) = unbounded();
     app.capture_receiver = Some(receiver);
-    sender
-        .send(CaptureMessage::Recording(Ok(RecordingConfiguration::default())))
-        .unwrap();
+    sender.send(CaptureMessage::Recording(Ok(recording))).unwrap();
     sender.send(CaptureMessage::Cleared(Ok(()))).unwrap();
     app.poll_snapshot_capture();
     let snapshot_after = connected_snapshot_ptr(&app.screen).unwrap();
     assert_eq!(snapshot_before, snapshot_after);
     assert!(app.status.contains("Server buffers cleared"));
     assert!(app.activity_samples.is_empty());
+    assert!(app.live_activity.samples.is_empty());
     assert!(app.recorder_statistics.is_none());
     assert!(app.activity_observed_at.is_none());
+    assert_eq!(app.info_thread_selected, 0);
+    assert!(!app.recording_unknown);
+    assert_eq!(connected_fields(&app.screen).unwrap().1, recording);
+    assert!(statistics_sender.send(Ok(recorder_update_with_total(1))).is_err());
     assert!(app.capture_receiver.is_none());
     assert!(app.capture_started_at.is_none());
+    assert!(app.capture_instance_id.is_none());
+    assert!(!app.clear_in_progress);
 }
 
 #[test]
 fn stale_capture_and_clear_completions_cannot_mutate_a_new_connection() {
-    let mut app = connected_app(MonitorTab::Info);
-    app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
-    app.connection_generation += 1;
-    app.status = "new connection".into();
-    let (sender, receiver) = unbounded();
-    app.capture_receiver = Some(receiver);
-    sender.send(CaptureMessage::Recording(Err("old connection failed".into()))).unwrap();
-    sender.send(CaptureMessage::Cleared(Err("old clear failed".into()))).unwrap();
-    app.poll_snapshot_capture();
-    app.finish_snapshot_capture(Err("old capture failed".into()));
-    assert_eq!(
-        (app.status.as_str(), app.recording_unknown, app.snapshot_error),
-        ("new connection", false, None)
-    );
+    for (instance_id, generation) in [(1, 1), (2, 0)] {
+        let mut app = connected_app(MonitorTab::Info);
+        app.capture_instance_id = Some(descriptor(instance_id).instance_id);
+        app.connection_generation = generation;
+        app.status = "new connection".into();
+        let (sender, receiver) = unbounded();
+        app.capture_receiver = Some(receiver);
+        sender.send(CaptureMessage::Recording(Err("old connection failed".into()))).unwrap();
+        sender.send(CaptureMessage::Cleared(Err("old clear failed".into()))).unwrap();
+        app.poll_snapshot_capture();
+        app.finish_snapshot_capture(Err("old capture failed".into()));
+        assert_eq!(
+            (app.status.as_str(), app.recording_unknown, app.snapshot_error),
+            ("new connection", false, None)
+        );
+    }
 }
 
 #[test]
@@ -2832,6 +2946,7 @@ fn failed_reconciliation_marks_state_unknown_without_claiming_deallocation() {
     let mut app = connected_app(MonitorTab::Info);
     app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
     app.reconcile_recording(Err("connection lost".into()));
+    assert_eq!(app.status, "Recording state unknown; refresh required: connection lost");
     app.finish_snapshot_capture(Err("stop response lost".into()));
     app.handle_key(KeyCode::Char('c'));
     assert!(app.recording_unknown);
@@ -2868,6 +2983,15 @@ fn lifecycle_keys_are_blocked_by_configuration_and_modal_drafts() {
 
 #[test]
 fn stop_worker_reconciles_server_policy_after_a_capture_error() {
+    stop_worker_after_a_capture_error(false);
+}
+
+#[test]
+fn stop_worker_reports_cancellation_during_policy_reconciliation() {
+    stop_worker_after_a_capture_error(true);
+}
+
+fn stop_worker_after_a_capture_error(cancel_before_reconciliation: bool) {
     use seismograph_protocol::message::{Request, Response};
     use seismograph_protocol::monitor::MonitorEndpoint;
     use seismograph_protocol::transport::Listener;
@@ -2889,9 +3013,14 @@ fn stop_worker_reconciles_server_policy_after_a_capture_error() {
     let listener = Listener::bind(&io, &descriptor).unwrap();
     listener.set_nonblocking(true).unwrap();
     let (sender, receiver) = unbounded();
+    let mut receiver = Some(receiver);
 
     thread::scope(|scope| {
-        let worker = scope.spawn(|| capture_connected_snapshot(&io, &descriptor, CaptureMode::Stop, &sender));
+        let worker = scope.spawn(|| {
+            capture_connected_snapshot(&io, &descriptor, CaptureMode::Stop, |message| {
+                send_capture_progress(&sender, message)
+            })
+        });
         for stop in [true, false] {
             let mut stream = loop {
                 match listener.accept() {
@@ -2904,6 +3033,9 @@ fn stop_worker_reconciles_server_policy_after_a_capture_error() {
                 }
             };
             assert_eq!(read_request(&mut stream).unwrap(), (1, Request::Hello));
+            if !stop && cancel_before_reconciliation {
+                drop(receiver.take());
+            }
             write_response(
                 &mut stream,
                 1,
@@ -2921,24 +3053,23 @@ fn stop_worker_reconciles_server_policy_after_a_capture_error() {
         }
         let error = worker.join().unwrap().err().unwrap();
 
-        assert_eq!(error, "monitor rejected the request: source failed after recorder cleanup");
-        assert!(matches!(
-            receiver.try_recv().unwrap(),
-            CaptureMessage::Progress(CaptureStep::Capture)
-        ));
-        assert!(matches!(receiver.try_recv().unwrap(), CaptureMessage::Recording(Ok(configuration))
-                if configuration == RecordingConfiguration::default()));
-        assert!(receiver.try_recv().err().unwrap().is_empty());
+        if let Some(receiver) = receiver {
+            assert_eq!(error, "monitor rejected the request: source failed after recorder cleanup");
+            assert!(matches!(
+                receiver.try_recv().unwrap(),
+                CaptureMessage::Progress(CaptureStep::Capture)
+            ));
+            assert!(matches!(receiver.try_recv().unwrap(), CaptureMessage::Recording(Ok(configuration))
+                    if configuration == RecordingConfiguration::default()));
+            assert!(receiver.try_recv().err().unwrap().is_empty());
+        } else {
+            assert_eq!(error, "snapshot progress receiver closed");
+        }
     });
 }
 
 #[test]
 fn live_capture_prepares_a_queryable_model_and_preserves_capture_time_and_saved_bytes() {
-    use seismograph_protocol::message::{Request, Response};
-    use seismograph_protocol::monitor::MonitorEndpoint;
-    use seismograph_protocol::transport::Listener;
-    use seismograph_protocol::{read_request, write_response};
-
     let payload = crate::mimalloc_view::fixture::snapshot();
     let source = crate::mimalloc_view::fixture::source(&payload);
     let bytes = crate::mimalloc_view::fixture::container(std::slice::from_ref(&source));
@@ -2946,7 +3077,97 @@ fn live_capture_prepares_a_queryable_model_and_preserves_capture_time_and_saved_
     control.advance_time(Duration::from_secs(3));
     let captured_at = io.system_time();
     let captured_instant = io.instant();
-    let directory = seismograph_protocol::discovery::Directory::current(&io).unwrap();
+
+    let outcome = script_live_capture(&io, CaptureMode::Continue, &bytes).unwrap();
+
+    assert_eq!(
+        (outcome.snapshot.captured_at, outcome.snapshot.captured_instant),
+        (Some(captured_at), Some(captured_instant)),
+    );
+    assert_eq!(outcome.snapshot.test.mimalloc.as_deref(), Some(&payload));
+    assert!(outcome.snapshot.heap_error.is_none());
+    assert_eq!(outcome.status, "Captured; server buffers and recording policy preserved");
+    assert_eq!(outcome.snapshot.model().capture().sources()[0].data, source.data);
+    assert_eq!(
+        control.file_bytes(&std::path::Path::new(".").join(format!("model-{}-3000000000.seismograph", io.process_id()))),
+        Some(bytes),
+    );
+}
+
+#[test]
+fn live_capture_surfaces_persistence_failure_without_losing_the_stopped_capture() {
+    use seismograph_protocol::io::IoOperation;
+
+    let payload = crate::mimalloc_view::fixture::snapshot();
+    let source = crate::mimalloc_view::fixture::source(&payload);
+    let bytes = crate::mimalloc_view::fixture::container(&[source]);
+    let (io, _) = MonitorIo::new_mocked();
+    let outcome = script_live_capture(&io, CaptureMode::Stop, &bytes).unwrap();
+    assert_eq!(outcome.status, "Captured; recording stopped and server ring buffers deallocated");
+
+    let (io, control) = MonitorIo::new_mocked();
+    control.fail_next(
+        IoOperation::WriteSnapshot,
+        std::io::Error::other("snapshot destination unavailable"),
+    );
+    let result = script_live_capture(&io, CaptureMode::Stop, &bytes).unwrap();
+    assert_eq!(result.snapshot.test.mimalloc.as_deref(), Some(&payload));
+    assert!(result.status.contains("snapshot destination unavailable"), "{}", result.status);
+}
+
+#[test]
+fn live_capture_reports_invalid_container_and_invalid_source() {
+    let (io, _) = MonitorIo::new_mocked();
+    let malformed = script_live_capture(&io, CaptureMode::Continue, b"not a snapshot").err().unwrap();
+    assert!(malformed.contains("invalid Seismograph snapshot"), "{malformed}");
+
+    let (io, _) = MonitorIo::new_mocked();
+    let mut source = crate::mimalloc_view::fixture::source(&crate::mimalloc_view::fixture::snapshot());
+    source.data.clear();
+    let bytes = crate::mimalloc_view::fixture::container(&[source]);
+    let invalid = script_live_capture(&io, CaptureMode::Continue, &bytes).err().unwrap();
+    assert!(invalid.contains("invalid allocator source payload"), "{invalid}");
+}
+
+fn script_live_capture(io: &MonitorIo, mode: CaptureMode, bytes: &[u8]) -> Result<CaptureOutcome, String> {
+    let (sender, _receiver) = unbounded();
+    script_live_capture_with_progress(io, mode, bytes, |message| send_capture_progress(&sender, message))
+}
+
+#[test]
+fn live_capture_does_not_save_after_cancellation() {
+    use seismograph_protocol::io::IoOperation;
+
+    let payload = crate::mimalloc_view::fixture::snapshot();
+    let bytes = crate::mimalloc_view::fixture::container(&[crate::mimalloc_view::fixture::source(&payload)]);
+    for canceled in [CaptureStep::Decode, CaptureStep::Save] {
+        let (io, control) = MonitorIo::new_mocked();
+        let (sender, receiver) = unbounded();
+        let mut receiver = Some(receiver);
+        let result = script_live_capture_with_progress(&io, CaptureMode::Continue, &bytes, |message| {
+            if matches!(message, CaptureMessage::Progress(step) if step == canceled) {
+                drop(receiver.take());
+            }
+            send_capture_progress(&sender, message)
+        });
+
+        assert!(matches!(result, Err(error) if error == "snapshot progress receiver closed"));
+        assert!(!control.operations().contains(&IoOperation::WriteSnapshot));
+    }
+}
+
+fn script_live_capture_with_progress(
+    io: &MonitorIo,
+    mode: CaptureMode,
+    bytes: &[u8],
+    report: impl FnMut(CaptureMessage) -> Result<(), String> + Send,
+) -> Result<CaptureOutcome, String> {
+    use seismograph_protocol::message::{Request, Response};
+    use seismograph_protocol::monitor::MonitorEndpoint;
+    use seismograph_protocol::transport::Listener;
+    use seismograph_protocol::{read_request, write_response};
+
+    let directory = seismograph_protocol::discovery::Directory::current(io).unwrap();
     let owner = io.current_owner().unwrap();
     let process_id = io.process_id();
     let instance_id = io.instance_id().unwrap();
@@ -2958,56 +3179,76 @@ fn live_capture_prepares_a_queryable_model_and_preserves_capture_time_and_saved_
         endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, process_id, instance_id),
         owner,
     };
-    let listener = Listener::bind(&io, &descriptor).unwrap();
+    let listener = Listener::bind(io, &descriptor).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let (sender, _receiver) = unbounded();
-
-    let outcome = thread::scope(|scope| {
-        let worker = scope.spawn(|| capture_connected_snapshot(&io, &descriptor, CaptureMode::Continue, &sender));
-        let mut stream = loop {
-            match listener.accept() {
-                Ok(stream) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(!worker.is_finished(), "capture returned before requesting the snapshot");
-                    thread::yield_now();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| capture_connected_snapshot(io, &descriptor, mode, report));
+        for request in [
+            Some(if mode == CaptureMode::Continue {
+                Request::CaptureSnapshot(SnapshotOptions::default())
+            } else {
+                Request::CaptureSnapshotAndStop
+            }),
+            None,
+        ]
+        .into_iter()
+        .take(if mode == CaptureMode::Continue { 1 } else { 2 })
+        {
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok(stream) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            !worker.is_finished(),
+                            "capture returned before requesting the snapshot or reconciling recording"
+                        );
+                        thread::yield_now();
+                    }
+                    Err(error) => panic!("scripted accept failed: {error}"),
                 }
-                Err(error) => panic!("scripted accept failed: {error}"),
+            };
+            assert_eq!(read_request(&mut stream).unwrap(), (1, Request::Hello));
+            write_response(
+                &mut stream,
+                1,
+                &Response::Hello {
+                    instance_id,
+                    recording: RecordingConfiguration::default(),
+                },
+            )
+            .unwrap();
+            if let Some(request) = request {
+                assert_eq!(read_request(&mut stream).unwrap(), (2, request));
+                write_response(&mut stream, 2, &Response::Snapshot(bytes.to_vec())).unwrap();
             }
-        };
-        assert_eq!(read_request(&mut stream).unwrap(), (1, Request::Hello));
-        write_response(
-            &mut stream,
-            1,
-            &Response::Hello {
-                instance_id,
-                recording: RecordingConfiguration::default(),
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            read_request(&mut stream).unwrap(),
-            (2, Request::CaptureSnapshot(SnapshotOptions::default())),
-        );
-        write_response(&mut stream, 2, &Response::Snapshot(bytes.clone())).unwrap();
-        worker.join().unwrap().unwrap()
+        }
+        worker.join().unwrap()
+    })
+}
+
+#[test]
+fn capture_does_not_contact_the_monitor_after_its_progress_receiver_closes() {
+    use seismograph_protocol::io::IoOperation;
+
+    let (io, control) = MonitorIo::new_mocked();
+    let descriptor = descriptor(1);
+    let (sender, receiver) = unbounded();
+    drop(receiver);
+
+    let result = capture_connected_snapshot(&io, &descriptor, CaptureMode::Continue, |message| {
+        send_capture_progress(&sender, message)
     });
 
-    assert_eq!(
-        (outcome.snapshot.captured_at, outcome.snapshot.captured_instant),
-        (Some(captured_at), Some(captured_instant)),
-    );
-    assert_eq!(outcome.snapshot.test.mimalloc.as_deref(), Some(&payload));
-    assert!(outcome.snapshot.heap_error.is_none());
-    assert_eq!(outcome.snapshot.model().capture().sources()[0].data, source.data);
-    assert_eq!(
-        control.file_bytes(&std::path::Path::new(".").join(format!("model-{process_id}-3000000000.seismograph"))),
-        Some(bytes),
-    );
+    assert!(matches!(result, Err(error) if error == "snapshot progress receiver closed"));
+    assert!(!control.operations().contains(&IoOperation::Connect));
 }
 
 #[test]
 fn successful_snapshot_capture_resets_views_and_installs_snapshot() {
     let mut app = connected_app(MonitorTab::Info);
+    app.snapshot_error = Some("previous capture failed".into());
+    let (_sender, receiver) = unbounded();
+    app.capture_receiver = Some(receiver);
     app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
     app.heap_view.focus = HeapFocus::Hotspots;
     app.allocation_view.selected = 3;
@@ -3022,6 +3263,8 @@ fn successful_snapshot_capture_resets_views_and_installs_snapshot() {
         status: "saved".into(),
     }));
 
+    assert!(app.capture_receiver.is_none());
+    assert!(app.snapshot_error.is_none());
     assert_eq!(
         (
             connected_fields(&app.screen).unwrap().3,
@@ -3046,6 +3289,26 @@ fn successful_snapshot_capture_resets_views_and_installs_snapshot() {
             "saved",
         )
     );
+}
+
+#[test]
+fn live_capture_reports_when_retained_filters_cannot_be_applied() {
+    use super::super::filter::{FilterSpec, RuntimeStackMode};
+
+    let mut app = connected_app(MonitorTab::Info);
+    app.capture_instance_id = connected_fields(&app.screen).map(|fields| fields.0);
+    app.filters.applied = FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap();
+    let mut snapshot = empty_capture();
+    snapshot.filter_index = None;
+
+    app.finish_snapshot_capture(Ok(CaptureOutcome {
+        snapshot,
+        status: "saved".into(),
+    }));
+
+    assert!(app.status.contains("This snapshot has no filter index"));
+    assert!(app.filters.applied.is_active());
+    assert!(connected_fields(&app.screen).unwrap().3);
 }
 
 #[test]
@@ -3172,11 +3435,13 @@ fn discovery_messages_preserve_selection_and_handle_errors() {
     app.discovery_receiver = Some(receiver);
     assert!(app.poll_discovery());
     assert_eq!((app.selected, app.status.as_str()), (1, "2 application(s) available"));
+    assert!(sender.send(Ok(Discovery::default())).is_err());
 
     let (sender, receiver) = unbounded();
     sender.send(Ok(Discovery::default())).unwrap();
     app.discovery_receiver = Some(receiver);
     assert!(app.poll_discovery());
+    assert_eq!(app.selected, 0);
     assert_eq!(app.status, "No reachable Seismograph monitors found");
 
     let (sender, receiver) = unbounded();
@@ -3267,6 +3532,9 @@ fn detailed_statistics_refresh_without_capture_and_info_navigation_keeps_thread_
     assert_eq!(app.info_thread_selected, 3);
     app.handle_key(KeyCode::PageUp);
     assert_eq!(app.info_thread_selected, 0);
+    app.handle_key(KeyCode::End);
+    app.record_recorder_update(activity(1, &[1, 2]));
+    assert_eq!(app.info_thread_selected, 1);
     app.handle_key(KeyCode::Tab);
     assert!(matches!(
         app.screen,
@@ -3277,6 +3545,23 @@ fn detailed_statistics_refresh_without_capture_and_info_navigation_keeps_thread_
     ));
     app.record_recorder_update(activity(2, &[4]));
     assert!(app.live_activity.samples.is_empty() && app.activity_samples.is_empty());
+}
+
+#[test]
+fn info_navigation_moves_a_row_or_page_and_clamps_to_available_threads() {
+    let mut selected = 12;
+    for (key, expected) in [
+        (KeyCode::Up, 11),
+        (KeyCode::PageUp, 3),
+        (KeyCode::PageDown, 11),
+        (KeyCode::PageDown, 19),
+        (KeyCode::PageDown, 19),
+        (KeyCode::Home, 0),
+        (KeyCode::Up, 0),
+    ] {
+        assert!(handle_info_key(key, &mut selected, 20));
+        assert_eq!(selected, expected);
+    }
 }
 
 #[test]
@@ -3356,10 +3641,17 @@ fn recording_configuration_messages_update_the_connected_instance() {
 
     assert_eq!(
         (
-            connected_fields(&app.screen).map(|(_, recording, _, _)| recording.io.enabled),
+            connected_fields(&app.screen).map(|(_, recording, _, _)| recording),
+            app.recorder_statistics.map(|statistics| statistics.recording),
             app.recorder_statistics.map(|statistics| statistics.event_capacity_per_thread),
+            app.status.as_str(),
         ),
-        (Some(true), Some(128))
+        (
+            Some(configuration),
+            Some(configuration),
+            Some(128),
+            "Recording configuration applied"
+        )
     );
 
     let (sender, receiver) = unbounded();
@@ -3378,6 +3670,12 @@ fn recording_configuration_messages_update_the_connected_instance() {
     app.recording_receiver = Some(receiver);
     app.poll_recording_configuration();
     assert_eq!(app.status, "configuration failed");
+
+    let (sender, receiver) = unbounded();
+    drop(sender);
+    app.recording_receiver = Some(receiver);
+    assert!(app.poll_recording_configuration());
+    assert_eq!(app.status, "Recording configuration worker stopped unexpectedly");
 }
 
 #[test]
@@ -3385,6 +3683,7 @@ fn recording_configuration_apply_starts_a_worker() {
     let mut app = connected_app(MonitorTab::Info);
     let mut configuration = RecordingConfiguration::default();
     configuration.io.enabled = true;
+    app.recording_configuration_popup = Some(RecordingConfigurationPopup::new(RecordingConfiguration::default()));
 
     app.apply_recording_configuration_with(configuration, |_descriptor, configuration| Ok(configuration));
     let result = app.recording_receiver.take().unwrap().recv_timeout(Duration::from_secs(1)).unwrap();
@@ -3403,6 +3702,19 @@ fn recording_configuration_apply_is_ignored_while_another_operation_is_active() 
 
     app.apply_recording_configuration_with(RecordingConfiguration::default(), |_, _| panic!("overlapping recording write"));
 
+    assert!(app.recording_receiver.is_none());
+
+    app.capture_receiver = None;
+    let (sender, receiver) = unbounded();
+    app.recording_receiver = Some(receiver);
+    app.apply_recording_configuration_with(RecordingConfiguration::default(), |_, _| panic!("duplicate recording write"));
+    sender.send(Err("original recording update".into())).unwrap();
+    assert!(app.poll_recording_configuration());
+    assert_eq!(app.status, "original recording update");
+
+    app.recording_receiver = None;
+    app.recording_unknown = true;
+    app.apply_recording_configuration_with(RecordingConfiguration::default(), |_, _| panic!("recording policy is unknown"));
     assert!(app.recording_receiver.is_none());
 }
 
@@ -3439,16 +3751,20 @@ fn live_recording_refresh_preserves_popup_edits() {
 #[test]
 fn recording_write_invalidates_older_reads_and_pauses_refresh() {
     let mut app = connected_app(MonitorTab::Info);
-    let (statistics_sender, statistics_receiver) = unbounded();
-    statistics_sender.send(Ok(recorder_update_with_total(10))).unwrap();
-    app.statistics_receiver = Some(statistics_receiver);
-    let (_sender, receiver) = unbounded();
+    let (statistics_sender, statistics) = unbounded();
+    let (discovery_sender, discovery) = unbounded();
+    app.statistics_receiver = Some(statistics);
+    app.discovery_receiver = Some(discovery);
+    app.connection_generation = 2;
+    let (sender, receiver) = unbounded();
     app.finish_start_recording_configuration(receiver, Ok(()));
 
     assert!(!app.refresh_with(|| panic!("connected discovery"), |_| panic!("read during write")));
-    app.poll_recorder_statistics();
-
-    assert_eq!((app.statistics_receiver.is_none(), app.recorder_statistics), (true, None));
+    assert!(statistics_sender.send(Ok(recorder_update_with_total(10))).is_err());
+    assert!(discovery_sender.send(Ok(Discovery::default())).is_err());
+    sender.send(Err("current recording update".into())).unwrap();
+    assert!(app.poll_recording_configuration());
+    assert_eq!(app.status, "current recording update");
 }
 
 #[test]
@@ -3533,6 +3849,47 @@ fn changing_instances_discards_queued_statistics() {
         (connected_fields(&app.screen).unwrap().0, app.recorder_statistics),
         (descriptor(2).instance_id, None)
     );
+}
+
+#[test]
+fn connecting_starts_a_fresh_activity_view_and_refreshes_immediately() {
+    let (io, control) = MonitorIo::new_mocked();
+    let mut app = App::with_io(io);
+    app.instances.push(Instance {
+        descriptor: descriptor(2),
+        recording: RecordingConfiguration::default(),
+        server_version: Some("new server".into()),
+    });
+    app.record_recorder_update(recorder_update_with_total(10));
+    control.advance_time(Duration::from_secs(1));
+    app.record_recorder_update(recorder_update_with_total(20));
+    assert_eq!(app.activity_samples.back().unwrap().events_per_second, 10);
+    app.info_thread_selected = 3;
+    app.recording_unknown = true;
+    app.snapshot_error = Some("previous connection capture failed".into());
+    let (statistics_sender, statistics_receiver) = unbounded();
+    app.statistics_receiver = Some(statistics_receiver);
+    let (discovery_sender, discovery_receiver) = unbounded();
+    app.discovery_receiver = Some(discovery_receiver);
+    assert!(!app.refresh_with(|| panic!("discovery was already running"), |_| panic!("not connected")));
+    discovery_sender.send(Ok(Discovery::default())).unwrap();
+
+    app.handle_key(KeyCode::Enter);
+
+    assert_eq!(connected_fields(&app.screen).unwrap().0, descriptor(2).instance_id);
+    assert_eq!(app.server_version.as_deref(), Some("new server"));
+    assert!(discovery_sender.send(Ok(Discovery::default())).is_err());
+    assert!(statistics_sender.send(Ok(recorder_update_with_total(1))).is_err());
+    assert_eq!(app.next_refresh(), app.io.instant());
+    assert!(app.recorder_statistics.is_none());
+    assert!(app.activity_samples.is_empty());
+    assert!(app.live_activity.samples.is_empty());
+    assert_eq!(app.info_thread_selected, 0);
+    assert!(!app.recording_unknown);
+    assert!(app.snapshot_error.is_none());
+
+    app.record_recorder_update(recorder_update_with_total(1));
+    assert!(app.activity_samples.is_empty());
 }
 
 #[test]
@@ -3698,7 +4055,6 @@ fn primitive_keys_cover_navigation_sorting_filtering_and_scroll() {
         KeyCode::Char('['),
         KeyCode::Char(']'),
         KeyCode::Char('r'),
-        KeyCode::Char('f'),
         KeyCode::Backspace,
         KeyCode::Backspace,
     ] {
@@ -3707,6 +4063,17 @@ fn primitive_keys_cover_navigation_sorting_filtering_and_scroll() {
     assert!(!handle_primitive_key(KeyCode::Backspace, &mut view, None));
     assert!(!handle_primitive_key(KeyCode::Char('x'), &mut view, None));
     assert!(!view.hotspot_descending);
+}
+
+#[test]
+fn filtering_a_primitive_stack_returns_to_the_first_frame() {
+    let mut view = PrimitiveViewState::new();
+    view.focus = PrimitiveFocus::Hotspots;
+    view.stack_scroll = 8;
+
+    assert!(handle_primitive_key(KeyCode::Char('f'), &mut view, None));
+
+    assert_eq!((view.stack_filter, view.stack_scroll), (AllocationStackFilter::All, 0));
 }
 
 #[test]
@@ -3790,11 +4157,27 @@ fn stale_and_failed_background_messages_are_discarded_or_reported() {
 
 #[test]
 fn clear_key_starts_the_connected_clear_worker() {
+    use seismograph_protocol::io::IoOperation;
+
+    let (io, control) = MonitorIo::new_mocked();
     let mut app = connected_app(MonitorTab::Info);
+    app.io = io;
+    app.connection_generation = 2;
+    let (statistics_sender, statistics_receiver) = unbounded();
+    app.statistics_receiver = Some(statistics_receiver);
+    control.fail_next(IoOperation::Connect, std::io::ErrorKind::PermissionDenied.into());
+    control.fail_next(IoOperation::Connect, std::io::ErrorKind::PermissionDenied.into());
 
     app.handle_key(KeyCode::Char('C'));
 
     assert!(app.clear_in_progress);
+    assert!(app.capture_is_current());
+    assert_eq!(app.status, "Clearing server buffers (no snapshot)...");
+    assert!(statistics_sender.send(Ok(recorder_update_with_total(1))).is_err());
+    let receiver = app.capture_receiver.as_ref().unwrap();
+    let receive = || receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(matches!(receive(), CaptureMessage::Recording(Err(_))));
+    assert!(matches!(receive(), CaptureMessage::Cleared(Err(_))));
 }
 
 #[test]
@@ -3887,11 +4270,11 @@ fn thread_keys_cover_navigation_filtering_and_scroll() {
 #[test]
 fn progress_reporting_succeeds_and_reports_closed_receiver() {
     let (sender, receiver) = unbounded();
-    report_capture_step(&sender, CaptureStep::Save).unwrap();
+    send_capture_progress(&sender, CaptureMessage::Progress(CaptureStep::Save)).unwrap();
     assert!(matches!(receiver.try_recv().unwrap(), CaptureMessage::Progress(CaptureStep::Save)));
     drop(receiver);
     assert_eq!(
-        report_capture_step(&sender, CaptureStep::Save),
+        send_capture_progress(&sender, CaptureMessage::Progress(CaptureStep::Save)),
         Err("snapshot progress receiver closed".into())
     );
 }
@@ -3929,10 +4312,15 @@ fn snapshot_sources_are_selected_by_exact_identifier() {
 }
 
 #[test]
-fn offline_initial_status_reports_loading_before_a_snapshot_arrives() {
-    let app = App::offline(PathBuf::from("capture.seismograph"));
+fn offline_status_replaces_loading_with_the_snapshot_warning() {
+    let mut app = App::offline(PathBuf::from("capture.seismograph"));
 
     assert_eq!(app.status, "Loading snapshot…");
+
+    let mut loaded = empty_capture();
+    loaded.heap_error = Some("Allocator data is unavailable.".into());
+    app.finish_offline_load(loaded);
+    assert_eq!(app.status, "Allocator data is unavailable.");
 }
 
 #[test]
