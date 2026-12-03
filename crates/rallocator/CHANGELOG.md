@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0] - 2026-12-02
+
+- Breaking: Use Seismograph 0.7 for allocation events and allocator snapshots. Applications must configure and capture with Seismograph 0.7.
+- Update the local requirement for `seismograph` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `seismograph_rallocator` from `^0.6.0` to `^0.7.0`.
+
 ## [0.5.0] - 2026-11-24
 
 - Breaking: Use backend-backed Rallocator construction and the system-default installation macro.

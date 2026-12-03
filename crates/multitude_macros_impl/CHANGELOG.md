@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.16.0] - 2026-12-02
+
+- Align the version with the `multitude` package family.
+
 ## [0.15.0] - 2026-11-24
 
 - Expand deserialization attributes, generic bounds, defaults, and generated visitor regression coverage.

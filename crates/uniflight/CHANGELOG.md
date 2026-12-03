@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.11.0] - 2026-12-02
+
+- Breaking: Use Performables 0.6 strategy types with the public merger API.
+- Document equivalent merger-default mutations without changing merge strategies or runtime behavior.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+
 ## [0.10.0] - 2026-11-24
 
 - Breaking: Use Performables 0.5 strategy types in the public merger API. Remove the forwarding `seismograph` feature.

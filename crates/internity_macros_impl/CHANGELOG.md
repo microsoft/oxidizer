@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.3] - 2026-12-02
+
+- Test existing `skip_serializing_if` diagnostics and source spans without changing expansion behavior.
+
 ## [0.3.2] - 2026-11-24
 
 - Expand Serde attributes, transparent containers, and generated default regression coverage.

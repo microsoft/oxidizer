@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.3] - 2026-12-02
+
+- Align the version with the `rest_over_grpc` package family.
+- Update the local requirement for `routerama_build` from `=0.3.2` to `=0.3.3`.
+- Update the local requirement for `routerama_macros` from `=0.3.2` to `=0.3.3`.
+
 ## [0.3.2] - 2026-11-24
 
 - Expose matched route templates and named parameters through RouteTable and RouteHit.

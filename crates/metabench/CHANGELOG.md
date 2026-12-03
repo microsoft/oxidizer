@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2] - 2026-12-02
+
+- Avoid blocking when opening named pipes for Linux perf control.
+- Extend acknowledgement, error, and file-identity tests without changing those contracts.
+- Update the local requirement for `metabench_macros` from `=0.3.1` to `=0.3.2`.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+
 ## [0.3.1] - 2026-11-24
 
 - Expand deterministic artifact, allocation, runner, profiler, and report-publication regression coverage.

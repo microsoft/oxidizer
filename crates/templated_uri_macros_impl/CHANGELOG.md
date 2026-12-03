@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.3] - 2026-12-02
+
+- Test existing `escape_into` call spans and inner-value arguments without changing expansion behavior.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+
 ## [0.7.2] - 2026-11-24
 
 - Update Chumsky and expand template, optional-field, and URI parameter regression coverage.

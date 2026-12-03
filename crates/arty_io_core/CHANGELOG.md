@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.1] - 2026-12-02
+
+- Clarify that endpoint builders receive application-owned dependencies and keep concrete I/O contexts and their options private. The runtime integration API does not change.
+
 ## [0.5.0] - 2026-11-24
 
 - Breaking: Rename the required I/O context constructor from context to new.

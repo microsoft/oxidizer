@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.1] - 2026-12-02
+
+- Return the internal `Timestamp` wrapper directly from platform adapters without changing coarse clock values.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.10.0] - 2026-11-24
 
 - Breaking: Remove legacy formatting wrappers, SystemTimeExt, and fast-instant configuration.

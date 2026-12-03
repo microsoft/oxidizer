@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.32.0] - 2026-12-02
+
+- Breaking: Enable instrumentation on Performables 0.6 and configure the matching Seismograph 0.7 recorder. The previous Performables 0.5 feature settings no longer enable internal ownership events.
+- Add optional histogram bucket boundaries to `MetricDescription` and the `event` macro.
+- Reject non-finite or unordered explicit boundaries. Existing descriptions without boundaries keep their previous behavior.
+- Align the version with the `observed` package family.
+- Update the local requirement for `observed_macros` from `=0.31.0` to `=0.32.0`.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
+- Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.31.0] - 2026-11-24
 
 - Breaking: Split field visitation into VisitFields and require it for Event implementations.

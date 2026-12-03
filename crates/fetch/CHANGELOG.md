@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.23.0] - 2026-12-02
+
+- Breaking: Pass a clock, memory provider, and sink to `TokioDeps::new` and `FakeDeps::new`. `FakeDeps` also requires a public `memory` field.
+- Use the transport builders with application-owned resources for production. The convenience paths remain for examples and demos.
+- Breaking: Use Observed 0.32 types with the public API.
+- Breaking: Replace OpenTelemetry meter and tracing configuration with an `observed::Sink` in runtime dependencies.
+- Breaking: Replace `Logging` and `Metrics` pipeline handlers with `PipelineContext::telemetry_layer()`. Configure redaction on the sink.
+- Request telemetry now comes from `http_telemetry` client layers. Plain request paths no longer become URL template labels.
+- Breaking: Update crates that exchange types from `bytesbuf`, `http_extensions`, and `seatbelt_http` together. This release uses incompatible dependency versions.
+- Preserve native-TLS default selection through a shared helper and extend backend and borrowed-clock tests.
+- Update the local requirement for `anyspawn` from `^0.12.0` to `^0.13.0`.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `compressors` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `fetch_hyper` from `^0.13.0` to `^0.14.0`.
+- Update the local requirement for `fetch_tls` from `^0.5.2` to `^0.5.3`.
+- Update the local requirement for `fundle` from `^0.4.2` to `^0.4.3`.
+- Update the local requirement for `http_compression` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `seatbelt` from `^0.13.0` to `^0.13.1`.
+- Update the local requirement for `seatbelt_http` from `^0.14.0` to `^0.15.0`.
+- Update the local requirement for `templated_uri` from `^0.7.2` to `^0.7.3`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
+- Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.22.0] - 2026-11-24
 
 - Breaking: Update body construction, compression, resilience, and timing integrations to the new contracts.

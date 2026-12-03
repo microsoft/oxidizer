@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.6] - 2026-12-02
+
+- Keep local macro dependencies exact-pinned while other workspace consumers use the published `ohno` package.
+- Remove the compiler probe for compiler-output fixtures and correct feature-gated documentation examples without changing error behavior.
+- Update the local requirement for `ohno_macros` from `=0.5.5` to `=0.5.6`.
+
 ## [0.5.5] - 2026-11-24
 
 - Probe compiler coverage-attribute support for nested builds.

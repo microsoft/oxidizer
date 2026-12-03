@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0] - 2026-12-02
+
+- Breaking: Use Observed 0.32 types with the public API.
+- Breaking: Update crates that exchange types from `anyspawn` together. This release uses incompatible dependency versions.
+- Update the local requirement for `anyspawn` from `^0.12.0` to `^0.13.0`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.10.1`.
+
 ## [0.8.0] - 2026-11-24
 
 - Breaking: Update Azure task adapters to the new Anyspawn runtime and event contracts.

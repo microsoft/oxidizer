@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.0] - 2026-12-02
+
+- Breaking: Pass application-owned `Resources` to `Compression::client` and `Compression::server`. These constructors no longer select global resources.
+- Breaking: Update crates that exchange types from `bytesbuf`, `compressors`, and `http_extensions` together. This release uses incompatible dependency versions.
+- Share buffered compression error handling and extend buffering-boundary tests without changing header or error behavior.
+- Use the identical default `http_body::Body::size_hint` implementation instead of a private override.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `compressors` from `^0.6.0` to `^0.7.0`.
+- Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+- Update the local requirement for `seatbelt` from `^0.13.0` to `^0.13.1`.
+- Use published `ohno` `^0.5.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Remove the body-builder argument from client and server compression constructors.

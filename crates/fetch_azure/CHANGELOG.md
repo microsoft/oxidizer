@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.0] - 2026-12-02
+
+- Breaking: Use Observed 0.32 types with the public API.
+- Breaking: Update crates that exchange types from `bytesbuf` and `fetch` together. This release uses incompatible dependency versions.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `fetch` from `^0.22.0` to `^0.23.0`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+
 ## [0.12.0] - 2026-11-24
 
 - Breaking: Update Azure HTTP adapters for the new Fetch and body contracts.

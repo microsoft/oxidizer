@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.16.0] - 2026-12-02
+
+- Document application-owned memory providers and `OpaqueMemory` at library builder boundaries. General-purpose tests and benchmarks share a lazy pool.
+- Breaking: Update crates that exchange types from `seismograph_io` together. This release uses incompatible dependency versions.
+- Document equivalent mutations without changing buffer behavior.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Use published `plurality` `^0.2.4` instead of local `^0.2.5`.
+- Update the local requirement for `seismograph_io` from `^0.6.0` to `^0.7.0`.
+- Use published `plurality` `^0.2.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.15.0] - 2026-11-24
 
 - Breaking: Update buffer recording to the new Seismograph contracts.

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.6] - 2026-12-02
+
+- Replace compiler-rendered diagnostic fixtures with direct output tests without changing accepted invocations or generated errors.
+- Update the local requirement for `ohno_macros_impl` from `=0.5.5` to `=0.5.6`.
+
 ## [0.5.5] - 2026-11-24
 
 - Update the private error macro shim and mutation-testing guidance.

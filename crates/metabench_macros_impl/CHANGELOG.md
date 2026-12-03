@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.2] - 2026-12-02
+
+- Align the version with the `metabench` package family.
+
 ## [0.3.1] - 2026-11-24
 
 - Expand benchmark arguments, generated names, registration, and complexity-limit regression coverage.

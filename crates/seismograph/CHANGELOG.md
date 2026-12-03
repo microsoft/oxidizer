@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0] - 2026-12-02
+
+- Breaking: Supply `RuntimeEvent.type_id` when constructing runtime events.
+- Breaking: Recreate saved snapshots with format 11. Format 10 snapshots are incompatible.
+- Breaking: Update consumers of runtime task payloads and wake events. Their payload interpretation and wake timing changed.
+- Add blocking-task lifecycle events and extend Unix stack-copy tests.
+- Update the local requirement for `seismograph_protocol` from `^0.4.0` to `^0.4.1`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Use snapshot container format 10 and reject earlier formats.

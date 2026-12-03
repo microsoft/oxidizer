@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.3] - 2026-12-02
+
+- Add direct tests for existing macro diagnostics and source ranges without changing expansion behavior.
+
 ## [0.4.2] - 2026-11-24
 
 - Expand bundle builder type-state and input-validation regression coverage.

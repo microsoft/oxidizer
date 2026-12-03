@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.0] - 2026-12-02
+
+- Breaking: Replace `Resources::global()` and `Resources::default()` with `Resources::new(memory)`. Pass application-owned memory and retain the resources for reuse.
+- Breaking: Update crates that exchange types from `bytesbuf` together. This release uses incompatible dependency versions.
+- Document an equivalent default-level mutation without changing compression behavior.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0`.
+- Update the local requirement for `performables` from `^0.5.0` to `^0.6.0`.
+- Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2`.
+
 ## [0.6.0] - 2026-11-24
 
 - Breaking: Update compressor buffers and recording integrations to the new contracts.

@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.8.0] - 2026-12-02
+
+- Use shared providers in WinHTTP body, request, and transport tests without changing production transport behavior.
+- Forward the configured sink and client attributes through the Fetch custom transport context for WinHTTP telemetry.
+- Use the identical default `http_body::Body::size_hint` implementation instead of a private override.
+- Update the local requirement for `bytesbuf` from `^0.15.0` to `^0.16.0` on `cfg(windows)`.
+- Update the local requirement for `bytesbuf_io` from `^0.15.0` to `^0.16.0` on `cfg(windows)`.
+- Update the local requirement for `fetch` from `^0.22.0` to `^0.23.0` on `cfg(windows)`.
+- Update the local requirement for `http_extensions` from `^0.16.0` to `^0.17.0` on `cfg(windows)`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11` on `cfg(windows)`.
+- Update the local requirement for `observed` from `^0.31.0` to `^0.32.0` on `cfg(windows)`.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5` on `cfg(windows)`.
+- Use published `plurality` `^0.2.4` instead of local `^0.2.5` on `cfg(windows)`.
+- Update the local requirement for `recoverable` from `^0.3.1` to `^0.3.2` on `cfg(windows)`.
+- Update the local requirement for `tick` from `^0.10.0` to `^0.10.1` on `cfg(windows)`.
+
 ## [0.7.0] - 2026-11-24
 
 - Breaking: Adapt private WinHTTP body and runtime handoffs to the new public contracts.

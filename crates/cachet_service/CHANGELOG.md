@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.3] - 2026-12-02
+
+- Update the local requirement for `cachet_tier` from `^0.6.2` to `^0.6.3`.
+- Update the local requirement for `layered` from `^0.3.10` to `^0.3.11`.
+
 ## [0.6.2] - 2026-11-24
 
 - Expand cache-service adapter and response-validation regression coverage.

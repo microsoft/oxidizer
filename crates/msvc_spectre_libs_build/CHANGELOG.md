@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.5] - 2026-12-02
+
+- Extend toolchain-root tests for paths with too few ancestors without changing build planning.
+- Use published `ohno` `^0.5.4` instead of local `^0.5.5`.
+
 ## [0.1.4] - 2026-11-24
 
 - Expand Cargo environment, override, linker-flag, and compiler lookup regression coverage.

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.11] - 2026-12-02
+
+- Use published `plurality` `^0.2.4` instead of local `^0.2.5`.
+- Use published `plurality` `^0.2.4` instead of the local path-only dependency in development dependencies.
+
 ## [0.3.10] - 2026-11-24
 
 - Update mutation-test configuration and the Plurality requirement.

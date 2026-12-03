@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.1] - 2026-12-02
+
+- Update the local requirement for `observed_destination_core` from `^0.29.3` to `^0.29.4`.
+
 ## [0.2.0] - 2026-11-24
 
 - Breaking: Return metric-export write failures to the OpenTelemetry SDK instead of panicking.
