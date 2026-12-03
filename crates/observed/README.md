@@ -25,7 +25,9 @@ The `observed` crate provides a unified telemetry API that:
   out field by field with the `#[unredacted]` escape hatch
 * Provides **per-field routing** - one event struct can produce logs and metrics with
   independent field subsets per signal
-* Supports **per-Sink event sampling** through [`EventSampler`][__link2]
+* Supports **event sampling** by wrapping: a sampler is an
+  [`EventProcessor`][__link2] that wraps the processors it
+  samples
 * Integrates with **OpenTelemetry** through pluggable [`EventProcessor`][__link3] implementations
 
 ## Quick Start
@@ -156,7 +158,7 @@ collects all visible entries and passes them to processors along with the event.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbKjbIWh5Saasb3Q6nH8YFiegbx_otY0Te-H0b2d0E4ceQ9gVhZIKCbGRhdGFfcHJpdmFjeWYwLjEzLjOCaG9ic2VydmVkZjAuMzEuMA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb5xXS9u8JC5AbK_-LWHRsESAbXU12i0dQCYgbC92-aHV8QrJhZIKCbGRhdGFfcHJpdmFjeWYwLjEzLjOCaG9ic2VydmVkZjAuMzEuMA
  [__link0]: `emit!`
  [__link1]: https://docs.rs/data_privacy/0.13.3/data_privacy/?search=RedactionEngine
  [__link10]: https://docs.rs/observed/0.31.0/observed/?search=context::Transfer::with_enrichment_for
@@ -164,7 +166,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link12]: https://docs.rs/observed/0.31.0/observed/?search=context::Transferred::enrich
  [__link13]: https://docs.rs/observed/0.31.0/observed/?search=context::Transfer::apply_current_thread
  [__link14]: https://docs.rs/observed/0.31.0/observed/?search=enrichment::EnrichFutureExt::attach
- [__link2]: https://docs.rs/observed/0.31.0/observed/?search=EventSampler
+ [__link2]: https://docs.rs/observed/0.31.0/observed/?search=processing::EventProcessor
  [__link3]: https://docs.rs/observed/0.31.0/observed/?search=processing::EventProcessor
  [__link4]: https://docs.rs/observed/0.31.0/observed/?search=enrichment::EnrichFutureExt::enrich
  [__link5]: https://docs.rs/observed/0.31.0/observed/?search=enrichment::EnrichFnExt::enrich

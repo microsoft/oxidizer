@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use observed::enrichment::{EnrichFnExt, EnrichFutureExt, Enrichment, EnrichmentEntry};
 use observed::metadata::EventDescription;
 use observed::processing::{EventProcessor, EventView};
-use observed::{EventSampler, EventSamplingContext, EventSamplingDecision, FlushError, Sink, Value, emit, event};
+use observed::{FlushError, Sink, Value, emit, event};
 
 #[event("round2.event")]
 #[info("round2 body")]
@@ -192,30 +192,4 @@ fn gamma_round2_wrapper_and_entry_debug_preserve_labels_without_disclosing_secre
         capture.descriptions.lock().unwrap().as_slice(),
         ["observed::processing::event_view::EventView<'_> { name: \"round2.event\", severity: Some(Info), .. }"]
     );
-}
-
-struct DebugSampler;
-
-impl EventSampler for DebugSampler {
-    fn sample(&self, context: &EventSamplingContext<'_>) -> EventSamplingDecision {
-        let debug = format!("{context:?}");
-        assert!(
-            debug.starts_with("observed::sampling::context::EventSamplingContext<'_> { description: "),
-            "{debug}"
-        );
-        assert!(context.processors_interested());
-        EventSamplingDecision::Continue
-    }
-}
-
-#[test]
-fn gamma_round2_sampling_context_debug_labels_its_description() {
-    let capture = Arc::new(Capture::default());
-    let sink = Sink::builder("round2.sampling")
-        .clock(tick::SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH))
-        .processors(vec![Arc::new(Arc::clone(&capture))])
-        .event_sampler(DebugSampler)
-        .build();
-    emit!(sink, Probe);
-    assert_eq!(capture.fields.lock().unwrap().len(), 1);
 }
