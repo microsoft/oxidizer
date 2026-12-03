@@ -37,6 +37,9 @@ mod scalar;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod test_support;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod test_support_tests;
 mod uri;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
