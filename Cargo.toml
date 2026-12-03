@@ -264,6 +264,7 @@ seatbelt_http = { path = "crates/seatbelt_http", default-features = false, versi
 seismograph = { path = "crates/seismograph", default-features = false, version = "0.6.0" }
 seismograph_cli = { path = "crates/seismograph_cli", default-features = false, version = "0.6.0" }
 seismograph_io = { path = "crates/seismograph_io", default-features = false, version = "0.6.0" }
+seismograph_model = { path = "crates/seismograph_model", default-features = false, version = "0.1.0" }
 seismograph_protocol = { path = "crates/seismograph_protocol", default-features = false, version = "0.4.0" }
 seismograph_rallocator = { path = "crates/seismograph_rallocator", default-features = false, version = "0.6.0" }
 seismograph_runtime = { path = "crates/seismograph_runtime", default-features = false, version = "0.6.0" }

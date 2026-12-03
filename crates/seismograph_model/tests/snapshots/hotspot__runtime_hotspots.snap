@@ -1,0 +1,78 @@
+---
+source: crates/seismograph_model/tests/hotspot.rs
+expression: report
+---
+Report {
+    findings: [
+        Finding {
+            severity: High,
+            kind: SlowTaskPoll,
+            title: "Slow task polls",
+            evidence: "1 of 1 tasks exceeded the 10% slow-poll threshold. In those tasks, 10 of 10 polls exceeded 500µs; longest 30ms.",
+            location: "src/task1.rs:7:3",
+            explanation: "These tasks repeatedly held an async worker instead of returning control to other ready tasks.",
+            next_step: "Profile the task created at this site. Move synchronous I/O off the async worker or split long CPU loops into smaller batches. Compare slow-poll frequency under the same load.",
+            score: 30000000,
+            source: Some(
+                Stack(
+                    StackId(
+                        0,
+                    ),
+                ),
+            ),
+        },
+        Finding {
+            severity: High,
+            kind: LongSchedulingDelay,
+            title: "Ready tasks waited for an async worker",
+            evidence: "Recorded ready-to-poll delays: 3; mean 50ms; longest 50ms.",
+            location: "src/task1.rs:7:3",
+            explanation: "This is time waiting to run, not time executing. Other tasks can hold workers in long polls, or the workload can exceed available worker capacity.",
+            next_step: "Check other tasks for long polls. If workers stay busy and CPU is available, test more async workers. If CPU is saturated, add CPU capacity or scale out. Compare scheduling delay at the same load.",
+            score: 50000000,
+            source: Some(
+                Stack(
+                    StackId(
+                        0,
+                    ),
+                ),
+            ),
+        },
+        Finding {
+            severity: High,
+            kind: BlockingQueue,
+            title: "Blocking pool queue delay",
+            evidence: "3 runs. Queue wait: 90ms mean, 90ms longest. Execution: 1.2s longest.",
+            location: "src/task2.rs:7:3",
+            explanation: "Blocking work waited for a worker before it started. If the wait persists at normal load, the blocking pool may be too small.",
+            next_step: "Test more blocking workers at the same load and compare queue wait and request latency. Time the long blocking calls separately: more workers can reduce waiting, not the time each call takes.",
+            score: 90000000,
+            source: Some(
+                Stack(
+                    StackId(
+                        0,
+                    ),
+                ),
+            ),
+        },
+        Finding {
+            severity: Medium,
+            kind: LongAsyncPoll,
+            title: "Long async task polls",
+            evidence: "Recorded poll durations: 10; mean 6.42ms; longest 30ms.",
+            location: "src/task1.rs:7:3",
+            explanation: "This task held a worker during a poll. Adding workers does not shorten that poll.",
+            next_step: "Profile the code run by this task, starting with synchronous I/O and long CPU loops. Compare the longest poll and request latency after moving or splitting that work.",
+            score: 30000000,
+            source: Some(
+                Stack(
+                    StackId(
+                        0,
+                    ),
+                ),
+            ),
+        },
+    ],
+    omitted: 0,
+    capture_warning: None,
+}

@@ -27,6 +27,31 @@ fn empty_observation_defaults_and_freshness_labels_preserve_unknown_state() {
 }
 
 #[test]
+fn observation_sources_have_display_labels() {
+    assert_eq!(
+        [
+            ObservationSource::Unobserved,
+            ObservationSource::Published,
+            ObservationSource::IdleInspection,
+            ObservationSource::Busy,
+            ObservationSource::Unavailable,
+        ]
+        .map(ObservationSource::label),
+        ["Unobserved", "Published", "Idle inspection", "Busy", "Unavailable"]
+    );
+    assert_eq!(
+        [
+            seismograph_rallocator::mimalloc::ObservationSource::Unobserved,
+            seismograph_rallocator::mimalloc::ObservationSource::Published,
+            seismograph_rallocator::mimalloc::ObservationSource::Busy,
+            seismograph_rallocator::mimalloc::ObservationSource::Unavailable,
+        ]
+        .map(seismograph_rallocator::mimalloc::ObservationSource::label),
+        ["Unobserved", "Published", "Busy", "Unavailable"]
+    );
+}
+
+#[test]
 fn inventory_validation_rejects_zero_ids_missing_observations_and_oversized_rows() {
     let mut snapshot = Snapshot {
         owner_count: 1,

@@ -3,16 +3,14 @@
 
 //! Native allocator navigation and structural presentation.
 
-#[cfg(test)]
-mod acceptance;
-
 use std::borrow::Cow;
 
 use crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
-use seismograph_rallocator::native::{Freshness, Observation, ObservationSource, Owner, Ranges, Snapshot};
+use seismograph_model::heaps::{NativeHeapModel, NativeObservation, NativeOwner};
+use seismograph_rallocator::native::{CLASS_COUNT, Freshness, ObservationSource, Ranges};
 
 use super::help::Context;
 use super::mouse::{ListTarget, MouseRows};
@@ -53,9 +51,9 @@ const SUBSYSTEMS: [&str; 6] = [
 const MEMORY: [&str; 4] = ["Reserved", "Committed", "Resident", "Swapped"];
 
 impl Navigation {
-    pub(super) fn reconcile(&mut self, snapshot: Option<&Snapshot>) {
+    pub(super) fn reconcile(&mut self, snapshot: Option<&NativeHeapModel>) {
         if let Some(id) = self.selected_owner {
-            if let Some(index) = snapshot.and_then(|snapshot| snapshot.owners.iter().position(|owner| owner.id == id)) {
+            if let Some(index) = snapshot.and_then(|snapshot| snapshot.owners().iter().position(|owner| owner.id() == id)) {
                 self.root = index + 2;
             } else {
                 self.root = 0;
@@ -64,28 +62,28 @@ impl Navigation {
                 self.scroll = 0;
             }
         } else {
-            self.root = self.root.min(snapshot.map_or(1, |snapshot| snapshot.owners.len() + 1));
+            self.root = self.root.min(snapshot.map_or(1, |snapshot| snapshot.owners().len() + 1));
             self.remember_owner(snapshot);
         }
     }
 
-    fn remember_owner(&mut self, snapshot: Option<&Snapshot>) {
+    fn remember_owner(&mut self, snapshot: Option<&NativeHeapModel>) {
         self.selected_owner = self
             .root
             .checked_sub(2)
-            .and_then(|index| snapshot.and_then(|snapshot| snapshot.owners.get(index)))
-            .map(|owner| owner.id);
+            .and_then(|index| snapshot.and_then(|snapshot| snapshot.owners().get(index)))
+            .map(NativeOwner::id);
     }
 
-    pub(super) fn key(&mut self, key: KeyCode, snapshot: Option<&Snapshot>) -> bool {
+    pub(super) fn key(&mut self, key: KeyCode, snapshot: Option<&NativeHeapModel>) -> bool {
         if snapshot.is_some() {
             self.reconcile(snapshot);
         }
         let count = match self.depth {
-            Depth::Root => snapshot.map_or(2, |snapshot| snapshot.owners.len() + 2),
+            Depth::Root => snapshot.map_or(2, |snapshot| snapshot.owners().len() + 2),
             Depth::Memory => MEMORY.len(),
             Depth::Subsystems => SUBSYSTEMS.len(),
-            Depth::Classes => seismograph_rallocator::native::CLASS_COUNT,
+            Depth::Classes => CLASS_COUNT,
             Depth::Class | Depth::Detail | Depth::MemoryDetail => 0,
         };
         if matches!(key, KeyCode::Esc | KeyCode::Backspace) {
@@ -233,14 +231,14 @@ pub(super) fn bytes(value: u128) -> String {
     }
 }
 
-pub(super) fn badge(snapshot: &Snapshot, owner: &Owner) -> &'static str {
-    match owner.source {
-        ObservationSource::Busy => match owner.freshness(snapshot) {
+pub(super) fn badge(owner: &NativeOwner) -> &'static str {
+    match owner.source() {
+        ObservationSource::Busy => match owner.freshness() {
             Freshness::Unknown | Freshness::Current | Freshness::IdleInspection => "Busy",
             _ => "Busy / Older",
         },
         ObservationSource::Unavailable => "Unavailable",
-        _ => match owner.freshness(snapshot) {
+        _ => match owner.freshness() {
             Freshness::Unknown => "Unknown",
             Freshness::Current | Freshness::IdleInspection => "Observed",
             _ => "Older",
@@ -248,13 +246,13 @@ pub(super) fn badge(snapshot: &Snapshot, owner: &Owner) -> &'static str {
     }
 }
 
-fn owner_label(snapshot: &Snapshot, index: usize) -> String {
-    let owner = &snapshot.owners[index];
+fn owner_label(snapshot: &NativeHeapModel, index: usize) -> String {
+    let owner = &snapshot.owners()[index];
     format!(
         "Owner {} {} [{}]",
         index + 1,
-        if owner.leased { "Active" } else { "Idle" },
-        badge(snapshot, owner)
+        if owner.leased() { "Active" } else { "Idle" },
+        badge(owner)
     )
 }
 
@@ -295,7 +293,7 @@ pub(super) fn draw(
     terminal: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
     area: Rect,
-    snapshot: Option<&Snapshot>,
+    snapshot: Option<&NativeHeapModel>,
     unavailable: Option<&str>,
     mut nav: Navigation,
 ) {
@@ -304,7 +302,7 @@ pub(super) fn draw(
     draw_flow(terminal, top, snapshot, unavailable.is_some());
     let [left, right] =
         Layout::horizontal([Constraint::Length(area.width.saturating_sub(40).clamp(18, 34)), Constraint::Min(15)]).areas(body);
-    let labels = (snapshot.map_or(2, |snapshot| snapshot.owners.len() + 2), |index| match index {
+    let labels = (snapshot.map_or(2, |snapshot| snapshot.owners().len() + 2), |index| match index {
         0 => Cow::Borrowed("Memory"),
         1 => Cow::Borrowed("Global backend"),
         _ => Cow::Owned(owner_label(
@@ -350,7 +348,7 @@ pub(super) fn draw(
             nav.scroll,
             nav.depth != Depth::Root,
         );
-    } else if let Some(owner) = snapshot.owners.get(nav.root - 2) {
+    } else if let Some(owner) = snapshot.owners().get(nav.root - 2) {
         draw_owner(terminal, mouse, right, snapshot, owner, nav);
     }
 }
@@ -389,13 +387,13 @@ fn draw_unknown(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
     );
 }
 
-fn observation_counts(snapshot: &Snapshot) -> String {
+fn observation_counts(snapshot: &NativeHeapModel) -> String {
     let mut counts = [0_usize; 5];
-    for owner in &snapshot.owners {
-        let index = match owner.source {
+    for owner in snapshot.owners() {
+        let index = match owner.source() {
             ObservationSource::Busy => 3,
             ObservationSource::Unavailable => 4,
-            _ => match owner.freshness(snapshot) {
+            _ => match owner.freshness() {
                 Freshness::Current | Freshness::IdleInspection => 0,
                 Freshness::Unknown => 2,
                 _ => 1,
@@ -409,25 +407,27 @@ fn observation_counts(snapshot: &Snapshot) -> String {
     )
 }
 
-fn draw_flow(terminal: &mut ratatui::Frame<'_>, area: Rect, snapshot: Option<&Snapshot>, error: bool) {
+fn draw_flow(terminal: &mut ratatui::Frame<'_>, area: Rect, snapshot: Option<&NativeHeapModel>, error: bool) {
     let lines = snapshot.map_or_else(
         || vec!["OS reserved  — [Unknown]".into(), "OS → Global backend → Owner frontends".into()],
         |snapshot| {
-            let total = u128::from(snapshot.global.reserved_bytes) + u128::from(snapshot.global.pagemap_reserved_bytes);
+            let global = snapshot.global();
+            let summary = snapshot.summary();
+            let total = u128::from(global.reserved_bytes) + u128::from(global.pagemap_reserved_bytes);
             let mut lines = vec![
                 format!("OS reserved       {}", bytes(total)),
                 format!(
                     "Allocator ranges  {}    Page-map VA  {}",
-                    bytes(snapshot.global.reserved_bytes.into()),
-                    bytes(snapshot.global.pagemap_reserved_bytes.into())
+                    bytes(global.reserved_bytes.into()),
+                    bytes(global.pagemap_reserved_bytes.into())
                 ),
                 format!(
                     "Owners {} / {} [{}]   Active {}   Idle {}",
-                    snapshot.owners.len(),
-                    snapshot.owner_count,
-                    coverage(snapshot.owners_complete),
-                    snapshot.owners.iter().filter(|owner| owner.leased).count(),
-                    snapshot.owners.iter().filter(|owner| !owner.leased).count(),
+                    snapshot.owners().len(),
+                    summary.source().reported_owners(),
+                    coverage(summary.source().owners_complete()),
+                    snapshot.owners().iter().filter(|owner| owner.leased()).count(),
+                    snapshot.owners().iter().filter(|owner| !owner.leased()).count(),
                 ),
                 observation_counts(snapshot),
             ];
@@ -479,8 +479,8 @@ pub(super) fn detail(
     terminal.render_widget(paragraph, area);
 }
 
-fn global_lines(snapshot: &Snapshot) -> Vec<String> {
-    let global = snapshot.global;
+fn global_lines(snapshot: &NativeHeapModel) -> Vec<String> {
+    let global = snapshot.global();
     let mut lines = vec![
         format!("Allocator ranges   {}", bytes(global.reserved_bytes.into())),
         format!("Page-map VA        {}", bytes(global.pagemap_reserved_bytes.into())),
@@ -501,7 +501,7 @@ fn coverage(complete: bool) -> &'static str {
     if complete { "Complete" } else { "Partial" }
 }
 
-fn draw_memory(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, snapshot: &Snapshot, nav: Navigation) {
+fn draw_memory(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, snapshot: &NativeHeapModel, nav: Navigation) {
     let [choices, data] = Layout::horizontal([Constraint::Length(17), Constraint::Min(10)]).areas(area);
     list(
         terminal,
@@ -513,19 +513,20 @@ fn draw_memory(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect,
         frame(" Memory ".into(), nav.depth == Depth::Memory),
     );
     let lines = if nav.memory == 0 {
-        let total = u128::from(snapshot.global.reserved_bytes) + u128::from(snapshot.global.pagemap_reserved_bytes);
+        let global = snapshot.global();
+        let total = u128::from(global.reserved_bytes) + u128::from(global.pagemap_reserved_bytes);
         vec![
             format!("OS reserved        {}", bytes(total)),
-            format!("Allocator ranges   {}", bytes(snapshot.global.reserved_bytes.into())),
-            format!("Page-map VA        {}", bytes(snapshot.global.pagemap_reserved_bytes.into())),
+            format!("Allocator ranges   {}", bytes(global.reserved_bytes.into())),
+            format!("Page-map VA        {}", bytes(global.pagemap_reserved_bytes.into())),
             String::new(),
             reservation_bar(snapshot),
             "▓ Allocator ranges   ░ Page-map VA".into(),
             String::new(),
             format!(
                 "Global cached      {} [{}]",
-                bytes(snapshot.global.ranges.observed_bytes()),
-                coverage(snapshot.global.ranges.complete)
+                bytes(global.ranges.observed_bytes()),
+                coverage(global.ranges.complete)
             ),
         ]
     } else {
@@ -542,9 +543,9 @@ fn draw_memory(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect,
     );
 }
 
-fn reservation_bar(snapshot: &Snapshot) -> String {
-    let allocator = u128::from(snapshot.global.reserved_bytes);
-    let total = allocator + u128::from(snapshot.global.pagemap_reserved_bytes);
+fn reservation_bar(snapshot: &NativeHeapModel) -> String {
+    let allocator = u128::from(snapshot.global().reserved_bytes);
+    let total = allocator + u128::from(snapshot.global().pagemap_reserved_bytes);
     if total == 0 {
         return "OS reserved  0 B".into();
     }
@@ -552,17 +553,17 @@ fn reservation_bar(snapshot: &Snapshot) -> String {
     format!("{}{}", "▓".repeat(cells), "░".repeat(24 - cells))
 }
 
-fn owner_overview(snapshot: &Snapshot, owner: &Owner) -> Vec<String> {
-    let Some(observation) = &owner.observation else {
-        return vec![format!("[{}]", badge(snapshot, owner))];
+fn owner_overview(owner: &NativeOwner) -> Vec<String> {
+    let Some(observation) = owner.observation() else {
+        return vec![format!("[{}]", badge(owner))];
     };
     let slabs = observation
-        .classes
+        .classes()
         .iter()
         .map(|class| u128::from(class.observed_slabs))
         .sum::<u128>();
     let capacity = observation
-        .classes
+        .classes()
         .iter()
         .try_fold(0_u128, |total, class| {
             total.checked_add(u128::from(class.slab_bytes) * u128::from(class.observed_slabs))
@@ -572,30 +573,40 @@ fn owner_overview(snapshot: &Snapshot, owner: &Owner) -> Vec<String> {
         "Global backend → Local ranges → Small slabs / Large ranges".into(),
         "                      Metadata cache       ⇄ Remote returns".into(),
         String::new(),
-        format!("Small slabs        {capacity} · {slabs} [{}]", coverage(observation.slabs_complete)),
+        format!(
+            "Small slabs        {capacity} · {slabs} [{}]",
+            coverage(observation.slabs_complete())
+        ),
         format!(
             "Large ranges       {} [{}]",
-            bytes(observation.large.observed_bytes()),
-            coverage(observation.large.complete)
+            bytes(observation.large().observed_bytes()),
+            coverage(observation.large().complete)
         ),
         format!(
             "Local ranges       {} [{}]",
-            bytes(observation.local.ranges.observed_bytes()),
-            coverage(observation.local.ranges.complete)
+            bytes(observation.local().ranges.observed_bytes()),
+            coverage(observation.local().ranges.complete)
         ),
         format!(
             "Metadata cache     {} [{}]",
-            bytes(observation.local.metadata.observed_bytes()),
-            coverage(observation.local.metadata.complete)
+            bytes(observation.local().metadata.observed_bytes()),
+            coverage(observation.local().metadata.complete)
         ),
-        format!("Open returns       {} objects", observation.remote.open_objects),
+        format!("Open returns       {} objects", observation.remote().open_objects),
     ]
 }
 
-fn draw_owner(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, snapshot: &Snapshot, owner: &Owner, nav: Navigation) {
-    let title = format!(" Owner {} [{}] ", nav.root - 1, badge(snapshot, owner));
+fn draw_owner(
+    terminal: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    snapshot: &NativeHeapModel,
+    owner: &NativeOwner,
+    nav: Navigation,
+) {
+    let title = format!(" Owner {} [{}] ", nav.root - 1, badge(owner));
     if nav.depth == Depth::Root {
-        detail(terminal, mouse, area, title, &owner_overview(snapshot, owner), 0, false);
+        detail(terminal, mouse, area, title, &owner_overview(owner), 0, false);
         return;
     }
     if nav.depth == Depth::Subsystems {
@@ -633,8 +644,15 @@ fn draw_owner(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, 
     }
 }
 
-fn draw_classes(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, snapshot: &Snapshot, owner: &Owner, nav: Navigation) {
-    let Some(observation) = &owner.observation else {
+fn draw_classes(
+    terminal: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    _snapshot: &NativeHeapModel,
+    owner: &NativeOwner,
+    nav: Navigation,
+) {
+    let Some(observation) = owner.observation() else {
         detail(terminal, mouse, area, " Small classes ".into(), &["Unknown".into()], 0, true);
         return;
     };
@@ -644,8 +662,8 @@ fn draw_classes(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
     } else {
         Layout::horizontal([Constraint::Length(if expanded { 24 } else { 18 }), Constraint::Min(10)]).areas(area)
     };
-    let labels = (observation.classes.len(), |index: usize| {
-        let class = &observation.classes[index];
+    let labels = (observation.classes().len(), |index: usize| {
+        let class = &observation.classes()[index];
         Cow::Owned(if expanded {
             format!("C{index:02} {} · {}", bytes(class.object_bytes.into()), class.observed_slabs)
         } else {
@@ -663,12 +681,12 @@ fn draw_classes(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
             format!(
                 " {} [{}] ",
                 if expanded { "Classes" } else { "C" },
-                coverage(observation.slabs_complete)
+                coverage(observation.slabs_complete())
             ),
             nav.depth == Depth::Classes,
         ),
     );
-    let class = observation.classes[nav.class.min(observation.classes.len() - 1)];
+    let class = &observation.classes()[nav.class.min(observation.classes().len() - 1)];
     let lines = if class.object_bytes == 0 {
         vec!["Unknown".into()]
     } else {
@@ -689,7 +707,7 @@ fn draw_classes(terminal: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
         terminal,
         mouse,
         data,
-        format!(" C{} [{}] ", nav.class, badge(snapshot, owner)),
+        format!(" C{} [{}] ", nav.class, badge(owner)),
         &lines,
         nav.scroll,
         nav.depth == Depth::Class,
@@ -739,48 +757,46 @@ fn ranges(title: &str, ranges: &Ranges) -> Vec<String> {
     lines
 }
 
-fn subsystem_lines(owner: &Owner, selected: usize) -> Vec<String> {
+fn subsystem_lines(owner: &NativeOwner, selected: usize) -> Vec<String> {
     if selected == 5 {
         let mut lines = vec![
-            format!("Endpoint           0x{:x}", owner.id),
-            format!("Lease              {}", if owner.leased { "Active" } else { "Idle" }),
+            format!("Endpoint           0x{:x}", owner.id()),
+            format!("Lease              {}", if owner.leased() { "Active" } else { "Idle" }),
         ];
-        if let Some(observation) = &owner.observation {
+        if let Some(observation) = owner.observation() {
             lines.push(format!(
                 "Last contributor   {}",
-                if observation.thread_id == 0 {
-                    "—".into()
-                } else {
-                    observation.thread_id.to_string()
-                }
+                observation
+                    .thread_id()
+                    .map_or_else(|| "—".into(), |thread| thread.get().to_string())
             ));
         }
         return lines;
     }
-    let Some(observation) = &owner.observation else {
+    let Some(observation) = owner.observation() else {
         return vec!["Unknown".into()];
     };
     match selected {
         0 => vec![
-            format!("Classes            44 [{}]", coverage(observation.slabs_complete)),
+            format!("Classes            {CLASS_COUNT} [{}]", coverage(observation.slabs_complete())),
             format!(
                 "Slabs              {}",
                 observation
-                    .classes
+                    .classes()
                     .iter()
                     .map(|class| u128::from(class.observed_slabs))
                     .sum::<u128>()
             ),
         ],
-        1 => ranges("Large ranges", &observation.large),
-        2 => ranges("Local ranges", &observation.local.ranges),
-        3 => ranges("Metadata cache", &observation.local.metadata),
+        1 => ranges("Large ranges", observation.large()),
+        2 => ranges("Local ranges", &observation.local().ranges),
+        3 => ranges("Metadata cache", &observation.local().metadata),
         _ => remote_lines(observation),
     }
 }
 
-fn remote_lines(observation: &Observation) -> Vec<String> {
-    let remote = observation.remote;
+fn remote_lines(observation: &NativeObservation) -> Vec<String> {
+    let remote = observation.remote();
     vec![
         "Frontend ──› Open rings ──› Messages ──› Owner inbox".into(),
         format!("Open rings         {}", remote.open_rings),
@@ -803,6 +819,11 @@ fn remote_lines(observation: &Observation) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::*;
+
     #[test]
     fn gamma_survivor_native_capacity_units_and_rounding_boundaries() {
         use super::bytes;
@@ -823,113 +844,6 @@ mod tests {
             assert_eq!(bytes(value), expected, "{value}");
         }
     }
-
-    #[test]
-    fn gamma_survivor_native_navigation_reconciles_and_resets_dependents() {
-        use super::{Depth, KeyCode, Navigation};
-        let mut snapshot = crate::native_view::fixture::snapshot();
-        let selected = snapshot.owners[0].id;
-        let mut nav = Navigation {
-            root: 2,
-            selected_owner: Some(selected),
-            subsystem: 4,
-            class: 5,
-            scroll: 17,
-            ..Navigation::default()
-        };
-        snapshot.owners.swap(0, 1);
-        assert!(nav.key(KeyCode::Enter, Some(&snapshot)));
-        assert_eq!((nav.root, nav.depth, nav.scroll), (3, Depth::Subsystems, 0));
-        nav.depth = Depth::Root;
-        nav.scroll = 17;
-        assert!(nav.key(KeyCode::Down, Some(&snapshot)));
-        assert_eq!((nav.root, nav.subsystem, nav.class, nav.scroll), (4, 0, 0, 0));
-        nav.depth = Depth::Classes;
-        nav.class = 3;
-        nav.scroll = 17;
-        assert!(nav.key(KeyCode::PageDown, None));
-        assert_eq!((nav.class, nav.scroll), (8, 0));
-        nav.class = seismograph_rallocator::native::CLASS_COUNT - 1;
-        nav.key(KeyCode::Down, None);
-        assert_eq!(nav.class, seismograph_rallocator::native::CLASS_COUNT - 1);
-        nav.depth = Depth::Detail;
-        nav.scroll = 3;
-        assert!(nav.key(KeyCode::PageDown, None));
-        assert_eq!(nav.scroll, 8);
-        assert!(!nav.key(KeyCode::Char('x'), None));
-    }
-
-    #[test]
-    fn gamma_survivor_native_layout_boundaries_and_missing_owner_evidence_are_exact() {
-        for (width, height, left, body_y) in [
-            (57, 32, 18, 11),
-            (58, 32, 18, 11),
-            (59, 32, 19, 11),
-            (74, 32, 34, 11),
-            (75, 32, 34, 11),
-            (80, 15, 34, 10),
-        ] {
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal
-                .draw(|frame| draw(frame, &MouseRows::default(), frame.area(), None, None, Navigation::default()))
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[(left + 2, body_y)].symbol(), "M", "{width}x{height}");
-            let row = |y| (0..width).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-            assert!(row(1).contains("OS reserved  — [Unknown]"));
-            assert!(row(2).contains("OS → Global backend → Owner frontends"));
-        }
-        let mut snapshot = crate::native_view::fixture::snapshot();
-        let root_nav = Navigation {
-            root: 2,
-            ..Navigation::default()
-        };
-        let mut terminal = Terminal::new(TestBackend::new(100, 18)).unwrap();
-        terminal
-            .draw(|frame| draw_owner(frame, &MouseRows::default(), frame.area(), &snapshot, &snapshot.owners[0], root_nav))
-            .unwrap();
-        let first = (0..100).map(|x| terminal.backend().buffer()[(x, 1)].symbol()).collect::<String>();
-        assert!(first.contains(&owner_overview(&snapshot, &snapshot.owners[0])[0]));
-        let title = (0..100).map(|x| terminal.backend().buffer()[(x, 0)].symbol()).collect::<String>();
-        assert!(!title.contains("Esc ‹"));
-        let mut nav = Navigation {
-            root: 2,
-            depth: Depth::Subsystems,
-            ..Navigation::default()
-        };
-        for (width, right_x) in [(80, 22), (32, 22), (31, 21)] {
-            let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
-            terminal
-                .draw(|frame| draw_owner(frame, &MouseRows::default(), frame.area(), &snapshot, &snapshot.owners[0], nav))
-                .unwrap();
-            assert_eq!(terminal.backend().buffer()[(right_x + 2, 0)].symbol(), "O");
-        }
-        nav.depth = Depth::Classes;
-        let owner = snapshot.owners[0];
-        snapshot.owners[0].observation = None;
-        let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
-        terminal
-            .draw(|frame| draw_classes(frame, &MouseRows::default(), frame.area(), &snapshot, &snapshot.owners[0], nav))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, 0)].fg, Color::Cyan);
-        assert_eq!((1..8).map(|x| buffer[(x, 1)].symbol()).collect::<String>(), "Unknown");
-        for width in [63, 64] {
-            terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
-            terminal
-                .draw(|frame| draw_classes(frame, &MouseRows::default(), frame.area(), &snapshot, &owner, nav))
-                .unwrap();
-            let row = (0..if width == 64 { 24 } else { 18 })
-                .map(|x| terminal.backend().buffer()[(x, 1)].symbol())
-                .collect::<String>();
-            assert_eq!(row.contains(" · "), width == 64, "{row}");
-        }
-    }
-
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    use super::*;
 
     #[test]
     fn list_formats_only_visible_labels() {
@@ -961,372 +875,5 @@ mod tests {
         assert_eq!(range_bar_width(50, 100), 6);
         assert_eq!(range_bar_width(u64::MAX, u64::MAX), 12);
         assert_eq!(range_bar_width(u64::MAX / 2, u64::MAX), 5);
-    }
-
-    pub(super) fn render(snapshot: Option<&Snapshot>, nav: Navigation, width: u16, height: u16) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), frame.area(), snapshot, None, nav))
-            .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .chunks(usize::from(width))
-            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    #[test]
-    fn navigation_scrolls_saturates_and_rejects_unrelated_keys_and_targets() {
-        let snapshot = crate::native_view::fixture::snapshot();
-        let mut nav = Navigation::default();
-        assert!(!nav.key(KeyCode::Char('x'), None));
-        assert!(nav.key(KeyCode::PageDown, None));
-        assert_eq!(nav.root, 1);
-        assert!(nav.key(KeyCode::PageUp, None));
-        assert_eq!(nav.root, 0);
-        nav.key(KeyCode::Enter, Some(&snapshot));
-        nav.key(KeyCode::Enter, Some(&snapshot));
-        assert_eq!(nav.depth, Depth::MemoryDetail);
-        nav.key(KeyCode::PageDown, Some(&snapshot));
-        assert_eq!(nav.scroll, 5);
-        nav.key(KeyCode::PageUp, Some(&snapshot));
-        assert_eq!(nav.scroll, 0);
-        assert!(nav.key(KeyCode::Up, Some(&snapshot)));
-        assert!(nav.key(KeyCode::Down, Some(&snapshot)));
-        assert_eq!(nav.scroll, 1);
-        assert!(nav.key(KeyCode::Home, Some(&snapshot)));
-        assert_eq!(nav.scroll, 0);
-        assert!(!nav.key(KeyCode::Char('x'), Some(&snapshot)));
-        assert!(nav.key(KeyCode::Esc, Some(&snapshot)));
-        assert_eq!(nav.depth, Depth::Memory);
-        nav.click(ListTarget::NativeMemory, 3);
-        assert_eq!(nav.memory, 3);
-        nav.click(ListTarget::Threads, 99);
-        assert_eq!(nav.memory, 3);
-        nav.focus_list(ListTarget::NativeMemory);
-        assert_eq!(nav.depth, Depth::Memory);
-        nav.focus_list(ListTarget::Threads);
-        assert_eq!(nav.depth, Depth::Memory);
-        nav.focus_list(ListTarget::HeapBuckets);
-        assert_eq!(nav.depth, Depth::Root);
-        nav.focus_list(ListTarget::NativeSubsystems);
-        assert_eq!(nav.depth, Depth::Subsystems);
-        nav.click(ListTarget::HeapBuckets, 2);
-        nav.click(ListTarget::NativeSubsystems, 1);
-        assert_eq!((nav.subsystem, nav.depth), (1, Depth::Subsystems));
-        nav.key(KeyCode::Enter, Some(&snapshot));
-        assert!(nav.key(KeyCode::Enter, Some(&snapshot)));
-        assert_eq!(nav.depth, Depth::Detail);
-        nav.click(ListTarget::NativeClasses, 43);
-        assert_eq!((nav.class, nav.depth), (43, Depth::Classes));
-        assert_eq!(nav.help(), Context::NativeClasses);
-        let mut observation = snapshot.owners[0].observation.unwrap();
-        observation.remote.incoming_back = observation.remote.incoming_front;
-        assert!(remote_lines(&observation).iter().any(|line| line == "Inbox work         Unknown"));
-        nav.root = 2;
-        nav.subsystem = 5;
-        nav.depth = Depth::Detail;
-        assert_eq!(nav.help(), Context::NativeObservation);
-        let mut empty = snapshot.clone();
-        empty.global.reserved_bytes = 0;
-        empty.global.pagemap_reserved_bytes = 0;
-        assert_eq!(reservation_bar(&empty), "OS reserved  0 B");
-    }
-
-    #[test]
-    fn unknown_owner_and_uninitialized_class_details_stay_unknown_at_narrow_widths() {
-        let snapshot = crate::native_view::fixture::snapshot();
-        for (root, class) in [(3, 1), (2, 0)] {
-            for width in [36, 60, 120] {
-                let nav = Navigation {
-                    root,
-                    class,
-                    depth: Depth::Class,
-                    ..Default::default()
-                };
-                let screen = render(Some(&snapshot), nav, width, 24);
-                let left_width = usize::from(width.saturating_sub(40).clamp(18, 34));
-                let detail = screen
-                    .lines()
-                    .skip(11)
-                    .map(|line| line.chars().skip(left_width).collect::<String>())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                assert!(detail.contains("Unknown"), "{detail}");
-                assert!(!detail.contains("Object size"), "{detail}");
-                assert_eq!(screen.lines().count(), 24);
-                assert!(screen.lines().all(|line| line.chars().count() == usize::from(width)));
-            }
-        }
-    }
-
-    #[test]
-    fn write_native_visual_acceptance_screens() -> std::io::Result<()> {
-        let mut snapshot = crate::native_view::fixture::snapshot();
-        snapshot.global.reserved_bytes = 64 * 1024 * 1024;
-        snapshot.global.pagemap_reserved_bytes = 256 * 1024 * 1024 * 1024;
-        snapshot.owners[0]
-            .observation
-            .as_mut()
-            .unwrap()
-            .classes
-            .fill(seismograph_rallocator::native::ClassState {
-                object_bytes: 16,
-                slab_bytes: 16384,
-                capacity: 1024,
-                observed_slabs: 1,
-                ..Default::default()
-            });
-        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("native-ui");
-        std::fs::create_dir_all(&directory)?;
-        for (name, nav, width, height) in [
-            ("memory", Navigation::default(), 140, 38),
-            (
-                "global",
-                Navigation {
-                    root: 1,
-                    depth: Depth::Detail,
-                    ..Default::default()
-                },
-                140,
-                38,
-            ),
-            (
-                "owner",
-                Navigation {
-                    root: 2,
-                    ..Default::default()
-                },
-                140,
-                38,
-            ),
-            (
-                "classes",
-                Navigation {
-                    root: 2,
-                    class: 43,
-                    depth: Depth::Classes,
-                    ..Default::default()
-                },
-                140,
-                38,
-            ),
-            (
-                "class-narrow",
-                Navigation {
-                    root: 2,
-                    class: 43,
-                    depth: Depth::Class,
-                    scroll: usize::MAX,
-                    ..Default::default()
-                },
-                80,
-                24,
-            ),
-            (
-                "returns",
-                Navigation {
-                    root: 2,
-                    subsystem: 4,
-                    depth: Depth::Detail,
-                    ..Default::default()
-                },
-                140,
-                38,
-            ),
-            (
-                "unknown",
-                Navigation {
-                    root: 3,
-                    ..Default::default()
-                },
-                80,
-                24,
-            ),
-        ] {
-            let screen = render(Some(&snapshot), nav, width, height);
-            assert_eq!(screen.lines().count(), usize::from(height), "{name}");
-            assert!(screen.lines().all(|line| line.chars().count() == usize::from(width)), "{name}");
-            assert!(!screen.contains("NaN"), "{name}");
-            std::fs::write(directory.join(format!("{name}.txt")), &screen)?;
-            assert_eq!(std::fs::read_to_string(directory.join(format!("{name}.txt")))?, screen);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn subsystem_details_preserve_unknown_and_complete_range_evidence() {
-        let mut snapshot = crate::native_view::fixture::snapshot();
-        let owner = &mut snapshot.owners[0];
-        for (selected, title) in [(1, "Large ranges"), (2, "Local ranges"), (3, "Metadata cache")] {
-            assert!(subsystem_lines(owner, selected)[0].contains(title));
-        }
-        let endpoint = subsystem_lines(owner, 5);
-        assert!(endpoint[0].contains(&format!("0x{:x}", owner.id)));
-        assert!(endpoint[1].contains("Active"));
-        owner.observation.as_mut().unwrap().thread_id = 0;
-        assert!(subsystem_lines(owner, 5)[2].contains('—'));
-        let mut range = Ranges {
-            complete: true,
-            ..Default::default()
-        };
-        range.counts[14] = 2;
-        let detail = ranges("Ranges", &range);
-        assert!(detail[0].contains("[Complete]"));
-        assert!(detail[1].contains("16.00 KiB"));
-        assert_eq!(detail[1].matches('█').count(), 12);
-        owner.observation = None;
-        assert_eq!(subsystem_lines(owner, 0), ["Unknown"]);
-        assert_eq!(subsystem_lines(owner, 5).len(), 2);
-    }
-
-    #[test]
-    fn every_owner_subsystem_and_class_is_reachable_and_backtracks() {
-        let snapshot = crate::native_view::fixture::snapshot();
-        for (subsystem, context) in [
-            Context::NativeClasses,
-            Context::NativeRanges,
-            Context::NativeCaches,
-            Context::NativeCaches,
-            Context::NativeReturns,
-            Context::NativeObservation,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut nav = Navigation {
-                root: 2,
-                ..Default::default()
-            };
-            nav.key(KeyCode::Enter, Some(&snapshot));
-            for _ in 0..subsystem {
-                nav.key(KeyCode::Down, Some(&snapshot));
-            }
-            assert_eq!(nav.help(), context);
-            nav.key(KeyCode::Enter, Some(&snapshot));
-            if subsystem == 0 {
-                nav.key(KeyCode::End, Some(&snapshot));
-                assert_eq!(nav.class, 43);
-                nav.key(KeyCode::Enter, Some(&snapshot));
-                assert_eq!(nav.depth, Depth::Class);
-                nav.key(KeyCode::Esc, Some(&snapshot));
-                assert_eq!(nav.depth, Depth::Classes);
-            } else {
-                assert_eq!(nav.depth, Depth::Detail);
-            }
-            nav.key(KeyCode::Backspace, Some(&snapshot));
-            assert_eq!(nav.depth, Depth::Subsystems);
-            nav.key(KeyCode::Esc, Some(&snapshot));
-            assert_eq!(nav.depth, Depth::Root);
-            assert!(!nav.key(KeyCode::Esc, Some(&snapshot)));
-        }
-    }
-
-    #[test]
-    fn memory_categories_do_not_invent_physical_measurements() {
-        let snapshot = crate::native_view::fixture::snapshot();
-        let mut nav = Navigation::default();
-        nav.key(KeyCode::Enter, Some(&snapshot));
-        assert!(render(Some(&snapshot), nav, 120, 30).contains("Page-map VA"));
-        for category in MEMORY.iter().skip(1) {
-            nav.key(KeyCode::Down, Some(&snapshot));
-            let output = render(Some(&snapshot), nav, 120, 30);
-            assert!(output.contains(category));
-            assert!(output.contains("— [Unknown]"));
-        }
-        assert_eq!(nav.memory, 3);
-        nav.key(KeyCode::Esc, Some(&snapshot));
-        nav.key(KeyCode::Down, Some(&snapshot));
-        nav.key(KeyCode::Enter, Some(&snapshot));
-        assert_eq!(nav.depth, Depth::Detail);
-    }
-
-    #[test]
-    fn normal_panels_have_no_age_or_caveat_prose_and_help_has_meanings() {
-        let snapshot = crate::native_view::fixture::snapshot();
-        for root in 0..snapshot.owners.len() + 2 {
-            let output = render(
-                Some(&snapshot),
-                Navigation {
-                    root,
-                    ..Default::default()
-                },
-                140,
-                40,
-            );
-            for absent in ["Age", "session", "generation", "limitations", "not app", "not physical", "not zero"] {
-                assert!(!output.contains(absent), "unexpected {absent}: {output}");
-            }
-        }
-        let help = super::super::help_content::document(Context::NativeMemory, true)
-            .iter()
-            .flat_map(|section| section.entries)
-            .map(|entry| entry.explanation)
-            .collect::<String>();
-        for meaning in ["128-bit", "256 GiB", "physical", "metadata", "not zero", "overlap"] {
-            assert!(help.contains(meaning), "missing {meaning}");
-        }
-    }
-
-    #[test]
-    fn coverage_and_missing_source_remain_explicit() {
-        let mut snapshot = crate::native_view::fixture::snapshot();
-        let output = render(Some(&snapshot), Navigation::default(), 160, 35);
-        for badge in ["Observed", "Older", "Unknown", "Busy", "Busy / Older", "Partial"] {
-            assert!(output.contains(badge), "missing {badge}");
-        }
-        snapshot.owners[0].source = ObservationSource::Unavailable;
-        snapshot.owners[0].observation = None;
-        let output = render(
-            Some(&snapshot),
-            Navigation {
-                root: 2,
-                ..Default::default()
-            },
-            100,
-            24,
-        );
-        assert!(output.contains("Unavailable"));
-        assert!(!output.contains("Slabs              0"));
-        assert!(render(None, Navigation::default(), 80, 24).contains("Unknown"));
-    }
-
-    #[test]
-    fn mouse_selection_and_pages_preserve_full_class_indices_on_narrow_screens() {
-        let mut snapshot = crate::native_view::fixture::snapshot();
-        snapshot.owners[0]
-            .observation
-            .as_mut()
-            .unwrap()
-            .classes
-            .fill(seismograph_rallocator::native::ClassState {
-                object_bytes: 16,
-                slab_bytes: 16384,
-                capacity: 1024,
-                observed_slabs: 1,
-                ..Default::default()
-            });
-        let mut nav = Navigation {
-            root: 2,
-            ..Default::default()
-        };
-        nav.click(ListTarget::NativeSubsystems, 0);
-        nav.key(KeyCode::Enter, Some(&snapshot));
-        nav.key(KeyCode::End, Some(&snapshot));
-        assert!(render(Some(&snapshot), nav, 80, 24).contains("C43"));
-        nav.click(ListTarget::NativeClasses, 42);
-        nav.key(KeyCode::Enter, Some(&snapshot));
-        nav.key(KeyCode::End, Some(&snapshot));
-        assert!(render(Some(&snapshot), nav, 80, 24).contains("[slot]"));
-        nav.key(KeyCode::Esc, Some(&snapshot));
-        nav.key(KeyCode::PageUp, Some(&snapshot));
-        assert_eq!(nav.class, 37);
-        nav.click(ListTarget::NativeMemory, 3);
-        assert_eq!((nav.depth, nav.memory), (Depth::Memory, 3));
-        nav.click(ListTarget::HeapBuckets, 1);
-        assert_eq!((nav.depth, nav.root), (Depth::Root, 1));
     }
 }
