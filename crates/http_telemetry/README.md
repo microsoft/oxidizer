@@ -257,12 +257,12 @@ Each event has the [attributes](#metric-httpclientrequestduration) of its metric
 |`http.client.request.duration`|double|HTTP request duration in seconds.|`0.012`|In the events other than the total events.|
 |`http.client.request.total_duration`|double|HTTP request duration in seconds.|`0.012`|In the total events.|
 |`http.request.method_original`|string|The method of the request.|`PURGE`|If `http.request.method` is `_OTHER`.|
-|`url.full`|string|The URI of the request, without a user name and a password, and without the port 80 of `http` and the port 443 of `https`. The path and the query are redacted by the redactor of each processor. Each part of a [templated][__link26] path is redacted according to its data class. A path without a template is redacted as a whole with its query, according to [`Uri::DATA_CLASS`][__link27].|`https://example.com/api/v1/books/1`|If the request URI has a scheme and a host, or a path. A `CONNECT` request to `example.com:443` has neither.|
+|`url.full`|string|The URI of the request, without the port 80 of `http` and the port 443 of `https`. The scheme, the host, the port and the path of the [base URI][__link26] are written as is. The path and the query after them are redacted by the redactor of each processor. Each part of a [templated][__link27] path is redacted according to its data class. A path without a template is redacted as a whole with its query, according to [`Uri::DATA_CLASS`][__link28].|`https://example.com/api/v1/books/1`|If the request URI has a scheme and a host, or a path. A `CONNECT` request to `example.com:443` has neither.|
 |`exception.message`|string|The message of the error that the handler returned.|`the review has no text`|If the handler returned an error.|
-|`http.request.header.<name>`|string|The value of a [configured request header][__link28], as on the server.|`0f3a9c`|If the request has the header when it reaches the layer.|
-|`http.response.header.<name>`|string|The value of a [configured response header][__link29], as on the server.|`120`|If the handler returned a response with the header.|
-|`http.request.body.content`|string|The start of the request body, as on the server.|`{"stars":5}`|If the [request body media types][__link30] cover the `Content-Type` of the request.|
-|`http.response.body.content`|string|The start of the response body, up to the size limit, as text, as on the server. It holds only the bytes that the caller read before it dropped the body, unless the body is in memory. See [Bodies](#bodies).|`{"book":"1"}`|In the complete events, if the [response body media types][__link31] cover the `Content-Type` of the response.|
+|`http.request.header.<name>`|string|The value of a [configured request header][__link29], as on the server.|`0f3a9c`|If the request has the header when it reaches the layer.|
+|`http.response.header.<name>`|string|The value of a [configured response header][__link30], as on the server.|`120`|If the handler returned a response with the header.|
+|`http.request.body.content`|string|The start of the request body, as on the server.|`{"stars":5}`|If the [request body media types][__link31] cover the `Content-Type` of the request.|
+|`http.response.body.content`|string|The start of the response body, up to the size limit, as text, as on the server. It holds only the bytes that the caller read before it dropped the body, unless the body is in memory. See [Bodies](#bodies).|`{"book":"1"}`|In the complete events, if the [response body media types][__link32] cover the `Content-Type` of the response.|
 
 The middleware does not redact `exception.message`, so the logs can contain personal data from
 the message of an error.
@@ -288,15 +288,15 @@ Its bucket boundaries are 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75,
 |`url.scheme`|string|The scheme of the request URI. `_OTHER` if the URI has no scheme.|`http`; `https`; `ftp`; `_OTHER`|Always|
 |`server.address`|string|Host of the request URI. An IPv6 address keeps its brackets.|`example.com`; `[2001:db8::1]`|If the request URI has a host.|
 |`server.port`|int|Port of the request URI, else 80 for `http` and 443 for `https`.|`443`; `8080`|If the request URI has a host, and the port is known.|
-|`url.template`|string|The template of the request URI: the [`UriTemplateLabel`][__link32] of the request, else the label or the template of its [templated][__link33] path, else `unknown`.|`/books/{book}`; `get_book`; `unknown`|Always|
+|`url.template`|string|The template of the request URI: the [`UriTemplateLabel`][__link33] of the request, else the label or the template of its [templated][__link34] path, else `unknown`.|`/books/{book}`; `get_book`; `unknown`|Always|
 |`network.protocol.name`|string|The protocol of the response.|`http`|If the handler returned a response.|
 |`network.protocol.version`|string|Version of the HTTP protocol of the response. `_OTHER` for a version other than 1.0, 1.1, 2 and 3.|`1.1`; `2`|If the handler returned a response.|
 |`http.response.status_code`|int|HTTP response status code.|`200`; `503`|If the handler returned a response.|
-|`error.type`|string|Describes a class of error the request ended with. An error of the handler gives the labels of the error and its sources, joined with dots: the label of each [`HttpError`][__link34] and the kind of each I/O error, unless the layer has [its own function][__link35]. A panic of the handler gives `panic`. A request future that is dropped before the handler returned gives `abandoned`. A status never gives `error.type`.|`validation`; `io.connection_refused`; `panic`; `abandoned`|If the request ended with an error, a panic or a drop.|
+|`error.type`|string|Describes a class of error the request ended with. An error of the handler gives the labels of the error and its sources, joined with dots: the label of each [`HttpError`][__link35] and the kind of each I/O error, unless the layer has [its own function][__link36]. A panic of the handler gives `panic`. A request future that is dropped before the handler returned gives `abandoned`. A status never gives `error.type`.|`validation`; `io.connection_refused`; `panic`; `abandoned`|If the request ended with an error, a panic or a drop.|
 
 The `url.template` of a request whose URI is given as text is `unknown`, because its path has no
-template. To record a template, build the URI from a [templated][__link36] type, or
-add a [`UriTemplateLabel`][__link37] to the extensions of the request.
+template. To record a template, build the URI from a [templated][__link37] type, or
+add a [`UriTemplateLabel`][__link38] to the extensions of the request.
 
 #### Metric: `http.client.request.total_duration`
 
@@ -354,7 +354,7 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbFVpdMakX6oQb5dhEOVzyNcobG3K5uFqox_wbenHyZNhsl5JhZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb-i-gWJyPkP8b17_eWyzgy6AbhqX--2ujD-sbC_IEuc1Z6SdhZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
  [__link0]: https://crates.io/crates/observed/0.31.0
  [__link1]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
@@ -374,19 +374,20 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link23]: https://docs.rs/fetch
  [__link24]: https://docs.rs/observed/0.31.0/observed/?search=Sink
  [__link25]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::report_total_duration
- [__link26]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
- [__link27]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri::DATA_CLASS
- [__link28]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link26]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=BaseUri
+ [__link27]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
+ [__link28]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri::DATA_CLASS
  [__link29]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
  [__link3]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry::server
  [__link30]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
  [__link31]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
- [__link32]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=UriTemplateLabel
- [__link33]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
- [__link34]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=HttpError
- [__link35]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::error_labels_with
- [__link36]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
- [__link37]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=UriTemplateLabel
+ [__link32]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link33]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=UriTemplateLabel
+ [__link34]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
+ [__link35]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=HttpError
+ [__link36]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::error_labels_with
+ [__link37]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
+ [__link38]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=UriTemplateLabel
  [__link4]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry::client
  [__link5]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::report_total_duration
  [__link6]: https://docs.rs/observed/0.31.0/observed/?search=Sink
