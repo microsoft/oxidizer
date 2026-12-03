@@ -671,6 +671,7 @@ fn recording_unconfirmed(error: Error) -> Error {
     Error::RecordingUnconfirmed(Box::new(error))
 }
 
+// #[gamma::skip(fn_value.ok_default, tag = "timeout", reason = "handshake response tests reject a fabricated default result, but the Windows CI campaign exceeded its per-mutant timeout")]
 fn handshake(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<RecordingConfiguration, Error> {
     let mut stream = connect(io, descriptor)?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests cover handshake write failures; the diff selector cannot associate this private adapter")]

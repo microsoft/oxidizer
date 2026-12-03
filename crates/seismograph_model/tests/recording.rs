@@ -128,7 +128,9 @@ fn profiles_build_combine_and_round_trip_through_json() {
         .sampling_one_in(NonZeroU32::new(10).unwrap())
         .event_capacity_per_thread(NonZeroU32::new(2_048).unwrap());
     let json = serde_json::to_value(profile).unwrap();
-    insta::assert_snapshot!(serde_json::to_string_pretty(&json).unwrap(), @r#"
+    let rendered = serde_json::to_string_pretty(&json).unwrap();
+    #[cfg(not(miri))]
+    insta::assert_snapshot!(rendered, @r#"
     {
       "allocations": false,
       "arc_dereferences": false,
@@ -141,6 +143,11 @@ fn profiles_build_combine_and_round_trip_through_json() {
       "sampling_one_in": 10
     }
     "#);
+    #[cfg(miri)]
+    assert_eq!(
+        rendered,
+        "{\n  \"allocations\": false,\n  \"arc_dereferences\": false,\n  \"backtraces\": true,\n  \"cache\": false,\n  \"event_capacity_per_thread\": 2048,\n  \"general_events\": false,\n  \"io\": true,\n  \"runtime_tasks\": true,\n  \"sampling_one_in\": 10\n}"
+    );
     assert_eq!(serde_json::from_value::<Profile>(json).unwrap(), profile);
     for invalid in [
         serde_json::json!({"sampling_one_in": 0}),
