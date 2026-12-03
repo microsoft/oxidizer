@@ -26,7 +26,7 @@ fn list(client: &Client, output: &mut impl Write, warnings: &mut impl Write) -> 
     }
     output.flush()?;
     for warning in discovery.warnings() {
-        writeln!(warnings, "seismograph: discovery warning: {warning}")?;
+        writeln!(warnings, "seismograph: discovery warning: {}", field(warning))?;
     }
     Ok(())
 }
@@ -36,8 +36,10 @@ fn write_process(output: &mut impl Write, process_id: u32, name: &str, instance:
 }
 
 fn field(value: &str) -> String {
-    // #[gamma::skip(collection.reverse_array, reason = "str::replace treats this character array as an unordered pattern set")]
-    value.replace(['\t', '\r', '\n'], " ")
+    value
+        .chars()
+        .map(|character| if character.is_control() { ' ' } else { character })
+        .collect()
 }
 
 #[cfg(test)]
@@ -58,6 +60,7 @@ mod tests {
     #[test]
     fn fields_cannot_add_rows_or_columns() {
         assert_eq!(super::field("worker\tblue\r\nnext"), "worker blue  next");
+        assert_eq!(super::field("worker\u{1b}[2J\u{7}"), "worker [2J ");
     }
 
     #[test]

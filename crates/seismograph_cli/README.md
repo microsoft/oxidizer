@@ -34,8 +34,9 @@ seismograph capture timed 1234 --duration 10s --output captures/investigation
 ```
 
 The `start` command leaves recording active. The `snapshot` command leaves
-it active unless `--stop` is present. The `timed` command waits for the
-requested duration, writes a snapshot, and stops recording.
+it active unless `--stop` is present. The `timed` command stops any active
+recording before it starts a new session. It waits for the requested
+duration, writes a snapshot, and stops recording.
 The default `full` profile records every supported category with backtraces.
 The command adds `.seismograph` to `--output` when needed.
 Without `--output`, the generated file name is
@@ -86,6 +87,6 @@ Unknown fields and invalid values produce an error. For example:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_cli">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbOWEdj70E3BQbF99K1EBayRobAUHlV8KFgHIb2qu-C7hDVzphZIKCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMIJxc2Vpc21vZ3JhcGhfbW9kZWxlMC4xLjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb_kiEmOliIxQb5SwO1Nvj-hIbBIVDn-ZqyiIbKCvfAF6NgJlhZIKCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMIJxc2Vpc21vZ3JhcGhfbW9kZWxlMC4xLjA
  [__link0]: https://docs.rs/seismograph_cli/0.6.0/seismograph_cli/fn.execute.html
  [__link1]: https://docs.rs/seismograph_model/0.1.0/seismograph_model/?search=recording::Profile::default

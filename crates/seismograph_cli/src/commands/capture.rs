@@ -180,6 +180,7 @@ fn timed_with(args: &TimedArgs, client: &Client, sleep: impl FnOnce(Duration)) -
     let path = snapshot_path(&process, args.output.as_deref())?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "prepare_output_with injects and asserts directory failures without host filesystem fixtures")]
     prepare_output(&path)?;
+    process.stop_recording().map_err(|error| Error::stage("reset recording", error))?;
     let recording = start_recording(&process, profile)?;
     sleep(args.duration.0);
     let capture = capture_to(recording.process(), path);
@@ -544,6 +545,8 @@ mod tests {
         let (requests, worker) = serve(
             listener,
             vec![
+                vec![(1, hello(&descriptor, full))],
+                vec![(1, hello(&descriptor, full)), (2, Response::Acknowledged)],
                 vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
                 vec![
                     (1, hello(&descriptor, RecordingConfiguration::default())),
@@ -578,7 +581,7 @@ mod tests {
                 .iter()
                 .filter(|request| matches!(request, (2, Request::SetRecording(_))))
                 .count(),
-            2
+            3
         );
         worker.join().unwrap();
         std::fs::remove_dir_all(output).unwrap();
@@ -762,6 +765,40 @@ mod tests {
         let (requests, worker) = serve(
             listener,
             vec![
+                vec![(1, hello(&descriptor, full_configuration()))],
+                vec![
+                    (1, hello(&descriptor, full_configuration())),
+                    (2, Response::Error("reset denied".into())),
+                ],
+            ],
+        );
+        let error = timed_with(
+            &TimedArgs {
+                process_id: 42,
+                duration: WaitDuration(Duration::from_secs(1)),
+                output: Some(test_path("timed-reset.seismograph")),
+                profile: ProfileArgs::default(),
+            },
+            &client,
+            |_duration| panic!("failed resets must not sleep"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "failed to reset recording: monitor rejected the request: reset denied"
+        );
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let (client, descriptor, listener) = fixture();
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+                vec![
+                    (1, hello(&descriptor, RecordingConfiguration::default())),
+                    (2, Response::Acknowledged),
+                ],
                 vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
                 vec![
                     (1, hello(&descriptor, RecordingConfiguration::default())),
@@ -799,6 +836,11 @@ mod tests {
         let (requests, worker) = serve(
             listener,
             vec![
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+                vec![
+                    (1, hello(&descriptor, RecordingConfiguration::default())),
+                    (2, Response::Acknowledged),
+                ],
                 vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
                 vec![
                     (1, hello(&descriptor, RecordingConfiguration::default())),
@@ -920,6 +962,11 @@ mod tests {
         let (requests, worker) = serve(
             listener,
             vec![
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+                vec![
+                    (1, hello(&descriptor, RecordingConfiguration::default())),
+                    (2, Response::Acknowledged),
+                ],
                 vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
                 vec![
                     (1, hello(&descriptor, RecordingConfiguration::default())),

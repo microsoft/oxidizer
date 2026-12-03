@@ -30,8 +30,9 @@
 //! ```
 //!
 //! The `start` command leaves recording active. The `snapshot` command leaves
-//! it active unless `--stop` is present. The `timed` command waits for the
-//! requested duration, writes a snapshot, and stops recording.
+//! it active unless `--stop` is present. The `timed` command stops any active
+//! recording before it starts a new session. It waits for the requested
+//! duration, writes a snapshot, and stops recording.
 //! The default `full` profile records every supported category with backtraces.
 //! The command adds `.seismograph` to `--output` when needed.
 //! Without `--output`, the generated file name is
