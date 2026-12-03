@@ -52,7 +52,7 @@ axum = { workspace = true, features = ["http1", "tokio"] }
 futures = { workspace = true, features = ["async-await", "executor"] }
 http.workspace = true
 observed = { path = "../observed" }
-tick = { path = "../tick", default-features = false, features = ["test-util"] }
+tick = { path = "../tick", default-features = false, features = ["test-util", "tokio"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tower = { workspace = true, features = ["util"] }
 tower-service.workspace = true
