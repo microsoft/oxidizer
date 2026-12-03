@@ -10,7 +10,7 @@ use file_rotate::compression::Compression;
 use file_rotate::suffix::AppendTimestamp;
 use file_rotate::{ContentLimit, FileRotate};
 
-use crate::FileLimit;
+use crate::Retention;
 
 /// Opens native output writers; tests substitute the registration/I/O boundary.
 #[cfg_attr(
@@ -18,12 +18,12 @@ use crate::FileLimit;
     fakeable::fakeable(fake_impl = crate::file_writer::fakes::FakeFileWriterOpener)
 )]
 #[derive(Debug, Clone)]
-pub(crate) struct FileWriterOpener {}
+pub(crate) struct FileWriterOpener;
 
 #[cfg_attr(any(test, feature = "test-util"), fakeable::fakeable)]
 impl FileWriterOpener {
     pub(crate) fn new() -> Self {
-        Self {}
+        Self
     }
 
     #[expect(
@@ -38,10 +38,10 @@ impl FileWriterOpener {
         &self,
         path: &Path,
         max_file_size: usize,
-        file_limit: FileLimit,
+        retention: Retention,
         compression: bool,
     ) -> io::Result<Box<dyn Write + Send>> {
-        let suffix = AppendTimestamp::default(file_limit.to_rotation_limit());
+        let suffix = AppendTimestamp::default(retention.to_rotation_limit());
         let limit = ContentLimit::BytesSurpassed(max_file_size);
         let compression = if compression { Compression::OnRotate(0) } else { Compression::None };
         Ok(Box::new(FileRotate::new(path, suffix, limit, compression, None)))
@@ -57,12 +57,12 @@ pub mod fakes {
     use performables::arc::Arc;
     use performables::sync::mutex::Mutex;
 
-    use crate::FileLimit;
+    use crate::Retention;
 
     /// Records how a destination opens its output and keeps that output in memory.
     ///
-    /// Pass it to a destination's `writer_opener` method in place of the native
-    /// file system. Clones and all writers that it opens share one stream,
+    /// Pass it to the `writer_opener` method of a destination builder in place of
+    /// the native file system. Clones and all writers that it opens share one stream,
     /// regardless of the path. The fake does not rotate or compress output.
     #[derive(Debug, Clone)]
     pub struct FakeFileWriterOpener {
@@ -109,13 +109,13 @@ pub mod fakes {
             &self,
             path: &Path,
             max_file_size: usize,
-            file_limit: FileLimit,
+            retention: Retention,
             compression: bool,
         ) -> io::Result<Box<dyn Write + Send>> {
             self.calls.lock().push(OpenCall {
                 path: path.to_path_buf(),
                 max_file_size,
-                file_limit,
+                retention,
                 compression,
             });
             if let Some(error) = self.open_error {
@@ -131,12 +131,12 @@ pub mod fakes {
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[non_exhaustive]
     pub struct OpenCall {
-        /// The configured active log file path.
+        /// The configured path of the active file.
         pub path: PathBuf,
         /// The configured rotation size limit in bytes.
         pub max_file_size: usize,
         /// The configured retention limit for rotated files.
-        pub file_limit: FileLimit,
+        pub retention: Retention,
         /// Whether the destination compresses rotated files.
         pub compression: bool,
     }

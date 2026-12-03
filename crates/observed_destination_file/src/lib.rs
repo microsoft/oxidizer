@@ -1,22 +1,21 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-// Temporary compatibility: remove as this crate migrates to Anvil defaults.
-#![allow(
-    clippy::empty_structs_with_brackets,
-    reason = "Temporary compatibility with existing empty structs during migration to Anvil defaults"
-)]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 //! Rotating file log destination with a background writer thread.
 //!
 //! [`rolling_file_logs`] creates a destination that writes logs to a file and
-//! rotates that file by size. The destination keeps rotated files by age or by
-//! count, and it can compress them with gzip.
+//! rotates that file by size. The active file is the file at the configured
+//! path, and it receives new records. At rotation, the destination renames the
+//! active file with a timestamp suffix, for example `app.log.20260518T094500`,
+//! and starts a new active file at the same path. The destination keeps rotated
+//! files by age or by count, and it can compress them with gzip, which adds
+//! `.gz` to their names.
 //!
 //! The `test-util` feature adds the `fakes` module. Its fake writer replaces
 //! the native file system in tests, through the `writer_opener` method of the
-//! destination.
+//! destination builder.
 //!
 //! Internally, log records pass through a bounded
 //! [`performables`](https://docs.rs/performables/) channel to a background thread.
@@ -31,7 +30,7 @@
 //!   registered (when `RollingFileLogDestination::register` is called). It
 //!   appends to existing contents, and it rotates the file when its size
 //!   exceeds the configured byte limit. Rotation retention can be based on
-//!   file count ([`FileLimit::MaxFiles`]) or age ([`FileLimit::Age`]), and rotated
+//!   file count ([`Retention::MaxFiles`]) or age ([`Retention::Age`]), and rotated
 //!   files can be compressed.
 //!   Rotation is checked as buffered writes reach the rotating writer. Each
 //!   write ends between records, so rotation never splits a record across two
@@ -93,7 +92,7 @@ mod worker;
 
 #[cfg(any(test, feature = "test-util"))]
 pub use file_writer::fakes;
-pub use rolling_file_dest::{FileLimit, RollingFileLogDestination, RollingFileLogDestinationBuilder, rolling_file_logs};
+pub use rolling_file_dest::{Retention, RollingFileLogDestination, RollingFileLogDestinationBuilder, rolling_file_logs};
 pub(crate) use worker::{DEFAULT_BUFFER_SIZE, DEFAULT_FLUSH_ACK_TIMEOUT, DEFAULT_FLUSH_INTERVAL, DEFAULT_QUEUE_CAPACITY};
 
 /// Invalid configuration or output-file opening error for a file log destination.

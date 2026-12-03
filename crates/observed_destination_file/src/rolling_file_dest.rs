@@ -23,20 +23,38 @@ pub(crate) struct InvalidMaxFileSize;
 ///
 /// # Examples
 ///
+/// Register a destination that uses the default options:
+///
+/// ```no_run
+/// use observed_destination_core::LoggerProviderBuilderExt;
+/// use observed_destination_file::rolling_file_logs;
+/// use opentelemetry_sdk::logs::SdkLoggerProvider;
+///
+/// let provider = SdkLoggerProvider::builder()
+///     .register(rolling_file_logs("app.log"))?
+///     .build();
+///
+/// // Shutdown writes the buffered records to the file and stops the background writer.
+/// provider.shutdown()?;
+/// # Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+/// ```
+///
+/// Set every option:
+///
 /// ```no_run
 /// use std::time::Duration;
 ///
 /// use log::LevelFilter;
 /// use observed_destination_core::LogFormatConfig;
-/// use observed_destination_file::{FileLimit, rolling_file_logs};
+/// use observed_destination_file::{Retention, rolling_file_logs};
 ///
 /// let dest = rolling_file_logs("app.log")
 ///     // Drop records below DEBUG before they reach the file processor.
 ///     .level(LevelFilter::Debug)
-///     // Rotate after the active log file grows past 32 MiB.
+///     // Rotate after the active file grows past 32 MiB.
 ///     .max_file_size(32 * 1024 * 1024)
-///     // Keep at most 10 rotated files. Use FileLimit::Age(...) for age retention.
-///     .file_limit(FileLimit::MaxFiles(10))
+///     // Keep at most 10 rotated files. Use Retention::Age(...) for age retention.
+///     .retention(Retention::MaxFiles(10))
 ///     // Compress rotated files with gzip.
 ///     .compression(true)
 ///     // Use the compact formatter: timestamp, severity, and formatted body.
@@ -52,28 +70,28 @@ pub(crate) struct InvalidMaxFileSize;
 ///     // Builds the destination.
 ///     .build();
 /// ```
-pub fn rolling_file_logs(path: impl AsRef<Path>) -> RollingFileLogDestinationBuilder<rolling_file_log_destination_builder::SetPath> {
-    RollingFileLogDestination::builder().path(path.as_ref().to_path_buf())
+pub fn rolling_file_logs(path: impl AsRef<Path>) -> RollingFileLogDestinationBuilder {
+    RollingFileLogDestination::builder(path.as_ref())
 }
 
 /// Policy for retaining rotated log files.
 ///
 /// Either a maximum number of files or an age threshold can be specified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileLimit {
+pub enum Retention {
     /// Delete the oldest files if the rotated file count exceeds this limit.
     MaxFiles(usize),
     /// Delete files whose timestamp suffix is older than this duration.
     Age(Duration),
 }
 
-impl Default for FileLimit {
+impl Default for Retention {
     fn default() -> Self {
         Self::Age(Duration::from_hours(24 * 30))
     }
 }
 
-impl FileLimit {
+impl Retention {
     pub(crate) fn to_rotation_limit(self) -> file_rotate::suffix::FileLimit {
         match self {
             Self::MaxFiles(files) => file_rotate::suffix::FileLimit::MaxFiles(files),
@@ -82,14 +100,16 @@ impl FileLimit {
     }
 }
 
-/// Builder for a rolling file log destination.
+/// A log destination that writes to a file and rotates the file by size.
 #[derive(bon::Builder, Debug)]
+#[builder(derive(Debug))]
 pub struct RollingFileLogDestination {
-    #[builder(skip = FileWriterOpener::new())]
-    writer_opener: FileWriterOpener,
-
     /// Path to the log file.
+    #[builder(start_fn, into)]
     path: PathBuf,
+
+    #[builder(field = FileWriterOpener::new())]
+    writer_opener: FileWriterOpener,
 
     /// Sets the minimum log level (default: `Info`).
     #[builder(default = LevelFilter::Info)]
@@ -101,8 +121,8 @@ pub struct RollingFileLogDestination {
     max_file_size: usize,
 
     /// Sets the retention limit for rotated log files (default: 30 days).
-    #[builder(default = FileLimit::default())]
-    file_limit: FileLimit,
+    #[builder(default = Retention::default())]
+    retention: Retention,
 
     /// Whether to compress rotated log files with gzip (default: `false`).
     #[builder(default = false)]
@@ -156,7 +176,7 @@ impl LogDestination for RollingFileLogDestination {
             self.format_config,
             || {
                 self.writer_opener
-                    .open_rolling(&self.path, self.max_file_size, self.file_limit, self.compression)
+                    .open_rolling(&self.path, self.max_file_size, self.retention, self.compression)
             },
             self.queue_capacity,
             self.buffer_size.min(self.max_file_size),
@@ -171,12 +191,11 @@ impl LogDestination for RollingFileLogDestination {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-impl RollingFileLogDestination {
+impl<S: rolling_file_log_destination_builder::State> RollingFileLogDestinationBuilder<S> {
     /// Writes the output to `fake` in place of the native file system.
     ///
     /// The fake records the rotation options but does not rotate or compress output.
     /// Requires the `test-util` feature. Use it only in tests.
-    #[must_use]
     pub fn writer_opener(mut self, fake: crate::fakes::FakeFileWriterOpener) -> Self {
         self.writer_opener = FileWriterOpener::fake(fake);
         self
@@ -208,13 +227,13 @@ mod tests {
 
     #[test]
     fn retention_limits_convert_to_the_rotating_writer() {
-        assert_eq!(FileLimit::default(), FileLimit::Age(Duration::from_hours(24 * 30)));
-        assert!(matches!(FileLimit::MaxFiles(3).to_rotation_limit(), RotationFileLimit::MaxFiles(3)));
+        assert_eq!(Retention::default(), Retention::Age(Duration::from_hours(24 * 30)));
+        assert!(matches!(Retention::MaxFiles(3).to_rotation_limit(), RotationFileLimit::MaxFiles(3)));
 
         // The rotating writer handles ages beyond the representable date range, so
         // even the largest age stays an age limit.
         for age in [Duration::from_mins(1), Duration::MAX] {
-            let RotationFileLimit::Age(actual) = FileLimit::Age(age).to_rotation_limit() else {
+            let RotationFileLimit::Age(actual) = Retention::Age(age).to_rotation_limit() else {
                 panic!("expected age-based retention");
             };
             assert_eq!(actual, age);
@@ -247,7 +266,6 @@ mod tests {
             .register(
                 rolling_file_logs("application.log")
                     .flush_interval(Duration::ZERO)
-                    .build()
                     .writer_opener(factory.clone()),
             )
             .unwrap_err();
@@ -265,7 +283,6 @@ mod tests {
             .register(
                 rolling_file_logs("application.log")
                     .queue_capacity(0)
-                    .build()
                     .writer_opener(factory.clone()),
             )
             .unwrap_err();
@@ -281,12 +298,7 @@ mod tests {
         let factory = FakeFileWriterOpener::new("");
 
         let error = SdkLoggerProvider::builder()
-            .register(
-                rolling_file_logs("application.log")
-                    .max_file_size(0)
-                    .build()
-                    .writer_opener(factory.clone()),
-            )
+            .register(rolling_file_logs("application.log").max_file_size(0).writer_opener(factory.clone()))
             .unwrap_err();
 
         // The rotating writer would panic on this limit, so registration reports it instead.
@@ -302,16 +314,15 @@ mod tests {
     )]
     fn registration_passes_rotation_options_and_applies_level_and_format() {
         let path = Path::new("application.log");
-        for file_limit in [FileLimit::MaxFiles(1), FileLimit::Age(Duration::from_mins(1))] {
+        for retention in [Retention::MaxFiles(1), Retention::Age(Duration::from_mins(1))] {
             for compression in [false, true] {
                 let factory = FakeFileWriterOpener::new("");
                 let destination = rolling_file_logs(path)
                     .level(LevelFilter::Warn)
                     .max_file_size(128)
-                    .file_limit(file_limit)
+                    .retention(retention)
                     .compression(compression)
                     .format_config(LogFormatConfig::minimal())
-                    .into_log_destination()
                     .writer_opener(factory.clone());
                 let provider = SdkLoggerProvider::builder()
                     .with_resource(Resource::builder_empty().build())
@@ -333,7 +344,7 @@ mod tests {
                     [OpenCall {
                         path: path.to_path_buf(),
                         max_file_size: 128,
-                        file_limit,
+                        retention,
                         compression,
                     }]
                 );
@@ -349,7 +360,7 @@ mod tests {
     fn registration_reports_file_open_errors() {
         let factory = FakeFileWriterOpener::new("").open_error(ErrorKind::PermissionDenied);
         let error = SdkLoggerProvider::builder()
-            .register(rolling_file_logs("application.log").build().writer_opener(factory.clone()))
+            .register(rolling_file_logs("application.log").writer_opener(factory.clone()))
             .unwrap_err();
 
         let init_error = error.downcast_ref::<FileLogInitError>().unwrap();

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use flate2::read::GzDecoder;
 use observed_destination_core::{IntoLogDestination, LogFormatConfig, LoggerProviderBuilderExt};
-use observed_destination_file::{FileLimit, rolling_file_logs};
+use observed_destination_file::{Retention, rolling_file_logs};
 use opentelemetry::logs::{AnyValue, LogRecord as _, Logger as _, LoggerProvider as _, Severity};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
@@ -109,7 +109,7 @@ fn native_rotation_retains_newest_archive_and_compresses_when_requested() {
             .register(
                 rolling_file_logs(&path)
                     .max_file_size(128)
-                    .file_limit(FileLimit::MaxFiles(1))
+                    .retention(Retention::MaxFiles(1))
                     .compression(compression)
                     .format_config(LogFormatConfig::minimal()),
             )
@@ -188,7 +188,7 @@ fn native_rotation_keeps_all_archives_when_the_maximum_retention_age_set() {
     let provider = provider_for(
         rolling_file_logs(&path)
             .max_file_size(16)
-            .file_limit(FileLimit::Age(Duration::MAX))
+            .retention(Retention::Age(Duration::MAX))
             .format_config(LogFormatConfig::minimal()),
     );
 

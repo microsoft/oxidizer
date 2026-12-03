@@ -25,7 +25,6 @@ fn force_flush_writes_records_with_resource_configured_after_registration() {
             rolling_file_logs("application.log")
                 .format_config(LogFormatConfig::minimal())
                 .flush_ack_timeout(Duration::from_secs(12))
-                .build()
                 .writer_opener(factory.clone()),
         )
         .unwrap()
@@ -61,7 +60,6 @@ fn shutdown_flushes_pending_records() {
         .register(
             rolling_file_logs("application.log")
                 .format_config(LogFormatConfig::minimal())
-                .build()
                 .writer_opener(factory.clone()),
         )
         .unwrap()
@@ -93,7 +91,6 @@ fn custom_buffer_sizes_preserve_records_across_flush_and_shutdown() {
                 rolling_file_logs("application.log")
                     .buffer_size(buffer_size)
                     .format_config(LogFormatConfig::minimal())
-                    .build()
                     .writer_opener(factory.clone()),
             )
             .unwrap()
@@ -128,7 +125,7 @@ fn rolling_registration_keeps_existing_contents() {
     let factory = FakeFileWriterOpener::new("existing contents\n");
 
     let provider = SdkLoggerProvider::builder()
-        .register(rolling_file_logs("application.log").build().writer_opener(factory.clone()))
+        .register(rolling_file_logs("application.log").writer_opener(factory.clone()))
         .unwrap()
         .build();
 

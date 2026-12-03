@@ -181,7 +181,7 @@ impl Worker {
                 return;
             }
 
-            // Records wait for the provider resource. See `resource_received`.
+            // Records wait for the first resource, so that its header comes before the first record.
             let processed_log = if self.resource_received {
                 match self.log_rx.try_recv() {
                     Ok(log) => {

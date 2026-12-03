@@ -16,12 +16,16 @@
 Rotating file log destination with a background writer thread.
 
 [`rolling_file_logs`][__link0] creates a destination that writes logs to a file and
-rotates that file by size. The destination keeps rotated files by age or by
-count, and it can compress them with gzip.
+rotates that file by size. The active file is the file at the configured
+path, and it receives new records. At rotation, the destination renames the
+active file with a timestamp suffix, for example `app.log.20260518T094500`,
+and starts a new active file at the same path. The destination keeps rotated
+files by age or by count, and it can compress them with gzip, which adds
+`.gz` to their names.
 
 The `test-util` feature adds the `fakes` module. Its fake writer replaces
 the native file system in tests, through the `writer_opener` method of the
-destination.
+destination builder.
 
 Internally, log records pass through a bounded
 [`performables`][__link1] channel to a background thread.
@@ -36,7 +40,7 @@ in the destination output.
   registered (when `RollingFileLogDestination::register` is called). It
   appends to existing contents, and it rotates the file when its size
   exceeds the configured byte limit. Rotation retention can be based on
-  file count ([`FileLimit::MaxFiles`][__link3]) or age ([`FileLimit::Age`][__link4]), and rotated
+  file count ([`Retention::MaxFiles`][__link3]) or age ([`Retention::Age`][__link4]), and rotated
   files can be compressed.
   Rotation is checked as buffered writes reach the rotating writer. Each
   write ends between records, so rotation never splits a record across two
@@ -95,10 +99,10 @@ in the destination output.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_destination_file">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbivIP4OwidZMbjpy8CMK2R6cbRE0d8He-anQb1z19z9u4gpRhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbvD6lqoaVNSUbEExrBL1P5JIbk5UInIQvsP4bui0mP_1VDQVhZIKCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9maWxlZTAuMS4wgnFvcGVudGVsZW1ldHJ5X3Nka2YwLjMzLjE
  [__link0]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=rolling_file_logs
  [__link1]: https://docs.rs/performables/
  [__link2]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=rolling_file_logs
- [__link3]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=FileLimit::MaxFiles
- [__link4]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=FileLimit::Age
+ [__link3]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=Retention::MaxFiles
+ [__link4]: https://docs.rs/observed_destination_file/0.1.0/observed_destination_file/?search=Retention::Age
  [__link5]: https://docs.rs/opentelemetry_sdk/0.33.1/opentelemetry_sdk/?search=logs::LogProcessor::force_flush
