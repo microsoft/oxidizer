@@ -13,7 +13,8 @@ use observed::{Sink, Text, emit};
 use ohno::ErrorExt;
 
 use super::events::{
-    Dimensions, RequestAbandoned, RequestComplete, RequestError, RequestTotalAbandoned, RequestTotalComplete, RequestTotalError,
+    Dimensions, RequestAbandoned, RequestComplete, RequestCompleteWithErrorStatus, RequestError, RequestTotalAbandoned,
+    RequestTotalComplete, RequestTotalCompleteWithErrorStatus, RequestTotalError,
 };
 use super::full_url::FullUrl;
 use super::layer::Client;
@@ -58,7 +59,7 @@ impl EmitEvents for ClientRequest {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "a request can end in four ways, and the code for each way lists all fields of its event and of its total event"
+        reason = "a request can end in four ways, and the code for each way lists all fields of each event that it can emit"
     )]
     fn emit_events(&self, end: RequestEnd<'_>, duration_secs: f64) {
         let method = http_method_name(&self.method);
@@ -80,10 +81,57 @@ impl EmitEvents for ClientRequest {
         let request_body = || self.request_body_buffer.text();
         match end {
             RequestEnd::Complete(status_code, version, response_body_buffer) => {
+                let has_error_status = status_code.is_client_error() || status_code.is_server_error();
                 if self.client.report_total_duration {
+                    if has_error_status {
+                        emit!(
+                            self.sink,
+                            RequestTotalCompleteWithErrorStatus {
+                                method,
+                                method_original: method_original(&self.method),
+                                scheme: self.scheme.clone(),
+                                protocol_name: "http",
+                                protocol_version: protocol_version(version),
+                                server_address: server_address(),
+                                server_port: self.server_port,
+                                url_template: url_template(),
+                                full_url,
+                                status_code: status_code.as_u16(),
+                                dimensions: dimensions(),
+                                duration_secs,
+                                request_headers: request_headers(),
+                                response_headers: response_headers(),
+                                request_body: request_body(),
+                                response_body: response_body_buffer.map(BodyBuffer::text),
+                            }
+                        );
+                    } else {
+                        emit!(
+                            self.sink,
+                            RequestTotalComplete {
+                                method,
+                                method_original: method_original(&self.method),
+                                scheme: self.scheme.clone(),
+                                protocol_name: "http",
+                                protocol_version: protocol_version(version),
+                                server_address: server_address(),
+                                server_port: self.server_port,
+                                url_template: url_template(),
+                                full_url,
+                                status_code: status_code.as_u16(),
+                                dimensions: dimensions(),
+                                duration_secs,
+                                request_headers: request_headers(),
+                                response_headers: response_headers(),
+                                request_body: request_body(),
+                                response_body: response_body_buffer.map(BodyBuffer::text),
+                            }
+                        );
+                    }
+                } else if has_error_status {
                     emit!(
                         self.sink,
-                        RequestTotalComplete {
+                        RequestCompleteWithErrorStatus {
                             method,
                             method_original: method_original(&self.method),
                             scheme: self.scheme.clone(),

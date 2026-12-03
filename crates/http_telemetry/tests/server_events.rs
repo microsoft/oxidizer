@@ -9,6 +9,7 @@
 mod common;
 
 use std::cell::Cell;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -22,8 +23,9 @@ use http::{Method, StatusCode, Version};
 use http_extensions::{HttpError, HttpRequest, HttpResponse};
 use layered::{Execute, Layer, Service};
 use observed::enrichment::EnrichFnExt;
-use observed::{Severity, Value};
-use tick::ClockControl;
+use observed::{Severity, Sink, SinkId, Value};
+use observed_testing::MockProcessor;
+use tick::{ClockControl, SimpleClock};
 
 #[test]
 fn server_complete_event_reports_method_scheme_status_version_and_duration() {
@@ -393,7 +395,7 @@ fn client_complete_event_reports_method_status_version_and_duration() {
             StatusCode::SERVICE_UNAVAILABLE,
             Captured {
                 name: CLIENT_COMPLETE,
-                severity: Some(Severity::Debug),
+                severity: Some(Severity::Warn),
                 message: Some("HTTP client request completed".into()),
                 logs: vec![
                     ("http.request.method", Value::from("GET")),
@@ -494,13 +496,13 @@ fn report_total_duration_switches_to_total_events() {
             vec![
                 (
                     TOTAL_COMPLETE,
-                    Some(Severity::Debug),
+                    Some(Severity::Info),
                     Some("HTTP client request with all its retries completed".into()),
                     vec![total_duration(0.0)]
                 ),
                 (
                     TOTAL_ERROR,
-                    Some(Severity::Warn),
+                    Some(Severity::Error),
                     Some("HTTP client request with all its retries failed".into()),
                     vec![total_duration(0.0)]
                 ),
@@ -514,13 +516,13 @@ fn report_total_duration_switches_to_total_events() {
             vec![
                 (
                     CLIENT_COMPLETE,
-                    Some(Severity::Debug),
+                    Some(Severity::Info),
                     Some("HTTP client request completed".into()),
                     vec![client_duration(0.0)]
                 ),
                 (
                     CLIENT_ERROR,
-                    Some(Severity::Warn),
+                    Some(Severity::Error),
                     Some("HTTP client request failed".into()),
                     vec![client_duration(0.0)]
                 ),
@@ -536,6 +538,56 @@ fn report_total_duration_switches_to_total_events() {
 }
 
 #[test]
+fn client_complete_severity_depends_on_status() {
+    let event_of = |report_total_duration: bool, code: u16| {
+        let (sink, capture) = common::capture_sink();
+        client(sink)
+            .report_total_duration(report_total_duration)
+            .layer(common::responding(StatusCode::from_u16(code).unwrap()))
+            .execute(common::get())
+            .unwrap_ready()
+            .unwrap();
+        let event = capture.single();
+        (event.name, event.severity, event.message, event.measurements)
+    };
+    let complete = |severity| {
+        (
+            CLIENT_COMPLETE,
+            Some(severity),
+            Some("HTTP client request completed".into()),
+            vec![client_duration(0.0)],
+        )
+    };
+    let total = |severity| {
+        (
+            TOTAL_COMPLETE,
+            Some(severity),
+            Some("HTTP client request with all its retries completed".into()),
+            vec![total_duration(0.0)],
+        )
+    };
+    let codes = [399, 400, 599, 600];
+
+    assert_eq!(
+        [codes.map(|code| event_of(false, code)), codes.map(|code| event_of(true, code))],
+        [
+            [
+                complete(Severity::Info),
+                complete(Severity::Warn),
+                complete(Severity::Warn),
+                complete(Severity::Info)
+            ],
+            [
+                total(Severity::Info),
+                total(Severity::Error),
+                total(Severity::Error),
+                total(Severity::Info)
+            ],
+        ]
+    );
+}
+
+#[test]
 fn processor_interested_only_in_total_events_receives_them() {
     let capture = Capture::new(|name| name == TOTAL_COMPLETE);
     let service = client(common::sink_with(&capture))
@@ -545,6 +597,29 @@ fn processor_interested_only_in_total_events_receives_them() {
     service.execute(common::get()).unwrap_ready().unwrap();
 
     assert_eq!(capture.names(), vec![TOTAL_COMPLETE]);
+}
+
+#[test]
+fn processor_interested_only_in_complete_events_at_warn_or_above_receives_them() {
+    let names_of = |report_total_duration: bool| {
+        let processor = MockProcessor::with_filter(|description| {
+            matches!(description.name(), CLIENT_COMPLETE | TOTAL_COMPLETE)
+                && description.log().is_some_and(|log| log.severity() >= Severity::Warn)
+        });
+        let sink = Sink::builder(SinkId::new("warn"))
+            .clock(SimpleClock::new_frozen())
+            .processors(vec![Arc::new(processor.clone())])
+            .build();
+        client(sink)
+            .report_total_duration(report_total_duration)
+            .layer(common::responding(StatusCode::SERVICE_UNAVAILABLE))
+            .execute(common::get())
+            .unwrap_ready()
+            .unwrap();
+        processor.events().iter().map(|event| event.name().to_owned()).collect::<Vec<_>>()
+    };
+
+    assert_eq!([names_of(false), names_of(true)], [vec![CLIENT_COMPLETE], vec![TOTAL_COMPLETE]]);
 }
 
 #[test]

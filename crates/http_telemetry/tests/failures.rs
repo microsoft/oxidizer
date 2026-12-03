@@ -210,7 +210,7 @@ fn client_handler_error_reports_error_event_with_label() {
             "the review has no text".to_owned(),
             Captured {
                 name: CLIENT_ERROR,
-                severity: Some(Severity::Warn),
+                severity: Some(Severity::Error),
                 message: Some("HTTP client request failed".into()),
                 logs: vec![
                     ("http.request.method", Value::from("GET")),

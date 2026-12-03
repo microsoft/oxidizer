@@ -230,18 +230,20 @@
 //! When a request ends, the middleware emits one of these events to an [`observed::Sink`], except
 //! in the cases listed under
 //! [When the client middleware emits no event](#when-the-client-middleware-emits-no-event). A
-//! layer emits the first three events. With
-//! [`report_total_duration(true)`](TelemetryLayer::report_total_duration), it emits the three total
+//! layer emits the events without `total` in their names. With
+//! [`report_total_duration(true)`](TelemetryLayer::report_total_duration), it emits the total
 //! events instead, which report a request with all its retries if the layer is outside retries and
 //! hedging.
 //!
 //! | Event | Severity | Message | When |
 //! |---|---|---|---|
-//! | `http.client.request.complete` | Debug | `HTTP client request completed` | The handler returned a response, with any status. See [Bodies](#bodies) for a logged response body. |
-//! | `http.client.request.error` | Warn | `HTTP client request failed` | The handler returned an error or panicked. |
+//! | `http.client.request.complete` | Info | `HTTP client request completed` | The handler returned a response with a status below 400 or above 599. See [Bodies](#bodies) for a logged response body. |
+//! | `http.client.request.complete` | Warn | `HTTP client request completed` | The handler returned a response with a status from 400 to 599. See [Bodies](#bodies) for a logged response body. |
+//! | `http.client.request.error` | Error | `HTTP client request failed` | The handler returned an error or panicked. |
 //! | `http.client.request.abandoned` | Warn | `HTTP client request abandoned` | The caller dropped the request future before the handler returned. |
-//! | `http.client.request.total.complete` | Debug | `HTTP client request with all its retries completed` | As `http.client.request.complete`, for a request with all its retries. |
-//! | `http.client.request.total.error` | Warn | `HTTP client request with all its retries failed` | As `http.client.request.error`, for a request with all its retries. |
+//! | `http.client.request.total.complete` | Info | `HTTP client request with all its retries completed` | As `http.client.request.complete` at Info, for a request with all its retries. |
+//! | `http.client.request.total.complete` | Error | `HTTP client request with all its retries completed` | As `http.client.request.complete` at Warn, for a request with all its retries. |
+//! | `http.client.request.total.error` | Error | `HTTP client request with all its retries failed` | As `http.client.request.error`, for a request with all its retries. |
 //! | `http.client.request.total.abandoned` | Warn | `HTTP client request with all its retries abandoned` | As `http.client.request.abandoned`, for a request with all its retries. |
 //!
 //! Each event has the [attributes](#metric-httpclientrequestduration) of its metric,
