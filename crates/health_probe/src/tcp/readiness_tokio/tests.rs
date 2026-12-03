@@ -67,6 +67,11 @@ impl Drop for ScriptedListener {
 
 enum AcceptStep {
     Ready(Arc<AtomicBool>),
+    ReadyObserved {
+        dropped: Arc<AtomicBool>,
+        changed_calls: Arc<AtomicUsize>,
+        observed_changed_calls: Arc<AtomicUsize>,
+    },
     Error(io::ErrorKind),
     #[cfg(target_os = "linux")]
     RawError(i32),
@@ -87,6 +92,7 @@ impl Drop for ScriptedStream {
 struct ScriptedMonitor {
     healthy: Arc<AtomicBool>,
     changes: Arc<Mutex<VecDeque<oneshot::Receiver<()>>>>,
+    changed_calls: Arc<AtomicUsize>,
 }
 
 impl ScriptedMonitor {
@@ -98,11 +104,16 @@ impl ScriptedMonitor {
         Self {
             healthy: Arc::new(AtomicBool::new(true)),
             changes: Arc::new(Mutex::new(changes.into_iter().collect())),
+            changed_calls: Arc::new(AtomicUsize::new(0)),
         }
     }
 
     fn set(&self, state: Health) {
         self.healthy.store(state == Health::Healthy, Ordering::SeqCst);
+    }
+
+    fn changed_calls(&self) -> usize {
+        self.changed_calls.load(Ordering::SeqCst)
     }
 }
 
@@ -116,6 +127,7 @@ impl HealthMonitor for ScriptedMonitor {
     }
 
     async fn changed(&mut self) {
+        self.changed_calls.fetch_add(1, Ordering::SeqCst);
         let change = self.changes.lock().unwrap().pop_front();
         match change {
             Some(change) => change.await.unwrap(),
@@ -196,6 +208,14 @@ impl TcpIo for ScriptedIo {
             };
             match step {
                 Some(AcceptStep::Ready(dropped)) => Ok(ScriptedStream { dropped }),
+                Some(AcceptStep::ReadyObserved {
+                    dropped,
+                    changed_calls,
+                    observed_changed_calls,
+                }) => {
+                    observed_changed_calls.store(changed_calls.load(Ordering::SeqCst), Ordering::SeqCst);
+                    Ok(ScriptedStream { dropped })
+                }
                 Some(AcceptStep::Error(kind)) => Err(io::Error::from(kind)),
                 #[cfg(target_os = "linux")]
                 Some(AcceptStep::RawError(code)) => Err(io::Error::from_raw_os_error(code)),
@@ -353,6 +373,29 @@ runtime_test!(healthy_report_change_keeps_retry_waiting, {
     assert!(matches!(futures::poll!(wait.as_mut()), Poll::Ready(())));
 });
 
+runtime_test!(ready_retry_delay_is_not_starved_by_healthy_reports, {
+    let mut releases = Vec::new();
+    let mut changes = Vec::new();
+    for _ in 0..3 {
+        let (release, change) = oneshot::channel();
+        releases.push(release);
+        changes.push(change);
+    }
+    let mut monitor = ScriptedMonitor::with_changes(changes);
+    let control = ClockControl::new();
+    let clock = control.to_clock();
+    let mut wait = Box::pin(wait_before_retry(&mut monitor, &clock));
+
+    assert!(matches!(futures::poll!(wait.as_mut()), Poll::Pending));
+    for release in releases {
+        release.send(()).unwrap();
+    }
+    control.advance(ACCEPT_RETRY_DELAY);
+    assert!(matches!(futures::poll!(wait.as_mut()), Poll::Ready(())));
+    drop(wait);
+    assert_eq!(monitor.changed_calls(), 1);
+});
+
 runtime_test!(health_change_after_rebind_failure_stops_rebinding, {
     let io = ScriptedIo::new(
         [BindStep::Ready, BindStep::Error(io::ErrorKind::AddrInUse)],
@@ -435,4 +478,31 @@ runtime_test!(healthy_report_change_keeps_listener, {
 
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
+});
+
+runtime_test!(healthy_report_changes_do_not_starve_accept, {
+    let mut changes = Vec::new();
+    for _ in 0..3 {
+        let (release, change) = oneshot::channel();
+        release.send(()).unwrap();
+        changes.push(change);
+    }
+    let mut monitor = ScriptedMonitor::with_changes(changes);
+    let observed_changed_calls = Arc::new(AtomicUsize::new(usize::MAX));
+    let io = ScriptedIo::new(
+        [BindStep::Ready],
+        [
+            AcceptStep::ReadyObserved {
+                dropped: Arc::new(AtomicBool::new(false)),
+                changed_calls: Arc::clone(&monitor.changed_calls),
+                observed_changed_calls: Arc::clone(&observed_changed_calls),
+            },
+            AcceptStep::Pending,
+        ],
+    );
+    let clock = Clock::new_frozen();
+    let mut server = Box::pin(serve_with(io, &mut monitor, ADDRESS, &clock));
+
+    assert!(matches!(futures::poll!(server.as_mut()), Poll::Pending));
+    assert_eq!(observed_changed_calls.load(Ordering::SeqCst), 1);
 });

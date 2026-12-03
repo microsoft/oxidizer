@@ -39,6 +39,11 @@ trait HealthMonitor {
     fn changed(&mut self) -> impl Future<Output = ()> + Send;
 }
 
+enum ListenerEvent<S> {
+    HealthChanged,
+    Accepted(io::Result<S>),
+}
+
 #[expect(clippy::use_self, reason = "qualified calls avoid recursive trait dispatch")]
 impl HealthMonitor for Monitor {
     fn health(&self) -> Health {
@@ -166,15 +171,17 @@ async fn serve_with<I: TcpIo + Send + Sync, M: HealthMonitor + Send>(
             continue;
         }
 
+        let mut accept_first = false;
         let retry = loop {
-            tokio::select! {
-                biased;
-                () = monitor.changed() => {
+            match next_listener_event(&io, &listener, monitor, accept_first).await {
+                ListenerEvent::HealthChanged => {
+                    accept_first = true;
                     if monitor.health() != Health::Healthy {
                         break false;
                     }
                 }
-                accepted = io.accept(&listener) => {
+                ListenerEvent::Accepted(accepted) => {
+                    accept_first = false;
                     match accepted {
                         Ok(stream) => drop(stream),
                         Err(error) if is_peer_accept_error(&error) => {}
@@ -191,20 +198,50 @@ async fn serve_with<I: TcpIo + Send + Sync, M: HealthMonitor + Send>(
     }
 }
 
+async fn next_listener_event<I: TcpIo + Sync, M: HealthMonitor + Send>(
+    io: &I,
+    listener: &I::Listener,
+    monitor: &mut M,
+    accept_first: bool,
+) -> ListenerEvent<I::Stream> {
+    if accept_first {
+        tokio::select! {
+            biased;
+            accepted = io.accept(listener) => ListenerEvent::Accepted(accepted),
+            () = monitor.changed() => ListenerEvent::HealthChanged,
+        }
+    } else {
+        tokio::select! {
+            biased;
+            () = monitor.changed() => ListenerEvent::HealthChanged,
+            accepted = io.accept(listener) => ListenerEvent::Accepted(accepted),
+        }
+    }
+}
+
 async fn wait_before_retry(monitor: &mut (impl HealthMonitor + Send), clock: &Clock) {
     let delay = clock.delay(ACCEPT_RETRY_DELAY);
     tokio::pin!(delay);
 
+    let mut delay_first = false;
     loop {
-        tokio::select! {
-            biased;
-            () = monitor.changed() => {
-                if monitor.health() != Health::Healthy {
-                    return;
-                }
+        if delay_first {
+            tokio::select! {
+                biased;
+                () = &mut delay => return,
+                () = monitor.changed() => {}
             }
-            () = &mut delay => return,
+        } else {
+            tokio::select! {
+                biased;
+                () = monitor.changed() => {}
+                () = &mut delay => return,
+            }
         }
+        if monitor.health() != Health::Healthy {
+            return;
+        }
+        delay_first = true;
     }
 }
 
