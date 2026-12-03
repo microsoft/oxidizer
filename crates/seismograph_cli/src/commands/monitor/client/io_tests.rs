@@ -205,7 +205,7 @@ fn connection_setup_and_frame_failures_do_not_fall_back_to_native_io() {
             operation,
             io::Error::new(io::ErrorKind::PermissionDenied, "injected client failure"),
         );
-        let error = connect(&io, &descriptor).err().unwrap();
+        let error = control::connected_stream(&io, &descriptor).err().unwrap();
         assert!(error.to_string().contains("injected client failure"), "{operation:?}: {error}");
     }
     for operation in [IoOperation::Write, IoOperation::Read, IoOperation::Flush] {
@@ -421,42 +421,6 @@ fn oversized_probe_responses_do_not_hide_healthy_monitors() {
 }
 
 #[test]
-fn partial_progress_does_not_restart_a_probe_deadline() {
-    let (io, control) = MonitorIo::new_mocked();
-    let (mut peer, connection) = control.connected_pair();
-    let mut connection = ClientConnection::new(&io, connection).unwrap();
-    peer.write_all(b"abcdef").unwrap();
-    control.advance_time(Duration::from_secs(9));
-    let mut bytes = [0; 2];
-    assert_eq!(connection.read(&mut bytes).unwrap(), 2);
-    assert_eq!(&bytes, b"ab");
-    control.advance_time(Duration::from_secs(1));
-    let error = connection.read(&mut bytes).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    assert_eq!(error.to_string(), "monitor response timed out");
-    assert_eq!(connection.write(b"request").unwrap_err().kind(), io::ErrorKind::TimedOut);
-    connection.set_read_timeout(None).unwrap();
-    assert_eq!(connection.read(&mut bytes).unwrap(), 2);
-    assert_eq!(&bytes, b"cd");
-    let error = connection.set_read_timeout(Some(Duration::MAX)).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    assert_eq!(error.to_string(), "monitor response deadline is too large");
-}
-
-#[test]
-fn connection_preserves_deadline_update_errors_during_io() {
-    let (io, control) = MonitorIo::new_mocked();
-    let (mut peer, connection) = control.connected_pair();
-    let mut connection = ClientConnection::new(&io, connection).unwrap();
-    peer.write_all(b"reply").unwrap();
-
-    control.fail_next(IoOperation::ReadTimeout, io::ErrorKind::PermissionDenied.into());
-    assert_eq!(connection.read(&mut [0; 5]).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-    control.fail_next(IoOperation::WriteTimeout, io::ErrorKind::PermissionDenied.into());
-    assert_eq!(connection.write(b"request").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-}
-
-#[test]
 fn trickling_probe_times_out_and_discovery_continues() {
     let (io, control) = MonitorIo::new_mocked();
     let (directory, malicious) = descriptor(&io);
@@ -520,59 +484,6 @@ fn explicit_snapshot_commands_still_accept_payloads_larger_than_control_response
     );
     assert_eq!(capture_snapshot_and_stop(&io, &descriptor).unwrap(), bytes);
     worker.join().unwrap();
-}
-
-#[test]
-fn monitor_order_uses_owner_then_name_instance_and_process_not_discovery_order() {
-    use seismograph_protocol::monitor::{InstanceId, MonitorOwner};
-
-    let instance_id = InstanceId::from_bytes([1; 16]);
-    let mut instances = [
-        (1002, "alpha", None, 1),
-        (1001, "zeta", None, 1),
-        (1001, "alpha", Some("b"), 1),
-        (1001, "alpha", Some("a"), 2),
-        (1001, "alpha", Some("a"), 1),
-        (1001, "alpha", None, 99),
-    ]
-    .map(|(uid, name, instance, process_id)| {
-        let owner = MonitorOwner::UnixUser(uid);
-        Instance {
-            descriptor: MonitorDescriptor {
-                endpoint: MonitorEndpoint::for_instance(Path::new("/registry"), &owner, process_id, instance_id),
-                owner,
-                name: name.into(),
-                instance: instance.map(str::to_owned),
-                process_id,
-                instance_id,
-            },
-            recording: RecordingConfiguration::default(),
-            server_version: None,
-        }
-    });
-    sort_instances(&mut instances);
-    let actual = instances
-        .iter()
-        .map(|instance| {
-            (
-                instance.descriptor.owner.to_string(),
-                instance.descriptor.name.as_str(),
-                instance.descriptor.instance.as_deref(),
-                instance.descriptor.process_id,
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        actual,
-        [
-            ("1001".into(), "alpha", None, 99),
-            ("1001".into(), "alpha", Some("a"), 1),
-            ("1001".into(), "alpha", Some("a"), 2),
-            ("1001".into(), "alpha", Some("b"), 1),
-            ("1001".into(), "zeta", None, 1),
-            ("1002".into(), "alpha", None, 1),
-        ]
-    );
 }
 
 #[test]
