@@ -16,10 +16,13 @@ pub(crate) struct FullUrl {
     path_and_query: Option<PathAndQuery>,
 }
 
-impl From<Uri> for FullUrl {
-    fn from(uri: Uri) -> Self {
-        let (base_uri, path_and_query) = uri.into_parts();
-        Self { base_uri, path_and_query }
+impl FullUrl {
+    /// Returns `None` if `uri` has neither a base URI nor a path, as the URI `example.com:443` of a `CONNECT` request.
+    pub(crate) fn new(uri: Uri) -> Option<Self> {
+        match uri.into_parts() {
+            (None, None) => None,
+            (base_uri, path_and_query) => Some(Self { base_uri, path_and_query }),
+        }
     }
 }
 
