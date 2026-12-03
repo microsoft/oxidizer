@@ -3,10 +3,12 @@
 
 //! Timers that an actor starts through its context.
 
+use std::pin::pin;
 use std::time::Duration;
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Inbox, Reply, TimerHandle};
+use futures::poll;
 use tick::ClockControl;
 
 use crate::support::within_turns;
@@ -20,6 +22,8 @@ enum Event {
 
 enum Message {
     StartTimer(Duration),
+    /// Starts a timer and does not keep its handle, so `Cancel` cannot reach it.
+    StartOther(Duration),
     StartInterval(Duration),
     StartAndCancel,
     Cancel,
@@ -40,6 +44,9 @@ impl Actor for TimerActor {
     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
         match message {
             Message::StartTimer(delay) => self.timer = Some(ctx.start_timer(delay, Message::Record(Event::Fired))),
+            Message::StartOther(delay) => {
+                ctx.start_timer(delay, Message::Record(Event::Fired));
+            }
             Message::StartInterval(period) => {
                 let mut ticks = 0;
                 self.timer = Some(ctx.start_interval(period, move || {
@@ -121,19 +128,55 @@ async fn timer_message_comes_before_waiting_mailbox_messages(cx: TaskContext, co
 }
 
 #[arty::test]
-async fn shorter_timer_started_later_fires_first(cx: TaskContext, control: ClockControl) {
+async fn timer_with_an_earlier_deadline_wakes_a_waiting_actor(cx: TaskContext, control: ClockControl) {
+    let (waiting_tx, waiting) = oneshot::channel();
+    let (first_tx, first) = oneshot::channel();
+    let _actor = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
+        ctx.start_timer(Duration::from_secs(5), 5);
+        // This receive waits for the 5 second timer.
+        assert!(poll!(pin!(inbox.recv())).is_pending());
+        ctx.start_timer(Duration::from_secs(1), 1);
+        let _ = waiting_tx.send(());
+        let _ = first_tx.send(inbox.recv().await.ok());
+    });
+    waiting.await.unwrap();
+
+    // Nothing else wakes the actor, so only the 1 second timer can.
+    control.advance(Duration::from_secs(1));
+
+    assert_eq!(within_turns(first).await.unwrap(), Some(1));
+}
+
+#[arty::test]
+async fn cancelling_one_timer_keeps_the_other_running(cx: TaskContext, control: ClockControl) {
     let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
-    actor.tell(Message::StartTimer(Duration::from_secs(5))).await.unwrap();
     actor.tell(Message::StartTimer(Duration::from_secs(1))).await.unwrap();
+    actor.tell(Message::StartOther(Duration::from_secs(5))).await.unwrap();
+    actor.tell(Message::Cancel).await.unwrap();
     sync(&actor).await;
 
     control.advance(Duration::from_secs(1));
     sync(&actor).await;
-    assert_eq!(received(&events), [Event::Fired]);
-
+    let after_one_second = received(&events);
     control.advance(Duration::from_secs(4));
     sync(&actor).await;
-    assert_eq!(received(&events), [Event::Fired]);
+
+    assert_eq!((after_one_second, received(&events)), (Vec::new(), vec![Event::Fired]));
+}
+
+#[arty::test]
+async fn cancelling_a_timer_that_fired_does_nothing(cx: TaskContext, control: ClockControl) {
+    let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
+    actor.tell(Message::StartTimer(Duration::from_secs(1))).await.unwrap();
+    sync(&actor).await;
+    control.advance(Duration::from_secs(1));
+    sync(&actor).await;
+
+    actor.tell(Message::Cancel).await.unwrap();
+    actor.tell(Message::Record(Event::Mailbox(1))).await.unwrap();
+    sync(&actor).await;
+
+    assert_eq!(received(&events), [Event::Fired, Event::Mailbox(1)]);
 }
 
 #[arty::test]

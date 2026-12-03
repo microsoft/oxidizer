@@ -23,6 +23,12 @@ use crate::Message;
 /// Identifies one timer of an actor.
 type TimerId = u64;
 
+/// The most timer cancels that one poll of the timers reads.
+///
+/// Handles on other workers can cancel without end. Without a cap, one poll
+/// could keep reading cancels and hold the worker of the actor.
+const CANCELS_PER_POLL: usize = 64;
+
 /// Cancels a timer of an actor.
 ///
 /// [`Context::start_timer`](crate::Context::start_timer) and
@@ -90,6 +96,7 @@ impl<M: Message> TimerStarter<M> {
     }
 
     fn start(&self, delay: Duration, timer: Timer<M>) -> TimerHandle {
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Any step above zero keeps the ids of one actor unique.")]
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.started
             .unbounded_send(Started { id, delay, timer })
@@ -133,6 +140,7 @@ impl<M: Message> Timers<M> {
         let starts = TimerStarter {
             started: started_tx,
             cancels: cancels_tx,
+            // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Ids only need to differ from each other, so any first id works.")]
             next_id: AtomicU64::new(0),
         };
         (timers, starts)
@@ -144,33 +152,40 @@ impl<M: Message> Timers<M> {
     /// here. A delay is at least 1 millisecond, so such a timer is never due in
     /// the same poll, and the inbox reads its mailbox first.
     pub(crate) fn poll_next(&mut self, cx: &mut TaskContext<'_>) -> Poll<M> {
-        self.take_changes(cx);
+        ready!(self.take_changes(cx));
 
-        loop {
-            let Some(earliest) = self.running.first_entry() else {
-                self.wake = None;
-                return Poll::Pending;
-            };
-            let (deadline, id) = *earliest.key();
-            let now = self.clock.instant();
-            if deadline <= now {
-                let timer = earliest.remove();
-                self.deadlines.remove(&id);
-                return Poll::Ready(self.fire(id, timer));
-            }
+        let Some(earliest) = self.running.first_entry() else {
+            // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "A delay kept for a timer that is gone only wakes the actor once more, and the next poll finds nothing due.")]
+            self.wake = None;
+            return Poll::Pending;
+        };
+        let (deadline, id) = *earliest.key();
 
-            if self.wake.as_ref().is_some_and(|(wake_at, _)| *wake_at != deadline) {
-                self.wake = None;
-            }
-            let (_, delay) = self.wake.get_or_insert_with(|| (deadline, self.clock.delay(deadline - now)));
-            ready!(delay.poll_unpin(cx));
+        // A timer is due when the delay to its deadline ends. A deadline that
+        // has passed gives a zero delay, which ends at once.
+        // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "A new delay for the same deadline ends at the same time as the one that it replaces.")]
+        if self.wake.as_ref().is_some_and(|(wake_at, _)| *wake_at != deadline) {
             self.wake = None;
         }
+        let (_, delay) = self.wake.get_or_insert_with(|| {
+            let left = deadline.saturating_duration_since(self.clock.instant());
+            (deadline, self.clock.delay(left))
+        });
+        ready!(delay.poll_unpin(cx));
+
+        self.wake = None;
+        let timer = earliest.remove();
+        self.deadlines.remove(&id);
+        Poll::Ready(self.fire(id, timer))
     }
 
     /// Adds the timers that started and removes the timers that were
     /// cancelled since the last poll.
-    fn take_changes(&mut self, cx: &mut TaskContext<'_>) {
+    ///
+    /// Returns `Pending` when more cancels wait than one poll reads. The
+    /// timers then give no message until the next poll reads the rest,
+    /// because one of them can cancel the timer that is due.
+    fn take_changes(&mut self, cx: &mut TaskContext<'_>) -> Poll<()> {
         let now = self.clock.instant();
         if let Some(interval) = self.restart.take() {
             self.schedule(now, interval);
@@ -178,11 +193,18 @@ impl<M: Message> Timers<M> {
         while let Poll::Ready(Some(started)) = self.started.poll_next_unpin(cx) {
             self.schedule(now, started);
         }
-        while let Poll::Ready(Some(id)) = self.cancels.poll_next_unpin(cx) {
+        for _ in 0..CANCELS_PER_POLL {
+            let Poll::Ready(Some(id)) = self.cancels.poll_next_unpin(cx) else {
+                return Poll::Ready(());
+            };
             if let Some(deadline) = self.deadlines.remove(&id) {
                 self.running.remove(&(deadline, id));
             }
         }
+        // The cancels left in the queue do not wake the actor again, so ask
+        // for the next poll here.
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 
     fn schedule(&mut self, now: Instant, Started { id, delay, timer }: Started<M>) {
@@ -203,5 +225,78 @@ impl<M: Message> Timers<M> {
                 message
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::task::{Wake, Waker};
+
+    use tick::ClockControl;
+
+    use super::*;
+
+    /// Counts its wake-ups.
+    #[derive(Default)]
+    struct CountWakes(AtomicUsize);
+
+    impl Wake for CountWakes {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_timer_that_fired_leaves_no_entry() {
+        let control = ClockControl::new();
+        let (mut timers, starter) = Timers::new(control.to_clock());
+        let mut cx = TaskContext::from_waker(Waker::noop());
+        let _timer = starter.start_once(Duration::from_millis(1), 7_u32);
+        assert!(timers.poll_next(&mut cx).is_pending());
+
+        control.advance(Duration::from_millis(1));
+
+        assert_eq!(
+            (timers.poll_next(&mut cx), timers.running.len(), timers.deadlines.len()),
+            (Poll::Ready(7), 0, 0)
+        );
+    }
+
+    /// Cancels another timer `cancels` times while a timer is due, then
+    /// polls the timers twice. Returns both results and the wake-up count.
+    fn poll_after_cancels(cancels: usize) -> (Poll<u32>, Poll<u32>, usize) {
+        let control = ClockControl::new();
+        let (mut timers, starter) = Timers::new(control.to_clock());
+        let counter = Arc::new(CountWakes::default());
+        let waker = Waker::from(Arc::clone(&counter));
+        let mut cx = TaskContext::from_waker(&waker);
+        let other = starter.start_once(Duration::from_millis(1), 0_u32);
+        let _due = starter.start_once(Duration::from_millis(1), 7_u32);
+        assert!(timers.poll_next(&mut cx).is_pending());
+        for _ in 0..cancels {
+            other.cancel();
+        }
+        control.advance(Duration::from_millis(1));
+        let wakes_before = counter.0.load(Ordering::Relaxed);
+
+        let first = timers.poll_next(&mut cx);
+        let second = timers.poll_next(&mut cx);
+        (first, second, counter.0.load(Ordering::Relaxed) - wakes_before)
+    }
+
+    #[test]
+    fn a_poll_reads_63_cancels_and_gives_the_due_timer() {
+        assert_eq!(poll_after_cancels(63), (Poll::Ready(7), Poll::Pending, 0));
+    }
+
+    #[test]
+    fn a_poll_that_reads_64_cancels_waits_for_the_next_poll() {
+        assert_eq!(poll_after_cancels(64), (Poll::Pending, Poll::Ready(7), 1));
     }
 }
