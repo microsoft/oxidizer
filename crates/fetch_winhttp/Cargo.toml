@@ -33,24 +33,18 @@ allowed_external_types = [
 all-features = true
 default-target = "x86_64-pc-windows-msvc"
 
-# The benchmark bodies compile only on Windows. On other platforms,
-# `cargo-udeps` reports these dependencies as unused. The benchmark harness uses
-# `alloc_tracker` and `criterion` on every platform.
-[package.metadata.cargo-udeps.ignore]
-development = ["all_the_time", "benchmarking"]
-
 [target.'cfg(windows)'.dependencies]
 fetch_winhttp_impl = { workspace = true }
 
 # `--all-targets` builds the benchmark harness on every platform. These
 # dependencies must resolve even when the benchmark body does not compile.
 [dev-dependencies]
-all_the_time = { workspace = true }
 alloc_tracker = { workspace = true }
-benchmarking = { path = "../benchmarking" }
 criterion = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]
+all_the_time = { workspace = true }
+benchmarking = { path = "../benchmarking" }
 bytes = { workspace = true }
 bytesbuf = { path = "../bytesbuf", default-features = false }
 fetch = { path = "../fetch" }

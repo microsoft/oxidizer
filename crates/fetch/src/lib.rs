@@ -611,8 +611,8 @@
 //!
 //! [`BytesView`]: bytesbuf::BytesView
 //! [`BytesBuf`]: bytesbuf::BytesBuf
-//! [`Buf`]: bytes::Buf
-//! [`BufMut`]: bytes::BufMut
+//! [`Buf`]: https://docs.rs/bytes/latest/bytes/trait.Buf.html
+//! [`BufMut`]: https://docs.rs/bytes/latest/bytes/trait.BufMut.html
 //! [`bytes`]: https://docs.rs/bytes
 //!
 //! # Performance
