@@ -73,7 +73,6 @@ history.
 - [D4](#d4) — Document why relaxed ordering is sufficient for actor ID allocation
 - [D5](#d5) — Explain the ordering contract of the queued-state check
 - [D6](#d6) — Clarify that slow interval handlers delay the next period
-- [D7](#d7) — Qualify the `poll_recv` allocation guarantee
 - [D8](#d8) — Remove the real-time wait from the SpawnedActor doctest
 - [D9](#d9) — Limit the self-tell warning to a full mailbox
 - [D10](#d10) — Clarify that the actor may still handle a request after a timeout
@@ -984,22 +983,6 @@ docs and leave the timer implementation unchanged.
 - `crates/enactor/src/actor/context.rs:220-226`
 - `crates/enactor/src/actor/context.rs:266-270`
 - `crates/enactor/tests/timers.rs:239-258`
-
-<a id="d7"></a>
-### D7 — Qualify the `poll_recv` allocation guarantee
-
-**Area:** `performables/src/sync/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784619876)
-
-Keep the channel behavior unchanged. Say that repeated polls can reuse the
-existing waiter, but a later empty poll can allocate a replacement if the wait
-queue retires the registration during a concurrent send. **References**: -
-[Related stale-waker discussion after switching receive
-APIs](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4753066785)
-
-- `crates/performables/src/sync/channel.rs:443-446`
-- `crates/performables/src/sync/channel.rs:495-515`
-- `crates/performables/src/sync/wait_queue.rs:316-332`
 
 <a id="d8"></a>
 ### D8 — Remove the real-time wait from the SpawnedActor doctest

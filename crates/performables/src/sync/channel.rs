@@ -442,9 +442,11 @@ impl<T> Receiver<T> {
     ///
     /// Use it in your own `poll` function, for example to check this channel
     /// and other sources in a fixed order. The receiver keeps its registration
-    /// between calls, so a poll of an empty channel does not allocate after
-    /// the first one. Only the waker from the most recent call gets the
-    /// wake-up.
+    /// between calls, so repeated polls of an empty channel do not allocate.
+    /// When a value arrives during a wait without waking this receiver, for
+    /// example while it registers or while another receiver has the wake-up,
+    /// the receiver gives up its registration, and its next wait allocates a
+    /// new one. Only the waker from the most recent call gets the wake-up.
     ///
     /// With more than one receiver, a receiver that returned
     /// [`Poll::Pending`] can take the wake-up for the next value. Poll it
