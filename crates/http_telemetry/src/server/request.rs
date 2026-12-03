@@ -16,6 +16,7 @@ use routerama::RouteTemplate;
 
 use super::events::{ActiveRequests, RequestAbandoned, RequestComplete, RequestError, RouteParameters};
 use super::route_fields::RouteFields;
+use super::url_path::UrlPath;
 use crate::body_buffer::BodyBuffer;
 use crate::drop_guard::EmitEvents;
 use crate::header_fields::{Headers, RequestAndResponseHeaders};
@@ -56,11 +57,6 @@ pub(crate) enum UriAuthority {
     Host(HeaderValue),
 }
 
-pub(crate) struct RouteValues {
-    pub(crate) route_fields: Arc<RouteFields>,
-    pub(crate) path_and_query: PathAndQuery,
-}
-
 /// The values of one server request that its events record.
 ///
 /// When the middleware wraps the response body, the drop guard of the request moves into the wrapper with these
@@ -71,7 +67,8 @@ pub(crate) struct ServerRequest {
     pub(crate) version: Version,
     pub(crate) scheme: Option<&'static str>,
     pub(crate) uri_authority: Option<UriAuthority>,
-    pub(crate) route_values: Option<RouteValues>,
+    pub(crate) path_and_query: Option<PathAndQuery>,
+    pub(crate) route_fields: Option<Arc<RouteFields>>,
     pub(crate) headers: Option<Box<RequestAndResponseHeaders>>,
     pub(crate) request_body_buffer: RequestBodyBuffer,
     pub(crate) response_body_buffer: Option<BodyBuffer>,
@@ -120,22 +117,20 @@ impl EmitEvents for ServerRequest {
         };
         let headers = self.headers.as_deref();
         let match_route = || {
-            let route = self.route_values.as_ref().and_then(
-                |RouteValues {
-                     route_fields,
-                     path_and_query,
-                 }| {
-                    let route_hit = route_fields
-                        .route_resolver
-                        .match_route(self.method.as_str(), path_and_query.path())?;
-                    Some((&*route_fields.parameters, route_hit))
-                },
-            );
+            let path = self.path_and_query.as_ref().map(PathAndQuery::path);
+            let route = self.route_fields.as_deref().zip(path).and_then(|(route_fields, path)| {
+                let route_hit = route_fields.route_resolver.match_route(self.method.as_str(), path)?;
+                Some((&*route_fields.parameters, route_hit))
+            });
             (
                 route.as_ref().map(|(_, route_hit)| match route_hit.template() {
                     RouteTemplate::Static(template) => Text::from(*template),
                     RouteTemplate::Shared(template) => Text::from(Arc::clone(template)),
                 }),
+                match &route {
+                    Some((parameters, route_hit)) => Some(UrlPath::Route(parameters, route_hit.clone())),
+                    None => path.map(UrlPath::Unmatched),
+                },
                 RouteParameters(route),
             )
         };
@@ -146,7 +141,7 @@ impl EmitEvents for ServerRequest {
                     SERVER_ERROR_STATUSES.get(start..start + 3)
                 });
                 emit!(self.sink, {
-                    let (route_template, route_parameters) = match_route();
+                    let (route_template, url_path, route_parameters) = match_route();
                     RequestComplete {
                         method,
                         method_original: method_original(&self.method),
@@ -156,6 +151,7 @@ impl EmitEvents for ServerRequest {
                         server_address: server_address(),
                         server_port,
                         route_template,
+                        url_path,
                         route_parameters,
                         status_code: status_code.as_u16(),
                         error_type,
@@ -168,7 +164,7 @@ impl EmitEvents for ServerRequest {
                 });
             }
             RequestEnd::Error(error, status_code) => emit!(self.sink, {
-                let (route_template, route_parameters) = match_route();
+                let (route_template, url_path, route_parameters) = match_route();
                 RequestError {
                     method,
                     method_original: method_original(&self.method),
@@ -178,6 +174,7 @@ impl EmitEvents for ServerRequest {
                     server_address: server_address(),
                     server_port,
                     route_template,
+                    url_path,
                     route_parameters,
                     status_code: status_code.map(|status_code| status_code.as_u16()),
                     error_type: Text::from(collect_error_labels(error).into_cow()),
@@ -190,7 +187,7 @@ impl EmitEvents for ServerRequest {
                 }
             }),
             RequestEnd::Panic(status_code) => emit!(self.sink, {
-                let (route_template, route_parameters) = match_route();
+                let (route_template, url_path, route_parameters) = match_route();
                 RequestError {
                     method,
                     method_original: method_original(&self.method),
@@ -200,6 +197,7 @@ impl EmitEvents for ServerRequest {
                     server_address: server_address(),
                     server_port,
                     route_template,
+                    url_path,
                     route_parameters,
                     status_code: status_code.map(|status_code| status_code.as_u16()),
                     error_type: Text::from("panic"),
@@ -212,7 +210,7 @@ impl EmitEvents for ServerRequest {
                 }
             }),
             RequestEnd::Abandoned(status_code) => emit!(self.sink, {
-                let (route_template, route_parameters) = match_route();
+                let (route_template, url_path, route_parameters) = match_route();
                 RequestAbandoned {
                     method,
                     method_original: method_original(&self.method),
@@ -222,6 +220,7 @@ impl EmitEvents for ServerRequest {
                     server_address: server_address(),
                     server_port,
                     route_template,
+                    url_path,
                     route_parameters,
                     status_code: status_code.map(|status_code| status_code.as_u16()),
                     error_type: "abandoned",

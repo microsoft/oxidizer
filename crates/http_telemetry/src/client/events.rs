@@ -8,8 +8,8 @@ use std::ops::ControlFlow;
 use observed::metadata::FieldDescriptor;
 use observed::processing::FieldVisitorFn;
 use observed::{Text, Value, VisitFields, event};
-use templated_uri::PathAndQuery;
 
+use super::full_url::FullUrl;
 use crate::header_fields::Headers;
 use crate::shared::DURATION_BOUNDARIES;
 
@@ -52,9 +52,9 @@ pub(crate) struct RequestComplete<'a> {
     #[dimension(log = "url.template", metric = "url.template")]
     #[unredacted]
     pub(crate) url_template: Text,
-    #[dimension(log = "url.path.redacted")]
+    #[dimension(log = "url.full")]
     #[if_none(drop)]
-    pub(crate) path: Option<&'a PathAndQuery>,
+    pub(crate) full_url: Option<&'a FullUrl>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]
     #[unredacted]
     pub(crate) status_code: u16,
@@ -109,9 +109,9 @@ pub(crate) struct RequestError<'a> {
     #[dimension(log = "url.template", metric = "url.template")]
     #[unredacted]
     pub(crate) url_template: Text,
-    #[dimension(log = "url.path.redacted")]
+    #[dimension(log = "url.full")]
     #[if_none(drop)]
-    pub(crate) path: Option<&'a PathAndQuery>,
+    pub(crate) full_url: Option<&'a FullUrl>,
     #[dimension(log = "error.type", metric = "error.type")]
     #[unredacted]
     pub(crate) error_type: Text,
@@ -165,9 +165,9 @@ pub(crate) struct RequestAbandoned<'a> {
     #[dimension(log = "url.template", metric = "url.template")]
     #[unredacted]
     pub(crate) url_template: Text,
-    #[dimension(log = "url.path.redacted")]
+    #[dimension(log = "url.full")]
     #[if_none(drop)]
-    pub(crate) path: Option<&'a PathAndQuery>,
+    pub(crate) full_url: Option<&'a FullUrl>,
     #[dimension(log = "error.type", metric = "error.type")]
     #[unredacted]
     pub(crate) error_type: &'static str,
@@ -223,9 +223,9 @@ pub(crate) struct RequestTotalComplete<'a> {
     #[dimension(log = "url.template", metric = "url.template")]
     #[unredacted]
     pub(crate) url_template: Text,
-    #[dimension(log = "url.path.redacted")]
+    #[dimension(log = "url.full")]
     #[if_none(drop)]
-    pub(crate) path: Option<&'a PathAndQuery>,
+    pub(crate) full_url: Option<&'a FullUrl>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]
     #[unredacted]
     pub(crate) status_code: u16,
@@ -281,9 +281,9 @@ pub(crate) struct RequestTotalError<'a> {
     #[dimension(log = "url.template", metric = "url.template")]
     #[unredacted]
     pub(crate) url_template: Text,
-    #[dimension(log = "url.path.redacted")]
+    #[dimension(log = "url.full")]
     #[if_none(drop)]
-    pub(crate) path: Option<&'a PathAndQuery>,
+    pub(crate) full_url: Option<&'a FullUrl>,
     #[dimension(log = "error.type", metric = "error.type")]
     #[unredacted]
     pub(crate) error_type: Text,
@@ -337,9 +337,9 @@ pub(crate) struct RequestTotalAbandoned<'a> {
     #[dimension(log = "url.template", metric = "url.template")]
     #[unredacted]
     pub(crate) url_template: Text,
-    #[dimension(log = "url.path.redacted")]
+    #[dimension(log = "url.full")]
     #[if_none(drop)]
-    pub(crate) path: Option<&'a PathAndQuery>,
+    pub(crate) full_url: Option<&'a FullUrl>,
     #[dimension(log = "error.type", metric = "error.type")]
     #[unredacted]
     pub(crate) error_type: &'static str,

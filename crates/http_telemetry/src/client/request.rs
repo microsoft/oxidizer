@@ -11,11 +11,11 @@ use http::{Method, StatusCode, Version};
 use http_extensions::HttpError;
 use observed::{Sink, Text, emit};
 use ohno::ErrorExt;
-use templated_uri::PathAndQuery;
 
 use super::events::{
     Dimensions, RequestAbandoned, RequestComplete, RequestError, RequestTotalAbandoned, RequestTotalComplete, RequestTotalError,
 };
+use super::full_url::FullUrl;
 use super::layer::Client;
 use crate::body_buffer::BodyBuffer;
 use crate::drop_guard::EmitEvents;
@@ -46,7 +46,7 @@ pub(crate) struct ClientRequest {
     pub(crate) authority: Option<Authority>,
     pub(crate) server_port: Option<u16>,
     pub(crate) url_template: Option<Cow<'static, str>>,
-    pub(crate) path: Option<PathAndQuery>,
+    pub(crate) full_url: Option<FullUrl>,
     pub(crate) headers: Option<Box<RequestAndResponseHeaders>>,
     pub(crate) request_body_buffer: RequestBodyBuffer,
 }
@@ -72,7 +72,7 @@ impl EmitEvents for ClientRequest {
             Some(Cow::Owned(template)) => Text::from(Arc::<str>::from(template.as_str())),
             None => Text::from("unknown"),
         };
-        let path = self.path.as_ref();
+        let full_url = self.full_url.as_ref();
         let dimensions = || Dimensions(&self.client.dimensions);
         let headers = self.headers.as_deref();
         let request_headers = || Headers(headers.and_then(|headers| headers.request.as_ref()));
@@ -92,7 +92,7 @@ impl EmitEvents for ClientRequest {
                             server_address: server_address(),
                             server_port: self.server_port,
                             url_template: url_template(),
-                            path,
+                            full_url,
                             status_code: status_code.as_u16(),
                             dimensions: dimensions(),
                             duration_secs,
@@ -114,7 +114,7 @@ impl EmitEvents for ClientRequest {
                             server_address: server_address(),
                             server_port: self.server_port,
                             url_template: url_template(),
-                            path,
+                            full_url,
                             status_code: status_code.as_u16(),
                             dimensions: dimensions(),
                             duration_secs,
@@ -137,7 +137,7 @@ impl EmitEvents for ClientRequest {
                             server_address: server_address(),
                             server_port: self.server_port,
                             url_template: url_template(),
-                            path,
+                            full_url,
                             error_type: Text::from((self.client.error_labels)(error).into_cow()),
                             exception_message: Some(Text::from(error.message())),
                             dimensions: dimensions(),
@@ -156,7 +156,7 @@ impl EmitEvents for ClientRequest {
                             server_address: server_address(),
                             server_port: self.server_port,
                             url_template: url_template(),
-                            path,
+                            full_url,
                             error_type: Text::from((self.client.error_labels)(error).into_cow()),
                             exception_message: Some(Text::from(error.message())),
                             dimensions: dimensions(),
@@ -178,7 +178,7 @@ impl EmitEvents for ClientRequest {
                             server_address: server_address(),
                             server_port: self.server_port,
                             url_template: url_template(),
-                            path,
+                            full_url,
                             error_type: Text::from("panic"),
                             exception_message: None,
                             dimensions: dimensions(),
@@ -197,7 +197,7 @@ impl EmitEvents for ClientRequest {
                             server_address: server_address(),
                             server_port: self.server_port,
                             url_template: url_template(),
-                            path,
+                            full_url,
                             error_type: Text::from("panic"),
                             exception_message: None,
                             dimensions: dimensions(),
@@ -219,7 +219,7 @@ impl EmitEvents for ClientRequest {
                             server_address: server_address(),
                             server_port: self.server_port,
                             url_template: url_template(),
-                            path,
+                            full_url,
                             error_type: "abandoned",
                             dimensions: dimensions(),
                             duration_secs,
@@ -237,7 +237,7 @@ impl EmitEvents for ClientRequest {
                             server_address: server_address(),
                             server_port: self.server_port,
                             url_template: url_template(),
-                            path,
+                            full_url,
                             error_type: "abandoned",
                             dimensions: dimensions(),
                             duration_secs,

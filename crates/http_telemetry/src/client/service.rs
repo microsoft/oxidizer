@@ -10,9 +10,9 @@ use futures::FutureExt;
 use futures::future::Either;
 use http_extensions::{HttpRequest, HttpResponse, RequestExt, RequestHandler, Result, UriTemplateLabel};
 use observed::{Event, Text};
-use templated_uri::PathAndQuery;
 
 use super::events::{RequestAbandoned, RequestComplete, RequestError, RequestTotalAbandoned, RequestTotalComplete, RequestTotalError};
+use super::full_url::FullUrl;
 use super::layer::Client;
 use super::request::{ClientRequest, RequestEnd};
 use super::response_body::emit_with_response_body;
@@ -65,10 +65,7 @@ impl<T: RequestHandler> Telemetry<T> {
                 server_port: authority.as_ref().and_then(|authority| authority.port_u16().or(default_port)),
                 authority,
                 url_template: input.uri_template_label().map(UriTemplateLabel::into_cow),
-                path: input
-                    .path_and_query()
-                    .cloned()
-                    .or_else(|| uri.path_and_query().cloned().map(PathAndQuery::from)),
+                full_url: input.resolve_uri().ok().map(FullUrl::from),
                 headers: RequestAndResponseHeaders::new(
                     client.request_header_fields.as_ref(),
                     client.response_header_fields.as_ref(),

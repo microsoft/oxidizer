@@ -11,6 +11,7 @@ use observed::{Text, Value, VisitFields, event};
 use routerama::RouteHit;
 
 use super::route_fields::RouteParameter;
+use super::url_path::UrlPath;
 use crate::header_fields::Headers;
 use crate::shared::DURATION_BOUNDARIES;
 
@@ -55,6 +56,9 @@ pub(crate) struct RequestComplete<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) route_template: Option<Text>,
+    #[dimension(log = "url.path")]
+    #[if_none(drop)]
+    pub(crate) url_path: Option<UrlPath<'a>>,
     #[flatten]
     pub(crate) route_parameters: RouteParameters<'a>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]
@@ -122,6 +126,9 @@ pub(crate) struct RequestError<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) route_template: Option<Text>,
+    #[dimension(log = "url.path")]
+    #[if_none(drop)]
+    pub(crate) url_path: Option<UrlPath<'a>>,
     #[flatten]
     pub(crate) route_parameters: RouteParameters<'a>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]
@@ -193,6 +200,9 @@ pub(crate) struct RequestAbandoned<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) route_template: Option<Text>,
+    #[dimension(log = "url.path")]
+    #[if_none(drop)]
+    pub(crate) url_path: Option<UrlPath<'a>>,
     #[flatten]
     pub(crate) route_parameters: RouteParameters<'a>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]

@@ -35,6 +35,8 @@ enum Route<'p> {
     GetReview { book: &'p str, review: &'p str },
     #[route(PURGE, "/cache/{key}")]
     Purge { key: &'p str },
+    #[route(GET, "/files/{path=**}")]
+    GetFile { path: &'p str },
     /// A route that `resolver` adds at run time.
     Plugin { name: String },
 }
@@ -75,6 +77,7 @@ fn matched_route_event_has_route_and_parameters() {
     ];
     let mut logs = dimensions.clone();
     logs.extend([
+        ("url.path", Value::from("/books/rust%20book/reviews/42")),
         (DURATION, Value::F64(0.0)),
         ("http.route.parameter.book", Value::from("rust%20book")),
     ]);
@@ -115,6 +118,30 @@ fn http_route_is_template_of_route_that_matches_method_text_and_path() {
         rows.map(|(method, uri, _)| route(method, uri)),
         rows.map(|(.., template)| template.map(Value::from))
     );
+}
+
+#[test]
+fn url_path_redacts_each_route_parameter_else_whole_path() {
+    let rows = [
+        (
+            "/books/rust/reviews/42?sort=new",
+            "/books/<test/public:rust>/reviews/<templated_uri/unknown_uri:42>",
+        ),
+        ("/files/a/b.txt", "/files/<templated_uri/unknown_uri:a/b.txt>"),
+        ("/missing?sort=new", "<templated_uri/unknown_uri:/missing>"),
+    ];
+    let url_path = |uri| {
+        let capture = Capture::with_engine(|name| name == COMPLETE, common::tagging_engine());
+        routed(common::sink_with(&capture))
+            .route_parameter_data_classes([("book", PUBLIC)])
+            .layer(common::responding(StatusCode::OK))
+            .execute(common::get_to(uri))
+            .unwrap_ready()
+            .unwrap();
+        capture.single().log("url.path").cloned()
+    };
+
+    assert_eq!(rows.map(|(uri, _)| url_path(uri)), rows.map(|(_, path)| Some(Value::from(path))));
 }
 
 #[test]
