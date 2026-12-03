@@ -18,10 +18,7 @@
 //!
 //! [`TaskIdentity`] lets the runtime assign an identity before it records the
 //! task. Event recording retains only events emitted after recording starts.
-//! [`model::RuntimeModel`] reconstructs runtime, worker, and task state from the
-//! retained event ring. A task that predates recording appears only after it
-//! emits a retained event, such as a later poll.
-//!
+//! Runtime lifecycle reconstruction belongs to the `seismograph_model` crate.
 //! This partial late lifecycle is intentional. A task created while recording
 //! is off has no `TaskSpawned`, `TaskEnqueued`, or `TaskMaterialized` event. If
 //! recording starts later, its polls can emit `TaskReady`, `TaskPollStarted`,
@@ -113,7 +110,6 @@
 
 pub mod asynchronous;
 pub mod blocking;
-pub mod model;
 pub mod snapshot;
 
 mod runtime;
