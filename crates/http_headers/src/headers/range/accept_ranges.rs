@@ -651,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_nov6_none_unit_folds_each_ascii_case_bit() {
+    fn none_unit_folds_each_ascii_case_bit() {
         for bytes in [b"NONE", b"None", b"nOne", b"noNe", b"nonE"] {
             assert!(super::is_none_unit(bytes), "{bytes:?}");
         }
@@ -661,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_slow_unit_validators_preserve_none_cardinality() {
+    fn slow_unit_validators_preserve_none_cardinality() {
         for (wire, expected) in [(b"none".as_slice(), true), (b"bytes", false), (b"bytes,items", false)] {
             assert_eq!(super::validate_units_slow(wire).unwrap(), expected);
             let lines = crate::source::FieldLines::single(&crate::FieldName::AcceptRanges, wire);

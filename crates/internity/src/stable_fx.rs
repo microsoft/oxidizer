@@ -65,7 +65,7 @@ mod tests {
     use super::hash_bytes_64;
 
     #[test]
-    fn gamma_survivor_single_byte_hash_includes_the_byte() {
+    fn single_byte_hash_includes_the_byte() {
         assert_eq!(hash_bytes_64(&[0]), 5_448_590_020_104_574_886);
         assert_ne!(hash_bytes_64(&[1]), hash_bytes_64(&[0]));
     }

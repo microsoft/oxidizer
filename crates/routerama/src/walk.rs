@@ -163,7 +163,7 @@ mod tests {
     use core::fmt::Write as _;
 
     #[test]
-    fn gamma_nov4_pending_affixes_skip_only_the_directly_explored_match_and_require_nonempty_complete_captures() {
+    fn pending_affixes_skip_only_the_directly_explored_match_and_require_nonempty_complete_captures() {
         assert_eq!(super::first_pending_affix(Some(0), true), 1);
         assert_eq!(super::first_pending_affix(Some(2), true), 3);
         assert_eq!(super::first_pending_affix(Some(2), false), 2);

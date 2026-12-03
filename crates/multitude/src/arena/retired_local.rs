@@ -143,7 +143,7 @@ mod tests {
     use crate::internal::chunk_provider::{ChunkProvider, ChunkProviderConfig};
 
     #[test]
-    fn gamma_nov4_clearing_retired_chunks_unlinks_nodes_still_owned_by_escaped_handles() {
+    fn clearing_retired_chunks_unlinks_nodes_still_owned_by_escaped_handles() {
         let provider = ChunkProvider::new(Global, ChunkProviderConfig::default());
         let first = provider.acquire_oversized(64).unwrap();
         let second = provider.acquire_oversized(64).unwrap();

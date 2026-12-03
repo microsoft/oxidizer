@@ -138,7 +138,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_removed_slot_clears_its_previous_link_before_reuse() {
+    fn removed_slot_clears_its_previous_link_before_reuse() {
         let mut list = SlotList::new();
         let first = list.push_back(13);
         let second = list.push_back(17);
@@ -166,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_slot_generation_advances_on_every_reuse_and_rejects_all_stale_keys() {
+    fn slot_generation_advances_on_every_reuse_and_rejects_all_stale_keys() {
         let mut list = SlotList::new();
         let mut stale = Vec::new();
         for value in 0..5 {

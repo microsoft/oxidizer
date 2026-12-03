@@ -282,7 +282,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_survivor_help_bullets_indentation_and_entry_spacing_are_exact() {
+    fn help_bullets_indentation_and_entry_spacing_are_exact() {
         use super::super::help_content::{Entry, Section};
         static SECTION: Section = Section {
             heading: "Heading",
@@ -324,7 +324,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_help_popup_centers_and_pages_at_wide_and_tiny_boundaries() {
+    fn help_popup_centers_and_pages_at_wide_and_tiny_boundaries() {
         for (width, height, first_x, first_y, page) in [(120, 30, 5, 1, 26), (120, 2, 5, 0, 1), (1, 1, 0, 0, 1)] {
             let help = Help::new(Context::Browser, false);
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();

@@ -226,7 +226,7 @@ fn run_command_with(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn november_actual_vtune_entrypoints_preserve_activation_resume_pause_and_native_command_errors_without_processes() {
+    fn actual_vtune_entrypoints_preserve_activation_resume_pause_and_native_command_errors_without_processes() {
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(windows)]
@@ -289,7 +289,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn november_owned_vtune_guard_drop_pauses_once_and_records_the_exact_error() {
+    fn owned_vtune_guard_drop_pauses_once_and_records_the_exact_error() {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetVtuneState;
         for failed in [false, true] {
@@ -321,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_vtune_activation_admits_one_resume_and_one_pause() {
+    fn vtune_activation_admits_one_resume_and_one_pause() {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetVtuneState;
         MEASURED.store(false, Ordering::Relaxed);
@@ -362,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_vtune_missing_activation_and_control_failures_preserve_error_state() {
+    fn vtune_missing_activation_and_control_failures_preserve_error_state() {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetVtuneState;
         ACTIVE.store(false, Ordering::Relaxed);
@@ -397,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_vtune_control_commands_keep_argv_and_propagate_status_errors() {
+    fn vtune_control_commands_keep_argv_and_propagate_status_errors() {
         use std::ffi::OsStr;
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt as _;
@@ -441,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_first_control_error_and_measured_finish() {
+    fn first_control_error_and_measured_finish() {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetVtuneState;
         assert!(ERROR.lock().unwrap().is_none());

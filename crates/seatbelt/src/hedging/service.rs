@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover SDK metrics initialization and accepted-attempt telemetry")]
-    fn gamma_round2_delay_loop_disarms_an_accepted_completed_attempt_while_another_is_pending() {
+    fn delay_loop_disarms_an_accepted_completed_attempt_while_another_is_pending() {
         use futures_util::FutureExt;
 
         type Guarded = Pin<Box<dyn Future<Output = (String, TelemetryGuard)>>>;
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover SDK metrics initialization and exhausted-attempt telemetry")]
-    fn gamma_round2_exhausted_delay_loop_retains_the_original_attempt_and_reports_retry_not_abandonment() {
+    fn exhausted_delay_loop_retains_the_original_attempt_and_reports_retry_not_abandonment() {
         use futures_util::FutureExt;
 
         let metrics = MetricTester::new();

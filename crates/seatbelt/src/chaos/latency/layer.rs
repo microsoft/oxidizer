@@ -215,7 +215,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_equal_latency_bounds_do_not_consume_random_stream() {
+    fn equal_latency_bounds_do_not_consume_random_stream() {
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let captured = std::sync::Arc::clone(&count);
         let context = create_test_context();

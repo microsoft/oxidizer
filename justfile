@@ -24,13 +24,13 @@ test-feature-regressions package: anvil-tool-rustc-validate-prereqs
         'compressors' {
             $testArgs += @('--features', 'deflate', '--test', 'public_api')
             $requiredTests = @(
-                'afternoon_raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
+                'raw_deflate_pool_restores_raw_headers_without_the_zlib_feature: test'
             )
         }
         'fetch' {
-            $testArgs += @('--features', 'tokio,native-tls', '--test', 'gamma_round2_native_default', '--test', 'november4_native_default')
+            $testArgs += @('--features', 'tokio,native-tls', '--test', 'native_backend_selection', '--test', 'native_tls_options')
             $requiredTests = @(
-                'gamma_round2_native_only_client_has_a_selected_backend: test',
+                'native_only_client_has_a_selected_backend: test',
                 'native_only_unpinned_tls_builds_with_explicit_transport_options_and_alpn: test'
             )
         }

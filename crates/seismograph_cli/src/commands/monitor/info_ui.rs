@@ -241,7 +241,7 @@ fn chart_value(value: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_survivor_stale_thread_rows_keep_selection_and_hide_old_rates() {
+    fn stale_thread_rows_keep_selection_and_hide_old_rates() {
         use seismograph_protocol::message::ThreadRecorderStatistics;
 
         use super::super::super::live_activity::{Availability, LiveActivity, ThreadActivity};
@@ -293,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_sparkline_scales_only_visible_history() {
+    fn sparkline_scales_only_visible_history() {
         use std::collections::VecDeque;
 
         use ratatui::style::Color;
@@ -306,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_activity_legend_wraps_and_reserves_exact_rows_at_the_boundary() {
+    fn activity_legend_wraps_and_reserves_exact_rows_at_the_boundary() {
         let mut live = LiveActivity::default();
         live.availability = Availability::Supported;
         let full = legend(&live, usize::MAX);

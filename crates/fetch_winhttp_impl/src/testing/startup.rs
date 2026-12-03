@@ -88,18 +88,18 @@ impl WorkerLauncher for ThreadLauncher {
 }
 
 #[cfg(test)]
-pub(super) mod gamma_round2 {
+pub(super) mod startup_test_util {
     use std::cell::Cell;
     use std::sync::Arc;
 
     use super::*;
 
-    pub(in super::super) struct GammaListener {
+    pub(in super::super) struct ScriptedListener {
         pub(in super::super) address: SocketAddr,
         pub(in super::super) nonblocking: Cell<Option<bool>>,
     }
 
-    impl StartupListener for GammaListener {
+    impl StartupListener for ScriptedListener {
         fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
             assert_eq!(self.nonblocking.replace(Some(nonblocking)), None);
             Ok(())
@@ -111,25 +111,25 @@ pub(super) mod gamma_round2 {
         }
     }
 
-    pub(in super::super) struct GammaRuntime;
+    pub(in super::super) struct ScriptedRuntime;
 
-    impl WorkerRuntime for GammaRuntime {
+    impl WorkerRuntime for ScriptedRuntime {
         fn block_on(&self, work: impl Future<Output = ()>) {
             futures::executor::block_on(work);
         }
     }
 
-    pub(in super::super) struct GammaLauncher {
+    pub(in super::super) struct ScriptedLauncher {
         pub(in super::super) name: &'static str,
         pub(in super::super) worker: u8,
     }
 
-    impl WorkerLauncher for GammaLauncher {
+    impl WorkerLauncher for ScriptedLauncher {
         type Worker = u8;
 
         fn launch(self, name: String, work: impl Future<Output = ()> + Send + 'static) -> Self::Worker {
             assert_eq!(name, self.name);
-            run_worker(&GammaRuntime, work);
+            run_worker(&ScriptedRuntime, work);
             self.worker
         }
     }

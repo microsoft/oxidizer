@@ -10,7 +10,7 @@
 pub(crate) const SIMD_THRESHOLD: usize = 32;
 
 #[test]
-fn gamma_round2_scan_hits_each_position_and_first_of_multiple_matches() {
+fn scan_hits_each_position_and_first_of_multiple_matches() {
     for len in 0..=65 {
         let absent = alloc::vec![b'x'; len];
         assert_eq!(find_byte::<true>(&absent, b'&'), None);

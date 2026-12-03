@@ -101,7 +101,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_empty_transfer_restores_the_unallocated_identity_state() {
+    fn empty_transfer_restores_the_unallocated_identity_state() {
         let identity = BufferIdentity::new();
         let original = identity.get_or_allocate();
         identity.replace(BufferIdentity::empty_transfer());

@@ -23,7 +23,7 @@ mod event;
 mod field_attrs;
 
 #[cfg(test)]
-mod gamma_round2;
+mod attribute_tests;
 
 use proc_macro2::TokenStream;
 use syn::{DeriveInput, Result};

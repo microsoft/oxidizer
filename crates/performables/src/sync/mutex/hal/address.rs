@@ -220,7 +220,7 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn nov4_contended_mutex_dispatches_its_wait_before_retrying_ownership() {
+    fn contended_mutex_dispatches_its_wait_before_retrying_ownership() {
         let mutex = super::Mutex::new();
         mutex.state.store(super::LOCKED, std::sync::atomic::Ordering::Relaxed);
         let calls = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -261,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_saturated_native_wait_chunks_receive_the_remaining_controlled_budget() {
+    fn saturated_native_wait_chunks_receive_the_remaining_controlled_budget() {
         let mut elapsed = [2, 5, 11].into_iter();
         let mut budgets = Vec::new();
         assert!(wait_with_elapsed(
@@ -292,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_condition_registration_drop_releases_each_waiter_and_final_wake_hint() {
+    fn condition_registration_drop_releases_each_waiter_and_final_wake_hint() {
         let condition = Condvar::new();
         let first = condition.register_waiter();
         let second = condition.register_waiter();
