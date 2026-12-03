@@ -5,18 +5,23 @@
 //!
 //! Explicit reservations use different ordinary sizes to distinguish access paths, not pool boundaries.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use bytesbuf::mem::{GlobalPool, HasMemory, Memory, OpaqueMemory};
 use bytesbuf::{BytesBuf, BytesView};
 use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
+#[cfg(feature = "test-util")]
+use fetch::fake::FakeDeps;
 use fetch::{HttpBodyBuilder, HttpClient, HttpRequest, HttpResponse};
 use futures::executor::block_on;
 use http_extensions::HttpBodyOptions;
 use layered::Service;
+use observed::Sink;
 use ohno::Labeled as _;
 use thread_aware::{Relocator, Thread, ThreadAware};
 use tick::Clock;
+
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 /// Observes allocations without depending on any global memory-pool metrics.
 #[derive(Debug)]
@@ -54,7 +59,7 @@ impl Memory for ObservedMemory {
             generation: self.generation,
             relocated: self.relocated,
         });
-        GlobalPool::new().reserve(min_bytes)
+        MEMORY.reserve(min_bytes)
     }
 }
 
@@ -100,6 +105,7 @@ fn client(isolation: Isolation, reservations: &Arc<Mutex<Vec<Reservation>>>, opt
                 generation: 0,
                 relocated: false,
             }),
+            sink: Sink::noop(),
             extras: (),
         },
     )
@@ -126,6 +132,37 @@ fn custom_memory_reaches_requests_responses_and_client_memory() {
         assert!(observed.iter().all(|entry| entry.generation > 0));
         assert!(observed.iter().all(|entry| !entry.relocated));
     }
+}
+
+/// Makes sure fake clients forward body and direct reservations to their provider.
+#[test]
+#[cfg(feature = "test-util")]
+fn fake_memory_reaches_request_bodies_and_client_memory() {
+    let reservations = Arc::new(Mutex::new(Vec::new()));
+    let clones = Arc::new(Mutex::new(0));
+    let client = HttpClient::builder_fake(
+        http::StatusCode::OK,
+        FakeDeps::new(
+            &Clock::new_frozen(),
+            ObservedMemory {
+                reservations: Arc::clone(&reservations),
+                clones,
+                generation: 0,
+                relocated: false,
+            },
+            Sink::noop(),
+        ),
+    )
+    .minimal_pipeline()
+    .build();
+
+    _ = block_on(client.post("https://example.test/").text("request payload").fetch()).unwrap();
+    assert!(client.reserve(19).capacity() >= 19);
+
+    assert_eq!(
+        reservations.lock().unwrap().iter().map(|entry| entry.bytes).collect::<Vec<_>>(),
+        [15, 19]
+    );
 }
 
 /// Separates client-provider relocation from isolated-handler reconstruction.

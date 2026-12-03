@@ -12,12 +12,15 @@ mod utils;
 
 #[tokio::main]
 async fn main() -> Result<(), ohno::AppError> {
-    utils::init_tracing();
-
     // This client uses no middleware.
-    let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::default())
-        .minimal_pipeline()
-        .build();
+    // The sink prints the connection events.
+    let client = HttpClient::builder_tokio(fetch::tokio::TokioDeps::new(
+        &tick::Clock::new_tokio(),
+        bytesbuf::mem::GlobalPool::new(),
+        utils::print_sink(),
+    ))
+    .minimal_pipeline()
+    .build();
 
     let response = client.get("https://example.com").fetch().await?;
 

@@ -7,6 +7,9 @@ yanked = "deny"
 # Scope of unmaintained-crate checks: "all" surfaces transitive
 # dependencies too; tighten to "workspace" if the noise is high.
 unmaintained = "all"
+ignore = [
+    { crate = "pin-project-lite@0.2.17", reason = "The replacement release is still in the package-feed quarantine." },
+]
 # <<< anvil-managed: anvil-deny-advisories
 
 # >>> anvil-managed: anvil-deny-licenses

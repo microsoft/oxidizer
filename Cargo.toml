@@ -219,7 +219,6 @@ ohno = { default-features = false, version = "0.5.4" }
 once_cell = { version = "1.21.3", default-features = false }
 oneshot = { version = "0.1.13", default-features = false, features = ["std", "async"] }
 opentelemetry = { version = "0.33.0", default-features = false }
-opentelemetry-semantic-conventions = { version = "0.33.0", default-features = false }
 opentelemetry_sdk = { version = "0.33.0", default-features = false }
 opool = { version = "0.2.0", default-features = false }
 parking_lot = { version = "0.13.0", default-features = false }
@@ -236,6 +235,7 @@ postcard = { version = "1.1.3", default-features = false, features = ["use-std"]
 prettyplease = { version = "0.3.0", default-features = false }
 proc-macro-crate = { version = "3.5.0", default-features = false }
 proc-macro2 = { version = "1.0.103", default-features = false }
+process_health = { path = "crates/process_health", default-features = false, version = "0.1.0" }
 prost = { version = "0.14.4", default-features = false }
 prost-build = { version = "0.14.4", default-features = false }
 prost-reflect = { version = "0.16.4", default-features = false }
