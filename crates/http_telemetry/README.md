@@ -83,7 +83,7 @@ Each event has the [attributes](#metric-httpserverrequestduration) of the metric
 |-----|----|-----------|--------|--------|
 |`http.server.request.duration`|double|HTTP request duration in seconds.|`0.012`|Always|
 |`http.request.method_original`|string|The method as the client sent it.|`PURGE`|If `http.request.method` is `_OTHER`.|
-|`url.path`|string|The path of the request URI, without the query, redacted by the redactor of each processor. If the request matches a route of the [resolver][__link7], and the template of the route with the value of each parameter in place of the parameter is the path, each value is redacted according to the [configured data class][__link8] of its parameter, else according to [`Uri::DATA_CLASS`][__link9]. Otherwise the whole path is redacted according to `Uri::DATA_CLASS`, for example for the template `/static/**`, whose wildcard has no name.|`/books/1`|If the request URI has a path.|
+|`url.path`|string|The path of the request URI, without the query, redacted by the redactor of each processor. If the request matches a route of the [resolver][__link7], the value of each parameter is redacted according to the [configured data class][__link8] of its parameter, else according to [`Uri::DATA_CLASS`][__link9]. The text between the values is written as is if it is the text of the template of the route, else redacted according to `Uri::DATA_CLASS`, as for what the wildcard of `/static/**` matched. If the request matches no route, the whole path is redacted according to `Uri::DATA_CLASS`.|`/books/1`|If the request URI has a path.|
 |`http.route.parameter.<name>`|string|The value of a [configured route parameter][__link10], percent-encoded as in the request, redacted according to its data class.|`1`|If the request matches a route that has the parameter.|
 |`exception.message`|string|The message of the error that the handler or the response body returned.|`the review has no text`|If the handler or the response body returned an error.|
 |`http.request.header.<name>`|string|The value of a [configured request header][__link11], redacted according to its data class. The values of repeated header lines are joined with `, `, and bytes that are not valid UTF-8 become `�`.|`0f3a9c`|If the request has the header.|
@@ -354,7 +354,7 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbAryrZBgeSXMbO8x-mTDNP0gbBe2pl2Ana7Yb_LFjqtd1OudhZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbFVpdMakX6oQb5dhEOVzyNcobG3K5uFqox_wbenHyZNhsl5JhZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
  [__link0]: https://crates.io/crates/observed/0.31.0
  [__link1]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
