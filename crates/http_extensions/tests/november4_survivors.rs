@@ -3,16 +3,18 @@
 
 //! URI assembly errors must preserve both diagnostics and request state.
 
+use std::sync::LazyLock;
+
+use bytesbuf::mem::GlobalPool;
 use http_extensions::routing::{BaseUriConflict, RequestUris, Router, RouterContext};
 use http_extensions::{HttpBodyBuilder, HttpError, HttpRequestBuilder};
 use ohno::Labeled as _;
 use templated_uri::{BaseUri, PathAndQuery, Uri};
 
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
+
 fn bodies() -> HttpBodyBuilder {
-    HttpBodyBuilder::new(
-        bytesbuf::mem::OpaqueMemory::new(bytesbuf::mem::GlobalPool::new()),
-        &tick::Clock::new_frozen(),
-    )
+    HttpBodyBuilder::new(MEMORY.clone(), &tick::Clock::new_frozen())
 }
 
 fn long_base() -> Result<BaseUri, templated_uri::UriError> {

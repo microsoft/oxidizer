@@ -3,7 +3,7 @@
 
 //! Process snapshot capture, source registration, and encoding.
 //!
-//! Format version 10 stores typed events and symbols for captured backtraces.
+//! Format version 11 stores typed events and symbols for captured backtraces.
 //! The decoder accepts only this format. Other versions are rejected.
 
 mod symbols;
@@ -25,13 +25,13 @@ use crate::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use crate::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use crate::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
 use crate::recorder::thread::{ThreadId, ThreadLog};
 use crate::recorder::{self, EventSampling, MAX_EVENT_SAMPLING_ONE_IN, MAX_STACK_FRAMES, Policies, Policy, SuppressionGuard};
 use crate::system::SystemSlice;
 
 const MAGIC: [u8; 8] = *b"SEISMOG\0";
-const FORMAT_VERSION: u16 = 10;
+const FORMAT_VERSION: u16 = 11;
 const HEADER_LEN: usize = 92;
 const SOURCE_HEADER_LEN: usize = 24;
 const EVENT_FIXED_LEN: usize = 92;
@@ -553,7 +553,7 @@ fn decode_payload(tag: u8, fields: [u64; 8]) -> Result<EventPayload, Error> {
             alignment: fields[6],
             heap_kind: decode_heap_kind(u8::try_from(fields[7]).map_err(|_error| Error::invalid_format())?)?,
         })),
-        4 if fields[6] == 0 && fields[7] == 0 => {
+        4 if fields[7] == 0 => {
             let runtime_id = RuntimeId::from_raw(fields[0]).ok_or_else(Error::invalid_format)?;
             let worker_id = if fields[1] == 0 {
                 None
@@ -564,6 +564,7 @@ fn decode_payload(tag: u8, fields: [u64; 8]) -> Result<EventPayload, Error> {
             Ok(EventPayload::Runtime(RuntimeEvent {
                 runtime_id,
                 worker_id,
+                type_id: TypeDescriptorId::from_raw(fields[6]),
                 subject_id: fields[2],
                 related_id: fields[3],
                 value_0: fields[4],
@@ -902,7 +903,10 @@ const fn encode_payload(payload: EventPayload) -> [u64; 8] {
             runtime.related_id,
             runtime.value_0,
             runtime.value_1,
-            0,
+            match runtime.type_id {
+                Some(type_id) => type_id.get(),
+                None => 0,
+            },
             0,
         ],
         EventPayload::Io(io) => [
@@ -1340,13 +1344,14 @@ mod tests {
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(13).unwrap(),
                     worker_id: Some(WorkerId::from_raw(17).unwrap()),
+                    type_id: TypeDescriptorId::from_raw(37),
                     subject_id: 19,
                     related_id: 23,
                     value_0: 29,
                     value_1: 31,
                 }),
                 4,
-                [13, 17, 19, 23, 29, 31, 0, 0],
+                [13, 17, 19, 23, 29, 31, 37, 0],
             ),
             (
                 EventKind::IoWriteFinished,
@@ -1504,7 +1509,7 @@ mod tests {
             symbols: Vec::new(),
         };
         let mut expected = b"SEISMOG\0".to_vec();
-        expected.extend_from_slice(&[10, 0, 0, 0]);
+        expected.extend_from_slice(&[11, 0, 0, 0]);
         expected.extend_from_slice(&0x0807_0605_0403_0201_u64.to_le_bytes());
         for count in [1_u32, 5, 1] {
             expected.extend_from_slice(&count.to_le_bytes());
@@ -1662,6 +1667,7 @@ mod tests {
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
                 worker_id: None,
+                type_id: TypeDescriptorId::from_raw(7),
                 subject_id: 3,
                 related_id: 4,
                 value_0: 5,
@@ -1675,6 +1681,7 @@ mod tests {
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
                 worker_id: None,
+                type_id: TypeDescriptorId::from_raw(7),
                 subject_id: 3,
                 related_id: 0,
                 value_0: 0,
@@ -1854,6 +1861,7 @@ mod tests {
         let runtime = EventPayload::Runtime(RuntimeEvent {
             runtime_id: RuntimeId::from_raw(1).unwrap(),
             worker_id: Some(WorkerId::from_raw(2).unwrap()),
+            type_id: TypeDescriptorId::from_raw(9),
             subject_id: 3,
             related_id: 4,
             value_0: 5,
@@ -2006,7 +2014,7 @@ mod tests {
             (3, [0, 0, 0, 0, 0, 0, 0, 1]),
             (3, [0, 0, 0, 0, 0, 0, 9, 0]),
             (4, [0; 8]),
-            (4, [1, 0, 0, 0, 0, 0, 1, 0]),
+            (4, [1, 0, 0, 0, 0, 0, 0, 1]),
             (9, [0; 8]),
         ] {
             assert!(decode_payload(tag, fields).is_err());
@@ -2123,8 +2131,7 @@ mod tests {
 
         let mut runtime = [1, 0, 2, 3, 4, 5, 0, 0];
         runtime[6] = 1;
-        assert!(decode_payload(4, runtime).is_err());
-        runtime[6] = 0;
+        assert!(decode_payload(4, runtime).is_ok());
         runtime[7] = 1;
         assert!(decode_payload(4, runtime).is_err());
 

@@ -400,6 +400,22 @@ mod tests {
     }
 
     #[test]
+    fn descriptor_cannot_claim_a_different_owner_than_its_file() {
+        let (io, control) = crate::io::MonitorIo::new_mocked();
+        let directory = crate::discovery::Directory::current(&io).unwrap();
+        let mut value = descriptor();
+        value.owner = match directory.owner() {
+            MonitorOwner::UnixUser(uid) => MonitorOwner::UnixUser(uid.wrapping_add(1)),
+            MonitorOwner::WindowsSid(_) => MonitorOwner::WindowsSid("S-1-5-21-1-2-3-2002".into()),
+        };
+        value.endpoint = MonitorEndpoint::for_instance(directory.path(), &value.owner, value.process_id, value.instance_id);
+        let path = directory.path().join(value.file_name());
+        control.put_file(&path, directory.owner().clone(), encode_descriptor(&value).unwrap());
+
+        assert!(matches!(MonitorDescriptor::read_file(&io, &path), Err(Error::InvalidDescriptor)));
+    }
+
+    #[test]
     fn gamma_survivor_descriptor_endpoint_length_and_sid_decode_errors_do_not_panic() {
         let mut value = descriptor();
         let directory = PathBuf::from(format!("/{}", "a".repeat(65_536)));

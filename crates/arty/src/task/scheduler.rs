@@ -165,7 +165,10 @@ impl Scheduler {
             if current.thread() != &self.binding.thread {
                 return Err(future_factory);
             }
-            let handle = current.spawn(future_factory, identity);
+            let options = crate::task::preparation::SpawnOptions::new(self.dispatcher.monitoring(), identity, || {
+                crate::task::preparation::SpawnOptions::context(std::mem::size_of::<F>(), current.tasks().current())
+            });
+            let handle = current.spawn(future_factory, options);
             if !current.tasks().is_executing() {
                 self.dispatcher.wake_worker(self.binding.worker_index);
             }
@@ -366,9 +369,8 @@ impl Scheduler {
         B: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.binding
-            .blocking_worker
-            .spawn_blocking(body, TaskIdentity::from_location(Location::caller()))
+        self.dispatcher
+            .spawn_blocking(&self.binding.blocking_worker, body, TaskIdentity::from_location(Location::caller()))
     }
 
     #[cfg(test)]
