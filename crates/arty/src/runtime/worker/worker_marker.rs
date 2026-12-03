@@ -52,9 +52,7 @@ mod tests {
     fn marker_remains_accessible_after_destructible_worker_state() {
         std::thread::spawn(|| {
             OWNER.with(|_| {});
-            let monitoring = seismograph_runtime::Runtime::builder("")
-                .build()
-                .blocking_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Blocking));
+            let monitoring = seismograph_runtime::Runtime::builder("").build();
             blocking::LocalWorker::install(Arc::new(()), monitoring);
         })
         .join()

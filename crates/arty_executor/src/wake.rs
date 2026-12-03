@@ -20,11 +20,8 @@ const TASK_STATE_MASK: u64 = 0b111;
 const TASK_ACTIVE: u64 = 0b001;
 const TASK_ACTIVE_LOCAL: u64 = 0b011;
 const TASK_ACTIVE_REMOTE: u64 = 0b101;
-// Unmonitored tasks stay zero-sized. This bit remembers whether a late poll
-// emitted events so cancellation can complete that partial lifecycle.
-const RECORDED_POLL: u64 = 1 << 63;
 const READY_SHIFT: u32 = TASK_STATE_MASK.count_ones();
-const READY_MASK: u64 = !(TASK_STATE_MASK | RECORDED_POLL);
+const READY_MASK: u64 = !TASK_STATE_MASK;
 const MAX_READY_TIMESTAMP: u64 = (READY_MASK >> READY_SHIFT) - 1;
 
 #[derive(Clone, Debug)]
@@ -117,13 +114,12 @@ impl WakeSignal {
         }
     }
 
-    pub(crate) fn retire(&self) -> bool {
+    pub(crate) fn retire(&self) {
         let previous = self.schedule_state.swap(0, atomic::Ordering::AcqRel);
         // #[gamma::skip(cond.always_true, reason = "remove_wake retains all nonmatching entries; when no local notification exists there is nothing to remove.")]
         if (previous & TASK_STATE_MASK) == TASK_ACTIVE_LOCAL {
             executor_context::remove_wake(self.shared.thread_id(), self.task_ptr);
         }
-        (previous & RECORDED_POLL) != 0
     }
 
     pub(crate) fn clear_queued_notification(&self) {
@@ -211,7 +207,7 @@ impl WakeSignal {
     }
 
     fn clear_notification(&self) {
-        self.schedule_state.fetch_and(TASK_ACTIVE | RECORDED_POLL, atomic::Ordering::AcqRel);
+        self.schedule_state.fetch_and(TASK_ACTIVE, atomic::Ordering::AcqRel);
     }
 
     fn capture_ready(&self) {
@@ -225,16 +221,9 @@ impl WakeSignal {
     }
 
     pub(crate) fn take_ready(&self) -> Option<EventTimestamp> {
-        let previous = self
-            .schedule_state
-            .fetch_and(TASK_STATE_MASK | RECORDED_POLL, atomic::Ordering::AcqRel);
+        let previous = self.schedule_state.fetch_and(TASK_STATE_MASK, atomic::Ordering::AcqRel);
         let timestamp = (previous & READY_MASK) >> READY_SHIFT;
         (timestamp != 0).then(|| EventTimestamp::from_ticks(timestamp - 1))
-    }
-
-    pub(crate) fn mark_recorded_poll(&self) {
-        // #[gamma::skip(expr.increment, tag = "equivalent", reason = "Every supported live task state already contains the low TASK_ACTIVE bit that RECORDED_POLL + 1 would add.")]
-        self.schedule_state.fetch_or(RECORDED_POLL, atomic::Ordering::Relaxed);
     }
 
     fn add_owned_waker(&self) {
@@ -246,7 +235,7 @@ impl WakeSignal {
 
 impl Drop for WakeSignal {
     fn drop(&mut self) {
-        _ = self.retire();
+        self.retire();
     }
 }
 
@@ -415,12 +404,12 @@ mod tests {
     }
 
     #[test]
-    fn queued_notification_cleanup_preserves_metadata_without_resurrecting_retired_signal() {
+    fn queued_notification_cleanup_preserves_ready_time_without_resurrecting_retired_signal() {
         let pool = MultiPool::new();
         let task = crate::allocate_test_task_in(&pool);
         let (shared, _receiver) = WakeShared::new(Waker::noop().clone(), thread::current().id());
         let signal = pin!(WakeSignal::new(shared, task.as_ptr()));
-        let metadata = RECORDED_POLL | (18 << READY_SHIFT);
+        let metadata = 18 << READY_SHIFT;
 
         signal.schedule_state.store(TASK_ACTIVE_LOCAL | metadata, atomic::Ordering::Release);
         signal.clear_queued_notification();
@@ -439,25 +428,18 @@ mod tests {
     }
 
     #[test]
-    fn notification_transitions_preserve_recorded_poll_and_ignore_duplicates() {
+    fn notification_transitions_ignore_duplicates() {
         let pool = MultiPool::new();
         let task = crate::allocate_test_task_in(&pool);
         let (shared, _receiver) = WakeShared::new(Waker::noop().clone(), thread::current().id());
         let signal = pin!(WakeSignal::new(shared, task.as_ptr()));
 
-        signal.mark_recorded_poll();
         assert!(signal.begin_notification(false));
-        assert_eq!(
-            signal.schedule_state.load(atomic::Ordering::Acquire),
-            TASK_ACTIVE_LOCAL | RECORDED_POLL
-        );
+        assert_eq!(signal.schedule_state.load(atomic::Ordering::Acquire), TASK_ACTIVE_LOCAL);
         assert!(!signal.begin_notification(true));
-        assert_eq!(
-            signal.schedule_state.load(atomic::Ordering::Acquire),
-            TASK_ACTIVE_LOCAL | RECORDED_POLL
-        );
+        assert_eq!(signal.schedule_state.load(atomic::Ordering::Acquire), TASK_ACTIVE_LOCAL);
 
-        _ = signal.retire();
+        signal.retire();
         drop(task);
         assert!(pool.is_empty());
     }
@@ -487,7 +469,7 @@ mod tests {
 
         shared.close_remote_wakes(&receiver);
         signal.clear_notification();
-        _ = signal.retire();
+        signal.retire();
         seismograph::recorder(Configuration::default());
         drop(task);
         assert!(pool.is_empty());
@@ -506,7 +488,7 @@ mod tests {
         assert_eq!(signal.take_ready(), Some(EventTimestamp::from_ticks(17)));
         assert_eq!(signal.take_ready(), None);
 
-        _ = signal.retire();
+        signal.retire();
         drop(task);
         assert!(pool.is_empty());
     }
@@ -532,7 +514,7 @@ mod tests {
         signal.schedule_remote();
         assert!(!shared.has_remote_wakes());
         assert_eq!(signal.schedule_state.load(atomic::Ordering::Acquire), TASK_ACTIVE);
-        _ = signal.retire();
+        signal.retire();
         assert!(!signal.begin_notification(false));
         assert!(!signal.promote_remote_notification());
         drop(task);
@@ -550,9 +532,8 @@ mod tests {
         unsafe { task.as_task() }.initialize(WakeSignal::new(shared, task.as_ptr()));
         // SAFETY: the handle retains the task while this notification acquires its own owner.
         let remote = RemoteWake(unsafe { task.as_ptr().retain_remote() });
-        let executor = crate::ExecutorShared::new_with_monitoring(Waker::noop().clone(), owner, crate::PanicPolicy::IGNORE, None);
         // SAFETY: task is still owned by its original thread.
-        unsafe { task.as_task() }.abort(crate::ShutdownCause::default(), &executor);
+        unsafe { task.as_task() }.abort(crate::ShutdownCause::default());
         remote.schedule_local(owner);
         assert!(!executor_context::has_wakes(owner));
         drop(task);
@@ -572,7 +553,7 @@ mod tests {
         assert!(signal.begin_notification(false));
         signal.schedule_local();
         assert_eq!(counter.0.load(Ordering::Relaxed), 1);
-        _ = signal.retire();
+        signal.retire();
         assert!(!executor_context::has_wakes(owner));
         assert_eq!(signal.schedule_state.load(atomic::Ordering::Acquire), 0);
 
@@ -581,7 +562,7 @@ mod tests {
         assert!(signal.begin_notification(false));
         signal.schedule_local();
         assert_eq!(counter.0.load(Ordering::Relaxed), 1);
-        _ = signal.retire();
+        signal.retire();
         drop(guard);
         {
             let queued = pin!(WakeSignal::new(signal.shared.clone(), task.as_ptr()));
@@ -606,7 +587,7 @@ mod tests {
         assert!(signal.begin_notification(false));
         signal.schedule_local();
         assert!(executor_context::has_wakes(thread::current().id()));
-        _ = signal.retire();
+        signal.retire();
 
         assert!(!executor_context::has_wakes(thread::current().id()));
         drop(task);
@@ -658,7 +639,7 @@ mod tests {
         let signal = pin!(WakeSignal::new(shared, task.as_ptr()));
 
         assert!(signal.begin_notification(true));
-        _ = signal.retire();
+        signal.retire();
         signal.schedule_remote();
 
         assert_eq!(signal.schedule_state.load(atomic::Ordering::Acquire), 0);

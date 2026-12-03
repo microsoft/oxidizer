@@ -30,7 +30,7 @@ static LOCAL_PANIC_HOOK: LocalHook<TaskPanic> = LocalHook { hooks: &PANIC_HOOKS 
 /// Asynchronous worker state that remains attached throughout thread teardown.
 #[derive(Debug)]
 pub(crate) struct LocalWorker {
-    monitoring: seismograph_runtime::asynchronous::Worker,
+    monitoring: seismograph_runtime::Runtime,
     scheduler: Option<SchedulerContext>,
     driver_host: Option<RuntimeDriverHost>,
     spawn_hooks: Option<LocalHookGuard<TaskSpawn>>,
@@ -39,7 +39,7 @@ pub(crate) struct LocalWorker {
 
 impl LocalWorker {
     pub(crate) fn install(
-        monitoring: seismograph_runtime::asynchronous::Worker,
+        monitoring: seismograph_runtime::Runtime,
         context: Context,
         tasks: TaskSet,
         executor_shutdown: ExecutorShutdown,
@@ -94,7 +94,7 @@ impl LocalWorker {
         Self::with_scheduler(|current| current.and_then(|current| current.tasks().current()))
     }
 
-    pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::asynchronous::Worker>) -> R) -> R {
+    pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::Runtime>) -> R) -> R {
         Self::with_current(|current| run(current.map(|current| &current.monitoring)))
     }
 
@@ -324,10 +324,8 @@ mod tests {
     use crate::runtime::worker::asynchronous::SpawnCommand;
     use crate::runtime::worker::blocking::{Pool, Worker};
 
-    fn monitoring_worker() -> seismograph_runtime::asynchronous::Worker {
-        seismograph_runtime::Runtime::builder("")
-            .build()
-            .async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core))
+    fn monitoring_worker() -> seismograph_runtime::Runtime {
+        seismograph_runtime::Runtime::builder("").build()
     }
 
     #[derive(Default)]

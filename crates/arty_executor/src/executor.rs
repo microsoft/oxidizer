@@ -105,7 +105,7 @@ impl Executor {
         owner_waker: task::Waker,
         thread_id: ThreadId,
         panic_policy: crate::PanicPolicy,
-        monitoring: Option<seismograph_runtime::asynchronous::Worker>,
+        monitoring: Option<seismograph_runtime::Runtime>,
     ) -> Self {
         let shared = ExecutorShared::new_with_monitoring(owner_waker, thread_id, panic_policy, monitoring);
         let stopwatch = Stopwatch::new_coarse(SimpleClock::new_system());
@@ -157,11 +157,7 @@ impl Executor {
     /// continue to use the executor after such a panic.
     #[must_use]
     pub fn execute_cycle(&mut self) -> CycleOutcome {
-        if self
-            .shared
-            .monitoring()
-            .is_some_and(seismograph_runtime::asynchronous::Worker::is_recording)
-        {
+        if self.shared.monitoring().is_some_and(seismograph_runtime::Runtime::is_recording) {
             self.execute_cycle_with(RecordedPoll)
         } else {
             self.execute_cycle_with(SilentPoll)
@@ -250,7 +246,7 @@ impl Executor {
             let linked = task.links().linked.get();
 
             if self.shared.shutdown().is_triggered() {
-                task.abort(self.shared.shutdown().cause(), &self.shared);
+                task.abort(self.shared.shutdown().cause());
                 self.shared.decrement_task_count(1);
                 // SAFETY: The active owner keeps `pointer` live. A linked active task belongs to
                 // this executor's pending list, and this code runs on the task owner thread.
@@ -322,7 +318,7 @@ impl Executor {
     fn abort_prepared_tasks(&mut self, aborted_count: usize, record_drop_metric: bool, cause: &ShutdownCause) {
         while let Some(task_handle) = self.active.pop_front() {
             // SAFETY: The cancellation batch owns each pinned task on its owner thread.
-            unsafe { task_handle.as_task() }.abort(cause.clone(), &self.shared);
+            unsafe { task_handle.as_task() }.abort(cause.clone());
         }
         if record_drop_metric && let Some(aborted_count) = NonZeroUsize::new(aborted_count) {
             TASKS_DROPPED.with(|event| event.observe(aborted_count.get()));

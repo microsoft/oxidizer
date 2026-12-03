@@ -4,19 +4,16 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::mem;
-use std::pin::Pin;
 use std::rc::Rc;
 use std::task::Waker;
 use std::thread::ThreadId;
 
 use performables::sync::channel;
-use plurality::{Arc as PoolArc, MultiPool};
+use plurality::MultiPool;
 
 use crate::monitoring::{Monitored, Unmonitored};
 use crate::wake::RemoteWake;
-use crate::{
-    PanicPolicy, Shutdown, TaskCompletion, TaskHandle, TaskIdentity, TaskObserver, TypeErasedTask, WakeShared, WakeSignal, allocate_task,
-};
+use crate::{PanicPolicy, Shutdown, TaskCompletion, TaskHandle, TaskIdentity, TaskObserver, WakeShared, WakeSignal, allocate_task};
 
 /// Cloneable handle to state used by reentrant task submissions.
 #[derive(Clone, Debug)]
@@ -35,7 +32,7 @@ struct ExecutorSharedInner {
     // Owner-only reception breaks the wake queue -> task -> shared wake state ownership cycle.
     remote_wakes: channel::Receiver<RemoteWake>,
     panic_policy: PanicPolicy,
-    monitoring: Option<seismograph_runtime::asynchronous::Worker>,
+    monitoring: Option<seismograph_runtime::Runtime>,
 }
 
 impl ExecutorShared {
@@ -43,7 +40,7 @@ impl ExecutorShared {
         owner_waker: Waker,
         thread_id: ThreadId,
         panic_policy: PanicPolicy,
-        monitoring: Option<seismograph_runtime::asynchronous::Worker>,
+        monitoring: Option<seismograph_runtime::Runtime>,
     ) -> Self {
         let shutdown = Shutdown::new(owner_waker.clone());
         let (wake, remote_wakes) = WakeShared::new(owner_waker, thread_id);
@@ -90,7 +87,7 @@ impl ExecutorShared {
         &self.inner.shutdown
     }
 
-    pub(crate) fn monitoring(&self) -> Option<&seismograph_runtime::asynchronous::Worker> {
+    pub(crate) fn monitoring(&self) -> Option<&seismograph_runtime::Runtime> {
         self.inner.monitoring.as_ref()
     }
 
@@ -142,7 +139,7 @@ impl ExecutorShared {
         identity: TaskIdentity,
         future: F,
         observer: I,
-        monitoring: Option<seismograph_runtime::asynchronous::QueuedTask>,
+        monitoring: Option<seismograph_runtime::asynchronous::Task>,
         completion: T,
     ) where
         F: IntoFuture + 'static,
@@ -150,51 +147,52 @@ impl ExecutorShared {
         T: TaskCompletion<F::Output>,
         I: TaskObserver,
     {
+        let mut monitoring = monitoring;
         if self.shutdown().is_triggered() {
-            Self::reject_task::<F::IntoFuture, _, _>(&identity, observer, completion, self.shutdown().cause());
+            Self::reject_task::<F::Output, _, _>(observer, monitoring.take(), completion, self.shutdown().cause());
             return;
         }
         let future = future.into_future();
         if self.shutdown().is_triggered() {
-            Self::reject_task::<F::IntoFuture, _, _>(&identity, observer, completion, self.shutdown().cause());
+            Self::reject_task::<F::Output, _, _>(observer, monitoring.take(), completion, self.shutdown().cause());
             return;
         }
         if let Some(monitoring) = monitoring {
-            self.register_task(allocate_task(
-                &self.inner.task_storage,
-                identity,
-                future,
-                observer,
-                Monitored::new(monitoring),
-                completion,
-            ));
+            self.register_task(identity, future, observer, Monitored::new(monitoring), completion);
         } else {
-            self.register_task(allocate_task(
-                &self.inner.task_storage,
-                identity,
-                future,
-                observer,
-                Unmonitored,
-                completion,
-            ));
+            self.register_task(identity, future, observer, Unmonitored, completion);
         }
     }
 
-    fn reject_task<F, T, I>(_identity: &TaskIdentity, observer: I, completion: T, cause: crate::ShutdownCause)
-    where
-        F: Future + 'static,
-        F::Output: 'static,
-        T: TaskCompletion<F::Output>,
+    fn reject_task<R, T, I>(
+        observer: I,
+        monitoring: Option<seismograph_runtime::asynchronous::Task>,
+        completion: T,
+        cause: crate::ShutdownCause,
+    ) where
+        R: 'static,
+        T: TaskCompletion<R>,
         I: TaskObserver,
     {
         // TaskObserver requires non-panicking cleanup. Do not add containment
         // for an observer that violates that contract.
         drop(observer);
+        if let Some(task) = monitoring {
+            task.complete(seismograph_runtime::TaskOutcome::Cancelled);
+        }
         completion.cancelled(cause);
     }
 
     #[inline]
-    fn register_task<T: TypeErasedTask + 'static>(&self, task: Pin<PoolArc<T>>) {
+    fn register_task<F, T, I, M>(&self, identity: TaskIdentity, future: F, observer: I, monitoring: M, completion: T)
+    where
+        F: Future + 'static,
+        F::Output: 'static,
+        T: TaskCompletion<F::Output>,
+        I: TaskObserver,
+        M: crate::monitoring::MonitoringState,
+    {
+        let task = allocate_task(&self.inner.task_storage, identity, future, observer, monitoring, completion);
         // Keep the concrete type at this boundary so task setup can use direct calls.
         let task_handle = TaskHandle::new(task);
         let wake_signal = WakeSignal::new(self.inner.wake.clone(), task_handle.as_ptr());

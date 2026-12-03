@@ -1208,7 +1208,6 @@ mod tests {
                 EventKind::TaskPollStarted,
                 RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: None,
                     type_id: TypeDescriptorId::from_raw(1),
                     subject_id: 1,
                     related_id: 0,

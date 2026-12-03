@@ -4,7 +4,7 @@
 use seismograph::recorder::event::EventKind;
 use seismograph::recorder::{Configuration, Policy};
 use seismograph::snapshot::SnapshotOptions;
-use seismograph_runtime::snapshot::{RuntimeState, WorkerState};
+use seismograph_runtime::snapshot::RuntimeState;
 
 use crate::runtime::policy::{MonitorPolicy, WorkersPolicy};
 use crate::runtime::{Runtime, RuntimeBuilder};
@@ -56,7 +56,7 @@ fn runtimes() -> Vec<seismograph_runtime::snapshot::Runtime> {
 }
 
 #[test]
-fn enabled_monitoring_registers_runtime_and_workers() {
+fn enabled_monitoring_registers_runtime() {
     let _monitoring = super::TEST_LOCK.lock().unwrap();
     let _recording = RecorderGuard::new();
     let runtime = runtime("registered-workers");
@@ -65,7 +65,6 @@ fn enabled_monitoring_registers_runtime_and_workers() {
 
     assert_eq!(active.name, "registered-workers");
     assert_eq!(active.state, RuntimeState::Running);
-    assert!(active.workers.iter().any(|worker| worker.state != WorkerState::Stopped));
 
     runtime.stop().unwrap();
     let stopped = monitoring.capture();
@@ -131,6 +130,6 @@ fn blocking_tasks_use_the_execution_worker_for_terminal_events() {
     let started = events.iter().find(|event| event.kind == EventKind::BlockingTaskStarted).unwrap();
     let completed = events.iter().find(|event| event.kind == EventKind::BlockingTaskCompleted).unwrap();
 
-    assert_eq!(started.runtime().unwrap().worker_id, completed.runtime().unwrap().worker_id);
+    assert_eq!(started.thread_id, completed.thread_id);
     runtime.stop().unwrap();
 }

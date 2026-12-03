@@ -327,9 +327,10 @@ impl DispatcherCore {
         R: Send + 'static,
     {
         let runtime = self.monitoring();
-        let monitoring = runtime.blocking_task(identity, || {
-            SpawnOptions::context(std::mem::size_of::<F>(), LocalWorker::current_task())
-        });
+        let mut monitoring = runtime.blocking_task(identity);
+        if let Some(task) = &mut monitoring {
+            task.spawned(|| SpawnOptions::context(std::mem::size_of::<F>(), LocalWorker::current_task()));
+        }
         worker.spawn_blocking(body, monitoring, runtime)
     }
 
@@ -844,9 +845,7 @@ mod tests {
         use seismograph_runtime::snapshot::RuntimeState;
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = seismograph_runtime::Runtime::builder("dispatcher-stop")
-            .configured_workers(1)
-            .build();
+        let runtime = seismograph_runtime::Runtime::builder("dispatcher-stop").build();
         let threads = test_threads(1);
         let (worker, _worker_rx) = endpoint(&threads[0]);
         let core = DispatcherCore::new(

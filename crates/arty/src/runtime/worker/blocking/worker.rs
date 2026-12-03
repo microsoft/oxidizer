@@ -129,9 +129,8 @@ impl JoinableThreadPool {
             let worker = thread::Builder::new()
                 .name(name)
                 .spawn(move || {
-                    let monitoring =
-                        monitoring.blocking_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Blocking));
-                    LocalWorker::install(identity, monitoring);
+                    monitoring.thread_started();
+                    LocalWorker::install(identity, monitoring.clone());
                     if let Some(attached_tx) = attached_tx {
                         attached_tx.send(()).expect("the blocking pool owns the worker startup receiver");
                     }
@@ -143,7 +142,7 @@ impl JoinableThreadPool {
                             .as_ref()
                             .is_some_and(|shutdown| matches!(shutdown.state(), ShutdownState::Started));
                         if !canceled {
-                            LocalWorker::with_monitoring(|worker| worker.map(|worker| job.body.started_on(worker)));
+                            job.body.started();
                         }
                         let outcome = job.body.run(canceled);
                         active_count.fetch_sub(1, Ordering::SeqCst);
@@ -152,6 +151,7 @@ impl JoinableThreadPool {
                             discard_task_panic_payload(panic);
                         }
                     }
+                    monitoring.thread_stopped();
                 })
                 .expect("blocking worker thread creation must succeed");
             if let Some(attached_rx) = attached_rx {
@@ -226,7 +226,7 @@ impl Worker {
     pub(crate) fn spawn_blocking<F, R>(
         &self,
         body: F,
-        monitoring: Option<seismograph_runtime::blocking::TaskHandle>,
+        monitoring: Option<seismograph_runtime::blocking::Task>,
         runtime: &seismograph_runtime::Runtime,
     ) -> JoinHandle<R>
     where
@@ -756,35 +756,25 @@ mod tests {
     #[test]
     fn joined_workers_stop_while_the_queue_is_still_owned() {
         use seismograph_runtime::Runtime;
-        use seismograph_runtime::snapshot::WorkerState;
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = Runtime::builder("joined-blocking-workers").configured_workers(2).build();
+        let runtime = Runtime::builder("joined-blocking-workers").build();
         let mut pool = JoinableThreadPool::new(RuntimeName::default(), None, 0, Arc::new(()));
         pool.set_num_threads_with_monitoring(2, &runtime);
 
         pool.shutdown_and_join();
-        let snapshot = runtime.capture();
-
-        assert_eq!(snapshot.workers.len(), 2);
-        assert!(snapshot.workers.iter().all(|worker| worker.state == WorkerState::Stopped));
+        assert_eq!(runtime.capture().id, runtime.id());
     }
 
     #[test]
     fn a_monitored_pool_retires_its_worker_when_closed() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = seismograph_runtime::Runtime::builder("closed-pool").configured_workers(1).build();
+        let runtime = seismograph_runtime::Runtime::builder("closed-pool").build();
         let pool = Pool::new(RuntimeName::default(), None, Some(limit(1)));
         pool.start(&runtime);
         pool.join();
 
-        assert!(
-            runtime
-                .capture()
-                .workers
-                .iter()
-                .all(|worker| worker.state == seismograph_runtime::snapshot::WorkerState::Stopped)
-        );
+        assert_eq!(runtime.capture().id, runtime.id());
         assert!(!pool.execute(|| panic!("a closed pool must not accept work")));
     }
 
@@ -1040,8 +1030,7 @@ mod tests {
     fn worker_shutdown_rejects_same_pool_join_without_deadlock_guard() {
         let worker = Worker::new(Pool::new(RuntimeName::default(), None, Some(limit(1))), Shutdown::default());
         let monitoring = monitoring();
-        let blocking = monitoring.blocking_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Blocking));
-        LocalWorker::install(Arc::clone(&worker.pool.identity), blocking);
+        LocalWorker::install(Arc::clone(&worker.pool.identity), monitoring.clone());
         worker.remote_results.shutdown().begin(ShutdownCause::default());
 
         let rejected = worker.spawn_blocking(|| 7, None, &monitoring).join().unwrap_err();

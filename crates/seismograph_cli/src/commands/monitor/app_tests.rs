@@ -125,7 +125,7 @@ fn allocation_address_search_accepts_decimal_and_prefixed_hexadecimal_only() {
 
 fn runtime_capture(runtime_ids: &[u64]) -> Box<CapturedSnapshot> {
     use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
 
@@ -139,7 +139,6 @@ fn runtime_capture(runtime_ids: &[u64]) -> Box<CapturedSnapshot> {
             kind: EventKind::WorkerStarted,
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(*runtime_id).unwrap(),
-                worker_id: WorkerId::from_raw(1),
                 type_id: None,
                 subject_id: 0,
                 related_id: 0,
@@ -166,7 +165,7 @@ fn runtime_capture(runtime_ids: &[u64]) -> Box<CapturedSnapshot> {
 
 fn runtime_task_capture() -> Box<CapturedSnapshot> {
     use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
 
@@ -177,7 +176,6 @@ fn runtime_task_capture() -> Box<CapturedSnapshot> {
         kind,
         payload: EventPayload::Runtime(RuntimeEvent {
             runtime_id: RuntimeId::from_raw(1).unwrap(),
-            worker_id: WorkerId::from_raw(1),
             type_id: None,
             subject_id: if kind == EventKind::WorkerStarted { 0 } else { 7 },
             related_id: 17,
@@ -367,7 +365,7 @@ fn sort_keys_cycle_each_navigation_table_and_reset_dependent_positions() {
     runtime.section = RuntimeSectionFocus::Workers;
     runtime.focus = RuntimeWorkersFocus::Asynchronous;
     assert!(handle_runtime_key(KeyCode::Char('}'), &mut runtime, None));
-    assert_eq!(runtime.asynchronous_worker_sort, RuntimeWorkerSort::WorkerId);
+    assert_eq!(runtime.asynchronous_worker_sort, RuntimeWorkerSort::ThreadId);
 
     let mut io = IoViewState {
         resource_selected: 4,

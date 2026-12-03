@@ -16,8 +16,7 @@ use seismograph_model::hotspot::{Analyzer, Category, FindingKind, Severity};
 use seismograph_model::operations::{Family as FamilyKind, Operation};
 use seismograph_model::runtime::{DiagnosticKind, TaskKind, TaskState, WorkerKind};
 use seismograph_model::{Label, Model, ObjectIdentity};
-use seismograph_runtime::WorkerRole;
-use seismograph_runtime::snapshot::{RuntimeState, WorkerState};
+use seismograph_runtime::snapshot::RuntimeState;
 
 #[test]
 fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
@@ -105,14 +104,6 @@ fn producer_labels_cover_the_complete_supported_catalog() {
         ["pending", "success", "end of stream", "canceled", "error"]
     );
     assert_eq!(
-        labels(&[WorkerRole::Core, WorkerRole::Blocking, WorkerRole::Io]),
-        ["Core", "Blocking", "Io"]
-    );
-    assert_eq!(
-        labels(&[WorkerState::Running, WorkerState::Parked, WorkerState::Stopped]),
-        ["Running", "Parked", "Stopped"]
-    );
-    assert_eq!(
         labels(&[RuntimeState::Running, RuntimeState::Stopping, RuntimeState::Stopped]),
         ["Running", "Stopping", "Stopped"]
     );
@@ -193,7 +184,6 @@ fn diagnostic_labels_cover_every_rejection_reason() {
             DiagnosticKind::ConflictingPoll,
             DiagnosticKind::DiscontinuousPoll,
             DiagnosticKind::ReversedPollTimestamp,
-            DiagnosticKind::PollDurationMismatch,
             DiagnosticKind::RuntimeEventsDisabled,
             DiagnosticKind::RuntimeEventsSampled,
             DiagnosticKind::ConcurrentPoll,
@@ -214,7 +204,6 @@ fn diagnostic_labels_cover_every_rejection_reason() {
             "Conflicting poll",
             "Discontinuous poll",
             "Reversed poll timestamp",
-            "Poll duration mismatch",
             "Runtime events disabled",
             "Runtime events sampled",
             "Concurrent poll",
@@ -975,7 +964,6 @@ fn participant_events() -> Option<Vec<Event>> {
             EventKind::TaskReady,
             EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1)?,
-                worker_id: None,
                 type_id: None,
                 subject_id: 1,
                 related_id: 0,

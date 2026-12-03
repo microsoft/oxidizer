@@ -774,7 +774,6 @@ mod tests {
                         EventKind::MutexAccess,
                         EventPayload::Runtime(seismograph::recorder::runtime::RuntimeEvent {
                             runtime_id: RuntimeId::from_raw(1).unwrap(),
-                            worker_id: None,
                             type_id: None,
                             subject_id: 0,
                             related_id: 0,

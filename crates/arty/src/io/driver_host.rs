@@ -163,9 +163,7 @@ mod tests {
         let thread = ThreadBuilder::default().build(std::thread::current().id());
         let runtime = IoRuntime::new(observed::Sink::noop());
         let dispatcher = DispatcherClient::for_test(&thread);
-        let monitoring = dispatcher
-            .monitoring()
-            .async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+        let monitoring = dispatcher.monitoring().clone();
         let io = Io::new(runtime.clone(), dispatcher.clone(), thread.clone());
         let (clock, _clock_driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
         let context = Context::new(dispatcher.clone(), clock, io, thread.clone());

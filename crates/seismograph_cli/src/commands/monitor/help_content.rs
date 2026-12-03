@@ -413,7 +413,7 @@ const THREAD_OBJECTS: &Section = section!("THREAD OBJECTS / STACKS";
 const RUNTIME_WORKERS: &Section = section!("RUNTIME WORKERS";
     "Runtime" => "Selected runtime name and ID. Use [ and ] when the snapshot contains more than one runtime.",
     "Rows / Home / End" => "Each grid loads up to 25 rows and shows the exact matching total. Up and Down cross page boundaries. Home and End select the first and last rows. Page keys keep scrolling the detail pane.",
-    "Worker ID" => "Runtime worker ID. The selected runtime supplies the scope. The detail pane shows the recorder thread name when retained.",
+    "Thread ID" => "Recorder thread ID used as the runtime worker identity. The selected runtime supplies the scope.",
     "State" => "Running means available to execute, not necessarily polling now. Parked means parked; Stopped means stopped. Event-only workers can have blank metadata.",
     "Types" => "Distinct retained task descriptors that executed on this worker.",
     "Tasks" => "Distinct asynchronous tasks with a retained poll on this worker. A migrated task can count on more than one worker.",
@@ -824,7 +824,7 @@ mod tests {
         (
             Context::RuntimeWorkers,
             &[
-                "Worker ID",
+                "Thread ID",
                 "State",
                 "Types",
                 "Tasks",

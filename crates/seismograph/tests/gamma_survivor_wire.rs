@@ -244,14 +244,7 @@ fn gamma_survivor_payloads_decode_every_nonzero_field() {
     );
     assert_eq!(value.call_stack.iter().map(|frame| frame.get()).collect::<Vec<_>>(), [0x708, 0x90a]);
     let payload = value.runtime().unwrap();
-    assert_eq!(
-        (
-            payload.runtime_id.get(),
-            payload.worker_id.unwrap().get(),
-            payload.type_id.unwrap().get()
-        ),
-        (13, 17, 37)
-    );
+    assert_eq!((payload.runtime_id.get(), payload.type_id.unwrap().get()), (13, 37));
     assert_eq!(
         (payload.subject_id, payload.related_id, payload.value_0, payload.value_1),
         (19, 23, 29, 31)

@@ -11,7 +11,7 @@ use seismograph::recorder::Policies;
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
 use seismograph_model::Model;
@@ -1101,7 +1101,6 @@ fn detector_specific_contention_advice_and_zero_lookup_caches_remain_distinct() 
             EventKind::OnceContention,
             EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
                 type_id: None,
                 subject_id: 1,
                 related_id: 0,
@@ -1266,7 +1265,7 @@ fn runtime_event(
         kind,
         payload: EventPayload::Runtime(RuntimeEvent {
             runtime_id: RuntimeId::from_raw(1).unwrap(),
-            worker_id: worker.and_then(WorkerId::from_raw),
+
             type_id: TypeDescriptorId::from_raw(descriptor),
             subject_id: task,
             related_id: 0,
@@ -1459,7 +1458,7 @@ fn runtime_hotspot_model() -> Model {
         events.push(runtime_event(
             sequence,
             timestamp,
-            EventKind::TaskEnqueued,
+            EventKind::BlockingTaskEnqueued,
             Some(2),
             task,
             0,
@@ -1470,7 +1469,7 @@ fn runtime_hotspot_model() -> Model {
         events.push(runtime_event(
             sequence,
             timestamp,
-            EventKind::TaskMaterialized,
+            EventKind::BlockingTaskStarted,
             Some(2),
             task,
             2,
@@ -1481,7 +1480,7 @@ fn runtime_hotspot_model() -> Model {
         events.push(runtime_event(
             sequence,
             timestamp,
-            EventKind::TaskCompleted,
+            EventKind::BlockingTaskCompleted,
             Some(2),
             task,
             2,

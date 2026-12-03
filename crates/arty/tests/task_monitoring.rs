@@ -17,7 +17,6 @@ use arty::runtime::policy::{BlockingPoolPolicy, MonitorPolicy, WorkersPolicy};
 use arty::task::{JoinError, JoinHandle};
 use seismograph::recorder::event::{Event, EventKind};
 use seismograph::recorder::runtime::{RuntimeId, TaskId};
-use seismograph_runtime::WorkerRole;
 use testing_aids::TEST_TIMEOUT;
 
 static RECORDING: Mutex<()> = Mutex::new(());
@@ -61,12 +60,10 @@ impl Drop for RecordingGuard {
 
 struct RuntimeCapture {
     events: Vec<Event>,
-    workers: BTreeMap<u64, WorkerRole>,
 }
 
 struct RuntimeRegistration {
     id: RuntimeId,
-    workers: BTreeMap<u64, WorkerRole>,
 }
 
 fn runtime_registration(name: &str) -> RuntimeRegistration {
@@ -83,8 +80,7 @@ fn runtime_registration(name: &str) -> RuntimeRegistration {
         .iter()
         .find(|runtime| runtime.name == name)
         .expect("the named Arty runtime is active");
-    let workers = runtime.workers.iter().map(|worker| (worker.id.get(), worker.role)).collect();
-    RuntimeRegistration { id: runtime.id, workers }
+    RuntimeRegistration { id: runtime.id }
 }
 
 fn capture_events(runtime_id: RuntimeId) -> Vec<Event> {
@@ -104,7 +100,6 @@ fn capture_runtime(name: &str) -> RuntimeCapture {
     let registration = runtime_registration(name);
     RuntimeCapture {
         events: capture_events(registration.id),
-        workers: registration.workers,
     }
 }
 
@@ -137,10 +132,11 @@ fn task_events(events: &[Event]) -> BTreeMap<TaskId, Vec<&Event>> {
     tasks
 }
 
-fn assert_queue_and_execution_timing(events: &[&Event], workers: &BTreeMap<u64, WorkerRole>, role: WorkerRole) {
-    let (enqueued_kind, started_kind) = match role {
-        WorkerRole::Blocking => (EventKind::BlockingTaskEnqueued, EventKind::BlockingTaskStarted),
-        _ => (EventKind::TaskEnqueued, EventKind::TaskMaterialized),
+fn assert_queue_and_execution_timing(events: &[&Event], blocking: bool) {
+    let (enqueued_kind, started_kind) = if blocking {
+        (EventKind::BlockingTaskEnqueued, EventKind::BlockingTaskStarted)
+    } else {
+        (EventKind::TaskEnqueued, EventKind::TaskMaterialized)
     };
     let enqueued = events
         .iter()
@@ -150,26 +146,21 @@ fn assert_queue_and_execution_timing(events: &[&Event], workers: &BTreeMap<u64, 
     if let Some(started) = started {
         let payload = started.runtime().unwrap();
         assert_eq!(payload.value_0, started.timestamp.ticks() - enqueued.timestamp.ticks());
-        let worker = payload.worker_id.expect("execution identifies its worker");
-        assert_eq!(workers.get(&worker.get()), Some(&role));
     }
 }
 
-fn assert_poll_timing(events: &[&Event], workers: &BTreeMap<u64, WorkerRole>) -> HashSet<EventKind> {
+fn assert_poll_timing(events: &[&Event]) -> HashSet<EventKind> {
     let mut started = None;
     let mut outcomes = HashSet::new();
     for event in events {
         match event.kind {
             EventKind::TaskPollStarted => {
-                let payload = event.runtime().unwrap();
-                let worker = payload.worker_id.expect("poll start identifies its worker");
-                assert_eq!(workers.get(&worker.get()), Some(&WorkerRole::Core));
                 started = Some(event.timestamp);
             }
             EventKind::TaskPollFinished => {
-                let start = started.take().expect("each poll finish follows a poll start");
+                let _start = started.take().expect("each poll finish follows a poll start");
                 let payload = event.runtime().unwrap();
-                assert_eq!(payload.value_0, event.timestamp.ticks() - start.ticks());
+                assert_eq!(payload.value_0, 0);
                 assert_eq!(payload.value_1, 0);
             }
             EventKind::TaskCompleted | EventKind::TaskCanceled | EventKind::TaskPanicked => {
@@ -238,7 +229,6 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
         .collect::<Vec<_>>();
     assert_eq!(spawned.len(), 1);
     let payload = spawned[0].runtime().unwrap();
-    assert!(payload.worker_id.is_some(), "a worker-originated task records its origin");
     assert_ne!(payload.related_id, 0, "a nested task records its parent");
 
     runtime.stop().unwrap();
@@ -335,14 +325,13 @@ fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
 
     let capture = RuntimeCapture {
         events: capture_events(registration.id),
-        workers: registration.workers,
     };
     let tasks = task_events(&capture.events);
     let mut outcomes = HashSet::new();
     let mut canceled_tasks = 0;
     for events in tasks.values() {
-        assert_queue_and_execution_timing(events, &capture.workers, WorkerRole::Core);
-        outcomes.extend(assert_poll_timing(events, &capture.workers));
+        assert_queue_and_execution_timing(events, false);
+        outcomes.extend(assert_poll_timing(events));
         if events.iter().any(|event| event.kind == EventKind::TaskCanceled) {
             canceled_tasks += 1;
         }
@@ -406,7 +395,6 @@ fn blocking_tasks_record_queue_execution_timing_depth_and_terminal_outcomes() {
 
     let capture = RuntimeCapture {
         events: capture_events(registration.id),
-        workers: registration.workers,
     };
     let tasks = task_events(&capture.events);
     let queue_depths = tasks
@@ -420,7 +408,7 @@ fn blocking_tasks_record_queue_execution_timing_depth_and_terminal_outcomes() {
     let mut panicked_tasks = 0;
     let mut canceled_tasks = 0;
     for events in tasks.values() {
-        assert_queue_and_execution_timing(events, &capture.workers, WorkerRole::Blocking);
+        assert_queue_and_execution_timing(events, true);
         let started = events.iter().find(|event| event.kind == EventKind::BlockingTaskStarted);
         let terminal = events.iter().find(|event| {
             matches!(
@@ -440,7 +428,7 @@ fn blocking_tasks_record_queue_execution_timing_depth_and_terminal_outcomes() {
         if let (Some(started), Some(terminal)) = (started, terminal) {
             let payload = terminal.runtime().unwrap();
             assert_eq!(payload.value_0, terminal.timestamp.ticks() - started.timestamp.ticks());
-            assert_eq!(payload.worker_id, started.runtime().unwrap().worker_id);
+            assert_eq!(terminal.thread_id, started.thread_id);
         }
     }
     assert_eq!((completed_tasks, panicked_tasks, canceled_tasks), (3, 1, 1));

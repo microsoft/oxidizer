@@ -3,9 +3,7 @@
 
 //! Private task lifecycle monitoring.
 //!
-//! The runtime owns its monitor connection and registration until its workers stop.
-//! Each async worker owns a worker registration and its current poll state.
-//! Blocking queues own worker registrations and runtime handles for submissions.
+//! The runtime owns its monitor connection and registration until its threads stop.
 //! Each submission creates an immutable identity from its caller's source location.
 //! The executor stores each async task's identity and sets it during polls.
 //! Blocking tasks report their queue and execution lifecycle.
@@ -13,7 +11,6 @@
 
 mod blocking;
 mod runtime;
-mod task;
 
 #[cfg(test)]
 #[cfg(not(miri))]
@@ -26,4 +23,3 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) use blocking::BlockingJob;
 pub(crate) use runtime::Monitoring;
-pub(crate) use task::current_origin;

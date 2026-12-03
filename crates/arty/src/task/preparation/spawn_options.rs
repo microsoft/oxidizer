@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use arty_executor::{TaskCompletion, TaskObserver, TaskSet};
-use seismograph_runtime::asynchronous::{QueuedTask, TaskHandle};
+use seismograph_runtime::asynchronous::Task;
 use seismograph_runtime::{TaskIdentity, TaskProperties};
 
 use crate::core::Thread;
@@ -10,21 +10,14 @@ use crate::runtime::hook::TaskObservers;
 /// Captures submission metadata before a task crosses threads.
 pub(crate) struct SpawnOptions {
     identity: TaskIdentity,
-    task: Option<MonitoringTask>,
+    task: Option<Task>,
+    enqueued: bool,
     observers: Option<TaskObservers>,
-}
-
-enum MonitoringTask {
-    Created(TaskHandle),
-    Queued(QueuedTask),
 }
 
 impl SpawnOptions {
     pub(crate) fn context(future_size: usize, parent: Option<TaskIdentity>) -> TaskProperties {
         let mut context = TaskProperties::new().body_size(future_size);
-        if let Some(origin) = crate::runtime::monitoring::current_origin() {
-            context = context.origin(origin);
-        }
         if let Some(parent) = parent {
             context = context.parent(parent.id());
         }
@@ -32,9 +25,14 @@ impl SpawnOptions {
     }
 
     pub(crate) fn new(runtime: &seismograph_runtime::Runtime, identity: TaskIdentity, context: impl FnOnce() -> TaskProperties) -> Self {
+        let mut task = runtime.async_task(identity);
+        if let Some(task) = &mut task {
+            task.spawned(context);
+        }
         Self {
             identity,
-            task: runtime.async_task(identity, context).map(MonitoringTask::Created),
+            task,
+            enqueued: false,
             observers: None,
         }
     }
@@ -49,10 +47,12 @@ impl SpawnOptions {
     }
 
     pub(crate) fn enqueued(mut self, queue_depth: usize) -> Self {
-        self.task = self.task.map(|task| match task {
-            MonitoringTask::Created(task) => MonitoringTask::Queued(task.enqueued(Self::queue_depth_value(queue_depth))),
-            MonitoringTask::Queued(task) => MonitoringTask::Queued(task),
-        });
+        if !self.enqueued {
+            if let Some(task) = &mut self.task {
+                task.enqueued(Self::queue_depth_value(queue_depth));
+            }
+            self.enqueued = true;
+        }
         self
     }
 
@@ -82,13 +82,15 @@ impl SpawnOptions {
         I: TaskObserver,
     {
         let task = tasks.task(self.identity, future);
-        let queued = self.task.map(|task| match task {
-            MonitoringTask::Created(task) => task.enqueued(Self::queue_depth_value(tasks.queue_len())),
-            MonitoringTask::Queued(task) => task,
-        });
+        let mut monitoring = self.task;
+        if !self.enqueued
+            && let Some(task) = &mut monitoring
+        {
+            task.enqueued(Self::queue_depth_value(tasks.queue_len()));
+        }
         let task = task.observe(instrumentation);
-        if let Some(queued) = queued {
-            task.monitor(queued).register(completion);
+        if let Some(monitoring) = monitoring {
+            task.monitor(monitoring).register(completion);
         } else {
             task.register(completion);
         }
@@ -120,7 +122,7 @@ mod tests {
 
         let options = options.enqueued(1).enqueued(2);
 
-        assert!(matches!(options.task, Some(MonitoringTask::Queued(_))));
+        assert_eq!(options.task.as_ref().map(Task::identity), Some(options.identity));
         seismograph::recorder(Configuration::default());
     }
 }

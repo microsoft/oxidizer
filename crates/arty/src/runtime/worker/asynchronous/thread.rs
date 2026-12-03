@@ -167,9 +167,8 @@ impl ThreadEntry {
             .expect("RuntimeBuilder failed between initializing and activating a worker")
             .dispatcher;
         blocking_worker.start(dispatcher.monitoring());
-        let monitoring_worker = dispatcher
-            .monitoring()
-            .async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+        let monitoring_runtime = dispatcher.monitoring().clone();
+        monitoring_runtime.thread_started();
         let io = Io::new(io_runtime.clone(), dispatcher.clone(), current.clone());
         let (driver_host, driver_waker) =
             RuntimeDriverHost::new(&io_runtime, dispatcher.clone(), &current, asynchronous::Signal::waker(&signal));
@@ -183,7 +182,7 @@ impl ThreadEntry {
             io,
             clock,
             asynchronous::WorkerSignal(signal),
-            monitoring_worker,
+            monitoring_runtime.clone(),
             driver_host,
             hook_registrations,
         );
@@ -197,6 +196,7 @@ impl ThreadEntry {
         let outcome = run_and_drop_worker(worker, &dispatcher, asynchronous::Worker::run);
 
         blocking_worker.join();
+        monitoring_runtime.thread_stopped();
         if let Err(panic) = outcome {
             std::panic::resume_unwind(panic);
         }

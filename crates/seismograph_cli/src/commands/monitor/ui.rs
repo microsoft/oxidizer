@@ -1377,7 +1377,7 @@ mod tests {
         Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
     };
     use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::{ThreadId, ThreadLog};
     use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
 
@@ -1641,7 +1641,6 @@ mod tests {
                 EventKind::TaskSpawned,
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: None,
                     type_id: None,
                     subject_id: 10,
                     related_id: 0,
@@ -1656,7 +1655,6 @@ mod tests {
                 EventKind::TaskPollStarted,
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(2).unwrap()),
                     type_id: None,
                     subject_id: 10,
                     related_id: 0,
@@ -1671,7 +1669,6 @@ mod tests {
                 EventKind::TaskPollFinished,
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(2).unwrap()),
                     type_id: None,
                     subject_id: 10,
                     related_id: 0,
@@ -1691,7 +1688,6 @@ mod tests {
                 EventKind::WorkerStarted,
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(3).unwrap()),
                     type_id: None,
                     subject_id: 3,
                     related_id: 0,
@@ -1706,7 +1702,6 @@ mod tests {
                 EventKind::TaskEnqueued,
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: None,
                     type_id: None,
                     subject_id: 20,
                     related_id: 10,
@@ -1721,7 +1716,6 @@ mod tests {
                 EventKind::TaskMaterialized,
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(3).unwrap()),
                     type_id: None,
                     subject_id: 20,
                     related_id: 0,
@@ -1736,7 +1730,6 @@ mod tests {
                 EventKind::TaskCompleted,
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(3).unwrap()),
                     type_id: None,
                     subject_id: 20,
                     related_id: 0,
@@ -1887,7 +1880,6 @@ mod tests {
                 kind,
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: WorkerId::from_raw(1),
                     type_id: None,
                     subject_id: 1,
                     related_id: 0,
@@ -3954,6 +3946,6 @@ mod tests {
             }));
         }
 
-        assert_eq!(stable_digest(&output), (698_461, 633_498_840_148_608_572));
+        assert_eq!(stable_digest(&output), (695_534, 18_345_124_100_552_815_768));
     }
 }

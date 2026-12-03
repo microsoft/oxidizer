@@ -12,7 +12,7 @@ use crate::task::preparation::discard_panicking_drop;
 pub(crate) fn prepare_blocking<F, R>(
     result_pool: &JoinHandlePool,
     body: F,
-    monitoring: Option<seismograph_runtime::blocking::TaskHandle>,
+    monitoring: Option<seismograph_runtime::blocking::Task>,
 ) -> (BlockingJob, JoinHandle<R>)
 where
     F: FnOnce() -> R + Send + 'static,

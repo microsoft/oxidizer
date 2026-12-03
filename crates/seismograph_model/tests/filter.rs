@@ -9,7 +9,7 @@ use seismograph::recorder::Policies;
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, Symbol};
 use seismograph_model::filter::{Filter, Match, RuntimeStackMode, StackProvenance};
@@ -82,10 +82,10 @@ fn snapshot(events: Vec<Event>, symbols: Vec<Symbol>) -> DecodedSnapshot {
     }
 }
 
-fn runtime_payload(task: u64, worker: Option<u64>, descriptor: u64, value_0: u64, value_1: u64) -> EventPayload {
+fn runtime_payload(task: u64, _worker: Option<u64>, descriptor: u64, value_0: u64, value_1: u64) -> EventPayload {
     EventPayload::Runtime(RuntimeEvent {
         runtime_id: RuntimeId::from_raw(1).unwrap(),
-        worker_id: worker.and_then(WorkerId::from_raw),
+
         type_id: TypeDescriptorId::from_raw(descriptor),
         subject_id: task,
         related_id: 0,

@@ -351,7 +351,6 @@ fn event_backtraces_follow_the_category_policy() {
             EventKind::RuntimeCreated,
             RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
                 type_id: None,
                 subject_id: 0,
                 related_id: 0,

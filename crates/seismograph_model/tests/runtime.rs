@@ -11,18 +11,18 @@ use std::time::Duration;
 use seismograph::recorder::event::{
     Address, BacktraceCapture, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::recorder::{Policies, Policy};
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
 use seismograph_model::filter::{Filter, RuntimeStackMode};
 use seismograph_model::hotspot::{Analyzer, FindingKind};
 use seismograph_model::operations::Operation;
-use seismograph_model::runtime::{DiagnosticKind, Poll, PollId, Task, TaskKey, TaskKind, TaskState, WorkerKind};
+use seismograph_model::runtime::{DiagnosticKind, Poll, PollId, Task, TaskKey, TaskKind, TaskState, WorkerKind, WorkerState};
 use seismograph_model::task_history::Occurrence;
 use seismograph_model::{Model, ObjectIdentity};
-use seismograph_runtime::snapshot::{Runtime, RuntimeState, Snapshot, TaskLocation, Worker, WorkerState, source};
-use seismograph_runtime::{TaskOutcome, WorkerRole};
+use seismograph_runtime::TaskOutcome;
+use seismograph_runtime::snapshot::{Runtime, RuntimeState, Snapshot, TaskLocation, source};
 
 fn runtime_event(
     thread: u64,
@@ -30,7 +30,7 @@ fn runtime_event(
     timestamp: u64,
     runtime: u64,
     kind: EventKind,
-    worker: Option<u64>,
+    _worker: Option<u64>,
     task: u64,
     related: u64,
     value_0: u64,
@@ -75,7 +75,6 @@ fn runtime_event(
         kind,
         payload: EventPayload::Runtime(RuntimeEvent {
             runtime_id: RuntimeId::from_raw(runtime).unwrap(),
-            worker_id: worker.and_then(WorkerId::from_raw),
             type_id,
             subject_id: task,
             related_id,
@@ -188,7 +187,7 @@ fn task_groups_use_the_first_known_body_size() {
 }
 
 #[test]
-fn spawned_task_keeps_parent_origin_descriptor_and_body_size() {
+fn spawned_task_keeps_parent_descriptor_and_body_size() {
     let model = Model::from_snapshot(snapshot(vec![runtime_event(
         9,
         1,
@@ -205,30 +204,13 @@ fn spawned_task_keeps_parent_origin_descriptor_and_body_size() {
     let task = task(&model, 7);
 
     assert_eq!(task.parent(), TaskId::from_raw(5));
-    assert_eq!(task.origin_worker(), WorkerId::from_raw(4));
     assert_eq!(task.type_descriptor(), TypeDescriptorId::from_raw(17));
     assert_eq!(task.body_size(), Some(200));
     assert!(task.workers().is_empty());
     assert_eq!(task.state(), &TaskState::Queued);
     assert_eq!(task.kind(), &TaskKind::Asynchronous);
-    assert!(
-        model.runtime().runtimes()[0]
-            .workers()
-            .iter()
-            .all(|worker| worker.current_task().is_none())
-    );
-    assert!(
-        model.runtime().runtimes()[0]
-            .workers()
-            .iter()
-            .all(|worker| worker.thread_id().is_none())
-    );
-    assert!(
-        model.runtime().runtimes()[0]
-            .workers()
-            .iter()
-            .all(|worker| worker.processor_index().is_none())
-    );
+    assert_eq!(model.runtime().runtimes()[0].workers().len(), 1);
+    assert_eq!(model.runtime().runtimes()[0].workers()[0].key().thread_id(), None);
 }
 
 #[test]
@@ -240,7 +222,6 @@ fn unfinished_poll_keeps_the_worker_current_task() {
     .unwrap();
     let runtime = &model.runtime().runtimes()[0];
     assert_eq!(runtime.created_at(), None);
-    assert_eq!(runtime.configured_workers(), None);
     let worker = runtime.workers().iter().find(|worker| worker.current_task().is_some()).unwrap();
 
     assert_eq!(worker.current_task(), TaskId::from_raw(7));
@@ -253,19 +234,19 @@ fn unfinished_poll_keeps_the_worker_current_task() {
 }
 
 #[test]
-fn worker_thread_identity_comes_from_the_first_qualifying_event() {
+fn worker_lifecycle_events_are_grouped_by_recorder_thread() {
     let model = Model::from_snapshot(snapshot(vec![
         runtime_event(1, 1, 1, 1, EventKind::WorkerStarted, Some(1), 1, 0, 1, 3),
         runtime_event(2, 1, 2, 1, EventKind::WorkerParked, Some(1), 1, 0, 0, 0),
     ]))
     .unwrap();
-    let worker = &model.runtime().runtimes()[0].workers()[0];
-
-    assert_eq!(worker.thread_id(), Some(ThreadId::new(1)));
-    assert_eq!(worker.processor_index(), Some(3));
-    assert_eq!(worker.role(), Some(WorkerRole::Core));
-    assert_eq!(worker.state(), Some(WorkerState::Parked));
-    assert_eq!((worker.summary().parks, worker.summary().unparks), (1, 0));
+    let workers = model.runtime().runtimes()[0].workers();
+    assert_eq!(workers.len(), 2);
+    assert_eq!(workers[0].thread_id(), Some(ThreadId::new(1)));
+    assert_eq!(workers[0].state(), Some(WorkerState::Running));
+    assert_eq!(workers[1].thread_id(), Some(ThreadId::new(2)));
+    assert_eq!(workers[1].state(), Some(WorkerState::Parked));
+    assert_eq!((workers[1].summary().parks, workers[1].summary().unparks), (1, 0));
 }
 
 #[test]
@@ -315,7 +296,7 @@ fn legacy_spawn_and_materialization_layouts_keep_their_encoded_fields() {
     let activated = task(&model, 8);
     assert_eq!(activated.type_descriptor(), TypeDescriptorId::from_raw(17));
     assert_eq!(activated.body_size(), Some(200));
-    assert_eq!(activated.kind(), &TaskKind::Unknown);
+    assert_eq!(activated.kind(), &TaskKind::Asynchronous);
     assert_eq!(activated.state(), &TaskState::Running);
 
     let queued = task(&model, 9);
@@ -414,7 +395,7 @@ fn first_descriptor_wins_and_blocking_terminal_events_set_kind_and_state() {
 }
 
 #[test]
-fn unassigned_activation_and_later_worker_both_receive_task_groups() {
+fn activation_and_poll_on_one_thread_share_one_worker_group() {
     let model = Model::from_snapshot(snapshot(vec![
         runtime_event(1, 1, 1, 1, EventKind::TaskMaterialized, None, 7, 17, 4, 0),
         runtime_event(1, 2, 2, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
@@ -423,14 +404,8 @@ fn unassigned_activation_and_later_worker_both_receive_task_groups() {
     .unwrap();
     let runtime = &model.runtime().runtimes()[0];
 
-    assert_eq!(runtime.workers().len(), 2);
-    assert!(runtime.workers().iter().any(|worker| worker.key().worker_id().is_none()));
-    assert!(
-        runtime
-            .workers()
-            .iter()
-            .any(|worker| worker.key().worker_id() == WorkerId::from_raw(1))
-    );
+    assert_eq!(runtime.workers().len(), 1);
+    assert_eq!(runtime.workers()[0].key().thread_id(), Some(ThreadId::new(1)));
     assert!(runtime.workers().iter().all(|worker| worker.summary().tasks == 1));
 }
 
@@ -535,7 +510,7 @@ fn initial_queue_wait_counts_once_on_the_activation_worker_and_not_as_a_poll_del
     let migrating = task(&model, 7);
     assert_eq!(migrating.body_size(), None);
     let wait = migrating.initial_queue_wait().unwrap();
-    assert_eq!(wait.worker, WorkerId::from_raw(2));
+    assert_eq!(wait.worker, ThreadId::new(2));
     assert_eq!(wait.activated_at, EventTimestamp::from_ticks(80_000_000));
     assert_eq!(wait.duration, Duration::from_millis(60));
     assert_eq!(migrating.polls()[0].scheduling_delay(), None);
@@ -724,7 +699,7 @@ fn poll_outcome_requires_an_adjacent_completion_or_panic_on_the_same_recorder() 
 }
 
 #[test]
-fn adjacent_terminal_events_do_not_make_conflicting_polls_eligible() {
+fn adjacent_terminal_events_do_not_make_concurrent_polls_eligible() {
     let model = Model::from_snapshot(snapshot(vec![
         runtime_event(1, 1, 10, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 0, 0),
         runtime_event(1, 2, 20, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 10, 0),
@@ -739,8 +714,10 @@ fn adjacent_terminal_events_do_not_make_conflicting_polls_eligible() {
     .unwrap();
 
     let runtime = &model.runtime().runtimes()[0];
-    assert!(runtime.tasks().all(|task| task.polls().is_empty()));
-    assert_eq!(runtime.diagnostics().skipped_polls(), 3);
+    assert!(task(&model, 7).polls().is_empty());
+    assert_eq!(task(&model, 8).polls().len(), 1);
+    assert_eq!(task(&model, 8).polls()[0].outcome(), Some(&TaskOutcome::Panicked));
+    assert_eq!(runtime.diagnostics().skipped_polls(), 2);
     let diagnostics = runtime.diagnostics().entries().iter().map(|entry| {
         assert_eq!(entry.runtime_id(), runtime.id());
         let boundary = model.capture().events().get(&entry.event_id().unwrap()).unwrap();
@@ -749,11 +726,7 @@ fn adjacent_terminal_events_do_not_make_conflicting_polls_eligible() {
     });
     assert_eq!(
         diagnostics.collect::<Vec<_>>(),
-        [
-            (7, DiagnosticKind::ConcurrentPoll),
-            (7, DiagnosticKind::ConcurrentPoll),
-            (8, DiagnosticKind::ConflictingPoll)
-        ]
+        [(7, DiagnosticKind::ConcurrentPoll), (7, DiagnosticKind::ConcurrentPoll),]
     );
 }
 
@@ -893,8 +866,7 @@ fn complete_polls_are_shared_with_full_tasks_and_exact_actor_events() {
     assert_eq!(first.polls().len(), 2);
     assert_eq!(first.parent(), None);
     assert_eq!(first.type_descriptor(), TypeDescriptorId::from_raw(17));
-    assert_eq!(first.origin_worker(), None);
-    assert_eq!(first.workers(), [WorkerId::from_raw(1).unwrap(), WorkerId::from_raw(2).unwrap()]);
+    assert_eq!(first.workers(), [ThreadId::new(1), ThreadId::new(2)]);
     assert_eq!(first.state(), &TaskState::Completed);
     assert_eq!(first.summary().poll_time.total, Duration::from_nanos(20));
     assert_eq!(first.summary().scheduling_time.total, Duration::from_nanos(10));
@@ -903,7 +875,7 @@ fn complete_polls_are_shared_with_full_tasks_and_exact_actor_events() {
         (8, 2, false)
     );
     assert_eq!(first.polls()[0].duration(), Duration::from_nanos(10));
-    assert_eq!(first.polls()[0].worker(), WorkerId::from_raw(1));
+    assert_eq!(first.polls()[0].worker(), ThreadId::new(1));
     assert_eq!(first.polls()[0].started_at(), EventTimestamp::from_ticks(20));
     assert_eq!(first.polls()[0].finished_at(), EventTimestamp::from_ticks(30));
     assert_eq!(first.polls()[0].scheduling_delay(), Some(Duration::from_nanos(10)));
@@ -1184,7 +1156,6 @@ fn incomplete_nested_conflicting_and_sampled_polls_are_skipped_without_losing_ra
     assert!(kinds.contains(&&DiagnosticKind::MissingPollFinish));
     assert!(kinds.contains(&&DiagnosticKind::NestedPoll));
     assert!(kinds.contains(&&DiagnosticKind::ReversedPollTimestamp));
-    assert!(kinds.contains(&&DiagnosticKind::PollDurationMismatch));
     assert!(kinds.contains(&&DiagnosticKind::RuntimeEventsSampled));
     assert_eq!(model.runtime().runtimes()[0].diagnostics().skipped_executions(), 0);
     let task = model.runtime().runtimes()[0]
@@ -1265,23 +1236,14 @@ fn incomplete_and_crossed_poll_diagnostics_keep_exact_boundaries() {
 )]
 fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_preserved() {
     let runtime_id = RuntimeId::from_raw(1).unwrap();
-    let worker_id = WorkerId::from_raw(1).unwrap();
     let source_snapshot = Snapshot {
         runtimes: vec![Runtime {
             id: runtime_id,
             name: "source runtime".into(),
-            configured_workers: 0,
             lifecycle_backtraces: BacktraceCapture::Always,
             state: RuntimeState::Stopping,
             created_at: EventTimestamp::from_ticks(2),
             retired_at: None,
-            workers: vec![Worker {
-                id: worker_id,
-                role: WorkerRole::Core,
-                state: WorkerState::Parked,
-                processor_index: Some(0),
-                thread_id: Some(ThreadId::new(10)),
-            }],
             task_locations: vec![TaskLocation {
                 type_descriptor: TypeDescriptorId::from_raw(17).unwrap(),
                 file: "src/task.rs".into(),
@@ -1325,7 +1287,6 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
     assert_eq!(model.runtime().runtimes().len(), 2);
     let runtime = model.runtime().get(runtime_id).unwrap();
     assert_eq!(runtime.name(), "source runtime");
-    assert_eq!(runtime.configured_workers(), Some(0));
     assert_eq!(runtime.lifecycle_backtraces(), Some(BacktraceCapture::Always));
     assert_eq!(runtime.created_at(), Some(EventTimestamp::from_ticks(2)));
     assert_eq!(runtime.retired_at(), None);
@@ -1333,27 +1294,27 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
     let source_worker = runtime
         .workers()
         .iter()
-        .find(|worker| worker.key().worker_id() == Some(worker_id))
+        .find(|worker| worker.key().thread_id() == Some(ThreadId::new(10)))
         .unwrap();
-    assert_eq!(source_worker.state(), Some(WorkerState::Parked));
-    assert_eq!(source_worker.role(), Some(WorkerRole::Core));
-    assert_eq!(source_worker.processor_index(), Some(0));
+    assert_eq!(source_worker.state(), Some(WorkerState::Stopped));
     assert_eq!(source_worker.thread_id(), Some(ThreadId::new(10)));
     assert_eq!(source_worker.current_task(), TaskId::from_raw(15));
     assert_eq!((source_worker.summary().parks, source_worker.summary().unparks), (0, 1));
     assert_eq!(source_worker.key().runtime_id(), runtime_id);
-    assert_eq!(runtime.async_workers().next_back().unwrap().key(), source_worker.key());
-    let unassigned = runtime.unknown_workers().next().unwrap();
-    assert_eq!(unassigned.key().worker_id(), None);
-    let selected_task = unassigned.task_groups()[0].tasks().next().unwrap();
-    assert_eq!(unassigned.task_groups()[0].tasks().next_back().unwrap().key(), selected_task.key());
+    assert_eq!(source_worker.kind(), &WorkerKind::Asynchronous);
+    let task_worker = runtime
+        .async_workers()
+        .find(|worker| worker.key().thread_id() == Some(ThreadId::new(11)))
+        .unwrap();
+    let selected_task = task_worker.task_groups()[0].tasks().next().unwrap();
+    assert_eq!(task_worker.task_groups()[0].tasks().next_back().unwrap().key(), selected_task.key());
     assert_eq!(selected_task.body_size(), None);
     assert!(selected_task.spawn_event().is_some());
     assert_eq!(selected_task.spawn_event().unwrap().get(), 2);
     assert_eq!(selected_task.location().unwrap().file(), "src/task.rs");
     assert_eq!(selected_task.location().unwrap().line(), 4);
     assert_eq!(selected_task.location().unwrap().column(), 5);
-    assert_eq!(unassigned.task_groups()[0].location().unwrap(), selected_task.location().unwrap());
+    assert_eq!(task_worker.task_groups()[0].location().unwrap(), selected_task.location().unwrap());
     assert_eq!(selected_task.polls().len(), 1);
     assert_eq!(task(&model, 13).kind(), &TaskKind::Asynchronous);
     assert_eq!(task(&model, 13).body_size(), Some(200));
@@ -1361,7 +1322,6 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
     assert_eq!(task(&model, 14).kind(), &TaskKind::Blocking);
     assert_eq!(task(&model, 14).body_size(), Some(200));
     assert_eq!(task(&model, 15).kind(), &TaskKind::Blocking);
-    assert_eq!(source_worker.state(), Some(WorkerState::Parked));
 
     let filtered = model
         .filter(&Filter::parse("crate:example", "", false, RuntimeStackMode::Event).unwrap())
@@ -1374,15 +1334,7 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
     let retained = model
         .filter(&Filter::parse("crate:other", "", true, RuntimeStackMode::Event).unwrap())
         .unwrap();
-    let retained_runtime = retained.runtime().get(runtime_id).unwrap();
-    assert_eq!(retained_runtime.configured_workers(), Some(0));
-    let retained_worker = retained_runtime
-        .workers()
-        .iter()
-        .find(|worker| worker.key().worker_id() == Some(worker_id))
-        .unwrap();
-    assert_eq!(retained_worker.role(), Some(WorkerRole::Core));
-    assert_eq!(retained_worker.state(), Some(WorkerState::Parked));
+    assert!(retained.runtime().get(runtime_id).is_some());
 }
 
 #[test]
@@ -1390,12 +1342,10 @@ fn runtime_specific_locations_do_not_leak_between_runtimes() {
     let runtime = |id, file: &str| Runtime {
         id: RuntimeId::from_raw(id).unwrap(),
         name: format!("runtime {id}"),
-        configured_workers: 0,
         lifecycle_backtraces: BacktraceCapture::Never,
         state: RuntimeState::Running,
         created_at: EventTimestamp::from_ticks(0),
         retired_at: None,
-        workers: Vec::new(),
         task_locations: vec![TaskLocation {
             type_descriptor: TypeDescriptorId::from_raw(17).unwrap(),
             file: file.into(),
@@ -1456,7 +1406,7 @@ fn blocking_execution_requires_both_consistent_boundaries() {
     let execution = complete.execution().unwrap();
     assert_eq!(execution.queue_delay(), Duration::from_nanos(4));
     assert_eq!(execution.duration(), Duration::from_nanos(10));
-    assert_eq!(execution.worker(), WorkerId::from_raw(3).unwrap());
+    assert_eq!(execution.worker(), ThreadId::new(1));
     assert_eq!(execution.outcome(), &TaskOutcome::Completed);
     assert_eq!(execution.started_at().ticks(), 10);
     assert_eq!(execution.finished_at().ticks(), 20);
@@ -1508,7 +1458,6 @@ fn event_only_runtime_and_worker_lifecycle_reconstructs_final_state() {
     ]))
     .unwrap();
     let runtime = &model.runtime().runtimes()[0];
-    assert_eq!(runtime.configured_workers(), Some(4));
     assert_eq!(runtime.name(), "runtime #1");
     assert_eq!(runtime.created_at(), Some(EventTimestamp::from_ticks(1)));
     assert_eq!(runtime.retired_at(), Some(EventTimestamp::from_ticks(7)));
@@ -1516,11 +1465,9 @@ fn event_only_runtime_and_worker_lifecycle_reconstructs_final_state() {
     let worker = runtime
         .workers()
         .iter()
-        .find(|worker| worker.key().worker_id() == WorkerId::from_raw(1))
+        .find(|worker| worker.key().thread_id() == Some(ThreadId::new(1)))
         .unwrap();
     assert_eq!(worker.state(), Some(WorkerState::Stopped));
-    assert_eq!(worker.role(), Some(WorkerRole::Core));
-    assert_eq!(worker.processor_index(), Some(3));
     assert_eq!(worker.thread_id(), Some(ThreadId::new(1)));
     assert_eq!((worker.summary().parks, worker.summary().unparks), (1, 1));
     assert_eq!(task(&model, 7).state(), &TaskState::Unknown);
@@ -1540,7 +1487,7 @@ fn runtime_and_worker_intermediate_states_are_retained_without_later_events() {
     let worker = runtime
         .workers()
         .iter()
-        .find(|worker| worker.key().worker_id() == WorkerId::from_raw(1))
+        .find(|worker| worker.key().thread_id() == Some(ThreadId::new(1)))
         .unwrap();
     assert_eq!(runtime.state(), RuntimeState::Stopping);
     assert_eq!(worker.state(), Some(WorkerState::Running));
@@ -1604,7 +1551,7 @@ fn crossed_and_sequential_polls_keep_specific_diagnostics() {
 #[test]
 fn rejected_blocking_executions_link_to_the_retained_finish_without_attributing_work() {
     let start = || runtime_event(1, 1, 10, 1, EventKind::BlockingTaskStarted, Some(1), 8, 17, 0, 0);
-    let finish = |worker| runtime_event(1, 3, 20, 1, EventKind::BlockingTaskCompleted, Some(worker), 8, 17, 10, 0);
+    let finish = |thread| runtime_event(thread, 3, 20, 1, EventKind::BlockingTaskCompleted, Some(thread), 8, 17, 10, 0);
     let mut sampled = Policy::all(false);
     sampled.event_sampling = seismograph::recorder::EventSampling::one_in(2).unwrap();
     for (records, policy, reason) in [
@@ -1691,7 +1638,6 @@ fn encode_source(snapshot: &Snapshot) -> Result<SourceSnapshot, &'static str> {
     for runtime in &snapshot.runtimes {
         data.extend(runtime.id.get().to_le_bytes());
         data.extend(u32::try_from(runtime.name.len()).unwrap().to_le_bytes());
-        data.extend(runtime.configured_workers.to_le_bytes());
         data.push(match runtime.lifecycle_backtraces {
             BacktraceCapture::Configured => 1,
             BacktraceCapture::Never => 2,
@@ -1705,26 +1651,8 @@ fn encode_source(snapshot: &Snapshot) -> Result<SourceSnapshot, &'static str> {
         });
         data.extend(runtime.created_at.ticks().to_le_bytes());
         data.extend(runtime.retired_at.map_or(u64::MAX, EventTimestamp::ticks).to_le_bytes());
-        data.extend(u32::try_from(runtime.workers.len()).unwrap().to_le_bytes());
         data.extend(u32::try_from(runtime.task_locations.len()).unwrap().to_le_bytes());
         data.extend(runtime.name.as_bytes());
-        for worker in &runtime.workers {
-            data.extend(worker.id.get().to_le_bytes());
-            data.push(match worker.role {
-                WorkerRole::Core => 1,
-                WorkerRole::Blocking => 2,
-                WorkerRole::Io => 3,
-                _ => return Err("unsupported worker role in fixture"),
-            });
-            data.push(match worker.state {
-                WorkerState::Running => 1,
-                WorkerState::Parked => 2,
-                WorkerState::Stopped => 3,
-                _ => return Err("unsupported worker state in fixture"),
-            });
-            data.extend(worker.processor_index.unwrap_or(u32::MAX).to_le_bytes());
-            data.extend(worker.thread_id.map_or(u64::MAX, ThreadId::get).to_le_bytes());
-        }
         encode_locations(&mut data, &runtime.task_locations);
     }
     encode_locations(&mut data, &snapshot.task_locations);

@@ -801,10 +801,10 @@ impl RuntimeViewState {
             focus: RuntimeWorkersFocus::Asynchronous,
             section: RuntimeSectionFocus::Workers,
             asynchronous_selected: 0,
-            asynchronous_worker_sort: RuntimeWorkerSort::WorkerId,
+            asynchronous_worker_sort: RuntimeWorkerSort::ThreadId,
             asynchronous_worker_descending: false,
             blocking_selected: 0,
-            blocking_worker_sort: RuntimeWorkerSort::WorkerId,
+            blocking_worker_sort: RuntimeWorkerSort::ThreadId,
             blocking_worker_descending: false,
             asynchronous_task_selected: 0,
             blocking_task_selected: 0,
@@ -857,7 +857,7 @@ pub(super) enum RuntimeWorkersFocus {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RuntimeWorkerSort {
-    WorkerId,
+    ThreadId,
     State,
     Types,
     Tasks,
@@ -2685,7 +2685,7 @@ fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
             *current = cycle(
                 *current,
                 &[
-                    RuntimeWorkerSort::WorkerId,
+                    RuntimeWorkerSort::ThreadId,
                     RuntimeWorkerSort::State,
                     RuntimeWorkerSort::Types,
                     RuntimeWorkerSort::Tasks,

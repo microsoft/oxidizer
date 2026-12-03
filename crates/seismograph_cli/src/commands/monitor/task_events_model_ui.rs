@@ -373,7 +373,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use seismograph::recorder::event::{Event, EventKind, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
     use seismograph::snapshot::{DecodedSnapshot, Symbol};
@@ -450,7 +450,6 @@ mod tests {
             kind,
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: WorkerId::from_raw(1),
                 type_id: None,
                 subject_id: 1,
                 related_id: 0,
@@ -609,7 +608,6 @@ mod tests {
             kind,
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: WorkerId::from_raw(1),
                 type_id: None,
                 subject_id: 1,
                 related_id: 0,

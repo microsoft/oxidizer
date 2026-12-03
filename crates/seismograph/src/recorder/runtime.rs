@@ -32,7 +32,6 @@ macro_rules! identifier {
 }
 
 identifier!(RuntimeId, "Process-monotonic identity assigned to a logical runtime.");
-identifier!(WorkerId, "Process-monotonic identity assigned to a runtime worker.");
 identifier!(TaskId, "Process-monotonic identity assigned to a runtime task.");
 identifier!(TransferId, "Process-monotonic identity assigned to an instance transfer.");
 identifier!(
@@ -45,8 +44,6 @@ identifier!(
 pub struct RuntimeEvent {
     /// Logical runtime that owns the event.
     pub runtime_id: RuntimeId,
-    /// Worker associated with the event, when one exists.
-    pub worker_id: Option<WorkerId>,
     /// Task or instance type descriptor, when the event has one.
     pub type_id: Option<TypeDescriptorId>,
     /// Primary task, transfer, type, or driver identity selected by the event kind.

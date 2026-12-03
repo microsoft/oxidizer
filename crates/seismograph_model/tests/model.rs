@@ -16,7 +16,7 @@ use seismograph::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::recorder::{Policies, Policy};
 use seismograph::snapshot::{DecodedSnapshot, SourceId, SourceSnapshot, Symbol};
@@ -170,7 +170,6 @@ fn allocation() -> EventPayload {
 fn runtime() -> EventPayload {
     EventPayload::Runtime(RuntimeEvent {
         runtime_id: RuntimeId::from_raw(u64::MAX).unwrap(),
-        worker_id: None,
         type_id: None,
         subject_id: u64::MAX,
         related_id: u64::MAX - 1,
@@ -517,7 +516,7 @@ fn address_reuse_does_not_join_unrelated_arc_histories() {
 
 #[test]
 fn overlapping_poll_and_blocking_execution_preserve_the_event_without_assigning_an_actor() {
-    let lifecycle = |ticks, kind, worker, task, duration| {
+    let lifecycle = |ticks, kind, _worker, task, duration| {
         event(
             1,
             ticks,
@@ -525,7 +524,6 @@ fn overlapping_poll_and_blocking_execution_preserve_the_event_without_assigning_
             kind,
             EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: WorkerId::from_raw(worker),
                 type_id: None,
                 subject_id: task,
                 related_id: 0,
@@ -574,7 +572,7 @@ fn overlapping_poll_and_blocking_execution_preserve_the_event_without_assigning_
 
 #[test]
 fn overlapping_actors_for_one_task_keep_numeric_lock_history_ambiguous() {
-    let lifecycle = |sequence, kind, worker, duration| {
+    let lifecycle = |sequence, kind, _worker, duration| {
         event(
             1,
             sequence,
@@ -582,7 +580,6 @@ fn overlapping_actors_for_one_task_keep_numeric_lock_history_ambiguous() {
             kind,
             EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: WorkerId::from_raw(worker),
                 type_id: None,
                 subject_id: 7,
                 related_id: 0,

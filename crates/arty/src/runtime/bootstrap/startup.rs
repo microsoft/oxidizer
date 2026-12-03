@@ -72,7 +72,7 @@ fn prepare_workers<W>(
 
     let worker_count = processors.len();
     let mut workers = Vec::with_capacity(worker_count);
-    let monitoring = Monitoring::from_config(&processor_config, worker_count)?;
+    let monitoring = Monitoring::from_config(&processor_config)?;
     let RuntimeConfig {
         name,
         stack_size,

@@ -12,7 +12,8 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use seismograph::recorder::runtime::{TaskId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::runtime::{TaskId, TypeDescriptorId};
+use seismograph::recorder::thread::ThreadId;
 use seismograph_model::runtime::{Task, TaskGroup, TaskKey, TaskKind, TaskState, Worker, WorkerKind};
 
 use super::app::{
@@ -50,7 +51,7 @@ pub(super) struct SelectedDetail {
 #[derive(Clone, Default)]
 struct WorkerRow {
     worker_index: usize,
-    worker_id: Option<u64>,
+    thread_id: Option<u64>,
     state: String,
     task_types: u64,
     tasks: u64,
@@ -277,10 +278,10 @@ pub(super) fn draw(
                 let mut outcomes = TaskOutcomeSummary::default();
                 for group in worker.task_groups() {
                     for task in group.tasks() {
-                        append_async_metrics(task, worker.key().worker_id(), &mut metrics, &mut ready, &mut scheduling);
+                        append_async_metrics(task, worker.key().thread_id(), &mut metrics, &mut ready, &mut scheduling);
                         if let Some(execution) = task
                             .execution()
-                            .filter(|execution| Some(execution.worker()) == worker.key().worker_id())
+                            .filter(|execution| Some(execution.worker()) == worker.key().thread_id())
                         {
                             blocking.executions = blocking.executions.saturating_add(1);
                             observe_outcome(&mut outcomes, task.state());
@@ -318,8 +319,7 @@ pub(super) fn draw(
                     RuntimeWorkerSummary {
                         runtime_id: runtime.id().get(),
                         runtime_name: runtime.name().into(),
-                        worker_id: worker.key().worker_id().map(WorkerId::get),
-                        role: worker.role().map_or_else(|| "Unknown".into(), |role| format!("{role:?}")),
+                        role: format!("{:?}", worker.kind()),
                         state: worker.state().map_or_else(|| "Unknown".into(), |state| format!("{state:?}")),
                         thread_id: worker.thread_id().map(seismograph::recorder::thread::ThreadId::get),
                         thread_name,
@@ -387,7 +387,7 @@ pub(super) fn draw(
                         if blocking { "Blocking" } else { "Async" },
                         worker
                             .key()
-                            .worker_id()
+                            .thread_id()
                             .map_or_else(|| "unassigned".into(), |id| format!("#{}", id.get()))
                     ),
                     context: format!(
@@ -604,7 +604,7 @@ fn worker_row(worker_index: usize, worker: &Worker) -> WorkerRow {
         .flat_map(|group| group.tasks())
         .filter(|task| {
             task.execution()
-                .is_some_and(|execution| Some(execution.worker()) == worker.key().worker_id())
+                .is_some_and(|execution| Some(execution.worker()) == worker.key().thread_id())
         })
         .fold(TaskOutcomeSummary::default(), |mut outcomes, task| {
             observe_outcome(&mut outcomes, task.state());
@@ -612,7 +612,7 @@ fn worker_row(worker_index: usize, worker: &Worker) -> WorkerRow {
         });
     WorkerRow {
         worker_index,
-        worker_id: worker.key().worker_id().map(WorkerId::get),
+        thread_id: worker.key().thread_id().map(ThreadId::get),
         state: worker.state().map_or_else(|| "Unknown".into(), |state| format!("{state:?}")),
         task_types: summary.task_groups,
         tasks: summary.tasks,
@@ -637,7 +637,7 @@ fn worker_row(worker_index: usize, worker: &Worker) -> WorkerRow {
 
 fn compare_workers(left: &WorkerRow, right: &WorkerRow, sort: RuntimeWorkerSort, descending: bool) -> Ordering {
     let ordering = match sort {
-        RuntimeWorkerSort::WorkerId => left.worker_id.cmp(&right.worker_id),
+        RuntimeWorkerSort::ThreadId => left.thread_id.cmp(&right.thread_id),
         RuntimeWorkerSort::State => left.state.cmp(&right.state),
         RuntimeWorkerSort::Types => left.task_types.cmp(&right.task_types),
         RuntimeWorkerSort::Tasks => left.tasks.cmp(&right.tasks),
@@ -657,7 +657,7 @@ fn compare_workers(left: &WorkerRow, right: &WorkerRow, sort: RuntimeWorkerSort,
         RuntimeWorkerSort::AverageExecution => optional(left.average_execution, right.average_execution),
         RuntimeWorkerSort::MaximumExecution => optional(left.maximum_execution, right.maximum_execution),
     };
-    directed(ordering, descending).then_with(|| left.worker_id.cmp(&right.worker_id))
+    directed(ordering, descending).then_with(|| left.thread_id.cmp(&right.thread_id))
 }
 
 fn sorted_workers(runtime: &seismograph_model::runtime::Runtime, view: RuntimeViewState) -> Vec<&Worker> {
@@ -686,10 +686,15 @@ fn load_groups<'a>(
     // #[gamma::skip(expr.decrement, reason = "usize always fits in u64 on every supported Rust target, so this fallback is unreachable.")]
     // #[gamma::skip(expr.increment, reason = "This value contributes only a cache identity; a uniform +1 preserves every worker-index distinction.")]
     let worker_index_key = u64::try_from(worker_index).unwrap_or(u64::MAX);
-    let source = Source::with_options(runtime.id().get(), Some(worker_index_key), None, {
-        // #[gamma::skip(expr.increment, relational.eq_to_ne, reason = "Both encodings remain a one-to-one cache identity for the two task-kind focus variants.")]
-        u64::from(view.focus == RuntimeWorkersFocus::Blocking)
-    });
+    let source = Source::with_options(
+        runtime.id().get(),
+        worker.key().thread_id().map(ThreadId::get),
+        Some(worker_index_key),
+        {
+            // #[gamma::skip(expr.increment, relational.eq_to_ne, reason = "Both encodings remain a one-to-one cache identity for the two task-kind focus variants.")]
+            u64::from(view.focus == RuntimeWorkersFocus::Blocking)
+        },
+    );
     let sort_key = task_type_sort_index(view.task_type_sort);
     grid.load(
         source,
@@ -777,7 +782,7 @@ fn load_tasks<'a>(
 ) -> Page<'a, TaskRow> {
     let source = Source::with_options(
         runtime.id().get(),
-        worker.key().worker_id().map(WorkerId::get),
+        worker.key().thread_id().map(ThreadId::get),
         group.type_descriptor().map(TypeDescriptorId::get),
         {
             // #[gamma::skip(expr.increment, relational.eq_to_ne, reason = "Both encodings remain a one-to-one cache identity for the two task kinds.")]
@@ -793,7 +798,7 @@ fn load_tasks<'a>(
         || {
             group
                 .tasks()
-                .map(|task| task_row(snapshot, task, worker.key().worker_id()))
+                .map(|task| task_row(snapshot, task, worker.key().thread_id()))
                 .collect()
         },
         |left, right| compare_tasks(left, right, view.task_sort, view.task_sort_descending),
@@ -801,11 +806,11 @@ fn load_tasks<'a>(
     )
 }
 
-fn task_row(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerId>) -> TaskRow {
-    let local_polls = task.polls().iter().filter(|poll| poll.worker() == worker).collect::<Vec<_>>();
+fn task_row(snapshot: &CapturedSnapshot, task: &Task, worker: Option<ThreadId>) -> TaskRow {
+    let local_polls = task.polls().iter().filter(|poll| Some(poll.worker()) == worker).collect::<Vec<_>>();
     let execution = task.execution().filter(|execution| Some(execution.worker()) == worker);
-    let first_worker = task.workers().first().copied().map(WorkerId::get);
-    let origin = task.origin_worker().map(WorkerId::get);
+    let first_worker = task.workers().first().copied().map(ThreadId::get);
+    let origin = None;
     // #[gamma::skip(expr.decrement, reason = "A Vec length always fits in u64 on every supported Rust target, so this fallback is unreachable.")]
     let polls = u64::try_from(local_polls.len()).unwrap_or(u64::MAX);
     TaskRow {
@@ -846,7 +851,7 @@ fn compare_tasks(left: &TaskRow, right: &TaskRow, sort: RuntimeTaskRowSort, desc
 fn worker_columns(focus: RuntimeWorkersFocus, wide: bool, width: u16) -> Vec<Column<WorkerRow>> {
     let mut definition = match (focus, wide, width >= 95) {
         (RuntimeWorkersFocus::Asynchronous, true, _) => vec![
-            worker_column("Worker ID", 10, RuntimeWorkerSort::WorkerId, worker_id),
+            worker_column("Thread ID", 10, RuntimeWorkerSort::ThreadId, worker_thread_id),
             worker_column("State", 9, RuntimeWorkerSort::State, worker_state),
             worker_column("Types", 5, RuntimeWorkerSort::Types, worker_types),
             worker_column("Tasks", 6, RuntimeWorkerSort::Tasks, worker_tasks),
@@ -859,7 +864,7 @@ fn worker_columns(focus: RuntimeWorkersFocus, wide: bool, width: u16) -> Vec<Col
             worker_column("Max sched", 12, RuntimeWorkerSort::MaximumScheduling, worker_maximum_scheduling),
         ],
         (RuntimeWorkersFocus::Asynchronous, false, true) => vec![
-            worker_column("Worker ID", 10, RuntimeWorkerSort::WorkerId, worker_id),
+            worker_column("Thread ID", 10, RuntimeWorkerSort::ThreadId, worker_thread_id),
             worker_column("State", 8, RuntimeWorkerSort::State, worker_state),
             worker_column("Types", 4, RuntimeWorkerSort::Types, worker_types),
             worker_column("Tasks", 5, RuntimeWorkerSort::Tasks, worker_tasks),
@@ -869,13 +874,13 @@ fn worker_columns(focus: RuntimeWorkersFocus, wide: bool, width: u16) -> Vec<Col
             worker_column("Max sched", 10, RuntimeWorkerSort::MaximumScheduling, worker_maximum_scheduling),
         ],
         (RuntimeWorkersFocus::Asynchronous, false, false) => vec![
-            worker_column("Worker ID", 10, RuntimeWorkerSort::WorkerId, worker_id),
+            worker_column("Thread ID", 10, RuntimeWorkerSort::ThreadId, worker_thread_id),
             worker_column("Polls", 6, RuntimeWorkerSort::Polls, worker_polls),
             worker_column("Avg sched", 10, RuntimeWorkerSort::AverageScheduling, worker_average_scheduling),
             worker_column("Max sched", 10, RuntimeWorkerSort::MaximumScheduling, worker_maximum_scheduling),
         ],
         (RuntimeWorkersFocus::Blocking, true, _) => vec![
-            worker_column("Worker ID", 10, RuntimeWorkerSort::WorkerId, worker_id),
+            worker_column("Thread ID", 10, RuntimeWorkerSort::ThreadId, worker_thread_id),
             worker_column("State", 9, RuntimeWorkerSort::State, worker_state),
             worker_column("Types", 5, RuntimeWorkerSort::Types, worker_types),
             worker_column("Runs", 6, RuntimeWorkerSort::Runs, worker_runs),
@@ -890,7 +895,7 @@ fn worker_columns(focus: RuntimeWorkersFocus, wide: bool, width: u16) -> Vec<Col
             worker_column("Max exec", 12, RuntimeWorkerSort::MaximumExecution, worker_maximum_execution),
         ],
         (RuntimeWorkersFocus::Blocking, false, _) => vec![
-            worker_column("Worker ID", 10, RuntimeWorkerSort::WorkerId, worker_id),
+            worker_column("Thread ID", 10, RuntimeWorkerSort::ThreadId, worker_thread_id),
             worker_column("Types", 7, RuntimeWorkerSort::Types, worker_types),
             worker_column("Runs", 8, RuntimeWorkerSort::Runs, worker_runs),
             worker_column("Succeeded", 10, RuntimeWorkerSort::Succeeded, worker_succeeded),
@@ -910,7 +915,7 @@ fn worker_column(heading: &'static str, width: u16, sort: RuntimeWorkerSort, for
     Column {
         heading,
         width,
-        alignment: if sort == RuntimeWorkerSort::WorkerId || sort == RuntimeWorkerSort::State {
+        alignment: if sort == RuntimeWorkerSort::ThreadId || sort == RuntimeWorkerSort::State {
             Alignment::Left
         } else {
             Alignment::Right
@@ -1036,11 +1041,11 @@ pub(super) fn detail_task_visible(
     let selection = selected(&mut queries, snapshot, view)?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "A retained task group is constructed from at least one task, so its selected page cannot be empty.")]
     let key = selection.task?;
-    let worker = runtime.workers()[selection.worker_index].key().worker_id();
+    let worker = runtime.workers()[selection.worker_index].key().thread_id();
     let cache_key = (
         key.runtime_id().get(),
         key.task_id().get(),
-        worker.map(WorkerId::get),
+        worker.map(ThreadId::get),
         metrics,
         hierarchy,
     );
@@ -1120,14 +1125,14 @@ pub(super) fn find_task(snapshot: &CapturedSnapshot, mut view: RuntimeViewState,
     } else {
         RuntimeWorkersFocus::Asynchronous
     };
-    let worker_id = task.workers().first().copied().or_else(|| task.origin_worker());
+    let worker_id = task.workers().first().copied();
     view.runtime_selected = runtime_index;
     view.focus = focus;
     let workers = sorted_workers(runtime, view);
     // #[gamma::skip(try.propagate_to_unwrap, reason = "The runtime model retains a worker entry for every task worker or unassigned origin returned above.")]
     let worker_position = workers
         .iter()
-        .position(|worker| worker.key().worker_id() == worker_id)
+        .position(|worker| worker.key().thread_id() == worker_id)
         .ok_or_else(|| {
             worker_id.map_or_else(
                 || format!("The unassigned worker for task #{task_id} is not retained."),
@@ -1175,13 +1180,12 @@ pub(super) fn find_task(snapshot: &CapturedSnapshot, mut view: RuntimeViewState,
     Ok(view)
 }
 
-fn task_summary(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerId>, metrics: bool, hierarchy: bool) -> RuntimeTaskSummary {
+fn task_summary(snapshot: &CapturedSnapshot, task: &Task, worker: Option<ThreadId>, metrics: bool, hierarchy: bool) -> RuntimeTaskSummary {
     let execution = task.execution().filter(|execution| Some(execution.worker()) == worker);
     RuntimeTaskSummary {
         task_id: task.key().task_id().get(),
         runtime_id: task.key().runtime_id().get(),
         parent_id: task.parent().map(TaskId::get),
-        origin_worker_id: task.origin_worker().map(WorkerId::get),
         type_descriptor_id: task.type_descriptor().map(TypeDescriptorId::get),
         future_size_bytes: task.body_size(),
         operations: snapshot
@@ -1190,7 +1194,6 @@ fn task_summary(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerI
             .task(task.key())
             .map_or(0, seismograph_model::task_history::TaskHistory::events),
         state: task_state(task.state()).into(),
-        worker_ids: task.workers().iter().copied().map(WorkerId::get).collect(),
         kind: task_kind(task.kind()),
         blocking: BlockingTaskSummary {
             started: execution.is_some(),
@@ -1213,7 +1216,7 @@ fn task_summary(snapshot: &CapturedSnapshot, task: &Task, worker: Option<WorkerI
     }
 }
 
-fn task_metrics(task: &Task, worker: Option<WorkerId>) -> ExecutionMetrics {
+fn task_metrics(task: &Task, worker: Option<ThreadId>) -> ExecutionMetrics {
     let mut metrics = ExecutionMetrics::default();
     let mut ready = Vec::new();
     let mut ready_samples = Vec::new();
@@ -1226,7 +1229,7 @@ fn task_metrics(task: &Task, worker: Option<WorkerId>) -> ExecutionMetrics {
 
 fn append_async_metrics(
     task: &Task,
-    worker: Option<WorkerId>,
+    worker: Option<ThreadId>,
     metrics: &mut ExecutionMetrics,
     ready: &mut Vec<Interval>,
     ready_samples: &mut Vec<u64>,
@@ -1237,10 +1240,10 @@ fn append_async_metrics(
             ready.push(Interval { start, end });
         }
     };
-    if let Some(wait) = task.initial_queue_wait().filter(|wait| wait.worker == worker) {
+    if let Some(wait) = task.initial_queue_wait().filter(|wait| Some(wait.worker) == worker) {
         record_delay(wait.activated_at.ticks(), duration_nanos(wait.duration));
     }
-    for poll in task.polls().iter().filter(|poll| poll.worker() == worker) {
+    for poll in task.polls().iter().filter(|poll| Some(poll.worker()) == worker) {
         let interval = Interval {
             start: poll.started_at().ticks(),
             end: poll.finished_at().ticks(),
@@ -1405,8 +1408,8 @@ fn optional_duration(value: Option<u64>) -> String {
     value.map_or_else(|| "-".into(), format_runtime_duration)
 }
 
-fn worker_id(row: &WorkerRow) -> String {
-    row.worker_id.map_or_else(|| "not retained".into(), |id| format!("#{id}"))
+fn worker_thread_id(row: &WorkerRow) -> String {
+    row.thread_id.map_or_else(|| "not retained".into(), |id| format!("#{id}"))
 }
 fn worker_state(row: &WorkerRow) -> String {
     row.state.clone()
@@ -1679,7 +1682,7 @@ fn signed_duration(nanos: u64) -> jiff::SignedDuration {
 
 fn worker_sort_index(sort: RuntimeWorkerSort) -> usize {
     match sort {
-        RuntimeWorkerSort::WorkerId => 0,
+        RuntimeWorkerSort::ThreadId => 0,
         RuntimeWorkerSort::State => 1,
         RuntimeWorkerSort::Types => 2,
         RuntimeWorkerSort::Tasks => 3,
@@ -1734,7 +1737,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use seismograph::recorder::event::{Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
     use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
-    use seismograph::recorder::thread::{ThreadId, ThreadLog};
+    use seismograph::recorder::thread::ThreadLog;
     use seismograph::recorder::{Policies, Policy};
     use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
 
@@ -1742,13 +1745,12 @@ mod tests {
 
     fn event(sequence: u64, kind: EventKind, task: u64, worker: Option<u64>, value_0: u64) -> Event {
         Event {
-            thread_id: ThreadId::new(1),
+            thread_id: ThreadId::new(worker.unwrap_or(1)),
             sequence: EventSequence::new(sequence),
             timestamp: EventTimestamp::from_ticks(sequence),
             kind,
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: worker.and_then(WorkerId::from_raw),
                 type_id: None,
                 subject_id: task,
                 related_id: 17,
@@ -1815,7 +1817,7 @@ mod tests {
         timestamp: u64,
         kind: EventKind,
         task: u64,
-        worker: Option<u64>,
+        _worker: Option<u64>,
         related: u64,
         value_0: u64,
         value_1: u64,
@@ -1859,7 +1861,6 @@ mod tests {
             kind,
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(runtime).unwrap(),
-                worker_id: worker.and_then(WorkerId::from_raw),
                 type_id,
                 subject_id: task,
                 related_id,
@@ -1914,10 +1915,6 @@ mod tests {
             runtime_event(4, 10, EventKind::BlockingTaskStarted, 8, Some(3), 18, 7, 65),
             runtime_event(5, 20, EventKind::BlockingTaskCompleted, 8, Some(3), 18, 10, 0),
         ])
-    }
-
-    fn blocking_worker_without_groups() -> Box<CapturedSnapshot> {
-        prepare(vec![runtime_event(1, 1, EventKind::WorkerStarted, 3, Some(3), 0, 2, 0)])
     }
 
     fn multi_runtime_capture() -> Box<CapturedSnapshot> {
@@ -2153,8 +2150,6 @@ mod tests {
         let empty = prepare(Vec::new());
         assert!(detail_task_visible(&empty, view, true, true).is_none());
         assert!(selected(&mut Queries::default(), &empty, view).is_none());
-        let blocking_only = blocking_worker_without_groups();
-        assert!(detail_task_visible(&blocking_only, view, true, true).is_none());
     }
 
     #[test]
@@ -2175,17 +2170,17 @@ mod tests {
         assert_eq!(first.id().get(), 1);
         assert_eq!(total(&snapshot, view, RuntimeSectionFocus::Workers), 2);
 
-        view.asynchronous_worker_sort = RuntimeWorkerSort::WorkerId;
+        view.asynchronous_worker_sort = RuntimeWorkerSort::ThreadId;
         view.asynchronous_worker_descending = true;
         view.asynchronous_selected = 0;
-        assert_eq!(sorted_workers(first, view)[0].key().worker_id().map(WorkerId::get), Some(2));
+        assert_eq!(sorted_workers(first, view)[0].key().thread_id().map(ThreadId::get), Some(2));
         assert_eq!(total(&snapshot, view, RuntimeSectionFocus::TaskTypes), 1);
         assert_eq!(total(&snapshot, view, RuntimeSectionFocus::GroupTasks), 1);
 
         let mut workers_grid = Grid::default();
         let workers_page = load_workers(&mut workers_grid, first, view);
         assert_eq!(
-            workers_page.rows().iter().map(|row| row.worker_id).collect::<Vec<_>>(),
+            workers_page.rows().iter().map(|row| row.thread_id).collect::<Vec<_>>(),
             [Some(2), Some(1)]
         );
         assert_eq!(workers_page.selected(0).unwrap().worker_index, 1);
@@ -2193,28 +2188,28 @@ mod tests {
         view.asynchronous_worker_descending = false;
         let workers_page = load_workers(&mut workers_grid, first, view);
         assert_eq!(
-            workers_page.rows().iter().map(|row| row.worker_id).collect::<Vec<_>>(),
+            workers_page.rows().iter().map(|row| row.thread_id).collect::<Vec<_>>(),
             [Some(1), Some(2)]
         );
         view.asynchronous_worker_sort = RuntimeWorkerSort::Types;
         let workers_page = load_workers(&mut workers_grid, first, view);
         assert_eq!(
-            workers_page.rows().iter().map(|row| row.worker_id).collect::<Vec<_>>(),
+            workers_page.rows().iter().map(|row| row.thread_id).collect::<Vec<_>>(),
             [Some(2), Some(1)]
         );
-        view.asynchronous_worker_sort = RuntimeWorkerSort::WorkerId;
+        view.asynchronous_worker_sort = RuntimeWorkerSort::ThreadId;
 
         view.asynchronous_selected = 1;
         assert_eq!(total(&snapshot, view, RuntimeSectionFocus::TaskTypes), 1);
         let worker = sorted_workers(first, view)[1];
-        assert_eq!(worker.key().worker_id().map(WorkerId::get), Some(2));
+        assert_eq!(worker.key().thread_id().map(ThreadId::get), Some(2));
         let worker_index = first
             .workers()
             .iter()
             .position(|candidate| candidate.key() == worker.key())
             .unwrap();
         let worker_summary = worker_detail(&snapshot, first, worker_index);
-        assert_eq!(worker_summary.worker_id, Some(2));
+        assert_eq!(worker_summary.thread_id, Some(2));
         assert_eq!(worker_summary.metrics.poll_count, 1);
         assert_eq!(worker_summary.metrics.max_poll_nanos, Some(5));
         let mut groups_grid = Grid::default();
@@ -2246,7 +2241,7 @@ mod tests {
         assert_eq!(total(&snapshot, view, RuntimeSectionFocus::GroupTasks), 0);
         view.asynchronous_task_selected = 1;
         let worker_one = sorted_workers(first, view)[0];
-        assert_eq!(worker_one.key().worker_id().map(WorkerId::get), Some(1));
+        assert_eq!(worker_one.key().thread_id().map(ThreadId::get), Some(1));
         let worker_one_index = first
             .workers()
             .iter()
@@ -2427,24 +2422,6 @@ mod tests {
             assert_eq!(terminal.backend().buffer()[(area.x, area.y)].style().fg, Some(Color::DarkGray));
         }
 
-        let snapshot = blocking_worker_without_groups();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view))
-            .unwrap();
-        let text = buffer_text(&terminal);
-        assert!(text.contains("No task types are retained in this capture."), "{text}");
-        assert_eq!(text.matches("Select a task type.").count(), 2, "{text}");
-        assert!(trimmed_area_lines(&terminal, areas[3])[0].starts_with("┌ Tasks "));
-        assert!(trimmed_area_lines(&terminal, areas[4])[0].starts_with("┌ Task Type Details "));
-        assert_eq!(
-            terminal.backend().buffer()[(areas[3].x, areas[3].y)].style().fg,
-            Some(Color::DarkGray)
-        );
-        assert_eq!(
-            terminal.backend().buffer()[(areas[4].x, areas[4].y)].style().fg,
-            Some(Color::DarkGray)
-        );
-
         for index in [3, 4] {
             let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
             terminal
@@ -2454,7 +2431,7 @@ mod tests {
                     draw(frame, &MouseRows::default(), only, Some(&snapshot), None, view);
                 })
                 .unwrap();
-            assert!(buffer_text(&terminal).contains("Select a task type."), "panel {index}");
+            assert!(buffer_text(&terminal).contains("Select a worker."), "panel {index}");
         }
 
         let snapshot = capture();
@@ -2511,7 +2488,7 @@ mod tests {
     #[test]
     fn sort_cache_identifiers_are_dense_and_unique() {
         let worker_sorts = [
-            RuntimeWorkerSort::WorkerId,
+            RuntimeWorkerSort::ThreadId,
             RuntimeWorkerSort::State,
             RuntimeWorkerSort::Types,
             RuntimeWorkerSort::Tasks,
@@ -2570,12 +2547,12 @@ mod tests {
     )]
     fn row_sorting_uses_direction_and_stable_identity_tiebreakers() {
         let worker_left = WorkerRow {
-            worker_id: Some(2),
+            thread_id: Some(2),
             polls: 1,
             ..WorkerRow::default()
         };
         let worker_right = WorkerRow {
-            worker_id: Some(1),
+            thread_id: Some(1),
             polls: 2,
             ..WorkerRow::default()
         };
@@ -2693,7 +2670,7 @@ mod tests {
     )]
     fn row_formatting_and_hotspots_match_visible_columns() {
         let worker = WorkerRow {
-            worker_id: Some(7),
+            thread_id: Some(7),
             state: "Running".into(),
             task_types: 2,
             tasks: 3,
@@ -2836,7 +2813,7 @@ mod tests {
         };
         assert_eq!(task_style(&exact_execution, 5).fg, Some(Color::Yellow));
 
-        assert_eq!(worker_id(&WorkerRow::default()), "not retained");
+        assert_eq!(worker_thread_id(&WorkerRow::default()), "not retained");
         assert_eq!(
             group_location(&GroupRow {
                 descriptor: Some(19),
@@ -2952,7 +2929,7 @@ mod tests {
         assert_eq!((row.runs, row.succeeded, row.canceled, row.panicked), (1, 1, 0, 0));
         assert_eq!((row.average_queue, row.maximum_queue), (Some(7), Some(7)));
         assert_eq!((row.average_execution, row.maximum_execution), (Some(10), Some(10)));
-        let task_row = task_row(&snapshot, task, worker.key().worker_id());
+        let task_row = task_row(&snapshot, task, worker.key().thread_id());
         assert_eq!(task_row.state, "Completed");
         assert_eq!(task_row.operations, 0);
         assert_eq!(task_row.polls, 0);
@@ -2991,7 +2968,7 @@ mod tests {
         assert_eq!(group_summary.queue_samples, [7]);
         assert_eq!(group_summary.execution_samples, [10]);
 
-        let task_summary = task_summary(&snapshot, task, worker.key().worker_id(), true, true);
+        let task_summary = task_summary(&snapshot, task, worker.key().thread_id(), true, true);
         assert_eq!(task_summary.kind, RuntimeTaskKind::Blocking);
         assert!(task_summary.blocking.started);
         assert_eq!(task_summary.blocking.queue_duration_nanos, Some(7));
@@ -3005,11 +2982,8 @@ mod tests {
         let worker_summary = worker_detail(&snapshot, runtime, worker_index);
         assert_eq!(worker_summary.runtime_id, runtime.id().get());
         assert_eq!(worker_summary.runtime_name, runtime.name());
-        assert_eq!(worker_summary.worker_id, worker.key().worker_id().map(WorkerId::get));
-        assert_eq!(
-            worker_summary.role,
-            worker.role().map_or_else(|| "Unknown".into(), |role| format!("{role:?}"))
-        );
+        assert_eq!(worker_summary.thread_id, worker.key().thread_id().map(ThreadId::get));
+        assert_eq!(worker_summary.role, format!("{:?}", worker.kind()));
         assert_eq!(
             worker_summary.state,
             worker.state().map_or_else(|| "Unknown".into(), |state| format!("{state:?}"))
@@ -3031,12 +3005,12 @@ mod tests {
         clippy::too_many_lines,
         reason = "one mixed-worker scenario covers role, execution, cache, group, task, and rendered behavior"
     )]
-    fn blocking_worker_classification_uses_role_or_recorded_execution() {
+    fn blocking_worker_classification_uses_recorded_execution() {
         let role_only = prepare(vec![runtime_event(1, 1, EventKind::WorkerStarted, 3, Some(3), 0, 2, 0)]);
         let role_worker = &role_only.model().runtime().runtimes()[0].workers()[0];
-        assert_eq!(role_worker.kind(), &WorkerKind::Blocking);
+        assert_eq!(role_worker.kind(), &WorkerKind::Unknown);
         assert_eq!(role_worker.summary().executions, 0);
-        assert!(is_blocking(role_worker));
+        assert!(!is_blocking(role_worker));
 
         let execution_only = prepare(vec![
             runtime_event(1, 1, EventKind::WorkerStarted, 3, Some(3), 0, 1, 0),
@@ -3044,7 +3018,7 @@ mod tests {
             runtime_event(3, 3, EventKind::BlockingTaskCompleted, 8, Some(3), 18, 1, 0),
         ]);
         let execution_worker = &execution_only.model().runtime().runtimes()[0].workers()[0];
-        assert_ne!(execution_worker.kind(), &WorkerKind::Blocking);
+        assert_eq!(execution_worker.kind(), &WorkerKind::Blocking);
         assert_eq!(execution_worker.summary().executions, 1);
         assert!(is_blocking(execution_worker));
 
@@ -3056,7 +3030,7 @@ mod tests {
         let worker = runtime
             .workers()
             .iter()
-            .find(|worker| worker.key().worker_id().is_some_and(|id| id.get() == 1))
+            .find(|worker| worker.key().thread_id().is_some_and(|id| id.get() == 1))
             .unwrap();
         assert_eq!(groups(worker, RuntimeWorkersFocus::Asynchronous).count(), 1);
         assert_eq!(groups(worker, RuntimeWorkersFocus::Blocking).count(), 1);
@@ -3068,7 +3042,7 @@ mod tests {
         let mut workers_grid = Grid::default();
         assert!(load_workers(&mut workers_grid, runtime, view).rows().is_empty());
         view.focus = RuntimeWorkersFocus::Blocking;
-        assert_eq!(load_workers(&mut workers_grid, runtime, view).rows()[0].worker_id, Some(1));
+        assert_eq!(load_workers(&mut workers_grid, runtime, view).rows()[0].thread_id, Some(1));
         view.focus = RuntimeWorkersFocus::Asynchronous;
         let async_page = load_groups(&mut grid, runtime, worker, 0, view);
         assert_eq!(async_page.rows()[0].descriptor, Some(17));
@@ -3152,7 +3126,7 @@ mod tests {
         let row = worker_row(7, &runtime.workers()[0]);
         assert_eq!(row.worker_index, 7);
         assert_eq!(row.state, "Running");
-        assert_eq!(detail.worker_id, Some(1));
+        assert_eq!(detail.thread_id, Some(1));
         assert_eq!(detail.current_task, Some(7));
         assert_eq!(detail.park_events, 1);
         assert_eq!(detail.unpark_events, 1);
@@ -3176,44 +3150,44 @@ mod tests {
         let worker = &runtime.workers()[0];
         assert_eq!(worker_row(0, worker).state, "Unknown");
         let detail = worker_detail(&unknown, runtime, 0);
-        assert_eq!(detail.role, "Unknown");
+        assert_eq!(detail.role, "Blocking");
         assert_eq!(detail.state, "Unknown");
     }
 
     #[test]
-    fn task_rows_and_find_task_keep_origin_and_first_execution_worker() {
+    fn task_rows_and_find_task_keep_first_execution_worker() {
         let snapshot = prepare(vec![
-            runtime_event(1, 1, EventKind::WorkerStarted, 1, Some(1), 0, 1, 0),
-            runtime_event(2, 2, EventKind::WorkerStarted, 2, Some(2), 0, 1, 0),
-            runtime_event(3, 3, EventKind::WorkerStarted, 3, Some(3), 0, 1, 0),
-            runtime_event(4, 4, EventKind::TaskSpawned, 8, Some(1), 0, 17, 0),
-            runtime_event(5, 5, EventKind::TaskPollStarted, 8, Some(2), 17, 0, 0),
-            runtime_event(6, 6, EventKind::TaskPollFinished, 8, Some(2), 17, 1, 0),
-            runtime_event(7, 7, EventKind::TaskReady, 8, None, 17, 0, 0),
-            runtime_event(8, 8, EventKind::TaskPollStarted, 8, Some(3), 17, 0, 0),
-            runtime_event(9, 9, EventKind::TaskPollFinished, 8, Some(3), 17, 1, 0),
-            runtime_event(10, 10, EventKind::TaskReady, 8, None, 17, 0, 0),
-            runtime_event(11, 11, EventKind::TaskPollStarted, 8, Some(3), 17, 0, 0),
-            runtime_event(12, 16, EventKind::TaskPollFinished, 8, Some(3), 17, 5, 0),
-            runtime_event(13, 17, EventKind::TaskSpawned, 9, Some(1), 0, 18, 0),
-            runtime_event(14, 18, EventKind::TaskSpawned, 10, Some(1), 0, 19, 0),
-            runtime_event(15, 19, EventKind::TaskPollStarted, 10, Some(1), 19, 0, 0),
-            runtime_event(16, 20, EventKind::TaskPollFinished, 10, Some(1), 19, 1, 0),
+            runtime_event_for(1, 1, 1, 1, EventKind::WorkerStarted, 1, Some(1), 0, 1, 0),
+            runtime_event_for(1, 2, 1, 2, EventKind::WorkerStarted, 2, Some(2), 0, 1, 0),
+            runtime_event_for(1, 3, 1, 3, EventKind::WorkerStarted, 3, Some(3), 0, 1, 0),
+            runtime_event_for(1, 1, 2, 4, EventKind::TaskSpawned, 8, Some(1), 0, 17, 0),
+            runtime_event_for(1, 2, 2, 5, EventKind::TaskPollStarted, 8, Some(2), 17, 0, 0),
+            runtime_event_for(1, 2, 3, 6, EventKind::TaskPollFinished, 8, Some(2), 17, 1, 0),
+            runtime_event_for(1, 1, 3, 7, EventKind::TaskReady, 8, None, 17, 0, 0),
+            runtime_event_for(1, 3, 2, 8, EventKind::TaskPollStarted, 8, Some(3), 17, 0, 0),
+            runtime_event_for(1, 3, 3, 9, EventKind::TaskPollFinished, 8, Some(3), 17, 1, 0),
+            runtime_event_for(1, 1, 4, 10, EventKind::TaskReady, 8, None, 17, 0, 0),
+            runtime_event_for(1, 3, 4, 11, EventKind::TaskPollStarted, 8, Some(3), 17, 0, 0),
+            runtime_event_for(1, 3, 5, 16, EventKind::TaskPollFinished, 8, Some(3), 17, 5, 0),
+            runtime_event_for(1, 1, 5, 17, EventKind::TaskSpawned, 9, Some(1), 0, 18, 0),
+            runtime_event_for(1, 1, 6, 18, EventKind::TaskSpawned, 10, Some(1), 0, 19, 0),
+            runtime_event_for(1, 1, 7, 19, EventKind::TaskPollStarted, 10, Some(1), 19, 0, 0),
+            runtime_event_for(1, 1, 8, 20, EventKind::TaskPollFinished, 10, Some(1), 19, 1, 0),
         ]);
         let runtime = &snapshot.model().runtime().runtimes()[0];
         let migrating = runtime.tasks().find(|task| task.key().task_id().get() == 8).unwrap();
         let unpolled = runtime.tasks().find(|task| task.key().task_id().get() == 9).unwrap();
-        let local = task_row(&snapshot, migrating, WorkerId::from_raw(3));
-        assert_eq!(local.spawn, (2, 1, 2));
+        let local = task_row(&snapshot, migrating, Some(ThreadId::new(3)));
+        assert_eq!(local.spawn, (0, 0, 0));
         assert_eq!(local.polls, 2);
         assert_eq!(local.maximum_poll, Some(5));
-        assert_eq!(task_row(&snapshot, unpolled, None).spawn, (2, 1, 0));
+        assert_eq!(task_row(&snapshot, unpolled, None).spawn, (0, 0, 0));
         let local_spawn = runtime.tasks().find(|task| task.key().task_id().get() == 10).unwrap();
-        assert_eq!(task_row(&snapshot, local_spawn, WorkerId::from_raw(1)).spawn, (1, 1, 0));
+        assert_eq!(task_row(&snapshot, local_spawn, Some(ThreadId::new(1))).spawn, (0, 0, 0));
 
         let found = find_task(&snapshot, RuntimeViewState::new(), 8).unwrap();
         let workers = sorted_workers(runtime, found);
-        assert_eq!(workers[found.asynchronous_selected].key().worker_id().map(WorkerId::get), Some(2));
+        assert_eq!(workers[found.asynchronous_selected].key().thread_id().map(ThreadId::get), Some(2));
     }
 
     #[test]
@@ -3362,7 +3336,7 @@ mod tests {
         assert_eq!(
             headings(worker_columns(RuntimeWorkersFocus::Asynchronous, true, 145)),
             [
-                "Worker ID",
+                "Thread ID",
                 "State",
                 "Types",
                 "Tasks",
@@ -3378,7 +3352,7 @@ mod tests {
         assert_eq!(
             headings(worker_columns(RuntimeWorkersFocus::Asynchronous, false, 100)),
             [
-                "Worker ID",
+                "Thread ID",
                 "State",
                 "Types",
                 "Tasks",
@@ -3390,12 +3364,12 @@ mod tests {
         );
         assert_eq!(
             headings(worker_columns(RuntimeWorkersFocus::Asynchronous, false, 80)),
-            ["Worker ID", "Polls", "Avg sched", "Max sched"]
+            ["Thread ID", "Polls", "Avg sched", "Max sched"]
         );
         assert_eq!(
             headings(worker_columns(RuntimeWorkersFocus::Blocking, true, 145)),
             [
-                "Worker ID",
+                "Thread ID",
                 "State",
                 "Types",
                 "Runs",
@@ -3412,7 +3386,7 @@ mod tests {
         );
         assert_eq!(
             headings(worker_columns(RuntimeWorkersFocus::Blocking, false, 100)),
-            ["Worker ID", "Types", "Runs", "Succeeded", "Max queue", "Max exec"]
+            ["Thread ID", "Types", "Runs", "Succeeded", "Max queue", "Max exec"]
         );
 
         let group_headings = |blocking, wide| {
@@ -3529,7 +3503,7 @@ mod tests {
             .unwrap();
         let child = group.tasks().find(|task| task.key().task_id().get() == 2).unwrap();
         let worker_row = worker_row(0, worker);
-        assert_eq!(worker_row.worker_id, Some(1));
+        assert_eq!(worker_row.thread_id, Some(1));
         assert_eq!(worker_row.task_types, 1);
         assert_eq!(worker_row.tasks, 2);
         assert_eq!(worker_row.polls, 2);
@@ -3541,7 +3515,7 @@ mod tests {
         assert_eq!(group_row.active, 2);
         assert_eq!(group_row.polls_or_runs, 2);
         assert_eq!(group_row.maximum_duration, Some(3));
-        let child_row = task_row(&snapshot, child, worker.key().worker_id());
+        let child_row = task_row(&snapshot, child, worker.key().thread_id());
         assert_eq!(child_row.state, "Waiting");
         assert_eq!(child_row.spawn, (0, 0, 0));
         assert_eq!(child_row.operations, 0);
@@ -3549,7 +3523,7 @@ mod tests {
         assert_eq!(child_row.maximum_poll, Some(3));
         assert_eq!(child_row.queue, None);
         assert_eq!(child_row.execution, None);
-        let child_summary = task_summary(&snapshot, child, worker.key().worker_id(), true, true);
+        let child_summary = task_summary(&snapshot, child, worker.key().thread_id(), true, true);
         assert_eq!(child_summary.parent_id, Some(1));
         assert_eq!(child_summary.future_size_bytes, Some(32));
         assert_eq!(child_summary.operations, 0);
@@ -3669,7 +3643,7 @@ mod tests {
             [
                 "Runtime: runtime #1 (#1) | Async workers | Blocking workers",
                 "┌ Async Workers · 1-1 of 1 · 30 live tasks ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐",
-                "│Worker ID▲ State     Types  Tasks    Polls   Parks   Unparks  Median poll     Max poll    Avg sched    Max sched                                                                  │",
+                "│Thread ID▲ State     Types  Tasks    Polls   Parks   Unparks  Median poll     Max poll    Avg sched    Max sched                                                                  │",
                 "│#1         Running       1     30       30       0         0          1ns          1ns            -            -                                                                  │",
             ]
         );
@@ -3750,7 +3724,7 @@ mod tests {
         let runtime = &snapshot.model().runtime().runtimes()[0];
         let worker = &runtime.workers()[0];
         let group = &worker.task_groups()[0];
-        let metrics = task_metrics(group.tasks().next().unwrap(), worker.key().worker_id());
+        let metrics = task_metrics(group.tasks().next().unwrap(), worker.key().thread_id());
         assert_eq!(&*metrics.ready_samples, &[15_000_000, 1_000_000]);
         assert_eq!(
             &*metrics.ready,
@@ -3913,7 +3887,7 @@ mod tests {
         let worker = runtime
             .workers()
             .iter()
-            .find(|worker| worker.key().worker_id().is_some_and(|id| id.get() == 1))
+            .find(|worker| worker.key().thread_id().is_some_and(|id| id.get() == 1))
             .unwrap();
         let mut grid = Grid::default();
         let view = RuntimeViewState::new();
@@ -4022,7 +3996,7 @@ mod tests {
             })
             .unwrap();
         let text = buffer_text(&terminal);
-        assert!(text.contains("Worker ID▲"), "{text}");
+        assert!(text.contains("Thread ID▲"), "{text}");
         assert!(!text.contains("Polls▲"), "{text}");
     }
 
@@ -4155,8 +4129,8 @@ mod tests {
             [
                 "Runtime: runtime #1 (#1) | Async workers | Blocking workers",
                 "┌ Blocking Workers · 1-1 of 1 · 0 live tasks ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐",
-                "│Worker ID▲ State     Types   Runs Succeeded Canceled Panicked   Parks   Unparks    Avg queue    Max queue     Avg exec     Max exec                                               │",
-                "│#3         Running       1      1         1        0        0       0         0          7ns          7ns         10ns         10ns                                               │",
+                "│Thread ID▲ State     Types   Runs Succeeded Canceled Panicked   Parks   Unparks    Avg queue    Max queue     Avg exec     Max exec                                               │",
+                "│#1         Running       1      1         1        0        0       0         0          7ns          7ns         10ns         10ns                                               │",
             ]
         );
         assert_eq!(

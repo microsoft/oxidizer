@@ -25,7 +25,7 @@ use crate::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use crate::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
+use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
 use crate::recorder::thread::{ThreadId, ThreadLog};
 use crate::recorder::{self, EventSampling, MAX_EVENT_SAMPLING_ONE_IN, MAX_STACK_FRAMES, Policies, Policy, SuppressionGuard};
 use crate::system::SystemSlice;
@@ -555,15 +555,8 @@ fn decode_payload(tag: u8, fields: [u64; 8]) -> Result<EventPayload, Error> {
         })),
         4 if fields[7] == 0 => {
             let runtime_id = RuntimeId::from_raw(fields[0]).ok_or_else(Error::invalid_format)?;
-            let worker_id = if fields[1] == 0 {
-                None
-            } else {
-                // #[gamma::skip(try.propagate_to_unwrap, reason = "the zero branch was excluded and WorkerId::from_raw accepts every nonzero u64")]
-                Some(WorkerId::from_raw(fields[1]).ok_or_else(Error::invalid_format)?)
-            };
             Ok(EventPayload::Runtime(RuntimeEvent {
                 runtime_id,
-                worker_id,
                 type_id: TypeDescriptorId::from_raw(fields[6]),
                 subject_id: fields[2],
                 related_id: fields[3],
@@ -895,10 +888,7 @@ const fn encode_payload(payload: EventPayload) -> [u64; 8] {
         ],
         EventPayload::Runtime(runtime) => [
             runtime.runtime_id.get(),
-            match runtime.worker_id {
-                Some(worker_id) => worker_id.get(),
-                None => 0,
-            },
+            0,
             runtime.subject_id,
             runtime.related_id,
             runtime.value_0,
@@ -1343,7 +1333,6 @@ mod tests {
                 EventKind::TaskSpawned,
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(13).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(17).unwrap()),
                     type_id: TypeDescriptorId::from_raw(37),
                     subject_id: 19,
                     related_id: 23,
@@ -1525,7 +1514,10 @@ mod tests {
         }
         expected.extend_from_slice(&[4, 0]);
         expected.extend_from_slice("λab".as_bytes());
-        for (kind, _, tag, fields) in gamma_payloads() {
+        for (kind, _, tag, mut fields) in gamma_payloads() {
+            if tag == 4 {
+                fields[1] = 0;
+            }
             for value in [0x102_u64, 0x304, 0x506] {
                 expected.extend_from_slice(&value.to_le_bytes());
             }
@@ -1666,7 +1658,6 @@ mod tests {
             kind: EventKind::TaskPollFinished,
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
                 type_id: TypeDescriptorId::from_raw(7),
                 subject_id: 3,
                 related_id: 4,
@@ -1680,7 +1671,6 @@ mod tests {
             kind: EventKind::TaskReady,
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
                 type_id: TypeDescriptorId::from_raw(7),
                 subject_id: 3,
                 related_id: 0,
@@ -1860,7 +1850,6 @@ mod tests {
     fn optional_runtime_and_io_identities_encode_and_decode() {
         let runtime = EventPayload::Runtime(RuntimeEvent {
             runtime_id: RuntimeId::from_raw(1).unwrap(),
-            worker_id: Some(WorkerId::from_raw(2).unwrap()),
             type_id: TypeDescriptorId::from_raw(9),
             subject_id: 3,
             related_id: 4,
