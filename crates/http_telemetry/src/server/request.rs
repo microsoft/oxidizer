@@ -127,10 +127,10 @@ impl EmitEvents for ServerRequest {
                     RouteTemplate::Static(template) => Text::from(*template),
                     RouteTemplate::Shared(template) => Text::from(Arc::clone(template)),
                 }),
-                match &route {
-                    Some((parameters, route_hit)) => Some(UrlPath::Route(parameters, route_hit.clone())),
-                    None => path.map(UrlPath::Unmatched),
-                },
+                path.map(|path| UrlPath {
+                    path,
+                    route: route.clone(),
+                }),
                 RouteParameters(route),
             )
         };

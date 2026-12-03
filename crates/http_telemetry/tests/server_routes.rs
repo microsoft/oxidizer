@@ -37,6 +37,10 @@ enum Route<'p> {
     Purge { key: &'p str },
     #[route(GET, "/files/{path=**}")]
     GetFile { path: &'p str },
+    #[route(GET, "/static/**")]
+    GetStatic,
+    #[route(GET, "/img-{id}.png")]
+    GetImage { id: &'p str },
     /// A route that `resolver` adds at run time.
     Plugin { name: String },
 }
@@ -128,6 +132,9 @@ fn url_path_redacts_each_route_parameter_else_whole_path() {
             "/books/<test/public:rust>/reviews/<templated_uri/unknown_uri:42>",
         ),
         ("/files/a/b.txt", "/files/<templated_uri/unknown_uri:a/b.txt>"),
+        ("/img-cat.png", "/img-<templated_uri/unknown_uri:cat>.png"),
+        ("/files", "<templated_uri/unknown_uri:/files>"),
+        ("/static/a/b", "<templated_uri/unknown_uri:/static/a/b>"),
         ("/missing?sort=new", "<templated_uri/unknown_uri:/missing>"),
     ];
     let url_path = |uri| {
