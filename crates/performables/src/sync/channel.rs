@@ -42,10 +42,10 @@ pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     queue(Some(capacity), VecDeque::with_capacity(capacity))
 }
 
-/// Creates a bounded multi-producer, multi-consumer queue channel that
-/// allocates room for values only as they queue up.
+/// Creates a bounded queue channel that allocates its buffer on demand.
 ///
-/// The channel starts with no buffer. When a send finds the buffer full, the
+/// The channel has many producers and many consumers. It starts with no
+/// buffer. When a send finds the buffer full, the
 /// buffer doubles in size, but it never grows past `capacity`. The buffer does
 /// not shrink. So after the channel has held as many values as it ever will,
 /// putting a value in the buffer does not allocate, as with [`bounded`].
@@ -63,11 +63,14 @@ pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
 /// ```
 /// use performables::sync::channel;
 ///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let (sender, receiver) = channel::bounded_lazy::<u64>(1024);
 ///
 /// // The channel has no buffer yet. This send allocates room for one value.
-/// sender.try_send(7).unwrap();
-/// assert_eq!(receiver.try_recv().unwrap(), 7);
+/// sender.try_send(7)?;
+/// assert_eq!(receiver.try_recv()?, 7);
+/// # Ok(())
+/// # }
 /// ```
 #[must_use]
 pub fn bounded_lazy<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
@@ -462,12 +465,15 @@ impl<T> Receiver<T> {
     ///
     /// use performables::sync::channel;
     ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let (sender, mut receiver) = channel::bounded::<u32>(4);
     /// let mut cx = Context::from_waker(Waker::noop());
     ///
     /// assert!(receiver.poll_recv(&mut cx).is_pending());
-    /// sender.try_send(7).unwrap();
+    /// sender.try_send(7)?;
     /// assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Ok(7)));
+    /// # Ok(())
+    /// # }
     /// ```
     #[expect(
         clippy::needless_pass_by_ref_mut,
