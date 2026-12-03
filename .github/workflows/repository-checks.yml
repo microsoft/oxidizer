@@ -101,7 +101,7 @@ jobs:
 
   release-script-tests:
     name: "Release script tests (${{ matrix.os }})"
-    needs: [select-linux, select-windows]
+    needs: select-linux
     if: needs.select-linux.outputs.release_script_tests == 'true'
     strategy:
       fail-fast: false
