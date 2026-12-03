@@ -1,0 +1,188 @@
+---
+source: crates/seismograph_model/tests/io_cache.rs
+expression: "(model.cache().summary(),\nmodel.cache().tiers().iter().map(|tier|\n(tier.key(), tier.summary(),\ntier.outcomes().iter().map(|outcome|\n(outcome.outcome(),\noutcome.events())).collect::<Vec<_>>(),)).collect::<Vec<_>>(),)"
+---
+(
+    Summary {
+        events: 26,
+        hits: 4,
+        misses: 5,
+        errors: 7,
+        lookups: 16,
+        non_lookup_events: 10,
+    },
+    [
+        (
+            TierKey {
+                id: ObjectId(
+                    1,
+                ),
+                role: Primary,
+            },
+            Summary {
+                events: 1,
+                hits: 0,
+                misses: 0,
+                errors: 0,
+                lookups: 0,
+                non_lookup_events: 1,
+            },
+            [
+                (
+                    Inserted,
+                    1,
+                ),
+            ],
+        ),
+        (
+            TierKey {
+                id: ObjectId(
+                    18446744073709551614,
+                ),
+                role: Fallback,
+            },
+            Summary {
+                events: 1,
+                hits: 0,
+                misses: 1,
+                errors: 0,
+                lookups: 1,
+                non_lookup_events: 0,
+            },
+            [
+                (
+                    Miss,
+                    1,
+                ),
+            ],
+        ),
+        (
+            TierKey {
+                id: ObjectId(
+                    18446744073709551615,
+                ),
+                role: Primary,
+            },
+            Summary {
+                events: 23,
+                hits: 3,
+                misses: 4,
+                errors: 7,
+                lookups: 14,
+                non_lookup_events: 9,
+            },
+            [
+                (
+                    Hit,
+                    2,
+                ),
+                (
+                    Miss,
+                    1,
+                ),
+                (
+                    Expired,
+                    1,
+                ),
+                (
+                    GetError,
+                    1,
+                ),
+                (
+                    Inserted,
+                    1,
+                ),
+                (
+                    InsertRejected,
+                    1,
+                ),
+                (
+                    InsertError,
+                    1,
+                ),
+                (
+                    Invalidated,
+                    1,
+                ),
+                (
+                    InvalidateError,
+                    1,
+                ),
+                (
+                    Cleared,
+                    1,
+                ),
+                (
+                    ClearError,
+                    1,
+                ),
+                (
+                    RefreshHit,
+                    1,
+                ),
+                (
+                    RefreshMiss,
+                    1,
+                ),
+                (
+                    RefreshError,
+                    1,
+                ),
+                (
+                    Evicted,
+                    1,
+                ),
+                (
+                    ComputeSucceeded,
+                    1,
+                ),
+                (
+                    ComputeFailed,
+                    1,
+                ),
+                (
+                    ComputeReturnedNone,
+                    1,
+                ),
+                (
+                    PromotionAccepted,
+                    1,
+                ),
+                (
+                    PromotionRejected,
+                    1,
+                ),
+                (
+                    PromotionFailed,
+                    1,
+                ),
+                (
+                    RefreshSuppressed,
+                    1,
+                ),
+            ],
+        ),
+        (
+            TierKey {
+                id: ObjectId(
+                    18446744073709551615,
+                ),
+                role: Fallback,
+            },
+            Summary {
+                events: 1,
+                hits: 1,
+                misses: 0,
+                errors: 0,
+                lookups: 1,
+                non_lookup_events: 0,
+            },
+            [
+                (
+                    RefreshHit,
+                    1,
+                ),
+            ],
+        ),
+    ],
+)

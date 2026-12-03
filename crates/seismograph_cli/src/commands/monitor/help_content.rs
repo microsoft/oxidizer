@@ -269,15 +269,16 @@ const OFFLINE_INFO: &Section = section!("SNAPSHOT FILE";
 
 const HOTSPOTS: &Section = section!("ACTIONABLE HOTSPOTS";
     "Finding" => "An evidence-backed performance signal that meets a fixed threshold and has a concrete code location or instrumented identity.",
+    "Finding limit" => "By default the report shows up to 20 distinct findings. High severity goes first. Within each severity, each detector gets a turn before its second finding. Counts, bytes, and delays are not comparable scores.",
     "Severity" => "High means a stronger retained signal or larger observed cost. Medium means the threshold was met but the impact is smaller.",
     "Category" => "Allocation, contention, async runtime, blocking runtime, cache, or I/O.",
     "Evidence" => "Retained counts, bytes, or durations from this snapshot. Values are not extrapolated to process lifetime.",
     "Location" => "The first application frame, task spawn location, cache tier identity, or I/O resource identity used to address the finding.",
-    "Agent instruction" => "A copy-ready implementation task. It states the evidence, a narrow fix direction, behavior constraints, and the validation to add.",
+    "Next step" => "A suggested next step for investigating or testing the finding.",
     "Allocation thresholds" => "Maximum allocation at least 256 KiB, or at least 1,000 allocations and 8 MiB total at one captured stack.",
-    "Runtime thresholds" => "Async poll maximum at least 10 ms with three samples, or at least 50 ms once. Up to five individual tasks are also reported when more than 10% of tracked polls exceed 0.5 ms. Blocking queue maximum is at least 50 ms with three runs.",
+    "Runtime thresholds" => "Samples are grouped by spawn site across workers. An async maximum needs 10 ms with three samples, or 50 ms once. Up to five sites are shown for tasks with more than 10% of polls above 0.5 ms. Blocking queue delay needs 50 ms with three runs.",
     "Contention thresholds" => "At least 50 retained mutex, RwLock, Once, or blocked-send contention events. Normal notify, condition-variable, barrier, and receive waits are excluded.",
-    "Cache / I/O thresholds" => "Any retained cache or I/O error. Cache miss findings also need at least 100 lookup outcomes and at least 50% misses.",
+    "Cache / I/O thresholds" => "Any retained cache error or failed I/O finish qualifies. Cancellations are not failures. By default, a cache miss finding needs 100 lookup hits or misses, of which at least 50% are misses. Errors and maintenance events are excluded from that rate.",
     "Capture warning" => "Source overwrite makes findings lower-bound evidence. Capture loss is not itself reported as an application hotspot.",
     "No actionable hotspots" => "No signal met the thresholds with enough attribution. This is not proof that the application has no performance issue.",
     "Up/Down / Home/End" => "Select a finding.",
@@ -297,9 +298,12 @@ const ALLOCATIONS: &Section = section!("ALLOCATION HOTSPOTS";
     "Up/Down" => "Select a hotspot.",
     "Column headers / [ / ] / r" => "Click a metric header or use the keys to change the sort column and direction.",
     "f / PgUp/PgDn" => "Toggle application/all frames / scroll the stack.",
-    "e" => "Switch hotspots / individual allocation-free records. Records include actor names, requested sizes, addresses, operation stacks and view-local lifetime IDs.",
+    "Home/End" => "Select the first or last allocation record or hotspot.",
+    "e" => "Switch hotspots / individual allocation-free records. Records include actor names, requested sizes, addresses, operation stacks and selection lifetime IDs.",
+    "Ctrl+F" => "Find the first retained record at an exact address or resize endpoint. Enter decimal or 0x hexadecimal. The search uses the current filters.",
+    "Pages" => "Tables load 25 rows at a time and show the exact matching total. Up/Down reaches all pages. Full stacks load for the selected row only.",
     "Orphan free" => "No retained allocation origin in the original capture. Filtering does not create orphan status or recompute lifetime IDs.",
-    "Repeated addresses" => "View-local IDs distinguish each retained lifetime. Source keys/addresses may repeat and missing events prevent global lifetime reconstruction.",
+    "Repeated addresses" => "Selection IDs distinguish each retained lifetime. Source keys/addresses may repeat and missing events prevent global lifetime reconstruction.",
 );
 
 const STACK: &Section = section!("STACK TRACE";
@@ -316,9 +320,10 @@ const PRIMITIVE_TYPES: &Section = section!("PRIMITIVE TYPES";
     "Events" => "Retained primitive-event count.",
     "Objects" => "Distinct recorded object identities in this family.",
     "Contentions" => "Count of event kinds classified as contention, not nanoseconds blocked. Channel receive wait is normal waiting for a producer and is excluded.",
-    "Sortable headers" => "Click a heading to sort by that column. Click it again to reverse the order.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "retained primitive / source accepted / overwritten" => "Retained primitive is class-specific; source counters span all event classes.",
     "Up/Down / Enter" => "Select a type / enter Operations.",
+    "Home/End" => "Select the first/last type. Tables load 25 rows at a time and show the exact total.",
 );
 
 const PRIMITIVE_OPERATIONS: &Section = section!("PRIMITIVE OPERATIONS";
@@ -330,15 +335,17 @@ const PRIMITIVE_OPERATIONS: &Section = section!("PRIMITIVE OPERATIONS";
     "Highlighted contention" => "A recorded contention kind, not a latency or CPU measurement. Receive wait (empty) is normal channel waiting.",
     "Up/Down / Enter / Backspace" => "Select operation / enter Hotspots / go up.",
     "Column headers / [ / ] / r" => "Click Events, Objects, Threads or Hotspots, or use the keys, to change sorting.",
+    "Home/End" => "Select the first/last operation. Contention operations stay first in both sort directions.",
 );
 
 const PRIMITIVE_HOTSPOTS: &Section = section!("PRIMITIVE HOTSPOTS";
     "Events" => "Retained records sharing this stack for the selected type and operation.",
     "Location" => "First displayed frame of the selected hotspot.",
-    "Sortable headers" => "Click a heading to sort by that column. Click it again to reverse the order.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "Stack Trace" => "Selected hotspot's stack, not every object of the primitive.",
     "Up/Down / Backspace" => "Select hotspot / return to Operations.",
     "f / PgUp/PgDn" => "Toggle application/all frames / scroll the stack.",
+    "Home/End" => "Select the first/last hotspot. Up/Down reaches all pages. Full frames load only for the selected hotspot.",
 );
 
 const PRIMITIVE_VALUES: &Section = section!("OPERATION VALUES";
@@ -363,8 +370,9 @@ const THREADS: &Section = section!("THREADS";
     "Retained" => "Retained source records for this thread; filtering can reduce this count.",
     "Overwritten" => "All-class source lost-record count for this thread; remains unfiltered.",
     "telemetry sources hidden" => "Internal monitor recorder sources are omitted. The count can include retired sources. It is not an active OS-thread count.",
-    "Sortable headers" => "Click a heading to sort by that column. Click it again to reverse the order.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "Up/Down / Enter" => "Select a thread / enter its Operations.",
+    "Home/End" => "Select the first or last row in the focused list. Tables load 25 rows at a time and show the exact matching total.",
     "Empty operations" => "Other event classes can contribute retained events without relevant operation rows.",
 );
 
@@ -373,7 +381,7 @@ const THREAD_OPERATIONS: &Section = section!("THREAD OPERATIONS";
     "Events" => "Its retained records in that category.",
     "Objects" => "Distinct associated recorded identities.",
     "Threads" => "Related participant rows, not all process threads.",
-    "Sortable headers" => "Click a heading to sort by that column. Click it again to reverse the order.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "Relationships" => "Association through retained object identities, not a scheduler wait-for graph or proof one thread blocked another. Allocation/free operations connect their counterparts.",
     "Channel receive wait" => "Often normal producer/consumer behavior, not a bug.",
     "Up/Down / Enter / Backspace" => "Select operation / enter Related Threads / return to Threads.",
@@ -384,7 +392,7 @@ const THREAD_PARTICIPANTS: &Section = section!("RELATED THREADS";
     "Name" => "Related recorder thread name; (self) marks the originally selected thread.",
     "Objects" => "Shared recorded objects in this relationship.",
     "Events" => "Participant's retained events on those objects.",
-    "Sortable headers" => "Click a heading to sort by that column. Click it again to reverse the order.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "Relationship title" => "Allocation/free counterparts or primitive users, including self. Shared identity does not establish causality, wall-clock overlap or lock ownership.",
     "Up/Down / Enter / Backspace" => "Select participant / enter Objects / return to Operations.",
 );
@@ -394,7 +402,7 @@ const THREAD_OBJECTS: &Section = section!("THREAD OBJECTS / STACKS";
     "Own" => "Selected thread's retained events for this operation/object.",
     "Related" => "Participant's corresponding retained events.",
     "Total" => "Own + Related. The default order ranks objects by this value, not elapsed time.",
-    "Sortable headers" => "Click a heading to sort by that column. Click it again to reverse the order.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "Selected thread operation / Related thread operation" => "Representative captured stack on each side, not a complete chronological trace.",
     "event(s)" => "Retained count for that representative stack, not the entire object's event count.",
     "Missing stacks" => "Backtrace settings and partial retention can remove attribution on either side.",
@@ -404,6 +412,7 @@ const THREAD_OBJECTS: &Section = section!("THREAD OBJECTS / STACKS";
 
 const RUNTIME_WORKERS: &Section = section!("RUNTIME WORKERS";
     "Runtime" => "Selected runtime name and ID. Use [ and ] when the snapshot contains more than one runtime.",
+    "Rows / Home / End" => "Each grid loads up to 25 rows and shows the exact matching total. Up and Down cross page boundaries. Home and End select the first and last rows. Page keys keep scrolling the detail pane.",
     "Worker ID" => "Runtime worker ID. The selected runtime supplies the scope. The detail pane shows the recorder thread name when retained.",
     "State" => "Running means available to execute, not necessarily polling now. Parked means parked; Stopped means stopped. Event-only workers can have blank metadata.",
     "Types" => "Distinct retained task descriptors that executed on this worker.",
@@ -417,7 +426,7 @@ const RUNTIME_WORKERS: &Section = section!("RUNTIME WORKERS";
     "Max poll" => "Longest retained completed poll duration on this worker; an ongoing poll is not a completed sample.",
     "Avg sched" => "Mean recorded scheduling delay on this worker. Samples include initial activation and accepted wakes before later polls.",
     "Max sched" => "Maximum recorded scheduling delay on this worker.",
-    "Sortable headers" => "Click a heading to sort by that column. Click a heading again to reverse the order.",
+    "Column headers / { / } / r" => "Click a heading or use the keys to change the sort column and direction. Brackets select a runtime.",
     "Avg queue / Max queue" => "Mean and maximum retained time that blocking tasks waited before this worker started them.",
     "Avg exec / Max exec" => "Mean and maximum retained blocking execution duration on this worker.",
     "Worker Activity" => "The async panel shows the recorder thread, current task, delay sample counts, and poll histogram. The blocking panel shows the thread, current task, sample counts, and total durations without repeating grid values.",
@@ -429,8 +438,8 @@ const RUNTIME_WORKERS: &Section = section!("RUNTIME WORKERS";
 const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
     "Spawned at" => "Source file, line and column for the task descriptor. A numeric descriptor appears when the source location is unavailable.",
     "Descriptor not retained" => "The retained ring contains no task event with the descriptor. Every current task event repeats the descriptor.",
-    "Future B" => "Inline future size shared by this asynchronous task type.",
-    "Closure B" => "Inline closure size shared by this blocking task type.",
+    "Future B" => "First recorded inline future size in this group, in bytes. A dash means no task has a recorded size.",
+    "Closure B" => "First recorded inline closure size in this group, in bytes. A dash means no task has a recorded size.",
     "Async tasks" => "The Task event family identifies asynchronous tasks. Poll totals include retained finished and unfinished polls.",
     "Blocking tasks" => "The BlockingTask event family identifies blocking tasks, including tasks that are still queued.",
     "Total" => "All retained tasks of this type on the selected worker.",
@@ -450,7 +459,7 @@ const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
     "Max exec" => "Maximum retained blocking execution duration. An unfinished execution has no duration sample.",
     "Task Type Details" => "Identity shows Spawned at. Outcomes shows terminal counts. Poll duration and Scheduling delay show retained samples.",
     "Yellow task values" => "A task or task type crossed a runtime hotspot threshold. F1 in Hotspots explains the thresholds.",
-    "Task Details" => "Individual async tasks show completed Polls, Poll duration, and Scheduling delay. Click Order, Duration, or Scheduling delay to sort. Select a poll to filter its operations and make offsets relative to that poll. Blocking tasks show Spawn hierarchy, Lifecycle, and Timing.",
+    "Task Details" => "Individual async tasks show completed polls, poll duration, and scheduling delay. Click a poll header to sort the poll list. Select a poll to see its operations in chronological order. Blocking tasks show spawn hierarchy, lifecycle, and timing.",
     "Scheduling delay" => "Recorded delay from enqueue to initial activation or from an accepted wake to the next poll.",
     "Missing ready values" => "Scheduling values are '-' when the capture does not retain the required activation, ready, or poll event.",
     "Spawn hierarchy" => "The numbered list starts at the oldest recorded parent and ends at the selected task. Each task shows its source location, captured stack frame, or descriptor. Missing parents, missing locations, and cycles are marked.",
@@ -461,15 +470,14 @@ const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
 );
 
 const TASK_EVENTS: &Section = section!("RUNTIME TASK EVENTS";
-    "Operations" => "Inferred operation categories attributed to the selected task.",
-    "Events" => "Retained occurrences attributed to that operation and task.",
-    "Offset" => "Elapsed time from the first inferred event retained for this task. Sorting still uses chronological event time.",
-    "Thread" => "Recorder thread that emitted the retained event.",
-    "Sequence" => "Per-thread retained event sequence.",
+    "Poll operations" => "One row per retained operation attributed to the selected poll. Operations with the same timestamp appear in recorder sequence order.",
+    "Since previous" => "Time since the previous operation in this poll. The first row measures from poll start. A dash means timing is unavailable.",
     "Object" => "Recorded object identity associated with the event.",
-    "unassigned / ambiguous" => "Retained events that could not be attributed to one task, or matched more than one task. They are excluded from task operation counts.",
-    "Sortable headers" => "Click a heading to sort by that column. Click it again to reverse the order.",
-    "e / Up / Down / Enter / Backspace" => "Focus event analysis, move the selection, open occurrences, or return to operations.",
+    "unassigned / ambiguous" => "Capture-wide counts of operations not confidently attributed to one task. They are excluded from this poll's timeline.",
+    "Enter / e / Backspace" => "Press Enter on a task or click a poll to select a poll. Press e or Enter to focus its operations. Backspace returns to the poll list.",
+    "Home/End" => "Select the first or last row in the focused list. Each page contains up to 25 rows and shows the exact matching total.",
+    "Event stack" => "Select an operation to inspect its captured stack. Press f to switch between application frames and all frames.",
+    "Shift+Up/Down" => "With operations focused, scroll the stack one line without selecting another operation. Left and Right scroll the stack horizontally.",
 );
 
 const IO_RESOURCES: &Section = section!("I/O RESOURCES";
@@ -483,6 +491,8 @@ const IO_RESOURCES: &Section = section!("I/O RESOURCES";
     "Partial windows" => "Start/finish retention can differ. Completed may exceed Requested; rows can outnumber start counts. These are counts/bytes, not throughput.",
     "Source counts" => "Retained counts I/O-class events; accepted/overwritten and loss percentage are all-class source counters.",
     "Up/Down / Enter" => "Select resource / enter Operations.",
+    "PgUp / PgDn / Home / End" => "Move by 25 records or select the first or last resource. The title shows the exact matching total.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
 );
 
 const IO_OPERATIONS: &Section = section!("I/O OPERATIONS";
@@ -496,6 +506,8 @@ const IO_OPERATIONS: &Section = section!("I/O OPERATIONS";
     "buffer / span(s) / resource" => "Bottom details: buffer ID ('-' if absent), length in bytes, span count and resource kind. Multiple spans describe a logical buffer, not separate completed operations.",
     "Pending / missing duration" => "May reflect a truncated or filtered window, not only an operation still running.",
     "Up/Down / Backspace" => "Select operation / return to Resources.",
+    "PgUp / PgDn / Home / End" => "Move by 25 records or select the first or last operation for this resource.",
+    "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
 );
 
 const CACHE_TIERS: &Section = section!("CACHE TIERS";
@@ -507,6 +519,8 @@ const CACHE_TIERS: &Section = section!("CACHE TIERS";
     "Errors" => "Get/Insert/Invalidate/Clear/Refresh errors + Compute failed + Promotion failed.",
     "Hit rate" => "Hits / (Hits + Misses + Errors), as a percentage; '-' when denominator is zero. Not necessarily application request hit ratio: errors include non-lookup operations and requests can emit multiple outcomes.",
     "Source counts" => "Retained counts cache events; accepted/overwritten and loss percentage are all-class source counters.",
+    "Rows / PgUp / PgDn / Home / End" => "The grid loads up to 25 rows per page and shows the exact matching total. Page keys move 25 rows. Home and End select the first and last rows.",
+    "Filters / sorting" => "The typed capture model groups and sorts selected events. Click a heading or use [ / ] / r to change sorting.",
     "Up/Down / Enter" => "Select tier / enter Outcomes.",
 );
 
