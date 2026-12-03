@@ -216,11 +216,14 @@ fn load_profile(args: &ProfileArgs) -> Result<Profile, Error> {
 }
 
 fn load_profile_with(args: &ProfileArgs, read: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>) -> Result<Profile, Error> {
-    let Some(path) = &args.profile_file else {
-        return Ok(args.preset.unwrap_or_default().into());
+    let profile: Profile = if let Some(path) = &args.profile_file {
+        let bytes = read(path).map_err(|error| Error::profile_file("read", path, error))?;
+        serde_json::from_slice(&bytes).map_err(|error| Error::profile_file("parse", path, error))?
+    } else {
+        args.preset.unwrap_or_default().into()
     };
-    let bytes = read(path).map_err(|error| Error::profile_file("read", path, error))?;
-    serde_json::from_slice(&bytes).map_err(|error| Error::profile_file("parse", path, error))
+    profile.validate().map_err(|error| Error::stage("validate profile", error))?;
+    Ok(profile)
 }
 
 // #[gamma::skip(fn_value.ok, reason = "prepare_output_with injects and asserts directory failures without host filesystem fixtures")]
@@ -455,6 +458,18 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains(&format!("failed to parse profile file '{}'", path.display()))
+        );
+        assert!(
+            load_profile_with(
+                &ProfileArgs {
+                    preset: None,
+                    profile_file: Some(path),
+                },
+                |_path| Ok(br#"{"runtime_tasks":true,"event_capacity_per_thread":65}"#.to_vec()),
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("failed to validate profile: invalid recording profile")
         );
     }
 
