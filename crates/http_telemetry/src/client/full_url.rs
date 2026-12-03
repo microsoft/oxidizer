@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! The full URL of a client request, which the field `url.full` records.
+//! The full URL of a client request for the field `url.full`.
 
 use std::fmt::{self, Formatter, Write};
 

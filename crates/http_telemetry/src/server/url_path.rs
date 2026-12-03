@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! The path of a server request, which the field `url.path` records.
+//! The path of a server request for the field `url.path`.
 
 use std::fmt::{self, Formatter};
 use std::ops::Range;
