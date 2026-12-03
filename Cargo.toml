@@ -225,7 +225,7 @@ pbjson = { version = "0.9.0", default-features = false }
 pbjson-build = { version = "0.9.0", default-features = false }
 performables = { path = "crates/performables", default-features = false, version = "0.5.0" }
 pin-project = { version = "1.1.8", default-features = false }
-pin-project-lite = { version = "0.2.13", default-features = false }
+pin-project-lite = { version = "0.2.17", default-features = false }
 # Like ohno, use the published version shared with an external consumer (events_once).
 plurality = { default-features = false, version = "0.2.4" }
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
