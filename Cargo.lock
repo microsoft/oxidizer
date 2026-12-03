@@ -1794,20 +1794,19 @@ dependencies = [
  "fetch_options",
  "fetch_tls",
  "fundle",
+ "future_assert",
  "futures",
  "http",
  "http_compression",
  "http_extensions",
+ "http_telemetry",
  "hyper-util",
  "insta",
  "layered",
  "native-tls",
- "observed_destination_core",
- "observed_destination_stdout",
+ "observed",
+ "observed_testing",
  "ohno 0.5.4",
- "opentelemetry",
- "opentelemetry-semantic-conventions",
- "opentelemetry_sdk",
  "performables",
  "rustls",
  "rustls-platform-verifier",
@@ -1815,7 +1814,6 @@ dependencies = [
  "seatbelt_http",
  "serde",
  "serde_json",
- "smallvec",
  "static_assertions",
  "tempfile",
  "templated_uri",
@@ -1856,9 +1854,9 @@ dependencies = [
  "anyspawn",
  "bytes",
  "bytesbuf",
- "ctor",
  "fetch_options",
  "fetch_tls",
+ "future_assert",
  "futures",
  "http",
  "http-body-util",
@@ -1869,22 +1867,19 @@ dependencies = [
  "insta",
  "layered",
  "native-tls",
+ "observed",
+ "observed_testing",
  "ohno 0.5.4",
- "opentelemetry",
- "opentelemetry-semantic-conventions",
- "opentelemetry_sdk",
  "pin-project",
  "rcgen",
  "rustls",
  "seatbelt",
  "templated_uri",
- "testing_aids",
  "tick",
  "tokio",
  "tokio-native-tls",
  "tokio-rustls",
  "tower",
- "tracing",
  "wiremock",
 ]
 
@@ -3956,12 +3951,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opentelemetry-semantic-conventions"
-version = "0.33.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a3cf639fefd3e852869114f9925b578da6dd8e99281a2089bb0e773ead46962"
-
-[[package]]
 name = "opentelemetry_sdk"
 version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4386,6 +4375,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process_health"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "data_privacy",
+ "foldhash 0.2.0",
+ "future_assert",
+ "futures",
+ "observed",
+ "observed_testing",
+ "performables",
+ "static_assertions",
+ "testing_aids",
+ "thread_aware",
+ "tick",
 ]
 
 [[package]]

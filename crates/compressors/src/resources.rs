@@ -6,9 +6,7 @@
 //! Compression needs a memory provider for output and a pool for reusable engine state.
 //! [`Resources`] stores shared handles to both.
 
-use std::sync::OnceLock;
-
-use bytesbuf::mem::{GlobalPool, MemoryShared, OpaqueMemory};
+use bytesbuf::mem::{MemoryShared, OpaqueMemory};
 use thread_aware::{Thread, ThreadAware};
 
 use crate::pool::Pool;
@@ -18,6 +16,8 @@ use crate::pool::Pool;
 /// A builder describes engine behavior. `Resources` supplies memory and reusable engine state.
 /// Keep one value per application or per subsystem with separate memory accounting. Clones share
 /// the same memory provider and engine pool.
+///
+/// Applications construct this type with [`new`][Self::new] and supply their memory provider.
 ///
 /// # Recycling
 ///
@@ -38,14 +38,15 @@ use crate::pool::Pool;
 /// ```
 /// # #[cfg(feature = "gzip")]
 /// # {
+/// use bytesbuf::mem::GlobalPool;
 /// use compressors::{Resources, gzip};
 ///
-/// // Use the process-wide memory provider and engine pool.
-/// let resources = Resources::global();
+/// // The application owns the provider and passes it to the library.
+/// let resources = Resources::new(GlobalPool::new());
 ///
-/// let compressed = gzip::compress(b"hello", resources)?;
+/// let compressed = gzip::compress(b"hello", &resources)?;
 /// assert_eq!(
-///     gzip::decompress(compressed, resources)?.to_vec(),
+///     gzip::decompress(compressed, &resources)?.to_vec(),
 ///     b"hello".to_vec()
 /// );
 /// # }
@@ -58,12 +59,9 @@ pub struct Resources {
 }
 
 impl Resources {
-    // #[gamma::skip(fn_value.default, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-    /// Draws output buffers from `memory`, recycling engine state between messages.
+    /// Draws output buffers from `memory` and enables engine-state recycling.
     ///
-    /// Clones of the returned value share its engine pool. Separately constructed values have
-    /// separate engine pools. The [`MemoryShared`] implementation determines whether they share
-    /// memory.
+    /// Clones of the returned resources share their engine pool.
     #[must_use]
     pub fn new(memory: impl MemoryShared) -> Self {
         Self {
@@ -76,12 +74,9 @@ impl Resources {
     ///
     /// What counts as a group depends on the engine. The deflate family's compressors are keyed by
     /// container and level because a reset preserves both. Zstd contexts have no key because any
-    /// idle context can serve any level after reset. Therefore, the ceiling on retained
-    /// engines is this capacity times the number of groups a workload actually reaches, not this
-    /// capacity alone.
-    ///
-    /// [`new`][Resources::new] enables recycling. Set the capacity to the expected number of
-    /// concurrent messages. Set it to zero to disable recycling.
+    /// idle context can serve any level after reset. Therefore, the ceiling on retained engines is
+    /// this capacity times the number of groups a workload actually reaches, not this capacity
+    /// alone.
     ///
     /// The capacity bounds retained idle engines, not active engines. A larger burst builds
     /// additional engines and drops them after use.
@@ -92,16 +87,6 @@ impl Resources {
             capacity => Pool::with_capacity(capacity),
         };
         self
-    }
-
-    /// The shared resources of the process: one memory provider, one set of recycled engines.
-    ///
-    /// Use this value when the application does not need separate memory accounting.
-    #[must_use]
-    pub fn global() -> &'static Self {
-        static GLOBAL: OnceLock<Resources> = OnceLock::new();
-
-        GLOBAL.get_or_init(|| Self::new(global_memory().clone()))
     }
 
     /// The memory provider output buffers are drawn from.
@@ -123,13 +108,6 @@ impl Resources {
     }
 }
 
-impl Default for Resources {
-    /// The [`global`][Resources::global] resources, as an owned handle.
-    fn default() -> Self {
-        Self::global().clone()
-    }
-}
-
 /// Relocates the memory provider but keeps the shared engine pool.
 impl ThreadAware for Resources {
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
@@ -141,28 +119,25 @@ impl ThreadAware for Resources {
     }
 }
 
-/// The one global memory provider this crate creates, shared by every [`Resources`] that does not
-/// name its own.
-fn global_memory() -> &'static GlobalPool {
-    static MEMORY: OnceLock<GlobalPool> = OnceLock::new();
-
-    MEMORY.get_or_init(GlobalPool::new)
-}
-
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::MEMORY;
 
     #[test]
     fn recycling_is_on_by_default_and_its_capacity_is_adjustable() {
-        let recycling = Resources::new(GlobalPool::new());
+        let recycling = Resources::new(MEMORY.clone());
         assert!(recycling.pool().capacity() > 0, "recycling must be the default");
 
-        let plain = recycling.with_pool_capacity(0);
+        let plain = Resources::new(MEMORY.clone()).with_pool_capacity(0);
         assert_eq!(plain.pool().capacity(), 0, "a capacity of zero must stop recycling");
 
-        assert_eq!(plain.with_pool_capacity(4).pool().capacity(), 4, "the capacity must be honored");
+        assert_eq!(
+            Resources::new(MEMORY.clone()).with_pool_capacity(4).pool().capacity(),
+            4,
+            "the capacity must be honored"
+        );
     }
 
     #[test]

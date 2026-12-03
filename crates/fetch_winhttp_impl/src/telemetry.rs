@@ -1,25 +1,35 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
-use observed::{Sink, emit, event};
+use observed::{Sink, Text, emit, event};
 
 use crate::session::{SessionInitializationFailure, SessionInitializationOperation};
 
 #[derive(Clone, Debug)]
 /// Routes WinHTTP lifecycle signals to bounded metrics and diagnostic logs.
 ///
-/// Request attempts and failures increment zero-dimensional counters so metrics
-/// remain low-cardinality. Initialization details and per-request diagnostic
-/// context are carried only by log fields through the configured sink.
+/// Request attempts and failures increment counters whose only dimensions are
+/// the client attributes, so metrics remain low-cardinality. Initialization
+/// details and per-request diagnostic context are carried only by log fields
+/// through the configured sink.
 pub(crate) struct Telemetry {
     sink: Sink,
+    runtime: Text,
+    transport: Text,
+    client_name: Text,
 }
 
 impl Telemetry {
-    pub(crate) const fn new(sink: Sink) -> Self {
-        Self { sink }
+    pub(crate) fn new(sink: Sink, runtime: Cow<'static, str>, transport: Cow<'static, str>, client_name: Cow<'static, str>) -> Self {
+        Self {
+            sink,
+            runtime: Text::from(runtime),
+            transport: Text::from(transport),
+            client_name: Text::from(client_name),
+        }
     }
 
     pub(crate) fn initialization_failed(&self, failure: &SessionInitializationFailure) {
@@ -28,12 +38,22 @@ impl Telemetry {
             InitializationFailure {
                 operation: operation_name(failure.operation()),
                 code: failure.code(),
+                runtime: self.runtime.clone(),
+                transport: self.transport.clone(),
+                client_name: self.client_name.clone(),
             }
         );
     }
 
     pub(crate) fn request_attempted(&self) {
-        emit!(self.sink, RequestAttempt);
+        emit!(
+            self.sink,
+            RequestAttempt {
+                runtime: self.runtime.clone(),
+                transport: self.transport.clone(),
+                client_name: self.client_name.clone(),
+            }
+        );
     }
 
     pub(crate) fn request_failed(&self, cold_connect_duration: Option<Duration>) {
@@ -42,6 +62,9 @@ impl Telemetry {
             RequestError {
                 fresh_connection: cold_connect_duration.map(|_| true),
                 connect_duration: cold_connect_duration.map(|duration| duration.as_secs_f64()),
+                runtime: self.runtime.clone(),
+                transport: self.transport.clone(),
+                client_name: self.client_name.clone(),
             }
         );
     }
@@ -60,6 +83,15 @@ struct InitializationFailure {
     #[dimension(log = "winhttp.error_code")]
     #[unredacted]
     code: u32,
+    #[dimension(log = "fetch.runtime")]
+    #[unredacted]
+    runtime: Text,
+    #[dimension(log = "fetch.transport")]
+    #[unredacted]
+    transport: Text,
+    #[dimension(log = "http.client.name")]
+    #[unredacted]
+    client_name: Text,
 }
 
 #[event("fetch.winhttp.request.accepted")]
@@ -70,9 +102,19 @@ struct InitializationFailure {
 )]
 /// Represents one transport-accepted request for the request counter.
 ///
-/// The event deliberately has no fields so every request contributes to one
+/// Its only fields are the client attributes, so each client contributes one
 /// low-cardinality metric series.
-struct RequestAttempt;
+struct RequestAttempt {
+    #[dimension(metric = "fetch.runtime")]
+    #[unredacted]
+    runtime: Text,
+    #[dimension(metric = "fetch.transport")]
+    #[unredacted]
+    transport: Text,
+    #[dimension(metric = "http.client.name")]
+    #[unredacted]
+    client_name: Text,
+}
 
 #[event("fetch.winhttp.request.error")]
 #[error("WinHTTP transport request failed")]
@@ -83,10 +125,11 @@ struct RequestAttempt;
 )]
 /// Describes one failed request for metrics and diagnostic logs.
 ///
-/// Every event increments the same fieldless error counter. When WinHTTP
-/// observed that the request began a fresh physical connection, the event may
-/// also carry that attribution and its connection duration as log-only fields;
-/// those values never become metric dimensions.
+/// Every event of a client increments the same error counter, whose only
+/// dimensions are the client attributes. When WinHTTP observed that the request
+/// began a fresh physical connection, the event may also carry that attribution
+/// and its connection duration as log-only fields; those values never become
+/// metric dimensions.
 struct RequestError {
     #[dimension(log = "winhttp.connection.fresh")]
     #[if_none(drop)]
@@ -96,6 +139,15 @@ struct RequestError {
     #[if_none(drop)]
     #[unredacted]
     connect_duration: Option<f64>,
+    #[dimension(log = "fetch.runtime", metric = "fetch.runtime")]
+    #[unredacted]
+    runtime: Text,
+    #[dimension(log = "fetch.transport", metric = "fetch.transport")]
+    #[unredacted]
+    transport: Text,
+    #[dimension(log = "http.client.name", metric = "http.client.name")]
+    #[unredacted]
+    client_name: Text,
 }
 
 const fn operation_name(operation: SessionInitializationOperation) -> &'static str {
@@ -119,7 +171,7 @@ mod tests {
     use std::time::Duration;
 
     use observed::metadata::InstrumentKind;
-    use observed::{Event as _, Severity, VisitFields as _};
+    use observed::{Event as _, Severity, Sink, Text, VisitFields as _};
     use observed_testing::{ExpectedEvent, ExpectedEventDescription, TEST_ID, test_emitter};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
 
@@ -134,7 +186,7 @@ mod tests {
     assert_impl_all!(RequestError: UnwindSafe, RefUnwindSafe);
 
     #[test]
-    fn event_metadata_uses_exact_names_and_zero_dimensional_metrics() {
+    fn event_metadata_uses_exact_names() {
         assert_eq!(
             InitializationFailure::DESCRIPTION,
             ExpectedEventDescription::new("fetch.winhttp.session.initialization.failure", Severity::Error)
@@ -168,7 +220,7 @@ mod tests {
     #[test]
     fn emissions_have_only_the_declared_bounded_fields() {
         let (sink, processor) = test_emitter(TEST_ID);
-        let telemetry = Telemetry::new(sink);
+        let telemetry = telemetry(sink);
         let failure = SessionInitializationFailure::new(
             SessionInitializationOperation::AssuredNonBlockingCallbacks,
             WinHttpError::new(1234, WinHttpOperation::SetOption),
@@ -182,44 +234,51 @@ mod tests {
         assert_eq!(events.len(), 3);
         assert_eq!(
             events[0],
-            ExpectedEvent::new("fetch.winhttp.session.initialization.failure", Severity::Error)
-                .body("WinHTTP transport initialization failed")
-                .dimension("winhttp.error_code", 1234_u32)
-                .dimension("winhttp.operation", "assured_non_blocking_callbacks"),
+            with_client_attributes(
+                ExpectedEvent::new("fetch.winhttp.session.initialization.failure", Severity::Error)
+                    .body("WinHTTP transport initialization failed")
+                    .dimension("winhttp.error_code", 1234_u32)
+                    .dimension("winhttp.operation", "assured_non_blocking_callbacks"),
+            ),
         );
         assert_eq!(
             events[1],
-            ExpectedEvent::without_severity("fetch.winhttp.request.accepted").metric()
+            with_client_attributes(ExpectedEvent::without_severity("fetch.winhttp.request.accepted").metric())
         );
         assert_eq!(
             events[2],
-            ExpectedEvent::new("fetch.winhttp.request.error", Severity::Error)
-                .body("WinHTTP transport request failed")
-                .metric(),
+            with_client_attributes(
+                ExpectedEvent::new("fetch.winhttp.request.error", Severity::Error)
+                    .body("WinHTTP transport request failed")
+                    .metric(),
+            ),
         );
-        assert!(events[1].dimensions().is_empty());
-        assert!(events[2].dimensions().is_empty());
     }
 
     #[test]
     fn cold_connect_fields_are_log_only() {
         let (sink, processor) = test_emitter(TEST_ID);
-        let telemetry = Telemetry::new(sink);
+        let telemetry = telemetry(sink);
 
         telemetry.request_failed(Some(Duration::from_millis(250)));
 
         assert_eq!(
             processor.single_event(),
-            ExpectedEvent::new("fetch.winhttp.request.error", Severity::Error)
-                .body("WinHTTP transport request failed")
-                .dimension("winhttp.connect.duration", 0.25_f64)
-                .dimension("winhttp.connection.fresh", true)
-                .metric(),
+            with_client_attributes(
+                ExpectedEvent::new("fetch.winhttp.request.error", Severity::Error)
+                    .body("WinHTTP transport request failed")
+                    .dimension("winhttp.connect.duration", 0.25_f64)
+                    .dimension("winhttp.connection.fresh", true)
+                    .metric(),
+            ),
         );
 
         let event = RequestError {
             fresh_connection: Some(true),
             connect_duration: Some(0.25),
+            runtime: Text::from("my-runtime"),
+            transport: Text::from("my-transport"),
+            client_name: Text::from("books"),
         };
         let mut routing = Vec::new();
         let mut visitor = |field: &observed::metadata::FieldDescriptor, _: &observed::processing::FieldValueFn<'_>| {
@@ -236,6 +295,9 @@ mod tests {
             [
                 ("fresh_connection", Some("winhttp.connection.fresh"), None),
                 ("connect_duration", Some("winhttp.connect.duration"), None),
+                ("runtime", Some("fetch.runtime"), Some("fetch.runtime")),
+                ("transport", Some("fetch.transport"), Some("fetch.transport")),
+                ("client_name", Some("http.client.name"), Some("http.client.name")),
             ]
         );
     }
@@ -261,5 +323,16 @@ mod tests {
         for (operation, expected) in cases {
             assert_eq!(operation_name(operation), expected);
         }
+    }
+
+    fn telemetry(sink: Sink) -> Telemetry {
+        Telemetry::new(sink, "my-runtime".into(), "my-transport".into(), "books".into())
+    }
+
+    fn with_client_attributes(event: ExpectedEvent) -> ExpectedEvent {
+        event
+            .dimension("fetch.runtime", "my-runtime")
+            .dimension("fetch.transport", "my-transport")
+            .dimension("http.client.name", "books")
     }
 }

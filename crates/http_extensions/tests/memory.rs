@@ -5,7 +5,7 @@
 //!
 //! Explicit reservations use different ordinary sizes to distinguish access paths, not pool boundaries.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use bytesbuf::mem::testing::TransparentMemory;
 use bytesbuf::mem::{GlobalPool, HasMemory, Memory, OpaqueMemory};
@@ -14,9 +14,11 @@ use http_extensions::HttpBodyBuilder;
 use thread_aware::{Relocator, Thread, ThreadAware};
 use tick::Clock;
 
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
+
 #[test]
 fn body_builder_accepts_a_global_pool() {
-    let builder = HttpBodyBuilder::new(GlobalPool::new(), &Clock::new_frozen());
+    let builder = HttpBodyBuilder::new(MEMORY.clone(), &Clock::new_frozen());
 
     assert_eq!(BytesView::try_from(builder.text("payload")).unwrap(), b"payload");
     assert!(builder.reserve(17).capacity() >= 17);
