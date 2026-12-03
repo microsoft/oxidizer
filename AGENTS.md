@@ -36,6 +36,8 @@ It also applies when you add or change a call inside a Rust `unsafe` block.
 
 Use `--package PACKAGE_NAME` to scope `just anvil-miri` to each affected package.
 If a package excludes Miri in `Cargo.toml`, run `just anvil-miri` on the packages that exercise its `unsafe` paths.
+If Miri cannot interpret the changed path, run the native tests and `cargo careful` instead.
+Record that Miri limitation in your report or PR description.
 See [docs/runtime-analysis.md](docs/runtime-analysis.md) for package exclusions and Miri rules.
 
 ## Spelling
