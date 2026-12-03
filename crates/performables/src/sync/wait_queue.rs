@@ -611,6 +611,12 @@ mod tests {
         assert_eq!(block_on_until_with(std::future::ready(7), remaining_at_expiry), Some(7));
         assert_eq!(block_on_until_with(std::future::pending::<usize>(), remaining_at_expiry), None);
 
+        let aged = Timeout {
+            started: Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
+            duration: budget,
+        };
+        assert_eq!(aged.remaining(), None);
+
         let deadline = Timeout::new(Duration::ZERO);
         assert_eq!(block_on_until(std::future::ready(7), deadline), Some(7));
         assert_eq!(block_on_until(std::future::pending::<usize>(), deadline), None);

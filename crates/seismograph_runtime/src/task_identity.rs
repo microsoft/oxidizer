@@ -8,7 +8,7 @@ use seismograph::recorder::runtime::{TaskId, TypeDescriptorId};
 /// Identifies one task and the source location used to create its identity.
 ///
 /// A runtime can retain this identity independently of monitoring and use it
-/// for task inspection and lifecycle events.
+/// for task lifecycle events.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TaskIdentity {
     id: TaskId,
@@ -28,7 +28,7 @@ impl TaskIdentity {
     #[must_use]
     pub fn from_location(location: &'static Location<'static>) -> Self {
         Self {
-            id: crate::allocate_task_id(),
+            id: crate::runtime::allocate_task_id(),
             descriptor: TypeDescriptorId::from_raw(std::ptr::from_ref(location).addr() as u64)
                 .expect("a static location reference has a nonzero address"),
             location,
@@ -54,5 +54,22 @@ impl TaskIdentity {
     #[must_use]
     pub const fn location(self) -> &'static Location<'static> {
         self.location
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identities_share_the_exact_descriptor_for_the_same_static_location() {
+        let location = Location::caller();
+        let first = TaskIdentity::from_location(location);
+        let second = TaskIdentity::from_location(location);
+
+        assert_ne!(first.id(), second.id());
+        assert_eq!(first.descriptor(), second.descriptor());
+        assert_eq!(first.descriptor().get(), std::ptr::from_ref(location).addr() as u64);
+        assert!(std::ptr::eq(first.location(), location));
     }
 }

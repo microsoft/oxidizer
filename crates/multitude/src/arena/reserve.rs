@@ -187,3 +187,30 @@ impl<A: Allocator + Clone> Arena<A> {
         Some(unsafe { (ticket.rebind(), chunk) })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Arena;
+
+    #[test]
+    fn one_refill_enables_local_reservations_without_retrying() {
+        let arena = Arena::new();
+        assert!(arena.try_reserve_local::<u64>().is_none());
+        arena.refill(1024).unwrap();
+
+        let value = arena.try_reserve_local::<u64>().unwrap().init(37);
+        let words = arena.try_reserve_local_slice::<u32>(2).unwrap().init_copy_from_slice(&[11, 13]);
+        let sized_words = arena
+            .try_reserve_local_slice_with_size::<u16>(2, size_of::<[u16; 2]>())
+            .unwrap()
+            .init_copy_from_slice(&[17, 19]);
+        let freezable = arena.try_reserve_freezable_slice::<u32>(2).unwrap().init_copy_from_slice(&[23, 29]);
+        let bytes = arena.try_reserve_local_bytes(3).unwrap().init_copy_from_slice(b"buf");
+
+        assert_eq!(*value, 37);
+        assert_eq!(words, [11, 13]);
+        assert_eq!(sized_words, [17, 19]);
+        assert_eq!(freezable, [23, 29]);
+        assert_eq!(bytes, b"buf");
+    }
+}

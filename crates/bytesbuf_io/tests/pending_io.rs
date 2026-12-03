@@ -10,6 +10,7 @@ mod testing_pending {
     use bytesbuf::mem::testing::TransparentMemory;
     use bytesbuf::mem::{CallbackMemory, Memory, OpaqueMemory};
     use bytesbuf::{BytesBuf, BytesView};
+    use bytesbuf_io::Read;
     use bytesbuf_io::testing::Pending;
     use future_assert::FutureTestExt;
 
@@ -82,7 +83,7 @@ mod testing_pending {
     fn read_any_returns_pending_on_first_poll() {
         let mut stream = Pending::new();
 
-        stream.read_any().unwrap_pending_for(1);
+        Read::read_any(&mut stream).unwrap_pending_for(1);
     }
 
     #[test]

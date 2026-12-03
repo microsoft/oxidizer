@@ -1,25 +1,40 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use arty_executor::{TaskCompletion, TaskInstrumentation, TaskSet};
-use seismograph_runtime::TaskIdentity;
+use arty_executor::{TaskCompletion, TaskObserver, TaskSet};
+use seismograph_runtime::asynchronous::{QueuedTask, TaskHandle};
+use seismograph_runtime::{TaskIdentity, TaskProperties};
 
 use crate::core::Thread;
 use crate::runtime::hook::TaskObservers;
 /// Captures submission metadata before a task crosses threads.
 pub(crate) struct SpawnOptions {
     identity: TaskIdentity,
-    parent: Option<seismograph::recorder::runtime::TaskId>,
-    future_size: usize,
+    task: Option<MonitoringTask>,
     observers: Option<TaskObservers>,
 }
 
+enum MonitoringTask {
+    Created(TaskHandle),
+    Queued(QueuedTask),
+}
+
 impl SpawnOptions {
-    pub(crate) fn new(identity: TaskIdentity, future_size: usize, parent: Option<TaskIdentity>) -> Self {
+    pub(crate) fn context(future_size: usize, parent: Option<TaskIdentity>) -> TaskProperties {
+        let mut context = TaskProperties::new().body_size(future_size);
+        if let Some(origin) = crate::runtime::monitoring::current_origin() {
+            context = context.origin(origin);
+        }
+        if let Some(parent) = parent {
+            context = context.parent(parent.id());
+        }
+        context
+    }
+
+    pub(crate) fn new(runtime: &seismograph_runtime::Runtime, identity: TaskIdentity, context: impl FnOnce() -> TaskProperties) -> Self {
         Self {
             identity,
-            parent: parent.map(TaskIdentity::id),
-            future_size,
+            task: runtime.async_task(identity, context).map(MonitoringTask::Created),
             observers: None,
         }
     }
@@ -33,20 +48,29 @@ impl SpawnOptions {
         self
     }
 
-    pub(crate) fn register<F, T>(mut self, destination: &Thread, tasks: &TaskSet, future: F, completion: T)
+    pub(crate) fn enqueued(mut self, queue_depth: usize) -> Self {
+        self.task = self.task.map(|task| match task {
+            MonitoringTask::Created(task) => MonitoringTask::Queued(task.enqueued(Self::queue_depth_value(queue_depth))),
+            MonitoringTask::Queued(task) => MonitoringTask::Queued(task),
+        });
+        self
+    }
+
+    pub(crate) fn register<F, T>(self, destination: &Thread, tasks: &TaskSet, future: F, completion: T)
     where
         F: IntoFuture + 'static,
         F::Output: 'static,
         T: TaskCompletion<F::Output>,
     {
-        let Some(observers) = self.observers.take() else {
-            self.register_with(tasks, future, completion, ());
+        let mut options = self;
+        let Some(observers) = options.observers.take() else {
+            options.register_with(tasks, future, completion, ());
             return;
         };
         let observers = observers.relocate_to(destination);
         match observers.into_single() {
-            Ok(observer) => self.register_with(tasks, future, completion, observer),
-            Err(observers) => self.register_with(tasks, future, completion, observers),
+            Ok(observer) => options.register_with(tasks, future, completion, observer),
+            Err(observers) => options.register_with(tasks, future, completion, observers),
         }
     }
 
@@ -55,88 +79,48 @@ impl SpawnOptions {
         F: IntoFuture + 'static,
         F::Output: 'static,
         T: TaskCompletion<F::Output>,
-        I: TaskInstrumentation,
+        I: TaskObserver,
     {
-        crate::runtime::monitoring::register_monitored(
-            tasks,
-            future,
-            completion,
-            instrumentation,
-            self.identity,
-            self.parent,
-            self.future_size,
-        );
+        let task = tasks.task(self.identity, future);
+        let queued = self.task.map(|task| match task {
+            MonitoringTask::Created(task) => task.enqueued(Self::queue_depth_value(tasks.queue_len())),
+            MonitoringTask::Queued(task) => task,
+        });
+        let task = task.observe(instrumentation);
+        if let Some(queued) = queued {
+            task.monitor(queued).register(completion);
+        } else {
+            task.register(completion);
+        }
+    }
+
+    fn queue_depth_value(queue_depth: usize) -> u64 {
+        u64::try_from(queue_depth).expect("task queue length fits the platform address space")
     }
 }
 
 #[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::pin::Pin;
-
-    use arty_executor::{Executor, InspectionStatus};
-    use seismograph_runtime::RuntimeMetadata;
-    use seismograph_runtime::worker::{WorkerMetadata, WorkerRole};
-    use thread_aware::ThreadBuilder;
+    use seismograph::recorder::{Configuration, Policy};
+    use seismograph_runtime::Runtime;
 
     use super::*;
-    use crate::runtime::Shutdown;
-    use crate::runtime::monitoring::set_events;
-    use crate::task::handle::JoinHandlePool;
 
     #[test]
-    fn erased_submission_preserves_its_original_size_and_submission_parent() {
-        type ErasedFuture = Pin<Box<dyn Future<Output = ()>>>;
-
+    fn repeated_enqueue_keeps_the_original_monitoring_token() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = seismograph_runtime::register_runtime(RuntimeMetadata::new("submission-metadata", 1));
-        let worker = runtime.register_worker(WorkerMetadata::new(WorkerRole::Core));
-        let parent = TaskIdentity::from_location(std::panic::Location::caller());
-        let identity = TaskIdentity::from_location(std::panic::Location::caller());
-        set_events(Some(worker.handle().task_events()));
-        let _events = scopeguard::guard((), |()| set_events(None));
-        let mut executor = Executor::builder().build();
-        let results = JoinHandlePool::new(Shutdown::default());
-        let options = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let submitted = std::rc::Rc::clone(&options);
-        let (_handle, sender) = results.handle();
-        let parent_tasks = executor.tasks();
-        executor
-            .tasks()
-            .task(parent, async move {
-                *submitted.borrow_mut() = Some(SpawnOptions::new(identity, 37, parent_tasks.current()));
-            })
-            .register(sender);
-        let _ = executor.execute_cycle();
-        let options = options.borrow_mut().take().unwrap();
-        let (_handle, sender) = results.handle();
-        let future: ErasedFuture = Box::pin(std::future::pending());
-        let destination = ThreadBuilder::default().build(std::thread::current().id());
-        let tasks = executor.tasks();
-        let (_other_handle, other_sender) = results.handle();
-        executor
-            .tasks()
-            .task(TaskIdentity::from_location(std::panic::Location::caller()), async move {
-                options.register(&destination, &tasks, future, sender);
-            })
-            .register(other_sender);
-        let _ = executor.execute_cycle();
-        let mut snapshots = Vec::new();
+        seismograph::recorder(Configuration {
+            runtime_tasks: Policy::all(false),
+            ..Configuration::default()
+        });
+        let runtime = Runtime::builder("repeated-enqueue").build();
+        let options = SpawnOptions::new(&runtime, TaskIdentity::from_location(std::panic::Location::caller()), || {
+            SpawnOptions::context(0, None)
+        });
 
-        let status = executor
-            .inspect(1, |task: &seismograph_runtime::snapshot::Task| snapshots.push(task.clone()))
-            .unwrap();
+        let options = options.enqueued(1).enqueued(2);
 
-        assert_eq!(status, InspectionStatus::Complete);
-        assert_eq!(snapshots.len(), 1);
-        assert_eq!(
-            (snapshots[0].id, snapshots[0].type_descriptor),
-            (identity.id(), identity.descriptor())
-        );
-        assert_eq!(snapshots[0].parent, Some(parent.id()));
-        assert_eq!(snapshots[0].future_size_bytes, Some(37));
-        let mut identities = Vec::new();
-        executor.inspect(1, |identity: &TaskIdentity| identities.push(*identity)).unwrap();
-        assert_eq!(identities, [identity]);
+        assert!(matches!(options.task, Some(MonitoringTask::Queued(_))));
+        seismograph::recorder(Configuration::default());
     }
 }
