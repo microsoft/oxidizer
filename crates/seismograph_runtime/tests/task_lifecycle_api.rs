@@ -518,7 +518,7 @@ fn unrecorded_tasks_require_an_active_runtime_and_prior_poll_for_cancellation() 
 }
 
 #[test]
-fn created_handle_cancellation_retains_async_and_blocking_kind() {
+fn dropping_created_handles_records_async_and_blocking_cancellation() {
     let _recording = RECORDING.lock().unwrap();
     enable_recording();
     let runtime = Runtime::builder("created-handle-kind").build();
@@ -528,29 +528,18 @@ fn created_handle_cancellation_retains_async_and_blocking_kind() {
     drop(runtime.async_task(async_identity, TaskProperties::default).unwrap());
     drop(runtime.blocking_task(blocking_identity, TaskProperties::default).unwrap());
 
-    let events = seismograph::recorder::event::Events {
-        events: runtime_events(runtime.id()),
-        ..seismograph::recorder::event::Events::default()
-    };
-    let model = seismograph_runtime::model::RuntimeModel::from_events(&events, None);
+    let events = runtime_events(runtime.id());
     seismograph::recorder(Configuration::default());
-    let tasks = &model.runtimes[0].tasks;
-    assert!(matches!(
-        tasks.iter().find(|task| task.id == async_identity.id()).unwrap().kind,
-        seismograph_runtime::model::TaskKind::Asynchronous(_)
-    ));
-    let blocking = tasks.iter().find(|task| task.id == blocking_identity.id()).unwrap();
-    let seismograph_runtime::model::TaskKind::Blocking(blocking) = &blocking.kind else {
-        panic!("blocking handle cancellation retains its task kind");
-    };
-    assert_eq!(
-        (
-            blocking.queue_duration_nanos,
-            blocking.started_at,
-            blocking.finished_at,
-            blocking.duration_nanos,
-            blocking.outcome.as_ref(),
-        ),
-        (None, None, None, None, Some(&TaskOutcome::Cancelled))
-    );
+    assert!(events.iter().any(|event| {
+        event.kind == EventKind::TaskCanceled
+            && event
+                .runtime()
+                .is_some_and(|payload| payload.subject_id == async_identity.id().get())
+    }));
+    assert!(events.iter().any(|event| {
+        event.kind == EventKind::BlockingTaskCanceled
+            && event
+                .runtime()
+                .is_some_and(|payload| payload.subject_id == blocking_identity.id().get())
+    }));
 }

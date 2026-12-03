@@ -1,0 +1,61 @@
+---
+source: crates/seismograph_model/tests/hotspot.rs
+expression: report
+---
+Report {
+    findings: [
+        Finding {
+            severity: High,
+            kind: CacheErrors,
+            title: "Cache operation errors",
+            evidence: "Error events: 2. Get error: 2.",
+            location: "primary cache tier 0xffffffffffffffff",
+            explanation: "A cache error can fail a request or send extra work to a backing service. It is not a cache miss.",
+            next_step: "Check your application logs for the listed cache operation. Confirm whether affected requests failed or used a fallback, then verify the error count after fixing the cause.",
+            score: 2,
+            source: Some(
+                Event(
+                    EventId(
+                        101,
+                    ),
+                ),
+            ),
+        },
+        Finding {
+            severity: High,
+            kind: IoFailures,
+            title: "I/O failures",
+            evidence: "Failed finishes: 1; canceled finishes: 1. Read starts: 1; write starts: 1. Last failure: read operation #1 on thread #7.",
+            location: "File resource #18446744073709551615",
+            explanation: "A failed read or write can leave a request incomplete. Canceled operations are counted separately.",
+            next_step: "Look up the failed read or write in your application logs. Check the underlying file or connection error before retrying, especially if a write could have partially succeeded.",
+            score: 1,
+            source: Some(
+                Event(
+                    EventId(
+                        103,
+                    ),
+                ),
+            ),
+        },
+        Finding {
+            severity: Medium,
+            kind: CacheMisses,
+            title: "Low cache hit rate",
+            evidence: "Hits: 40; misses: 60 (60% of 100 hit/miss outcomes).",
+            location: "primary cache tier 0xffffffffffffffff",
+            explanation: "A miss matters when fetching or rebuilding the value costs more than the lookup.",
+            next_step: "Check whether requests reuse the same keys. If useful entries expire or are evicted before reuse, test a longer lifetime or a larger cache. Compare request latency and backing-service load.",
+            score: 60,
+            source: Some(
+                Event(
+                    EventId(
+                        59,
+                    ),
+                ),
+            ),
+        },
+    ],
+    omitted: 0,
+    capture_warning: None,
+}
