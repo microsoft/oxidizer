@@ -174,8 +174,23 @@ impl Profile {
     /// # Errors
     ///
     /// Returns an error when sampling exceeds 1,048,576 or event capacity is
-    /// not a power of two from 64 through 1,048,576.
+    /// not a power of two from 64 through 1,048,576. At least one recording
+    /// category must be enabled.
     pub fn validate(self) -> Result<(), Error> {
+        // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "category enablement uses unordered any(), so reversing this fixed array preserves the result")]
+        if ![
+            self.0.allocations,
+            self.0.general_events,
+            self.0.arc_dereferences,
+            self.0.runtime_tasks,
+            self.0.io,
+            self.0.cache,
+        ]
+        .into_iter()
+        .any(|enabled| enabled.0)
+        {
+            return Err(Error::InvalidProfile("at least one recording category must be enabled".into()));
+        }
         let sampling_one_in = self.0.sampling_one_in.get();
         if sampling_one_in > MAX_SAMPLING_ONE_IN {
             return Err(Error::InvalidProfile(format!(

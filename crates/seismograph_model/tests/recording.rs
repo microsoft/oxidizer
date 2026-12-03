@@ -493,6 +493,7 @@ fn invalid_profile_limits_fail_before_recording_dispatch() {
     }
 
     let invalid = [
+        (Profile::default(), "at least one recording category must be enabled"),
         (
             Profile::default()
                 .runtime_tasks(true)

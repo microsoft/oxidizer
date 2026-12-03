@@ -483,6 +483,18 @@ mod tests {
             .to_string()
             .contains("failed to validate profile: invalid recording profile")
         );
+        assert!(
+            load_profile_with(
+                &ProfileArgs {
+                    preset: None,
+                    profile_file: Some(PathBuf::from("disabled.json")),
+                },
+                |_path| Ok(b"{}".to_vec()),
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("at least one recording category must be enabled")
+        );
     }
 
     #[test]
