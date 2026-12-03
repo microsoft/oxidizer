@@ -7,7 +7,9 @@
 //! already been spawned.
 
 use std::fmt;
+use std::future::poll_fn;
 use std::hash::{Hash, Hasher};
+use std::task::Poll;
 use std::time::Duration;
 
 use futures::TryFutureExt;
@@ -475,9 +477,9 @@ where
 
     /// Sends `message` and waits for `answer` within one deadline.
     ///
-    /// While the request waits for mailbox space, the deadline wins a tie, so
-    /// the mailbox never takes a request after its deadline. After the mailbox
-    /// took the request, a ready answer wins a tie.
+    /// Before each try to send, the time on `clock` is checked against the
+    /// deadline, so the mailbox never takes a request after its deadline. After
+    /// the mailbox took the request, a ready answer wins a tie.
     async fn ask_message_timeout<R>(
         &self,
         message: M,
@@ -485,14 +487,22 @@ where
         clock: &Clock,
         timeout: Duration,
     ) -> Result<R, AskError> {
+        let expires = clock.instant().checked_add(timeout);
         let deadline = clock.delay(timeout);
         let send = self.tell(message);
         futures::pin_mut!(deadline, send, answer);
 
-        if let Either::Right((sent, _deadline)) = select(deadline.as_mut(), send).await {
-            sent?;
-        } else {
-            return Err(AskTimeoutError::new(timeout).into());
+        // A delay that starts can move a controlled clock to its deadline before
+        // it reports that it ended, so the clock itself decides.
+        let send_in_time = poll_fn(|cx| {
+            if expires.is_some_and(|at| clock.instant() >= at) {
+                return Poll::Ready(None);
+            }
+            send.as_mut().poll(cx).map(Some)
+        });
+        match select(deadline.as_mut(), send_in_time).await {
+            Either::Right((Some(result), _deadline)) => result?,
+            Either::Left(((), _)) | Either::Right((None, _)) => return Err(AskTimeoutError::new(timeout).into()),
         }
         match select(answer, deadline).await {
             Either::Left((answer, _deadline)) => answer.map_err(AskError::from),
@@ -887,5 +897,21 @@ mod tests {
         let timed_out = matches!(ask.as_mut().poll(&mut cx), Poll::Ready(Err(ref error)) if error.is_timeout());
 
         assert_eq!((timed_out, message_rx.try_recv().is_err()), (true, true));
+    }
+
+    #[test]
+    fn ask_timeout_does_not_send_when_the_clock_reaches_the_deadline_as_it_starts() {
+        let (message_tx, message_rx) = channel::bounded::<TestMessage>(1);
+        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
+        // This clock moves to the deadline of each delay when the delay starts.
+        let clock = ClockControl::new().auto_advance_timers(true).to_clock();
+
+        let result = block_on(actor_ref.ask_timeout(&clock, Duration::from_secs(1), TestMessage::Ask));
+
+        assert_eq!(
+            (result.is_err_and(|error| error.is_timeout()), message_rx.try_recv().is_err()),
+            (true, true)
+        );
     }
 }

@@ -5,10 +5,12 @@
 
 use std::error::Error;
 use std::num::NonZeroUsize;
+use std::pin::pin;
 use std::time::Duration;
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, AskError, Context, Reply, TellError};
+use futures::poll;
 use tick::{Clock, ClockControl};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -90,8 +92,14 @@ async fn reply_before_the_deadline_is_returned(cx: TaskContext) {
 #[arty::test]
 async fn missing_reply_times_out(cx: TaskContext) {
     let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
+    let control = ClockControl::new();
+    let clock = control.to_clock();
+    let mut ask = pin!(actor.ask_timeout(&clock, TIMEOUT, Request::Hold));
+    // The mailbox takes the request, and the actor holds its reply.
+    assert!(poll!(ask.as_mut()).is_pending());
 
-    let error = actor.ask_timeout(&rushing_clock(), TIMEOUT, Request::Hold).await.unwrap_err();
+    control.advance(TIMEOUT);
+    let error = ask.await.unwrap_err();
 
     assert_eq!(
         (error.is_timeout(), error.is_canceled(), error.is_closed(), is_tell_error(&error)),
@@ -124,7 +132,7 @@ async fn stopped_actor_is_not_a_timeout(cx: TaskContext) {
     let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
     actor.stop().await.unwrap();
 
-    let error = actor.ask_timeout(&rushing_clock(), TIMEOUT, Request::Hold).await.unwrap_err();
+    let error = actor.ask_timeout(&frozen_clock(), TIMEOUT, Request::Hold).await.unwrap_err();
 
     assert_eq!((error.is_timeout(), is_tell_error(&error)), (false, true));
 }
