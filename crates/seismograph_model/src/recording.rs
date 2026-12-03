@@ -466,7 +466,7 @@ impl Process {
     /// Returns an error when the monitor rejects the request, transport I/O
     /// fails, or the response is invalid.
     pub fn capture_snapshot(&self) -> Result<Snapshot, Error> {
-        match command(&self.io, &self.descriptor, &Request::CaptureSnapshot(SnapshotOptions::default()))? {
+        match capture_command(&self.io, &self.descriptor, SnapshotOptions::default())? {
             Response::Snapshot(bytes) => Ok(Snapshot { bytes }),
             _ => Err(Error::UnexpectedResponse),
         }
@@ -640,17 +640,35 @@ impl std::error::Error for Error {
 }
 
 fn set_recording(io: &MonitorIo, descriptor: &MonitorDescriptor, configuration: RecordingConfiguration) -> Result<(), Error> {
-    // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests inject command failures; the diff selector cannot associate this private adapter")]
-    match command(io, descriptor, &Request::SetRecording(configuration))? {
-        Response::Acknowledged => {}
-        _ => return Err(Error::UnexpectedResponse),
-    }
+    set_recording_command(io, descriptor, configuration)?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests inject readback failures; the diff selector cannot associate this private adapter")]
     let confirmed = handshake(io, descriptor).map_err(|error| Error::RecordingUnconfirmed(Box::new(error)))?;
     if confirmed != configuration {
         return Err(Error::RecordingUnconfirmed(Box::new(Error::ConfigurationMismatch)));
     }
     Ok(())
+}
+
+fn set_recording_command(io: &MonitorIo, descriptor: &MonitorDescriptor, configuration: RecordingConfiguration) -> Result<(), Error> {
+    let mut stream = connected_stream(io, descriptor)?;
+    write_request(&mut stream, 2, &Request::SetRecording(configuration))
+        .map_err(Error::Protocol)
+        .map_err(recording_unconfirmed)?;
+    let (request_id, response) = read_control_response(&mut stream)
+        .map_err(Error::Protocol)
+        .map_err(recording_unconfirmed)?;
+    if request_id != 2 {
+        return Err(Error::RecordingUnconfirmed(Box::new(Error::UnexpectedResponse)));
+    }
+    match response {
+        Response::Acknowledged => stream.close().map_err(Error::Io).map_err(recording_unconfirmed),
+        Response::Error(message) => Err(Error::Remote(message)),
+        _ => Err(Error::RecordingUnconfirmed(Box::new(Error::UnexpectedResponse))),
+    }
+}
+
+fn recording_unconfirmed(error: Error) -> Error {
+    Error::RecordingUnconfirmed(Box::new(error))
 }
 
 fn handshake(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<RecordingConfiguration, Error> {
@@ -671,23 +689,14 @@ fn handshake(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<Recording
     }
 }
 
-fn command(io: &MonitorIo, descriptor: &MonitorDescriptor, request: &Request) -> Result<Response, Error> {
+fn capture_command(io: &MonitorIo, descriptor: &MonitorDescriptor, options: SnapshotOptions) -> Result<Response, Error> {
     let mut stream = connected_stream(io, descriptor)?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests inject command write failures; the diff selector cannot associate this private adapter")]
-    write_request(&mut stream, 2, request).map_err(Error::Protocol)?;
-    let snapshot = matches!(request, Request::CaptureSnapshot(_));
-    // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, reason = "snapshot integration tests require the unbounded snapshot response path; the diff selector cannot associate this private adapter")]
-    if snapshot {
-        // #[gamma::skip(try.propagate_to_unwrap, reason = "unit tests inject read-timeout setup failures; the diff selector cannot associate this private adapter")]
-        stream.set_read_timeout(None).map_err(Error::Io)?;
-    }
-    // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, try.propagate_to_unwrap, reason = "tests distinguish large snapshot reads from bounded control reads and malformed frames; the diff selector cannot associate this private adapter")]
-    let (request_id, response) = if snapshot {
-        read_response(&mut stream)
-    } else {
-        read_control_response(&mut stream)
-    }
-    .map_err(Error::Protocol)?;
+    write_request(&mut stream, 2, &Request::CaptureSnapshot(options)).map_err(Error::Protocol)?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "unit tests inject read-timeout setup failures; the diff selector cannot associate this private adapter")]
+    stream.set_read_timeout(None).map_err(Error::Io)?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "tests cover malformed large snapshot frames; the diff selector cannot associate this private adapter")]
+    let (request_id, response) = read_response(&mut stream).map_err(Error::Protocol)?;
     if request_id != 2 {
         return Err(Error::UnexpectedResponse);
     }

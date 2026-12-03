@@ -266,6 +266,79 @@ fn target_handshake_reports_remote_identity_and_response_errors() {
 }
 
 #[test]
+fn lost_recording_acknowledgment_is_uncertain_and_can_be_cleaned_up() {
+    let (io, _control, descriptor, listener) = fixture();
+    let full = full_configuration();
+    let (requests, worker) = serve_lost_ack(listener, descriptor, full);
+    let process = Client::with_io(io).target(42).unwrap();
+    let error = process.start_recording(Profile::full()).unwrap_err();
+    assert!(error.may_have_started_recording());
+    assert!(error.to_string().contains("applied but could not be confirmed"));
+    process.stop_recording().unwrap();
+    let requests = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(requests.contains(&(2, Request::SetRecording(full))));
+    assert!(requests.contains(&(2, Request::SetRecording(RecordingConfiguration::default()))));
+    worker.join().unwrap();
+}
+
+#[test]
+fn recording_rejections_before_and_after_dispatch_remain_distinct() {
+    for (second_conversation, expected) in [
+        (
+            vec![(1, Response::Error("authentication denied".into()))],
+            "monitor rejected the request: authentication denied",
+        ),
+        (
+            vec![
+                (
+                    1,
+                    Response::Hello {
+                        instance_id: InstanceId::from_bytes([7; 16]),
+                        recording: RecordingConfiguration::default(),
+                    },
+                ),
+                (2, Response::Error("recording denied".into())),
+            ],
+            "monitor rejected the request: recording denied",
+        ),
+    ] {
+        let (io, _control, descriptor, listener) = fixture();
+        let conversations = vec![
+            vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+            second_conversation
+                .into_iter()
+                .map(|(id, response)| {
+                    let response = match response {
+                        Response::Hello { recording, .. } => hello(&descriptor, recording),
+                        response => response,
+                    };
+                    (id, response)
+                })
+                .collect(),
+        ];
+        let (requests, worker) = serve(listener, conversations);
+        let process = Client::with_io(io).target(42).unwrap();
+        let error = process.start_recording(Profile::full()).unwrap_err();
+        assert!(!error.may_have_started_recording());
+        assert_eq!(error.to_string(), expected);
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn connection_closed_after_authentication_is_uncertain() {
+    let (io, _control, descriptor, listener) = fixture();
+    let (requests, worker) = serve_closing_after_authentication(listener, descriptor);
+    let process = Client::with_io(io).target(42).unwrap();
+    let error = process.start_recording(Profile::full()).unwrap_err();
+    assert!(error.may_have_started_recording());
+    assert!(error.to_string().contains("applied but could not be confirmed"));
+    requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn recording_updates_reject_wrong_acknowledgments_and_readback() {
     let full = full_configuration();
     for (conversations, expected) in [
@@ -289,7 +362,7 @@ fn recording_updates_reject_wrong_acknowledgments_and_readback() {
                     (2, Response::Snapshot(Vec::new())),
                 ],
             ],
-            "monitor returned an unexpected response",
+            "recording configuration was applied but could not be confirmed: monitor returned an unexpected response",
         ),
         (
             vec![
@@ -320,6 +393,28 @@ fn recording_updates_reject_wrong_acknowledgments_and_readback() {
             ],
             "recording configuration was applied but could not be confirmed: monitor did not retain the requested recording configuration",
         ),
+        (
+            vec![
+                vec![(
+                    1,
+                    Response::Hello {
+                        instance_id: InstanceId::from_bytes([7; 16]),
+                        recording: RecordingConfiguration::default(),
+                    },
+                )],
+                vec![
+                    (
+                        1,
+                        Response::Hello {
+                            instance_id: InstanceId::from_bytes([7; 16]),
+                            recording: RecordingConfiguration::default(),
+                        },
+                    ),
+                    (3, Response::Acknowledged),
+                ],
+            ],
+            "recording configuration was applied but could not be confirmed: monitor returned an unexpected response",
+        ),
     ] {
         let (io, _control, descriptor, listener) = fixture();
         let conversations = conversations
@@ -344,6 +439,34 @@ fn recording_updates_reject_wrong_acknowledgments_and_readback() {
         assert!(observed.contains(&(2, Request::SetRecording(full))));
         worker.join().unwrap();
     }
+}
+
+#[test]
+fn acknowledged_recording_with_a_close_failure_is_uncertain() {
+    let (io, control, descriptor, listener) = fixture();
+    let full = full_configuration();
+    let (requests, worker) = serve(
+        listener,
+        vec![
+            vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+            vec![
+                (1, hello(&descriptor, RecordingConfiguration::default())),
+                (2, Response::Acknowledged),
+            ],
+        ],
+    );
+    let process = Client::with_io(io).target(42).unwrap();
+    control.fail_next(IoOperation::Close, std::io::Error::other("close failed"));
+    let error = process.start_recording(Profile::full()).unwrap_err();
+    assert!(error.may_have_started_recording());
+    assert!(error.to_string().contains("close failed"));
+    assert!(
+        requests
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .contains(&(2, Request::SetRecording(full)))
+    );
+    worker.join().unwrap();
 }
 
 #[test]
@@ -564,6 +687,80 @@ fn serve_optional(listener: Listener, descriptor: MonitorDescriptor) -> (mpsc::R
         sender.send(true).unwrap();
     });
     (receiver, done, worker)
+}
+
+fn serve_lost_ack(listener: Listener, descriptor: MonitorDescriptor, full: RecordingConfiguration) -> (Requests, thread::JoinHandle<()>) {
+    let (sender, receiver) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut requests = Vec::new();
+
+        let mut target = listener.accept().unwrap();
+        target.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let request = read_request(&mut target).unwrap();
+        requests.push(request.clone());
+        write_response(&mut target, request.0, &hello(&descriptor, RecordingConfiguration::default())).unwrap();
+        let mut trailing = Vec::new();
+        target.read_to_end(&mut trailing).unwrap();
+        assert!(trailing.is_empty());
+
+        let mut start = listener.accept().unwrap();
+        start.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let request = read_request(&mut start).unwrap();
+        requests.push(request.clone());
+        write_response(&mut start, request.0, &hello(&descriptor, RecordingConfiguration::default())).unwrap();
+        requests.push(read_request(&mut start).unwrap());
+        drop(start);
+
+        let mut stop = listener.accept().unwrap();
+        stop.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let request = read_request(&mut stop).unwrap();
+        requests.push(request.clone());
+        write_response(&mut stop, request.0, &hello(&descriptor, full)).unwrap();
+        let request = read_request(&mut stop).unwrap();
+        requests.push(request.clone());
+        write_response(&mut stop, request.0, &Response::Acknowledged).unwrap();
+        trailing.clear();
+        stop.read_to_end(&mut trailing).unwrap();
+        assert!(trailing.is_empty());
+
+        let mut verify = listener.accept().unwrap();
+        verify.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let request = read_request(&mut verify).unwrap();
+        requests.push(request.clone());
+        write_response(&mut verify, request.0, &hello(&descriptor, RecordingConfiguration::default())).unwrap();
+        trailing.clear();
+        verify.read_to_end(&mut trailing).unwrap();
+        assert!(trailing.is_empty());
+
+        sender.send(requests).unwrap();
+    });
+    (receiver, worker)
+}
+
+fn serve_closing_after_authentication(listener: Listener, descriptor: MonitorDescriptor) -> (Requests, thread::JoinHandle<()>) {
+    let (sender, receiver) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut requests = Vec::new();
+
+        let mut target = listener.accept().unwrap();
+        target.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let request = read_request(&mut target).unwrap();
+        requests.push(request.clone());
+        write_response(&mut target, request.0, &hello(&descriptor, RecordingConfiguration::default())).unwrap();
+        let mut trailing = Vec::new();
+        target.read_to_end(&mut trailing).unwrap();
+        assert!(trailing.is_empty());
+
+        let mut start = listener.accept().unwrap();
+        start.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let request = read_request(&mut start).unwrap();
+        requests.push(request.clone());
+        write_response(&mut start, request.0, &hello(&descriptor, RecordingConfiguration::default())).unwrap();
+        drop(start);
+
+        sender.send(requests).unwrap();
+    });
+    (receiver, worker)
 }
 
 fn hello(descriptor: &MonitorDescriptor, recording: RecordingConfiguration) -> Response {
