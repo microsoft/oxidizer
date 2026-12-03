@@ -312,26 +312,31 @@ pub(crate) struct Error {
 
 impl Error {
     fn stage(operation: &str, error: impl fmt::Display) -> Self {
-        Self {
-            message: format!("failed to {operation}: {error}"),
-        }
+        Self::message(&format!("failed to {operation}: {error}"))
     }
 
     fn saved_but_stop_failed(path: &Path, stop: impl fmt::Display) -> Self {
-        Self {
-            message: format!("saved snapshot '{}' but failed to stop recording: {stop}", path.display()),
-        }
+        Self::message(&format!("saved snapshot '{}' but failed to stop recording: {stop}", path.display()))
     }
 
     fn profile_file(operation: &str, path: &Path, error: impl fmt::Display) -> Self {
-        Self {
-            message: format!("failed to {operation} profile file '{}': {error}", path.display()),
-        }
+        Self::message(&format!("failed to {operation} profile file '{}': {error}", path.display()))
     }
 
     fn with_stop_failure(mut self, stop: impl fmt::Display) -> Self {
-        write!(&mut self.message, ". Also failed to stop recording: {stop}").expect("writing formatted text to a String cannot fail");
+        write!(
+            &mut self.message,
+            ". Also failed to stop recording: {}",
+            terminal_text(&stop.to_string())
+        )
+        .expect("writing formatted text to a String cannot fail");
         self
+    }
+
+    fn message(message: &str) -> Self {
+        Self {
+            message: terminal_text(message),
+        }
     }
 }
 
@@ -342,6 +347,13 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+fn terminal_text(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| if character.is_control() { ' ' } else { character })
+        .collect()
+}
 
 #[cfg(test)]
 mod tests {
@@ -1018,6 +1030,10 @@ mod tests {
             "snapshot output must include a file name"
         );
         assert_eq!(sanitize("worker-name_1"), "worker-name_1");
+        assert_eq!(
+            Error::stage("start recording", "denied\u{1b}[2J\nretry").to_string(),
+            "failed to start recording: denied [2J retry"
+        );
     }
 
     #[test]
