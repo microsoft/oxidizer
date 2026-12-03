@@ -160,6 +160,53 @@
 //! Inside a handler, [`Context::system`] spawns child actors. A child that is
 //! spawned without a thread runs on the worker of its parent.
 //!
+//! An actor value moves to its worker as it is: Enactor relocates only its own
+//! context. Create state that belongs to a worker, such as Arty I/O, on that
+//! worker. Start an Arty task there with `spawn_at`, which relocates the task
+//! context and the [`ActorSystem`] that you pass to it, and spawn the actor
+//! from that task:
+//!
+//! ```
+//! use arty::task::Context as TaskContext;
+//! use enactor::{Actor, ActorRef, ActorSystem, Context};
+//! use thread_aware::{Unaware, unaware};
+//!
+//! /// State that must be created on the worker that uses it.
+//! struct Socket;
+//!
+//! impl Socket {
+//!     fn open(_cx: &TaskContext) -> Self {
+//!         Self
+//!     }
+//! }
+//!
+//! struct Client(Socket);
+//!
+//! impl Actor for Client {
+//!     type Message = u32;
+//!
+//!     async fn handle(&mut self, _request: u32, _ctx: &mut Context<u32>) {}
+//! }
+//!
+//! // Runs on the destination worker, where Arty relocated `cx` and `system`.
+//! async fn start_client((cx, system): (TaskContext, ActorSystem)) -> Unaware<ActorRef<u32>> {
+//!     unaware(system.spawn(Client(Socket::open(&cx))))
+//! }
+//!
+//! # #[arty::main]
+//! # async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+//! let system = ActorSystem::new(&cx);
+//! let worker = cx.control().workers().last().expect("an Arty runtime has at least one worker");
+//! let client = cx
+//!     .scheduler()
+//!     .spawn_at(&worker, (cx.clone(), system), start_client)
+//!     .await?
+//!     .into_inner();
+//! client.tell(1).await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Lifecycle and supervision
 //!
 //! An actor ends in one of these ways:

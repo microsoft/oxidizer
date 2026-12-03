@@ -544,6 +544,9 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     /// session.tell(Step::Open("log".to_owned())).await?;
     /// session.tell(Step::Write(vec![1, 2, 3])).await?;
     /// session.tell(Step::Close).await?;
+    /// // A tell returns when the mailbox takes the message, not when the loop
+    /// // handles it. Wait for the loop to end before `main` stops the runtime.
+    /// session.exit().await;
     /// # Ok(())
     /// # }
     /// ```
@@ -598,6 +601,10 @@ impl<S> ActorBuilder<'_, S> {
     /// [`SpawnedActor::thread`] of another actor, or from
     /// [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers).
     /// Otherwise Arty rejects the task, and messages to the actor fail.
+    ///
+    /// The actor value moves to that worker as it is. Enactor relocates only
+    /// its own context. For an actor with state that belongs to a worker, such
+    /// as Arty I/O, see [Worker threads](crate#worker-threads).
     #[must_use]
     pub fn thread(mut self, thread: Thread) -> Self {
         self.thread = Some(thread);

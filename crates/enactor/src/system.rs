@@ -112,7 +112,7 @@ impl ActorSystem {
     /// # use std::num::NonZeroUsize;
     /// # use enactor::ActorSystem;
     /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) {
+    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     /// let capacity = NonZeroUsize::new(8).expect("8 is not zero");
     /// let system = ActorSystem::new(&cx).with_capacity(capacity);
     ///
@@ -122,7 +122,8 @@ impl ActorSystem {
     ///     here.capacity()
     /// });
     ///
-    /// assert_eq!(task.await.expect("the task does not panic"), capacity);
+    /// assert_eq!(task.await?, capacity);
+    /// # Ok(())
     /// # }
     /// ```
     #[must_use]
