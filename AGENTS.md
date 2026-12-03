@@ -28,6 +28,16 @@ from the directory name.
 - Run `just anvil-readme --fix` to regenerate crate-level README files.
 - Run `just anvil-spellcheck` to check spelling in code comments and docs.
 
+## Validating `unsafe` code with Miri
+
+If a code change touches `unsafe` code, run `just anvil-miri` locally at least once before you push.
+This rule applies when you change the body of an `unsafe` block, function, or trait implementation.
+It also applies when you add or change a call inside a Rust `unsafe` block.
+
+Use `--package PACKAGE_NAME` to scope `just anvil-miri` to each affected package.
+If a package excludes Miri in `Cargo.toml`, run `just anvil-miri` on the packages that exercise its `unsafe` paths.
+See [docs/runtime-analysis.md](docs/runtime-analysis.md) for package exclusions and Miri rules.
+
 ## Spelling
 
 The spell checker dictionary is in the `.spelling` file, one word per line in arbitrary order.
