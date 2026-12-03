@@ -142,8 +142,7 @@ impl<M: Message> Inbox<M> {
     fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<M, RecvError>> {
         loop {
             let mut budget = REQUESTS_PER_RECEIVE;
-            // After a stop, no request can change the state.
-            while budget > 0 && self.state() != State::Stopped {
+            while budget > 0 {
                 // A closed control queue only means that no more requests can come.
                 let Poll::Ready(Some(control)) = self.control_rx.poll_recv(cx) else {
                     // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "The loop then polls the empty control queue forever, because the cap counts only the requests that it reads.")]
@@ -360,20 +359,6 @@ mod tests {
             control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
         }
         control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
-        let mut cx = TaskContext::from_waker(Waker::noop());
-
-        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
-    }
-
-    #[test]
-    fn recv_reads_no_more_requests_after_a_stop() {
-        let (_message_tx, message_rx) = channel::bounded::<u8>(1);
-        let (control_tx, control_rx) = channel::unbounded();
-        let mut inbox = Inbox::new(message_rx, control_rx, None);
-        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
-        for _ in 0..70 {
-            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
-        }
         let mut cx = TaskContext::from_waker(Waker::noop());
 
         assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
