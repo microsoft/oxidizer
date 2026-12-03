@@ -11,7 +11,8 @@ use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
 use futures::TryFutureExt;
-use tick::{Clock, FutureExt};
+use futures::future::{Either, select};
+use tick::Clock;
 
 use super::ActorId;
 use crate::error::AskTimeoutError;
@@ -372,8 +373,9 @@ where
     /// answer. `clock` measures the deadline. If the answer is ready when the
     /// deadline passes, you get the answer.
     ///
-    /// A request can time out after the mailbox took it. The actor then still
-    /// handles the request, and the answer is dropped.
+    /// A request that still waits for mailbox space when the deadline passes is
+    /// not sent. A request can time out after the mailbox took it. The actor
+    /// then still handles the request, and the answer is dropped.
     ///
     /// # Errors
     ///
@@ -456,6 +458,10 @@ where
     }
 
     /// Sends `message` and waits for `answer` within one deadline.
+    ///
+    /// While the request waits for mailbox space, the deadline wins a tie, so
+    /// the mailbox never takes a request after its deadline. After the mailbox
+    /// took the request, a ready answer wins a tie.
     async fn ask_message_timeout<R>(
         &self,
         message: M,
@@ -463,13 +469,19 @@ where
         clock: &Clock,
         timeout: Duration,
     ) -> Result<R, AskError> {
-        async {
-            self.tell(message).await?;
-            answer.await.map_err(AskError::from)
+        let deadline = clock.delay(timeout);
+        let send = self.tell(message);
+        futures::pin_mut!(deadline, send, answer);
+
+        if let Either::Right((sent, _deadline)) = select(deadline.as_mut(), send).await {
+            sent?;
+        } else {
+            return Err(AskTimeoutError::new(timeout).into());
         }
-        .timeout(clock, timeout)
-        .await
-        .map_err(|_elapsed| AskTimeoutError::new(timeout))?
+        match select(answer, deadline).await {
+            Either::Left((answer, _deadline)) => answer.map_err(AskError::from),
+            Either::Right((_elapsed, _answer)) => Err(AskTimeoutError::new(timeout).into()),
+        }
     }
 
     /// Asks the actor to stop after the message that it handles now.
@@ -538,8 +550,10 @@ mod tests {
     use std::future::poll_fn;
     use std::pin::pin;
     use std::task::{Context as TaskContext, Poll, Waker};
+    use std::time::Duration;
 
     use futures::executor::block_on;
+    use tick::ClockControl;
 
     use super::{ActorId, ActorRef, TryTellError};
     use crate::error::CanceledError;
@@ -840,5 +854,26 @@ mod tests {
         });
 
         assert_eq!(result.expect("ask_with should succeed"), 42);
+    }
+
+    #[test]
+    fn ask_timeout_does_not_queue_a_request_after_its_deadline() {
+        let (message_tx, message_rx) = channel::bounded::<TestMessage>(1);
+        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
+        let (filler, _filler_answer) = Reply::channel();
+        actor_ref.try_tell(TestMessage::Ask(filler)).unwrap();
+        let control = ClockControl::new();
+        let clock = control.to_clock();
+        let mut cx = TaskContext::from_waker(Waker::noop());
+        let mut ask = pin!(actor_ref.ask_timeout(TestMessage::Ask, &clock, Duration::from_secs(1)));
+        assert!(ask.as_mut().poll(&mut cx).is_pending());
+
+        // The deadline passes while the request waits for space, and then space opens.
+        control.advance(Duration::from_secs(2));
+        let _filler = message_rx.try_recv().unwrap();
+        let timed_out = matches!(ask.as_mut().poll(&mut cx), Poll::Ready(Err(ref error)) if error.is_timeout());
+
+        assert_eq!((timed_out, message_rx.try_recv().is_err()), (true, true));
     }
 }
