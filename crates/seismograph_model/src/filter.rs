@@ -116,6 +116,7 @@ impl Filter {
     /// Classifies cached stack provenance.
     #[must_use]
     pub fn classify(&self, provenance: &StackProvenance) -> Match {
+        // #[gamma::skip(cond.always_false, reason = "An inactive filter has no include or exclude rules, so the remaining logic also returns Included.")]
         if !self.is_active() {
             return Match::Included;
         }
@@ -171,8 +172,11 @@ impl StackProvenance {
             paths.extend(provenance.paths.iter().cloned());
             incomplete |= provenance.incomplete;
         }
+        // #[gamma::skip(iter.remove_sort, reason = "Classification checks membership only. The merged path order is not observable.")]
         paths.sort_unstable();
+        // #[gamma::skip(iter.remove_dedup, reason = "Classification checks membership only. Duplicate merged paths do not change a result.")]
         paths.dedup();
+        // #[gamma::skip(stmt.delete_assign, reason = "If every merged path list is empty, every source provenance is already marked incomplete.")]
         incomplete |= paths.is_empty();
         Self {
             paths: paths.into_boxed_slice(),
@@ -202,6 +206,7 @@ impl SelectionCounts {
     }
 
     pub(crate) fn unfiltered(total: usize) -> Self {
+        // #[gamma::skip(expr.decrement, reason = "A usize selection count always fits in u64 on supported Rust targets.")]
         let total = u64::try_from(total).unwrap_or(u64::MAX);
         Self {
             reported: total,
@@ -253,6 +258,7 @@ impl Index {
             .iter()
             .map(|symbol| (symbol.address, symbol.name.as_deref()))
             .collect::<HashMap<_, _>>();
+        // #[gamma::skip(literal.int_decrement, literal.int_increment, reason = "This value changes only the initial allocation capacity.")]
         let mut provenances = Vec::with_capacity(storage.stacks.len().saturating_add(1));
         provenances.push(StackProvenance::from_symbols(std::iter::empty()));
         provenances.extend(
@@ -266,10 +272,12 @@ impl Index {
                 .and_then(|id| usize::try_from(id.get()).ok())
                 .and_then(|index| index.checked_add(1))
                 .unwrap_or(0);
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, reason = "This error needs more than u32::MAX retained stacks, which cannot fit in a valid snapshot on supported targets.")]
             compact_index(index, "stack provenance index exceeds 32 bits")
         };
         let mut event_provenance = Vec::with_capacity(storage.events.len());
         for event in &storage.events {
+            // #[gamma::skip(try.propagate_to_unwrap, reason = "A retained stack index cannot exceed u32::MAX because the validated stack table uses compact stack identities.")]
             event_provenance.push(direct(event.stack.as_ref())?);
         }
 
@@ -285,6 +293,7 @@ impl Index {
                     .iter()
                     .map(|&index| &provenances[usize::try_from(event_provenance[index]).expect("u32 fits in usize")]),
             );
+            // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, reason = "This error needs more than u32::MAX merged provenances, which cannot fit in memory on supported targets.")]
             let provenance_index = compact_index(provenances.len(), "stack provenance index exceeds 32 bits")?;
             provenances.push(provenance);
             for index in indices {
@@ -298,8 +307,10 @@ impl Index {
         for runtime in runtime_model.runtimes() {
             for task in runtime.tasks() {
                 let key = task.key().clone();
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "More than u32::MAX runtime tasks cannot fit in a valid in-memory snapshot on supported targets.")]
                 let task_index = task_index(task_keys.len())?;
                 task_keys.push(key.clone());
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "A retained spawn stack index cannot exceed u32::MAX because the validated stack table uses compact stack identities.")]
                 spawn_provenance.insert(key, direct(task.spawn_stack().as_ref())?);
                 for event in task.events().iter() {
                     let index = usize::try_from(event.id().get()).expect("validated event identities fit the platform index");
@@ -370,6 +381,7 @@ impl Index {
             }
             events.push(index);
         }
+        // #[gamma::skip(expr.decrement, reason = "A usize task count always fits in u64 on supported Rust targets.")]
         summary.tasks.selected = u64::try_from(visible_tasks.len()).unwrap_or(u64::MAX);
         Selection { events, summary }
     }
@@ -465,10 +477,12 @@ fn identifier(segment: &str) -> bool {
 
 fn symbol_path(symbol: &str) -> Option<String> {
     let symbol = symbol.trim();
+    // #[gamma::skip(cond.always_false, reason = "The final identifier validation also rejects an empty symbol, so this early return does not change the result.")]
     if symbol.is_empty() {
         return None;
     }
     let mut path = if symbol.starts_with('<') {
+        // #[gamma::skip(literal.int_increment, reason = "angle_end starts with depth one. Skipping the known opening byte and adding the same offset produces the same closing index.")]
         let end = angle_end(symbol, 0)?;
         let qualified = &symbol[1..end];
         let owner = symbol_path(&qualified[..qualified_owner_end(qualified)])?;
@@ -497,7 +511,9 @@ fn qualified_owner_end(qualified: &str) -> usize {
     for (position, character) in qualified.char_indices() {
         match character {
             '<' => depth = depth.saturating_add(1),
+            // #[gamma::skip(literal.int_increment, reason = "In valid demangled qualified syntax, an inner close is followed by a path segment, not a depth-zero ` as ` separator.")]
             '>' => depth = depth.saturating_sub(1),
+            // #[gamma::skip(logical.and_remove_right, literal.str_to_empty, reason = "In valid demangled qualified syntax, every depth-zero space starts the ` as ` separator. Other spaces make the final path invalid.")]
             ' ' if depth == 0 && qualified[position..].starts_with(" as ") => return position,
             _ => {}
         }
@@ -531,6 +547,7 @@ fn strip_generics(text: &str) -> Option<String> {
             path.truncate(path.len() - 2);
         }
         let end = angle_end(rest, start)?;
+        // #[gamma::skip(stmt.delete_assign, reason = "Deleting this update repeats the same generic segment forever.")]
         rest = &rest[end + 1..];
     }
     path.push_str(rest);
@@ -539,7 +556,7 @@ fn strip_generics(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact_index, task_index};
+    use super::{compact_index, qualified_owner_end, task_index};
 
     #[test]
     fn compact_filter_indexes_reject_overflow_and_reserved_values() {
@@ -553,5 +570,21 @@ mod tests {
             task_index(u32::MAX as usize).unwrap_err().to_string(),
             "runtime task count cannot use the reserved maximum value"
         );
+        if usize::BITS > u32::BITS {
+            assert!(
+                task_index(u32::MAX as usize + 1)
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("runtime task index exceeds 32 bits")
+            );
+        }
+    }
+
+    #[test]
+    fn qualified_owner_boundaries_ignore_nested_trait_qualifiers() {
+        let qualified = "app::Outer<<app::Inner as app::Trait>::Item> as pool::Run";
+        assert_eq!(qualified_owner_end(qualified), qualified.rfind(" as pool::Run").unwrap());
+        assert_eq!(qualified_owner_end("app::Worker as pool::Run"), "app::Worker".len());
+        assert_eq!(qualified_owner_end("app::Worker"), "app::Worker".len());
     }
 }

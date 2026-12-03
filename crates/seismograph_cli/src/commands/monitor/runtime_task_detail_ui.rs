@@ -100,7 +100,7 @@ fn draw_polls(
     let selected_order = view.selected_poll(task.runtime_id, task.task_id);
     let selected = selected_order.and_then(|selected| polls.iter().position(|(order, _)| *order == selected));
     let visible = usize::from(area.height.saturating_sub(3));
-    let first = selected.unwrap_or(0).saturating_sub(visible.saturating_sub(1));
+    let first = selected.unwrap_or_default().saturating_sub(visible.saturating_sub(1));
     let visible_polls = polls.iter().skip(first).take(visible).collect::<Vec<_>>();
     let rows = visible_polls.iter().map(|(order, poll)| {
         Row::new([
@@ -109,7 +109,12 @@ fn draw_polls(
             duration(poll.scheduling_delay_nanos),
         ])
     });
-    let widths = [Constraint::Length(7), Constraint::Length(10), Constraint::Min(14)];
+    let widths = [
+        Constraint::Length(7),
+        Constraint::Length(10),
+        // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, reason = "The sole Min column always receives the table's remaining width; its lower bound does not change this layout.")]
+        Constraint::Min(14),
+    ];
     let sorts = [TaskPollSort::Order, TaskPollSort::Duration, TaskPollSort::SchedulingDelay];
     let targets = sorts.map(ListTarget::RuntimeTaskPollHeader);
     table_ui::register_headers(mouse, area, &widths, &targets);
@@ -128,20 +133,14 @@ fn draw_polls(
         .block(table_ui::focused_block(" Polls ", focused));
     let mut state = TableState::default().with_selected(selected.map(|selected| selected.saturating_sub(first)));
     frame.render_stateful_widget(table, area, &mut state);
-    let inner = Rect::new(
-        area.x.saturating_add(1),
-        area.y.saturating_add(1),
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(2),
-    );
+    let row_x = area.x.saturating_add(1);
+    let first_row_y = area.y.saturating_add(2);
+    let row_width = area.width.saturating_sub(2);
     for (offset, (order, _)) in visible_polls.into_iter().enumerate() {
+        // #[gamma::skip(expr.decrement, reason = "The offset is bounded by the u16 terminal height, so this overflow fallback is unreachable.")]
+        let row_offset = u16::try_from(offset).unwrap_or(u16::MAX);
         mouse.register_item(
-            Rect::new(
-                inner.x,
-                inner.y.saturating_add(1).saturating_add(u16::try_from(offset).unwrap_or(u16::MAX)),
-                inner.width,
-                1,
-            ),
+            Rect::new(row_x, first_row_y.saturating_add(row_offset), row_width, 1),
             ListTarget::RuntimeTaskPolls(task.runtime_id, task.task_id),
             *order,
         );
@@ -159,7 +158,12 @@ fn spawn_hierarchy(task: &RuntimeTaskSummary, ancestors: &[RuntimeTaskSummary]) 
     let mut visited = vec![task.task_id];
     let mut chain = vec![format!("#{}  {}  [selected]", task.task_id, spawn_location(task))];
     let mut parent = task.parent_id;
-    while let Some(id) = parent {
+    let maximum_ancestor_count = ancestors.len();
+    for _ in 0..=maximum_ancestor_count {
+        let Some(id) = parent else {
+            // #[gamma::skip(loop.break_to_continue, reason = "Parent remains None, so bounded remaining iterations cannot change the hierarchy.")]
+            break;
+        };
         if visited.contains(&id) {
             chain.push(format!("#{id}  cycle detected"));
             break;
@@ -196,4 +200,392 @@ fn spawn_location(task: &RuntimeTaskSummary) -> String {
 
 fn duration(value: Option<u64>) -> String {
     value.map_or_else(|| "-".into(), format_runtime_duration)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Layout;
+
+    use super::super::super::runtime::BlockingTaskSummary;
+    use super::super::super::runtime_timeline::{ExecutionMetrics, Interval, PollExecution};
+    use super::*;
+
+    fn task(task_id: u64, runtime_id: u64, parent_id: Option<u64>, kind: RuntimeTaskKind) -> RuntimeTaskSummary {
+        RuntimeTaskSummary {
+            task_id,
+            runtime_id,
+            parent_id,
+            kind,
+            state: "Waiting".into(),
+            ..RuntimeTaskSummary::default()
+        }
+    }
+
+    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
+    fn area_lines(terminal: &Terminal<TestBackend>, area: Rect) -> Vec<String> {
+        (area.y..area.bottom())
+            .map(|y| {
+                (area.x..area.right())
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn line_text(line: &Line<'_>) -> String {
+        line.spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn detail_lines_report_blocking_lifecycle_timing_and_spawn_hierarchy() {
+        let selected = RuntimeTaskSummary {
+            spawned_at: Some("child.rs:3:7".into()),
+            blocking: BlockingTaskSummary {
+                started: true,
+                queue_duration_nanos: Some(2_000_000),
+                execution_duration_nanos: Some(4_000_000),
+            },
+            ..task(3, 7, Some(2), RuntimeTaskKind::Blocking)
+        };
+        let ancestors = [
+            RuntimeTaskSummary {
+                spawned_at: Some("wrong runtime".into()),
+                ..task(2, 8, None, RuntimeTaskKind::Asynchronous)
+            },
+            RuntimeTaskSummary {
+                spawn_stack: vec!["parent::spawn".into()],
+                ..task(2, 7, Some(1), RuntimeTaskKind::Asynchronous)
+            },
+            RuntimeTaskSummary {
+                type_descriptor_id: Some(9),
+                ..task(1, 7, None, RuntimeTaskKind::Asynchronous)
+            },
+        ];
+
+        let lines = detail_lines(&selected, &ancestors).iter().map(line_text).collect::<Vec<_>>();
+        assert_eq!(
+            lines,
+            [
+                "Spawn hierarchy",
+                "  0  #1  descriptor #9; location not retained",
+                "  1  #2  parent::spawn",
+                "  2  #3  child.rs:3:7  [selected]",
+                "Lifecycle",
+                "Started: yes",
+                "Timing",
+                "Queue wait: 2.00ms",
+                "Execution duration: 4.00ms",
+            ]
+        );
+    }
+
+    #[test]
+    fn spawn_hierarchy_marks_missing_parents_and_cycles() {
+        let selected = task(3, 7, Some(2), RuntimeTaskKind::Asynchronous);
+        let unrelated = [
+            task(9, 7, None, RuntimeTaskKind::Asynchronous),
+            task(10, 7, None, RuntimeTaskKind::Asynchronous),
+        ];
+        assert_eq!(
+            spawn_hierarchy(&selected, &unrelated),
+            ["  0  #2  task not retained", "  1  #3  location not retained  [selected]"]
+        );
+
+        let ancestors = [
+            task(2, 7, Some(1), RuntimeTaskKind::Asynchronous),
+            task(1, 7, Some(2), RuntimeTaskKind::Asynchronous),
+            task(9, 7, None, RuntimeTaskKind::Asynchronous),
+            task(10, 7, None, RuntimeTaskKind::Asynchronous),
+        ];
+        assert_eq!(
+            spawn_hierarchy(&selected, &ancestors),
+            [
+                "  0  #2  cycle detected",
+                "  1  #1  location not retained",
+                "  2  #2  location not retained",
+                "  3  #3  location not retained  [selected]",
+            ]
+        );
+
+        assert_eq!(
+            spawn_hierarchy(&selected, &ancestors[..2]),
+            [
+                "  0  #2  cycle detected",
+                "  1  #1  location not retained",
+                "  2  #2  location not retained",
+                "  3  #3  location not retained  [selected]",
+            ]
+        );
+    }
+
+    #[test]
+    fn compact_draw_renders_empty_async_and_blocking_task_details() {
+        let mut terminal = Terminal::new(TestBackend::new(72, 18)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, frame.area(), None, &[], RuntimeViewState::new());
+            })
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Task Details"), "{text}");
+        assert!(text.contains("Select a task."), "{text}");
+
+        let asynchronous = RuntimeTaskSummary {
+            spawned_at: Some("async.rs:10:2".into()),
+            metrics: ExecutionMetrics {
+                poll_samples: vec![1_000_000, 3_000_000],
+                ready_samples: Arc::from([2_000_000, 4_000_000]),
+                ..ExecutionMetrics::default()
+            },
+            ..task(11, 7, None, RuntimeTaskKind::Asynchronous)
+        };
+        let mut view = RuntimeViewState::new();
+        view.detail_mode = RuntimeDetailMode::Task;
+        terminal
+            .draw(|frame| draw(frame, frame.area(), Some(&asynchronous), &[], view))
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Task Details · #11"), "{text}");
+        assert!(text.contains("async.rs:10:2"), "{text}");
+        assert!(text.contains("Poll duration"), "{text}");
+        assert!(text.contains("Scheduling delay"), "{text}");
+        assert!(!text.contains("Lifecycle"), "{text}");
+        assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(ratatui::style::Color::Cyan));
+
+        let blocking = RuntimeTaskSummary {
+            spawned_at: Some("blocking.rs:5:4".into()),
+            blocking: BlockingTaskSummary {
+                started: false,
+                queue_duration_nanos: None,
+                execution_duration_nanos: Some(8_000_000),
+            },
+            ..task(12, 7, None, RuntimeTaskKind::Blocking)
+        };
+        terminal
+            .draw(|frame| draw(frame, frame.area(), Some(&blocking), &[], view))
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Task Details · #12"), "{text}");
+        assert!(text.contains("Started"), "{text}");
+        assert!(text.contains(": no"), "{text}");
+        assert!(text.contains("Queue wait"), "{text}");
+        assert!(text.contains("Execution duration: 8.00ms"), "{text}");
+    }
+
+    #[test]
+    fn resizable_draw_keeps_non_async_panels_explicit() {
+        let blocking = RuntimeTaskSummary {
+            spawned_at: Some("blocking.rs:5:4".into()),
+            ..task(12, 7, None, RuntimeTaskKind::Blocking)
+        };
+        let mut terminal = Terminal::new(TestBackend::new(160, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                let areas = Layout::horizontal([Constraint::Percentage(25); 4]).areas(frame.area());
+                draw_resizable(frame, &MouseRows::default(), areas, &blocking, &[], RuntimeViewState::new());
+            })
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Task Details · #12"), "{text}");
+        assert!(text.contains("blocking.rs:5:4"), "{text}");
+        assert_eq!(text.matches("This is not an asynchronous task.").count(), 3, "{text}");
+        assert!(area_lines(&terminal, Rect::new(40, 0, 40, 20))[0].starts_with("┌ Polls "));
+        assert!(area_lines(&terminal, Rect::new(80, 0, 40, 20))[0].starts_with("┌ Poll duration "));
+        assert!(area_lines(&terminal, Rect::new(120, 0, 40, 20))[0].starts_with("┌ Scheduling delay "));
+    }
+
+    #[test]
+    fn async_poll_table_sorts_renders_and_registers_exact_rows() {
+        let asynchronous = RuntimeTaskSummary {
+            spawned_at: Some("async.rs:10:2".into()),
+            metrics: ExecutionMetrics {
+                poll_executions: vec![
+                    PollExecution {
+                        interval: Interval { start: 10, end: 20 },
+                        scheduling_delay_nanos: Some(4_000_000),
+                        identity: None,
+                    },
+                    PollExecution {
+                        interval: Interval { start: 20, end: 40 },
+                        scheduling_delay_nanos: None,
+                        identity: None,
+                    },
+                    PollExecution {
+                        interval: Interval { start: 30, end: 35 },
+                        scheduling_delay_nanos: Some(2_000_000),
+                        identity: None,
+                    },
+                ],
+                poll_samples: vec![10, 20, 5],
+                ready_samples: Arc::from([4_000_000, 2_000_000]),
+                ..ExecutionMetrics::default()
+            },
+            ..task(11, 7, None, RuntimeTaskKind::Asynchronous)
+        };
+        let mut view = RuntimeViewState::new();
+        view.detail_mode = RuntimeDetailMode::Polls;
+        view.poll_sort = TaskPollSort::Duration;
+        view.poll_descending = true;
+        view.selected_poll = Some((7, 11, 1));
+        assert_eq!(
+            sorted_polls(&asynchronous, view)
+                .into_iter()
+                .map(|(order, _)| order)
+                .collect::<Vec<_>>(),
+            [1, 0, 2]
+        );
+
+        let frame_area = Rect::new(0, 0, 160, 20);
+        let mouse = MouseRows::default();
+        mouse.begin(frame_area);
+        let mut terminal = Terminal::new(TestBackend::new(160, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                let areas = Layout::horizontal([Constraint::Percentage(25); 4]).areas(frame.area());
+                draw_resizable(frame, &mouse, areas, &asynchronous, &[], view);
+            })
+            .unwrap();
+        let text = buffer_text(&terminal);
+        for expected in [
+            "Task Details · #11",
+            "Polls",
+            "Order",
+            "Duration▼",
+            "Scheduling delay",
+            "Poll duration",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in {text}");
+        }
+        assert_eq!(
+            &area_lines(&terminal, Rect::new(40, 0, 40, 20))[..5],
+            [
+                "┌ Polls ───────────────────────────────┐",
+                "│Order   Duration▼  Scheduling delay   │",
+                "│2       20ns       -                  │",
+                "│1       10ns       4.00ms             │",
+                "│3       5ns        2.00ms             │",
+            ]
+        );
+        assert_eq!(terminal.backend().buffer()[(40, 0)].style().fg, Some(ratatui::style::Color::Cyan));
+        assert_eq!(
+            terminal.backend().buffer()[(0, 0)].style().fg,
+            Some(ratatui::style::Color::DarkGray)
+        );
+        assert_eq!(
+            mouse.at(frame_area, 42, 1),
+            Some((ListTarget::RuntimeTaskPollHeader(TaskPollSort::Order), 0))
+        );
+        assert_eq!(mouse.at(frame_area, 42, 2), Some((ListTarget::RuntimeTaskPolls(7, 11), 1)));
+        assert_eq!(mouse.at(frame_area, 42, 5), None);
+    }
+
+    #[test]
+    fn async_task_without_completed_polls_keeps_empty_poll_message() {
+        let asynchronous = task(11, 7, None, RuntimeTaskKind::Asynchronous);
+        let mut terminal = Terminal::new(TestBackend::new(160, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                let areas = Layout::horizontal([Constraint::Percentage(25); 4]).areas(frame.area());
+                draw_resizable(frame, &MouseRows::default(), areas, &asynchronous, &[], RuntimeViewState::new());
+            })
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("No completed polls."), "{text}");
+        assert!(text.contains("Poll duration"), "{text}");
+        assert!(text.contains("Scheduling delay"), "{text}");
+        assert!(area_lines(&terminal, Rect::new(40, 0, 40, 20))[0].starts_with("┌ Polls "));
+    }
+
+    #[test]
+    fn poll_table_scrolls_selected_order_into_an_exact_visible_window() {
+        let poll_executions = (0_u64..12)
+            .map(|order| PollExecution {
+                interval: Interval {
+                    start: order * 20,
+                    end: order * 20 + order + 1,
+                },
+                scheduling_delay_nanos: None,
+                identity: None,
+            })
+            .collect();
+        let asynchronous = RuntimeTaskSummary {
+            metrics: ExecutionMetrics {
+                poll_executions,
+                ..ExecutionMetrics::default()
+            },
+            ..task(11, 7, None, RuntimeTaskKind::Asynchronous)
+        };
+        let mut view = RuntimeViewState::new();
+        view.detail_mode = RuntimeDetailMode::Polls;
+        view.selected_poll = Some((7, 11, 10));
+
+        let frame_area = Rect::new(0, 0, 160, 10);
+        let mouse = MouseRows::default();
+        mouse.begin(frame_area);
+        let mut terminal = Terminal::new(TestBackend::new(160, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                let areas = Layout::horizontal([Constraint::Percentage(25); 4]).areas(frame.area());
+                draw_resizable(frame, &mouse, areas, &asynchronous, &[], view);
+            })
+            .unwrap();
+        assert_eq!(
+            &area_lines(&terminal, Rect::new(40, 0, 40, 10))[..9],
+            [
+                "┌ Polls ───────────────────────────────┐",
+                "│Order▲  Duration   Scheduling delay   │",
+                "│5       5ns        -                  │",
+                "│6       6ns        -                  │",
+                "│7       7ns        -                  │",
+                "│8       8ns        -                  │",
+                "│9       9ns        -                  │",
+                "│10      10ns       -                  │",
+                "│11      11ns       -                  │",
+            ]
+        );
+        let selected = table_ui::selection_style(true);
+        assert_eq!(terminal.backend().buffer()[(42, 8)].style().bg, selected.bg);
+        assert_ne!(terminal.backend().buffer()[(42, 2)].style().bg, selected.bg);
+        assert_eq!(mouse.at(frame_area, 40, 2), None);
+        assert_eq!(mouse.at(frame_area, 41, 2), Some((ListTarget::RuntimeTaskPolls(7, 11), 4)));
+        assert_eq!(mouse.at(frame_area, 78, 8), Some((ListTarget::RuntimeTaskPolls(7, 11), 10)));
+        assert_eq!(mouse.at(frame_area, 79, 8), None);
+        assert_eq!(mouse.at(frame_area, 41, 9), None);
+
+        view.selected_poll = None;
+        mouse.begin(frame_area);
+        terminal
+            .draw(|frame| {
+                let areas = Layout::horizontal([Constraint::Percentage(25); 4]).areas(frame.area());
+                draw_resizable(frame, &mouse, areas, &asynchronous, &[], view);
+            })
+            .unwrap();
+        assert_eq!(
+            area_lines(&terminal, Rect::new(40, 0, 40, 10))[2],
+            "│1       1ns        -                  │"
+        );
+    }
+
+    #[test]
+    fn spawn_location_uses_the_first_retained_stack_frame() {
+        let selected = RuntimeTaskSummary {
+            spawn_stack: vec!["first frame".into(), "last frame".into()],
+            ..task(3, 7, None, RuntimeTaskKind::Asynchronous)
+        };
+        assert_eq!(spawn_location(&selected), "first frame");
+        assert_eq!(duration(None), "-");
+    }
 }

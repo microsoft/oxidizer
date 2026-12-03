@@ -146,6 +146,32 @@ mod tests {
     }
 
     #[test]
+    fn runtime_progress_is_reported_when_other_sources_are_also_present() {
+        let unrelated = SourceSnapshot {
+            id: seismograph::snapshot::SourceId::new(999),
+            name: "unrelated".into(),
+            schema_version: 1,
+            data: Vec::new(),
+        };
+        let mut runtime = runtime_source();
+        runtime.data.clear();
+        let mut phases = Vec::new();
+
+        let error = super::prepare_with_progress(
+            DecodedSnapshot {
+                sources: vec![unrelated, runtime],
+                ..DecodedSnapshot::default()
+            },
+            &mut |phase| phases.push(phase),
+        )
+        .err()
+        .unwrap();
+
+        assert!(error.starts_with("invalid runtime source payload:"), "{error}");
+        assert!(phases.iter().any(|phase| matches!(phase, super::Phase::DecodeRuntime)));
+    }
+
+    #[test]
     fn filtering_a_resize_preserves_the_original_thread_lifetime_relationship() {
         use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 

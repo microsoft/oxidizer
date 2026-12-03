@@ -105,3 +105,30 @@ fn format_decimal(value: u64, unit: u64, suffix: &str) -> String {
     let hundredths = value % unit * 100 / unit;
     format!("{whole}.{hundredths:02} {suffix}")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::format_bytes;
+
+    #[test]
+    fn byte_formatting_uses_binary_unit_boundaries() {
+        const GIBIBYTE: u64 = 1_024 * 1_024 * 1_024;
+        assert_eq!(
+            [999, 1_023, 1_024, 1_025, 1_048_575, 1_048_576, 1_073_741_823, 1_073_741_824,].map(format_bytes),
+            [
+                "999 B",
+                "1023 B",
+                "1.00 KiB",
+                "1.00 KiB",
+                "1023.99 KiB",
+                "1.00 MiB",
+                "1023.99 MiB",
+                "1.00 GiB",
+            ]
+        );
+        assert_eq!(format_bytes(3 * 1_024 + 512), "3.50 KiB");
+        let one_hundredth = GIBIBYTE.div_ceil(100);
+        assert_eq!(format_bytes(GIBIBYTE + one_hundredth - 1), "1.00 GiB");
+        assert_eq!(format_bytes(2 * GIBIBYTE - 2), "1.99 GiB");
+    }
+}

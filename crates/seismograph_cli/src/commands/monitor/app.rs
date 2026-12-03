@@ -1798,6 +1798,8 @@ impl App {
 
     pub(super) fn poll_snapshot_capture(&mut self) -> bool {
         let mut changed = false;
+        // Every loop exit returns from the function, so the loop expression never yields a bool that can be negated.
+        // #[gamma::skip(bool_expr.negate, reason = "All loop exits use return; the loop expression never produces a value for the inserted negation.")]
         loop {
             let message = match receive_capture_message(self.capture_receiver.as_ref()) {
                 Ok(Some(message)) => message,
@@ -2043,10 +2045,16 @@ impl App {
         F: FnOnce() -> Result<Discovery, super::Error> + Send + 'static,
     {
         let (sender, receiver) = unbounded();
-        match thread::Builder::new().name("seismograph-discovery".into()).spawn(move || {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "This internal worker name is not read by the application or surfaced in CLI output; it only labels operating-system diagnostics.")]
+        let result = thread::Builder::new().name("seismograph-discovery".into()).spawn(move || {
             let result = discover().map_err(|error| error.to_string());
             let _receiver_closed = sender.send(result);
-        }) {
+        });
+        self.finish_start_discovery(receiver, result.map(|_worker| ()))
+    }
+
+    fn finish_start_discovery(&mut self, receiver: Receiver<Result<Discovery, String>>, result: std::io::Result<()>) -> bool {
+        match result {
             Ok(_worker) => {
                 self.discovery_receiver = Some(receiver);
                 false
@@ -2064,10 +2072,20 @@ impl App {
         F: FnOnce(&MonitorDescriptor) -> Result<RecorderUpdate, super::Error> + Send + 'static,
     {
         let (sender, receiver) = unbounded();
-        match thread::Builder::new().name("seismograph-statistics".into()).spawn(move || {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "This internal worker name is not read by the application or surfaced in CLI output; it only labels operating-system diagnostics.")]
+        let result = thread::Builder::new().name("seismograph-statistics".into()).spawn(move || {
             let result = recorder_statistics(&descriptor).map_err(|error| error.to_string());
             let _receiver_closed = sender.send(result);
-        }) {
+        });
+        self.finish_start_recorder_statistics(receiver, result.map(|_worker| ()))
+    }
+
+    fn finish_start_recorder_statistics(
+        &mut self,
+        receiver: Receiver<Result<RecorderUpdate, String>>,
+        result: std::io::Result<()>,
+    ) -> bool {
+        match result {
             Ok(_worker) => {
                 self.statistics_receiver = Some(receiver);
                 false
@@ -2203,6 +2221,8 @@ fn activity_rate(previous_total: u64, current_total: u64, elapsed: Duration) -> 
 }
 
 fn handle_allocation_key(code: KeyCode, view: &mut AllocationViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
     let total = snapshot.map_or(0, |snapshot| super::allocation_ui::total(snapshot, view.events));
     if matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End) {
         super::grid::navigate(code, &mut view.selected, total);
@@ -2280,6 +2300,8 @@ fn navigate_primitive(code: KeyCode, view: &mut PrimitiveViewState, total: usize
 fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
     match code {
         KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+            // Grid navigation maps both zero and one row to selection index zero.
+            // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
             let total = snapshot.map_or(0, |snapshot| super::primitive_ui::total(snapshot, *view));
             navigate_primitive(code, view, total);
         }
@@ -2323,6 +2345,8 @@ fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: 
                     view.hotspot_sort = cycle(
                         view.hotspot_sort,
                         &[PrimitiveHotspotSort::Events, PrimitiveHotspotSort::Location],
+                        // A two-element cycle has the same next and previous value.
+                        // #[gamma::skip(bool_expr.negate, reason = "Primitive hotspot sorting has exactly two values, so reversing the cycle direction selects the same other value.")]
                         forward,
                     );
                     view.reset_hotspots();
@@ -2354,6 +2378,8 @@ fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: 
 }
 
 fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
     let count = snapshot.map_or(0, |snapshot| super::thread_ui::total(snapshot, view.focus));
     match code {
         KeyCode::Enter => {
@@ -2478,7 +2504,11 @@ fn cycle_thread_sort(view: &mut ThreadViewState, forward: bool) {
     reason = "one key dispatcher keeps dependent runtime selections and drilldown resets atomic"
 )]
 fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    // Runtime selection maps both zero and one runtime to index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot enable runtime cycling because the guard still requires more than one runtime.")]
     let runtime_count = snapshot.map_or(0, super::runtime_model_ui::runtime_count);
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any selection because both have last index zero after saturating_sub.")]
     let count = snapshot.map_or(0, |snapshot| super::runtime_model_ui::total(snapshot, *view, view.section));
     match code {
         KeyCode::Char('[') if runtime_count > 1 => {
@@ -2741,17 +2771,21 @@ pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, vi
                 .end
                 .saturating_sub(left.interval.start)
                 .cmp(&right.interval.end.saturating_sub(right.interval.start)),
-            TaskPollSort::SchedulingDelay => match (left.scheduling_delay_nanos, right.scheduling_delay_nanos) {
-                (Some(left), Some(right)) => left.cmp(&right),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            },
+            TaskPollSort::SchedulingDelay => compare_scheduling_delays(left.scheduling_delay_nanos, right.scheduling_delay_nanos),
         };
         let ordering = if view.poll_descending { ordering.reverse() } else { ordering };
         ordering.then_with(|| left_order.cmp(right_order))
     });
     polls.into_iter().map(|(order, _)| order).collect()
+}
+
+fn compare_scheduling_delays(left: Option<u64>, right: Option<u64>) -> std::cmp::Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => left.cmp(&right),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
 }
 
 fn handle_runtime_task_key(
@@ -2776,6 +2810,8 @@ fn handle_runtime_task_key(
         return snapshot.is_some_and(|snapshot| super::task_events_model_ui::handle_key(code, modifiers, &mut view.events, snapshot));
     }
     // Group scrolling does not need task details or formatted event histories.
+    // In Group mode, every path except `e` ignores the task value; skipping this lookup changes only unused work.
+    // #[gamma::skip(cond.always_false, reason = "For Group keys other than e, all later task-dependent branches are bypassed and the task value is unused; e already makes this predicate false.")]
     let task = if view.detail_mode == RuntimeDetailMode::Group && code != KeyCode::Char('e') {
         None
     } else {
@@ -2853,6 +2889,8 @@ fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &supe
     let position = match code {
         KeyCode::Up => selected.unwrap_or(0).saturating_sub(1),
         KeyCode::Down => selected.map_or(0, |selected| advance_selection(selected, orders.len())),
+        // Both zero and one saturate to zero after subtracting the multi-row page size.
+        // #[gamma::skip(literal.int_increment, reason = "PAGE_SIZE is greater than one, so changing the None fallback from zero to one still saturates to position zero.")]
         KeyCode::PageUp => selected.unwrap_or(0).saturating_sub(super::grid::PAGE_SIZE),
         KeyCode::PageDown => selected.unwrap_or(0).saturating_add(super::grid::PAGE_SIZE).min(orders.len() - 1),
         KeyCode::Home => 0,
@@ -2869,6 +2907,8 @@ fn handle_io_key(code: KeyCode, view: &mut IoViewState, snapshot: Option<&Captur
         IoFocus::Resources => &mut view.resource_selected,
         IoFocus::Operations => &mut view.operation_selected,
     };
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
     let count = snapshot.map_or(0, |snapshot| super::io_ui::total(snapshot, view.focus));
     if super::grid::navigate(code, selected, count) {
         if view.focus == IoFocus::Resources {
@@ -2943,6 +2983,8 @@ fn handle_cache_key(code: KeyCode, view: &mut CacheViewState, snapshot: Option<&
         CacheFocus::Tiers => &mut view.tier_selected,
         CacheFocus::Operations => &mut view.operation_selected,
     };
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
     let count = snapshot.map_or(0, |snapshot| super::cache_ui::total(snapshot, view.focus));
     if super::grid::navigate(code, selected, count) {
         if view.focus == CacheFocus::Tiers {
@@ -2982,6 +3024,8 @@ fn handle_cache_key(code: KeyCode, view: &mut CacheViewState, snapshot: Option<&
                     view.operation_sort = cycle(
                         view.operation_sort,
                         &[CacheOperationSort::Outcome, CacheOperationSort::Events],
+                        // A two-element cycle has the same next and previous value.
+                        // #[gamma::skip(bool_expr.negate, reason = "Cache outcome sorting has exactly two values, so reversing the cycle direction selects the same other value.")]
                         forward,
                     );
                     view.operation_selected = 0;
@@ -3005,6 +3049,8 @@ fn handle_cache_key(code: KeyCode, view: &mut CacheViewState, snapshot: Option<&
 }
 
 fn handle_hotspot_key(code: KeyCode, view: &mut HotspotViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
+    // Grid navigation maps both zero and one row to selection index zero.
+    // #[gamma::skip(literal.int_increment, reason = "Changing either empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
     let count = snapshot.map_or(0, |snapshot| snapshot.hotspots().map_or(0, |report| report.findings.len()));
     if super::grid::navigate(code, &mut view.selected, count) {
         return true;

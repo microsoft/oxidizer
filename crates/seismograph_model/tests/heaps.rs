@@ -129,6 +129,7 @@ fn owner_wrappers_keep_freshness_and_normalize_recorder_threads() {
     let observation = |generation, thread_id| native::Observation {
         generation,
         thread_id,
+        slabs_complete: true,
         ..native::Observation::EMPTY
     };
     let native = Snapshot {
@@ -169,7 +170,12 @@ fn owner_wrappers_keep_freshness_and_normalize_recorder_threads() {
                 active: false,
                 source: mimalloc::ObservationSource::Published,
                 observation: Some(mimalloc::Observation {
+                    session_id: 5,
+                    round: 6,
                     thread_id: 9,
+                    captured_nanos: 7,
+                    pages_complete: true,
+                    free_lists_complete: true,
                     ..mimalloc::Observation::EMPTY
                 }),
             }],
@@ -199,17 +205,26 @@ fn owner_wrappers_keep_freshness_and_normalize_recorder_threads() {
         ]
     );
     assert_eq!((native.summary().current_owners(), native.summary().stale_owners()), (1, 0));
-    assert_eq!(native.owners()[1].observation().unwrap().classes().len(), native::CLASS_COUNT);
+    let native_observation = native.owners()[1].observation().unwrap();
+    assert!(native_observation.slabs_complete());
+    assert_eq!(native_observation.classes().len(), native::CLASS_COUNT);
     let owner = &mimalloc.owners()[0];
+    let observation = owner.observation().unwrap();
     assert_eq!(
         (
             owner.freshness(),
-            owner.observation().unwrap().thread_id(),
-            owner.observation().unwrap().classes().len(),
+            observation.thread_id(),
+            observation.classes().len(),
             mimalloc.summary().exited_owners(),
         ),
         (native::Freshness::PreviousLease, Some(ThreadId::new(9)), mimalloc::CLASS_COUNT, 1)
     );
+    assert_eq!(
+        (observation.session_id(), observation.round(), observation.captured_nanos()),
+        (5, 6, 7)
+    );
+    assert!(observation.pages_complete());
+    assert!(observation.free_lists_complete());
 }
 
 #[test]
@@ -236,6 +251,7 @@ fn incomplete_native_inventory_keeps_busy_stale_evidence_but_not_as_a_current_ow
                         round: 11,
                         thread_id: 27,
                         captured_nanos: 50,
+                        slabs_complete: false,
                         ..native::Observation::EMPTY
                     }),
                 },
@@ -279,7 +295,76 @@ fn incomplete_native_inventory_keeps_busy_stale_evidence_but_not_as_a_current_ow
     assert_eq!((source.session_id(), source.round(), source.captured_nanos()), (7, 12, 80));
     assert_eq!((previous.session_id(), previous.round(), previous.captured_nanos()), (6, 11, 50));
     assert_eq!(previous.thread_id(), Some(ThreadId::new(27)));
+    assert!(!previous.slabs_complete());
     assert!(heap.owners()[1].observation().is_none());
+}
+
+#[test]
+fn mimalloc_summary_counts_current_busy_unobserved_and_unavailable_owners() {
+    let snapshot = Snapshot {
+        header: Header {
+            session_id: 10,
+            round: 20,
+            owner_count: 4,
+            owners_complete: true,
+            ..Header::default()
+        },
+        backend: BackendState::Mimalloc(mimalloc::State {
+            owners: vec![
+                mimalloc::Owner {
+                    id: 1,
+                    active: true,
+                    source: mimalloc::ObservationSource::Published,
+                    observation: Some(mimalloc::Observation {
+                        session_id: 10,
+                        round: 20,
+                        pages_complete: false,
+                        free_lists_complete: false,
+                        ..mimalloc::Observation::EMPTY
+                    }),
+                },
+                mimalloc::Owner {
+                    id: 2,
+                    active: true,
+                    source: mimalloc::ObservationSource::Busy,
+                    observation: None,
+                },
+                mimalloc::Owner {
+                    id: 3,
+                    active: true,
+                    source: mimalloc::ObservationSource::Unobserved,
+                    observation: None,
+                },
+                mimalloc::Owner {
+                    id: 4,
+                    active: true,
+                    source: mimalloc::ObservationSource::Unavailable,
+                    observation: None,
+                },
+            ],
+            global: mimalloc::GlobalState::default(),
+        }),
+    };
+    let model = Model::from_snapshot(DecodedSnapshot {
+        sources: vec![source_snapshot(source::MIMALLOC_ID, &snapshot)],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let summary = model.heaps().mimalloc().unwrap().summary();
+    assert_eq!(
+        (
+            summary.active_owners(),
+            summary.exited_owners(),
+            summary.current_owners(),
+            summary.busy_owners(),
+            summary.unobserved_owners(),
+            summary.unavailable_owners(),
+        ),
+        (4, 0, 1, 1, 1, 1)
+    );
+    let observation = model.heaps().mimalloc().unwrap().owners()[0].observation().unwrap();
+    assert!(!observation.pages_complete());
+    assert!(!observation.free_lists_complete());
 }
 
 #[test]
@@ -313,6 +398,14 @@ fn allocator_source_failures_are_explicit_and_keep_codec_causes() {
             .contains("mimalloc source contains a snmalloc allocator payload")
     );
 
+    let mimalloc = source_snapshot(source::MIMALLOC_ID, &mimalloc_snapshot());
+    let duplicate = Model::from_snapshot(DecodedSnapshot {
+        sources: vec![mimalloc.clone(), mimalloc.clone()],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap_err();
+    assert!(duplicate.to_string().contains("multiple mimalloc sources"));
+
     let mut unsupported = native.clone();
     unsupported.schema_version = snapshot::SCHEMA_VERSION - 1;
     let unsupported = Model::from_snapshot(DecodedSnapshot {
@@ -323,6 +416,16 @@ fn allocator_source_failures_are_explicit_and_keep_codec_causes() {
     assert!(unsupported.to_string().contains("unsupported allocator source schema"));
 
     let mut malformed = native;
+    malformed.data.pop();
+    let malformed = Model::from_snapshot(DecodedSnapshot {
+        sources: vec![malformed],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap_err();
+    assert!(malformed.to_string().contains("invalid allocator source payload"));
+    assert!(std::error::Error::source(&malformed).is_some());
+
+    let mut malformed = mimalloc;
     malformed.data.pop();
     let malformed = Model::from_snapshot(DecodedSnapshot {
         sources: vec![malformed],

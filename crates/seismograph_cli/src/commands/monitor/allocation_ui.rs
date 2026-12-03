@@ -140,6 +140,7 @@ impl HotspotRow {
             stack_id: hotspot.stack_id(),
             allocations,
             allocated: hotspot.allocated_bytes(),
+            // #[gamma::skip(literal.int_decrement, tag = "equivalent", reason = "Every hotspot is created from at least one allocation, so max(0) and max(1) have the same nonzero divisor.")]
             average: hotspot.allocated_bytes() / allocations.max(1),
             maximum: hotspot.maximum_bytes(),
             unmatched: hotspot.live_allocations(),
@@ -164,6 +165,8 @@ fn first_location(snapshot: &CapturedSnapshot, stack_id: Option<&StackId>, filte
     format(&addresses.iter().map(|address| address.get()).collect::<Vec<_>>(), &lookups, filter)
         .into_iter()
         .next()
+        // #[gamma::skip(literal.str_to_empty, tag = "equivalent", reason = "A stored stack ID always names a nonempty stack, and both stack formatters return at least one row for nonempty input.")]
+        // #[gamma::skip(literal.str_to_xyzzy, tag = "equivalent", reason = "A stored stack ID always names a nonempty stack, and both stack formatters return at least one row for nonempty input.")]
         .unwrap_or_else(|| "No application frames after filtering".into())
 }
 
@@ -274,6 +277,7 @@ pub(super) fn draw(
     unavailable: Option<&str>,
     view: AllocationViewState,
 ) {
+    // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Every Ratatui render operation below is a no-op when both rectangles are empty.")]
     if areas.iter().all(|area| area.is_empty()) {
         return;
     }
@@ -282,6 +286,7 @@ pub(super) fn draw(
         .and_then(|snapshot| draw_capture(frame, mouse, areas, snapshot, view));
     if let Err(error) = result {
         for (area, title) in areas.into_iter().zip(["Allocation Hotspots", "Stack Trace"]) {
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Rendering the same error widget into an empty Ratatui rectangle has no effect.")]
             if !area.is_empty() {
                 grid::draw_message(frame, area, format!(" {title} "), &error, true);
             }
@@ -304,6 +309,8 @@ fn draw_capture(
     let Queries { records, hotspots, detail } = &mut *queries;
     let model = snapshot.model().allocations();
     if view.events {
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "This grid has one fixed source and one fixed chronological ordering, so its cache key values are arbitrary identities.")]
+        // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "The chronological comparator is fixed and does not consult the cache's ordering identity.")]
         let page = records.load(
             Source::single(0),
             0,
@@ -312,6 +319,10 @@ fn draw_capture(
             |left, right| left.ordinal.cmp(&right.ordinal),
             view.selected,
         );
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "The only record column always fills the table's inner width, regardless of which equal-or-larger rectangle width supplies the constraint.")]
+        // #[gamma::skip(literal.int_decrement, tag = "equivalent", reason = "The only record column always fills the table's inner width, so reducing its already full-width constraint is clamped identically.")]
+        // #[gamma::skip(literal.int_to_zero, tag = "equivalent", reason = "The only record column always fills the table's inner width, so its requested constraint is not observable.")]
+        // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "Event presentation uses usize::MAX as its sort column, so the sole column cannot display a sort marker.")]
         let columns = [Column {
             heading: "Record",
             width: areas[0].width.saturating_sub(2),
@@ -325,9 +336,11 @@ fn draw_capture(
             draw_record_detail(frame, areas[1], snapshot, page.selected(view.selected), detail, view)?;
         }
     } else {
+        // #[gamma::skip(relational.eq_to_ne, tag = "equivalent", reason = "The two filter modes only require distinct cache keys; inverting the Boolean swaps the keys without merging them.")]
         let filter_key = u64::from(view.stack_filter == AllocationStackFilter::Application);
         let page = hotspots.load(
             Source::single(filter_key),
+            // #[gamma::skip(expr.increment, tag = "equivalent", reason = "Adding one to every sort cache key preserves the one-to-one mapping between all six sort modes.")]
             sort_index(view.sort),
             view.descending,
             || {
@@ -376,6 +389,7 @@ fn presentation<'a, T>(snapshot: &CapturedSnapshot, columns: &'a [Column<T>], vi
             "No allocation stacks captured. Enable recording and backtraces, then take a new snapshot."
         },
         columns,
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "The event table's only column is not sortable, so selecting its index cannot display a sort marker.")]
         sort: if view.events { usize::MAX } else { sort_index(view.sort) },
         descending: view.descending,
         selected: view.selected,
@@ -447,6 +461,7 @@ fn draw_hotspot_detail(
         return Ok(());
     };
     let frames = detail(snapshot, cached, row.stack_id.as_ref(), true)?.frames(view.stack_filter);
+    // #[gamma::skip(literal.int_decrement, tag = "equivalent", reason = "The bordered paragraph clips any extra selected row to the same inner height.")]
     let visible = usize::from(area.height.saturating_sub(2));
     let scroll = view.stack_scroll.min(frames.len().saturating_sub(visible));
     let lines = if frames.is_empty() {
@@ -481,15 +496,272 @@ fn draw_hotspot_detail(
 
 #[cfg(test)]
 mod tests {
-    use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
+    use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
     use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
     use seismograph::recorder::thread::ThreadId;
+    use seismograph::snapshot::{DecodedSnapshot, Symbol};
 
     use super::*;
 
+    fn allocation(id: u64, event_thread: u64, address: u64, size: u64) -> Allocation {
+        Allocation {
+            allocation_id: AllocationId::new(id),
+            event_thread_id: EventThreadId::new(event_thread),
+            heap_id: HeapId::new(9),
+            heap_kind: HeapKind::General,
+            freed_after_heap_release: false,
+            address: Address::new(address),
+            size,
+            alignment: 16,
+        }
+    }
+
+    fn event(index: usize, kind: EventKind, payload: EventPayload, address: u64) -> Event {
+        Event {
+            thread_id: ThreadId::new(u64::try_from(index).unwrap() + 11),
+            sequence: EventSequence::new(u64::try_from(index).unwrap() + 1),
+            timestamp: EventTimestamp::from_ticks(u64::try_from(index).unwrap() + 1),
+            kind,
+            payload,
+            call_stack: vec![Address::new(address)],
+        }
+    }
+
+    fn prepared_snapshot(events: Vec<Event>, symbols: Vec<Symbol>) -> Box<CapturedSnapshot> {
+        super::super::snapshot::prepare(DecodedSnapshot {
+            events: Events {
+                total_events: u64::try_from(events.len()).unwrap(),
+                events,
+                ..Events::default()
+            },
+            symbols,
+            ..DecodedSnapshot::default()
+        })
+        .unwrap()
+    }
+
+    fn snapshot() -> Box<CapturedSnapshot> {
+        let initial = allocation(5, 22, 0x1000, 64);
+        let raw = [
+            (EventKind::Allocation, EventPayload::Allocation(initial), 0x100),
+            (
+                EventKind::Reallocation,
+                EventPayload::Reallocation(Reallocation {
+                    allocation_id: initial.allocation_id,
+                    heap_id: initial.heap_id,
+                    heap_kind: initial.heap_kind,
+                    old_address: initial.address,
+                    new_address: Address::new(0x2000),
+                    old_size: initial.size,
+                    new_size: 128,
+                    alignment: initial.alignment,
+                }),
+                0x200,
+            ),
+            (
+                EventKind::Deallocation,
+                EventPayload::Allocation(allocation(5, 33, 0x2000, 128)),
+                0x300,
+            ),
+            (
+                EventKind::Deallocation,
+                EventPayload::Allocation(allocation(99, 44, 0x9000, 32)),
+                0x400,
+            ),
+        ];
+        super::super::snapshot::prepare(DecodedSnapshot {
+            events: Events {
+                total_events: 5,
+                lost_events: 1,
+                events: raw
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (kind, payload, address))| event(index, kind, payload, address))
+                    .collect(),
+                ..Events::default()
+            },
+            symbols: [0x100, 0x200, 0x300, 0x400]
+                .into_iter()
+                .map(|address| Symbol {
+                    address: Address::new(address),
+                    name: Some(format!("app::frame_{address:x}")),
+                    filename: Some(format!("src/frame_{address:x}.rs")),
+                    line: Some(u32::try_from(address).unwrap()),
+                    column: None,
+                })
+                .collect(),
+            ..DecodedSnapshot::default()
+        })
+        .unwrap()
+    }
+
+    fn unmatched_snapshot() -> Box<CapturedSnapshot> {
+        let allocation = allocation(1, 21, 0x1000, 64);
+        let orphan_resize = Reallocation {
+            allocation_id: AllocationId::new(99),
+            heap_id: HeapId::new(9),
+            heap_kind: HeapKind::General,
+            old_address: Address::new(0x5000),
+            new_address: Address::new(0x6000),
+            old_size: 32,
+            new_size: 48,
+            alignment: 16,
+        };
+        prepared_snapshot(
+            vec![
+                event(0, EventKind::Allocation, EventPayload::Allocation(allocation), 0x100),
+                event(1, EventKind::Reallocation, EventPayload::Reallocation(orphan_resize), 0x200),
+            ],
+            [(0x100, "app::allocate"), (0x200, "app::resize_without_allocation")]
+                .into_iter()
+                .map(|(address, name)| Symbol {
+                    address: Address::new(address),
+                    name: Some(name.into()),
+                    filename: Some("src/allocation.rs".into()),
+                    line: Some(7),
+                    column: None,
+                })
+                .collect(),
+        )
+    }
+
+    fn repeated_hotspot_snapshot(symbol: &str) -> Box<CapturedSnapshot> {
+        prepared_snapshot(
+            vec![
+                event(
+                    0,
+                    EventKind::Allocation,
+                    EventPayload::Allocation(allocation(1, 21, 0x1000, 64)),
+                    0x100,
+                ),
+                event(
+                    1,
+                    EventKind::Allocation,
+                    EventPayload::Allocation(allocation(2, 22, 0x2000, 128)),
+                    0x100,
+                ),
+            ],
+            vec![Symbol {
+                address: Address::new(0x100),
+                name: Some(symbol.into()),
+                filename: Some("src/allocation.rs".into()),
+                line: Some(7),
+                column: None,
+            }],
+        )
+    }
+
+    fn multi_frame_snapshot() -> Box<CapturedSnapshot> {
+        let mut allocation = event(
+            0,
+            EventKind::Allocation,
+            EventPayload::Allocation(allocation(1, 21, 0x1000, 64)),
+            0x100,
+        );
+        allocation.call_stack = (0x100..0x106).map(Address::new).collect();
+        prepared_snapshot(
+            vec![allocation],
+            (0x100..0x106)
+                .map(|address| Symbol {
+                    address: Address::new(address),
+                    name: Some(format!("app::frame_{address:x}")),
+                    filename: Some("src/allocation.rs".into()),
+                    line: Some(u32::try_from(address - 0xff).unwrap()),
+                    column: None,
+                })
+                .collect(),
+        )
+    }
+
+    fn mixed_hotspot_snapshot() -> Box<CapturedSnapshot> {
+        prepared_snapshot(
+            vec![
+                event(
+                    0,
+                    EventKind::Allocation,
+                    EventPayload::Allocation(allocation(1, 21, 0x1000, 10)),
+                    0x100,
+                ),
+                event(
+                    1,
+                    EventKind::Allocation,
+                    EventPayload::Allocation(allocation(2, 22, 0x2000, 10)),
+                    0x100,
+                ),
+                event(
+                    2,
+                    EventKind::Allocation,
+                    EventPayload::Allocation(allocation(3, 23, 0x3000, 100)),
+                    0x200,
+                ),
+            ],
+            [(0x100, "app::many_small"), (0x200, "app::one_large")]
+                .into_iter()
+                .map(|(address, name)| Symbol {
+                    address: Address::new(address),
+                    name: Some(name.into()),
+                    filename: Some("src/allocation.rs".into()),
+                    line: Some(7),
+                    column: None,
+                })
+                .collect(),
+        )
+    }
+
+    fn view(events: bool) -> AllocationViewState {
+        AllocationViewState {
+            events,
+            sort: AllocationSort::Allocations,
+            descending: true,
+            selected: 0,
+            stack_scroll: 0,
+            stack_filter: AllocationStackFilter::Application,
+        }
+    }
+
+    fn hotspot_row(values: [u64; 6]) -> HotspotRow {
+        HotspotRow {
+            stack_id: None,
+            allocations: values[0],
+            allocated: values[1],
+            average: values[2],
+            maximum: values[3],
+            unmatched: values[4],
+            unmatched_bytes: values[5],
+            location: "src/lib.rs:1".into(),
+        }
+    }
+
+    fn output(terminal: &Terminal<TestBackend>) -> String {
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
+    fn fingerprint(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+
+    fn render(snapshot: Option<&CapturedSnapshot>, unavailable: Option<&str>, areas: [Rect; 2], view: AllocationViewState) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(110, 20)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, snapshot, unavailable, view))
+            .unwrap();
+        output(&terminal)
+    }
+
     #[test]
     fn allocation_origin_uses_the_lifetime_recorder_thread() {
-        let snapshot = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
+        let snapshot = super::super::snapshot::prepare(DecodedSnapshot {
             events: Events {
                 events: vec![Event {
                     thread_id: ThreadId::new(11),
@@ -510,12 +782,504 @@ mod tests {
                 }],
                 ..Events::default()
             },
-            ..seismograph::snapshot::DecodedSnapshot::default()
+            ..DecodedSnapshot::default()
         })
         .unwrap();
         let allocations = snapshot.model().allocations();
         let row = RecordRow::new(allocations, allocations.records().next().unwrap());
         assert_eq!((row.actor_thread, row.origin), (22, 11));
         assert!(row.details()[1].contains("origin recorder log 11"));
+    }
+
+    #[test]
+    fn allocation_records_render_operation_correlation_storage_and_details() {
+        let snapshot = snapshot();
+        let allocations = snapshot.model().allocations();
+        let rows = allocations
+            .records()
+            .map(|record| RecordRow::new(allocations, record))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows.iter().map(|row| row.operation).collect::<Vec<_>>(),
+            ["alloc", "resize", "free", "free"]
+        );
+        assert!(rows[0].label().contains("64 B @ 0x1000"));
+        assert!(rows[1].label().contains("64 -> 128 B @ 0x1000 -> 0x2000"));
+        assert!(rows[1].details().iter().any(|line| line.contains("moved")));
+        assert!(rows[2].correlation.contains("matched retained allocation/free pair"));
+        assert!(rows[3].correlation.contains("orphan free"));
+        assert_eq!(rows[0].details().len(), 4);
+        assert_eq!(rows[1].details().len(), 5);
+        assert!(rows[0].details()[2].contains("alignment 16 B"));
+        assert!(rows[0].details()[3].contains("Pairing uses timestamp"));
+    }
+
+    #[test]
+    fn allocation_rows_distinguish_unmatched_allocations_and_orphan_resizes() {
+        let snapshot = unmatched_snapshot();
+        let allocations = snapshot.model().allocations();
+        let rows = allocations
+            .records()
+            .map(|record| RecordRow::new(allocations, record))
+            .collect::<Vec<_>>();
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].label(),
+            "alloc · - #21 · 64 B @ 0x1000 · selection #1 · unmatched allocation evidence (NOT proven live)"
+        );
+        assert_eq!(
+            rows[1].label(),
+            "resize · - #12 · 32 -> 48 B @ 0x5000 -> 0x6000 · selection #2 · orphan resize (no retained allocation)"
+        );
+        assert_eq!(
+            rows[1].details(),
+            [
+                "Operation: resize · actor recorder thread 12 (-) · sequence 2",
+                "Selection lifetime #2 · origin recorder log 12 · orphan resize (no retained allocation)",
+                "Address 0x6000 · requested 48 B · alignment 16 B · recorded heap key 9",
+                "Addresses and source correlation keys may repeat. Pairing uses timestamp, recorder thread, then sequence order, not global lifetime identity.",
+                "Resize: 0x5000 / 32 B -> 0x6000 / 48 B · moved",
+            ]
+        );
+        assert_eq!(find_address(&snapshot, 0x5000), Ok(1));
+    }
+
+    #[test]
+    fn allocation_hotspot_row_uses_total_count_and_bytes_for_average() {
+        let snapshot = repeated_hotspot_snapshot("app::allocate");
+        let hotspot = &snapshot.model().allocations().hotspots()[0];
+        let row = HotspotRow::new(&snapshot, hotspot, AllocationStackFilter::Application);
+
+        assert_eq!(
+            (
+                row.allocations,
+                row.allocated,
+                row.average,
+                row.maximum,
+                row.unmatched,
+                row.unmatched_bytes,
+                row.location.as_str(),
+            ),
+            (2, 192, 96, 128, 2, 192, "app::allocate (allocation.rs:7)")
+        );
+    }
+
+    #[test]
+    fn allocation_location_uses_allocation_frame_filtering() {
+        let snapshot = repeated_hotspot_snapshot("rallocator::internal");
+        let stack_id = snapshot.model().allocations().hotspots()[0].stack_id();
+
+        assert_eq!(
+            first_location(&snapshot, stack_id.as_ref(), AllocationStackFilter::Application, true),
+            "No application frames after filtering"
+        );
+        assert_eq!(
+            first_location(&snapshot, stack_id.as_ref(), AllocationStackFilter::Application, false),
+            "rallocator::internal (allocation.rs:7)"
+        );
+        assert_eq!(
+            first_location(&snapshot, None, AllocationStackFilter::Application, true),
+            "Backtraces disabled"
+        );
+
+        let mut snapshot_without_index = snapshot;
+        snapshot_without_index.filter_index = None;
+        assert_eq!(
+            first_location(&snapshot_without_index, stack_id.as_ref(), AllocationStackFilter::Application, true),
+            "No application frames after filtering"
+        );
+
+        let empty = prepared_snapshot(Vec::new(), Vec::new());
+        assert_eq!(
+            first_location(&empty, stack_id.as_ref(), AllocationStackFilter::Application, true,),
+            "Backtraces disabled"
+        );
+    }
+
+    #[test]
+    fn allocation_queries_find_current_and_previous_addresses() {
+        let snapshot = snapshot();
+        assert_eq!(find_address(&snapshot, 0x1000), Ok(0));
+        assert_eq!(find_address(&snapshot, 0x2000), Ok(1));
+        assert_eq!(
+            find_address(&snapshot, 0xdead),
+            Err("Address 0xdead has no retained record in this selection.".into())
+        );
+        assert_eq!(total(&snapshot, true), 4);
+        assert_eq!(total(&snapshot, false), 1);
+    }
+
+    #[test]
+    fn allocation_hotspot_sorting_covers_every_metric_and_tie_breaker() {
+        let sorts = [
+            AllocationSort::Allocations,
+            AllocationSort::AllocatedBytes,
+            AllocationSort::AverageBytes,
+            AllocationSort::MaximumBytes,
+            AllocationSort::LiveAllocations,
+            AllocationSort::LiveBytes,
+        ];
+        assert_eq!(sorts.map(sort_index), [0, 1, 2, 3, 4, 5]);
+        let left = hotspot_row([1, 2, 3, 4, 5, 6]);
+        let cases = [
+            hotspot_row([2, 2, 3, 4, 5, 6]),
+            hotspot_row([1, 3, 3, 4, 5, 6]),
+            hotspot_row([1, 2, 4, 4, 5, 6]),
+            hotspot_row([1, 2, 3, 5, 5, 6]),
+            hotspot_row([1, 2, 3, 4, 6, 6]),
+            hotspot_row([1, 2, 3, 4, 5, 7]),
+        ];
+        for (sort, right) in sorts.into_iter().zip(cases) {
+            let ascending = AllocationViewState {
+                sort,
+                descending: false,
+                ..view(false)
+            };
+            assert_eq!(compare_hotspots(&left, &right, ascending), Ordering::Less);
+            assert_eq!(
+                compare_hotspots(
+                    &left,
+                    &right,
+                    AllocationViewState {
+                        descending: true,
+                        ..ascending
+                    },
+                ),
+                Ordering::Greater
+            );
+        }
+        let allocated_tie = hotspot_row([2, 3, 1, 1, 1, 1]);
+        let more_allocated = hotspot_row([1, 4, 1, 1, 1, 1]);
+        assert_eq!(
+            compare_hotspots(
+                &allocated_tie,
+                &more_allocated,
+                AllocationViewState {
+                    sort: AllocationSort::MaximumBytes,
+                    descending: false,
+                    ..view(false)
+                },
+            ),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_hotspots(
+                &allocated_tie,
+                &more_allocated,
+                AllocationViewState {
+                    sort: AllocationSort::MaximumBytes,
+                    descending: true,
+                    ..view(false)
+                },
+            ),
+            Ordering::Greater
+        );
+        let allocation_tie = hotspot_row([2, 3, 1, 1, 1, 1]);
+        let more_allocations = hotspot_row([3, 3, 1, 1, 1, 1]);
+        assert_eq!(
+            compare_hotspots(
+                &allocation_tie,
+                &more_allocations,
+                AllocationViewState {
+                    sort: AllocationSort::MaximumBytes,
+                    descending: false,
+                    ..view(false)
+                },
+            ),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_hotspots(
+                &allocation_tie,
+                &more_allocations,
+                AllocationViewState {
+                    sort: AllocationSort::MaximumBytes,
+                    descending: true,
+                    ..view(false)
+                },
+            ),
+            Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn allocation_hotspot_columns_render_every_metric() {
+        let row = hotspot_row([1, 2, 3, 4, 5, 6]);
+        let columns = hotspot_columns(100);
+        assert_eq!(columns.len(), 7);
+        assert_eq!(
+            columns.iter().map(|column| column.heading).collect::<Vec<_>>(),
+            [
+                "Allocations",
+                "Allocated",
+                "Average",
+                "Maximum",
+                "Unmatched",
+                "Unmatched B",
+                "Location",
+            ]
+        );
+        assert_eq!(
+            columns.iter().map(|column| (column.format)(&row)).collect::<Vec<_>>(),
+            ["1", "2 B", "3 B", "4 B", "5", "6 B", "src/lib.rs:1"]
+        );
+        assert_eq!(
+            columns.iter().map(|column| (column.width, column.sortable)).collect::<Vec<_>>(),
+            [(13, true), (12, true), (12, true), (12, true), (13, true), (12, true), (18, false),]
+        );
+        assert_eq!(hotspot_columns(40).last().unwrap().width, 0);
+    }
+
+    #[test]
+    fn allocation_rendering_exposes_records_hotspots_stacks_and_unavailable_messages() {
+        let snapshot = snapshot();
+        let areas = [Rect::new(0, 0, 110, 8), Rect::new(0, 8, 110, 12)];
+        for (events, expected_fingerprint) in [(true, 17_340_995_075_001_134_018), (false, 9_376_609_684_969_642_641)] {
+            let rendered = render(Some(&snapshot), None, areas, view(events));
+            assert_eq!(fingerprint(&rendered), expected_fingerprint);
+            if events {
+                assert!(rendered.contains("Retained allocation/resize/free records"));
+                assert!(rendered.contains("alloc ·"));
+                assert!(rendered.contains("Operation detail / stack"));
+                assert!(rendered.contains("Captured operation stack"));
+            } else {
+                assert!(rendered.contains("Hotspots"));
+                assert!(rendered.contains("Unmatched"));
+                assert!(rendered.contains("Stack Trace"));
+                assert!(rendered.contains("app::frame_"));
+            }
+        }
+
+        let rendered = render(None, Some("capture failed"), areas, view(false));
+        assert_eq!(fingerprint(&rendered), 7_506_180_688_428_481_184);
+        assert_eq!(rendered.matches("capture failed").count(), 2);
+
+        let empty = prepared_snapshot(Vec::new(), Vec::new());
+        let rendered = render(Some(&empty), None, areas, view(true));
+        assert!(rendered.contains("Retained allocation/resize/free records"));
+        assert_eq!(rendered.matches("No retained allocation, resize, or free records.").count(), 2);
+    }
+
+    #[test]
+    fn allocation_rendering_handles_partial_layouts_empty_rows_and_default_errors() {
+        let snapshot = snapshot();
+        let top_only = [Rect::new(0, 0, 110, 8), Rect::default()];
+        let rendered = render(Some(&snapshot), None, top_only, view(true));
+        assert!(rendered.contains("Retained allocation/resize/free records"));
+        assert!(!rendered.contains("Operation detail / stack"));
+
+        let bottom_only = [Rect::default(), Rect::new(0, 0, 110, 8)];
+        let rendered = render(None, None, bottom_only, view(false));
+        assert_eq!(rendered.matches("Take a snapshot to inspect recorded allocations.").count(), 1);
+        assert!(rendered.contains("Stack Trace"));
+
+        let mut terminal = Terminal::new(TestBackend::new(110, 20)).unwrap();
+        let mut cached = None;
+        terminal
+            .draw(|frame| {
+                assert_eq!(
+                    draw_record_detail(frame, Rect::new(0, 0, 110, 8), &snapshot, None, &mut cached, view(true),),
+                    Ok(())
+                );
+            })
+            .unwrap();
+        let rendered = output(&terminal);
+        assert!(rendered.contains("No retained allocation, resize, or free records."));
+        assert!(rendered.contains("Stack Trace"));
+        assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::Cyan));
+
+        let mut terminal = Terminal::new(TestBackend::new(110, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                assert_eq!(
+                    draw_hotspot_detail(frame, Rect::new(0, 0, 110, 8), &snapshot, None, &mut cached, view(false),),
+                    Ok(())
+                );
+            })
+            .unwrap();
+        let rendered = output(&terminal);
+        assert!(rendered.contains("Select an allocation hotspot."));
+        assert!(rendered.contains("Stack Trace"));
+        assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::Cyan));
+
+        let mut terminal = Terminal::new(TestBackend::new(110, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &MouseRows::default(),
+                    [Rect::new(0, 0, 110, 8), Rect::new(0, 8, 110, 12)],
+                    None,
+                    Some("capture failed"),
+                    view(false),
+                );
+            })
+            .unwrap();
+        assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::Cyan));
+    }
+
+    #[test]
+    fn allocation_rendering_propagates_missing_capture_model_errors() {
+        for events in [true, false] {
+            let mut snapshot = snapshot();
+            snapshot.filter_index = None;
+            let rendered = render(
+                Some(&snapshot),
+                None,
+                [Rect::new(0, 0, 110, 8), Rect::new(0, 8, 110, 12)],
+                view(events),
+            );
+            assert_eq!(rendered.matches("This snapshot has no capture model.").count(), 2);
+        }
+
+        for events in [true, false] {
+            let mut snapshot = snapshot();
+            snapshot.filter_index = None;
+            let rendered = render(Some(&snapshot), None, [Rect::new(0, 0, 110, 8), Rect::default()], view(events));
+            assert!(!rendered.contains("This snapshot has no capture model."));
+            assert!(rendered.contains(if events {
+                "Retained allocation/resize/free records"
+            } else {
+                "Hotspots"
+            }));
+        }
+    }
+
+    #[test]
+    fn allocation_details_use_allocation_filtering_and_scroll_exact_frames() {
+        let snapshot = repeated_hotspot_snapshot("rallocator::internal");
+        let rendered = render(
+            Some(&snapshot),
+            None,
+            [Rect::new(0, 0, 110, 8), Rect::new(0, 8, 110, 12)],
+            view(false),
+        );
+        assert_eq!(rendered.matches("No application frames after filtering").count(), 2);
+        assert!(!rendered.contains("rallocator::internal"));
+
+        let snapshot = multi_frame_snapshot();
+        let rendered = render(
+            Some(&snapshot),
+            None,
+            [Rect::new(0, 0, 110, 4), Rect::new(0, 4, 110, 5)],
+            AllocationViewState {
+                stack_scroll: 2,
+                stack_filter: AllocationStackFilter::All,
+                ..view(false)
+            },
+        );
+        assert!(rendered.contains("  2  app::frame_102 (allocation.rs:3)"));
+        assert!(rendered.contains("  3  app::frame_103 (allocation.rs:4)"));
+        assert!(rendered.contains("  4  app::frame_104 (allocation.rs:5)"));
+        assert!(!rendered.contains("  1  app::frame_101"));
+        assert!(!rendered.contains("  5  app::frame_105"));
+    }
+
+    #[test]
+    fn allocation_rendering_reloads_hotspots_for_sort_and_width_changes() {
+        let snapshot = mixed_hotspot_snapshot();
+        let areas = [Rect::new(0, 0, 110, 8), Rect::new(0, 8, 110, 12)];
+        let by_count = render(
+            Some(&snapshot),
+            None,
+            areas,
+            AllocationViewState {
+                sort: AllocationSort::Allocations,
+                descending: true,
+                ..view(false)
+            },
+        );
+        assert!(by_count.find("app::many_small").unwrap() < by_count.find("app::one_large").unwrap());
+
+        let by_bytes = render(
+            Some(&snapshot),
+            None,
+            areas,
+            AllocationViewState {
+                sort: AllocationSort::AllocatedBytes,
+                descending: true,
+                ..view(false)
+            },
+        );
+        assert!(by_bytes.find("app::one_large").unwrap() < by_bytes.find("app::many_small").unwrap());
+
+        let by_live_bytes = render(
+            Some(&snapshot),
+            None,
+            [Rect::new(0, 0, 110, 8), Rect::new(0, 8, 70, 12)],
+            AllocationViewState {
+                sort: AllocationSort::LiveBytes,
+                descending: true,
+                ..view(false)
+            },
+        );
+        assert!(by_live_bytes.contains("Unmatched B▼"));
+        assert!(by_live_bytes.contains("app::one_large"));
+        assert_eq!(fingerprint(&by_live_bytes), 16_752_970_448_581_250_982);
+    }
+
+    #[test]
+    fn allocation_stack_detail_cache_reuses_only_the_matching_stack() {
+        let mut snapshot = snapshot();
+        let stack_ids = snapshot
+            .model()
+            .allocations()
+            .records()
+            .take(2)
+            .map(|record| record.stack_id().unwrap())
+            .collect::<Vec<_>>();
+        let mut cached = None;
+
+        assert_eq!(
+            detail(&snapshot, &mut cached, Some(&stack_ids[0]), true)
+                .unwrap()
+                .frames(AllocationStackFilter::Application),
+            ["app::frame_100 (frame_100.rs:256)"]
+        );
+        assert_eq!(
+            detail(&snapshot, &mut cached, Some(&stack_ids[1]), true)
+                .unwrap()
+                .frames(AllocationStackFilter::Application),
+            ["app::frame_200 (frame_200.rs:512)"]
+        );
+
+        snapshot.filter_index = None;
+        assert_eq!(
+            detail(&snapshot, &mut cached, Some(&stack_ids[1]), true)
+                .unwrap()
+                .frames(AllocationStackFilter::Application),
+            ["app::frame_200 (frame_200.rs:512)"]
+        );
+    }
+
+    #[test]
+    fn allocation_record_detail_uses_allocation_frame_filtering() {
+        let snapshot = repeated_hotspot_snapshot("rallocator::internal");
+        let rendered = render(
+            Some(&snapshot),
+            None,
+            [Rect::new(0, 0, 110, 8), Rect::new(0, 8, 110, 12)],
+            view(true),
+        );
+        assert!(rendered.contains("No application frames after filtering"));
+        assert!(!rendered.contains("rallocator::internal"));
+    }
+
+    #[test]
+    fn allocation_rendering_reports_a_poisoned_query_cache() {
+        let snapshot = snapshot();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = snapshot.ui.allocations.lock().unwrap();
+            panic!("poison allocation query cache");
+        }));
+
+        let rendered = render(
+            Some(&snapshot),
+            None,
+            [Rect::new(0, 0, 110, 8), Rect::new(0, 8, 110, 12)],
+            view(false),
+        );
+        assert_eq!(rendered.matches("The allocation cache is unavailable after a panic:").count(), 2);
     }
 }

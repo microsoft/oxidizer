@@ -223,9 +223,17 @@ impl FilterIndex {
         let events = model.capture().events().summary();
         CaptureMetadata {
             allocation_counters: Some(AllocationCounters {
+                // usize always fits in u64 on every supported Rust target.
+                // #[gamma::skip(expr.decrement, reason = "The u64::MAX fallback is unreachable because usize is never wider than u64.")]
                 thread_count: u64::try_from(model.allocations().owners().len()).unwrap_or(u64::MAX),
+                // Complete models always retain the source-reported event total.
+                // #[gamma::skip(literal.int_increment, reason = "Model::from_snapshot always constructs the complete event collection with reported = Some(total_events).")]
                 total_events: events.reported.unwrap_or(0),
+                // usize always fits in u64 on every supported Rust target.
+                // #[gamma::skip(expr.decrement, reason = "The u64::MAX fallback is unreachable because usize is never wider than u64.")]
                 retained_events: u64::try_from(model.allocations().records().len()).unwrap_or(u64::MAX),
+                // Complete models always retain the source-reported overwritten-event total.
+                // #[gamma::skip(literal.int_increment, reason = "Model::from_snapshot always constructs the complete event collection with lost = Some(lost_events).")]
                 lost_events: events.lost.unwrap_or(0),
             }),
         }

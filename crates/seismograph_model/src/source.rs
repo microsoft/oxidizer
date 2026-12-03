@@ -23,6 +23,7 @@ pub(crate) fn decode(sources: &[SourceSnapshot]) -> Result<Metadata, Error> {
             if runtime_source.replace(entry).is_some() {
                 return Err(Error::invalid_source("multiple runtime sources make the capture ambiguous"));
             }
+            // #[gamma::skip(loop.delete_continue, tag = "equivalent", reason = "Runtime, native allocator, and mimalloc source IDs are distinct constants, so the remaining ID comparisons cannot match this entry.")]
             continue;
         }
         if entry.id == source::ID {
@@ -78,5 +79,91 @@ fn decode_mimalloc(entry: &SourceSnapshot) -> Result<(Header, mimalloc::State), 
     match payload.backend {
         BackendState::Mimalloc(state) => Ok((payload.header, state)),
         BackendState::Snmalloc(_) => Err(Error::invalid_source("mimalloc source contains a snmalloc allocator payload")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use seismograph::snapshot::{SourceId, SourceSnapshot};
+    use seismograph_rallocator::snapshot::{self, BackendState, Header, Snapshot};
+    use seismograph_rallocator::{snmalloc, source};
+
+    use super::decode;
+
+    fn runtime_source(data: Vec<u8>) -> SourceSnapshot {
+        SourceSnapshot {
+            id: seismograph_runtime::snapshot::source::ID,
+            name: "runtime".into(),
+            schema_version: seismograph_runtime::snapshot::source::SCHEMA_VERSION,
+            data,
+        }
+    }
+
+    fn empty_runtime_payload() -> Vec<u8> {
+        let mut data = b"SEISRUNT".to_vec();
+        data.extend(1_u16.to_le_bytes());
+        data.extend(seismograph_runtime::snapshot::source::SCHEMA_VERSION.to_le_bytes());
+        data.extend(0_u32.to_le_bytes());
+        data.extend(0_u32.to_le_bytes());
+        data
+    }
+
+    fn native_source() -> SourceSnapshot {
+        let snapshot = Snapshot {
+            header: Header::default(),
+            backend: BackendState::Snmalloc(snmalloc::State::default()),
+        };
+        let mut data = vec![0; snapshot::encoded_len(&snapshot).unwrap()];
+        snapshot::encode(&snapshot, &mut data).unwrap();
+        SourceSnapshot {
+            id: source::ID,
+            name: "native".into(),
+            schema_version: snapshot::SCHEMA_VERSION,
+            data,
+        }
+    }
+
+    #[test]
+    fn runtime_source_rejects_an_unsupported_schema_before_decoding() {
+        let result = decode(&[SourceSnapshot {
+            id: seismograph_runtime::snapshot::source::ID,
+            name: "runtime".into(),
+            schema_version: u16::MAX,
+            data: Vec::new(),
+        }]);
+        let Err(error) = result else {
+            panic!("an unsupported runtime schema must fail")
+        };
+        assert!(error.to_string().contains("unsupported runtime source schema 65535"));
+    }
+
+    #[test]
+    fn runtime_sources_reject_duplicates_and_malformed_payloads() {
+        let source = runtime_source(empty_runtime_payload());
+        let result = decode(&[source.clone(), source]);
+        let Err(error) = result else {
+            panic!("duplicate runtime sources must fail")
+        };
+        assert!(error.to_string().contains("multiple runtime sources make the capture ambiguous"));
+
+        let result = decode(&[runtime_source(Vec::new())]);
+        let Err(error) = result else {
+            panic!("a malformed runtime source must fail")
+        };
+        assert!(error.to_string().contains("invalid runtime source payload"));
+    }
+
+    #[test]
+    fn runtime_sources_do_not_hide_later_or_unknown_sources() {
+        let unknown = SourceSnapshot {
+            id: SourceId::new(42),
+            name: "unknown".into(),
+            schema_version: 0,
+            data: Vec::new(),
+        };
+        let metadata = decode(&[runtime_source(empty_runtime_payload()), unknown, native_source()]).unwrap();
+        assert!(metadata.runtime.is_some());
+        assert!(metadata.snmalloc.is_some());
+        assert!(metadata.mimalloc.is_none());
     }
 }

@@ -30,8 +30,11 @@ impl Analysis for IoAnalysis {
                     format_count(summary.reads()),
                     format_count(summary.writes())
                 );
+                // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "A nonzero failure count is incremented only when ResourceBuilder stores a last failure event identity.")]
                 let last = resource.last_failure_event_id()?;
+                // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "The last failure identity comes from this resource's retained event indices, so the resource event collection must contain it.")]
                 let event = resource.events().get(&last)?;
+                // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "ResourceBuilder records failures only from retained I/O events, whose payload is necessarily EventPayload::Io.")]
                 let payload = io_payload(event.payload())?;
                 let operation = if event.kind() == EventKind::IoReadFinished { "read" } else { "write" };
                 write!(

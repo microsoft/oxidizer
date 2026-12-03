@@ -178,9 +178,143 @@ fn built_in_contention_uses_retained_model_evidence_and_customer_thresholds() {
     let finding = &report.findings[0];
     assert_eq!(finding.title, "Mutex contention");
     assert_eq!(finding.location, "app::lock (src/lib.rs:42)");
-    assert!(finding.evidence.contains("Contention events: 49"));
+    assert_eq!(
+        finding.evidence,
+        "Contention events: 49; distinct recorded objects: 1; threads: 1; events without stacks: 0. Events on the busiest stack with an application symbol: 49."
+    );
+    assert_eq!(
+        finding.explanation,
+        "Counts show how often contention was recorded, not how long callers waited."
+    );
+    assert_eq!(
+        finding.next_step,
+        "Measure how long callers wait for this lock. Move unrelated work outside the locked section and compare wait time under the same load."
+    );
     assert!(matches!(finding.source, Some(FindingSource::Stack(_))));
     assert_eq!(finding.source.as_ref().unwrap().label(), "Stack");
+}
+
+#[test]
+fn contention_uses_numeric_objects_busiest_stacks_and_exact_severity_boundaries() {
+    let events = (0..10)
+        .map(|index| Event {
+            thread_id: ThreadId::new(1 + index % 2),
+            sequence: EventSequence::new(index),
+            timestamp: EventTimestamp::from_ticks(index),
+            kind: EventKind::MutexContention,
+            payload: EventPayload::Numeric(seismograph::recorder::event::NumericEvent {
+                object_id: ObjectId::new(1 + index % 2),
+                value: 99,
+            }),
+            call_stack: vec![Address::new(if index < 3 { 1 } else { 2 })],
+        })
+        .collect();
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events,
+            ..Events::default()
+        },
+        symbols: vec![
+            Symbol {
+                address: Address::new(1),
+                name: Some("app::cold".into()),
+                filename: None,
+                line: None,
+                column: None,
+            },
+            Symbol {
+                address: Address::new(2),
+                name: Some("app::hot".into()),
+                filename: None,
+                line: None,
+                column: None,
+            },
+        ],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::new(Config {
+        contention_events: 1,
+        ..Config::default()
+    })
+    .analyze(&model);
+    let [finding] = report.findings.as_slice() else {
+        panic!("the contention group must produce one finding")
+    };
+    assert_eq!(finding.severity, Severity::High);
+    assert_eq!(finding.location, "app::hot");
+    assert_eq!(
+        finding.evidence,
+        "Contention events: 10; distinct recorded objects: 2; threads: 2; events without stacks: 0. Events on the busiest stack with an application symbol: 7."
+    );
+}
+
+#[test]
+fn contention_without_an_application_frame_uses_fallback_guidance() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![Event {
+                thread_id: ThreadId::new(1),
+                sequence: EventSequence::new(1),
+                timestamp: EventTimestamp::from_ticks(1),
+                kind: EventKind::MutexContention,
+                payload: EventPayload::Object(ObjectId::new(1)),
+                call_stack: vec![Address::new(1)],
+            }],
+            ..Events::default()
+        },
+        symbols: vec![Symbol {
+            address: Address::new(1),
+            name: Some("std::sync::mutex::lock".into()),
+            filename: None,
+            line: None,
+            column: None,
+        }],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::new(Config {
+        contention_events: 1,
+        ..Config::default()
+    })
+    .analyze(&model);
+    let [finding] = report.findings.as_slice() else {
+        panic!("the contention group must remain visible without an application frame")
+    };
+    assert_eq!(finding.severity, Severity::Medium);
+    assert_eq!(finding.location, "No application frame identified");
+    assert_eq!(
+        finding.next_step,
+        "Capture contention stacks with your application's symbols. Use the resulting call site to measure wait time before changing your code."
+    );
+}
+
+#[test]
+fn contention_high_severity_starts_at_ten_times_the_threshold() {
+    let events = (0..9)
+        .map(|index| Event {
+            thread_id: ThreadId::new(1),
+            sequence: EventSequence::new(index),
+            timestamp: EventTimestamp::from_ticks(index),
+            kind: EventKind::MutexContention,
+            payload: EventPayload::Object(ObjectId::new(1)),
+            call_stack: Vec::new(),
+        })
+        .collect();
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events,
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::new(Config {
+        contention_events: 1,
+        ..Config::default()
+    })
+    .analyze(&model);
+    assert_eq!(report.findings[0].severity, Severity::Medium);
 }
 
 #[test]
@@ -276,6 +410,148 @@ fn repeated_large_allocations_report_traffic_separately_from_live_bytes() {
     assert!(finding.evidence.contains("total allocated: 1.00 GiB; largest: 512.00 MiB"));
     assert!(finding.evidence.contains("no recorded free: 1 (512.00 MiB"));
     assert!(finding.next_step.contains("Capture allocation stacks with application symbols"));
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table-driven scenario verifies all allocation threshold, title, score, and severity combinations"
+)]
+fn allocation_thresholds_titles_severity_and_scores_use_exact_boundaries() {
+    let analyze = |events, config| {
+        let model = Model::from_snapshot(DecodedSnapshot {
+            events: Events {
+                events,
+                ..Events::default()
+            },
+            symbols: vec![Symbol {
+                address: Address::new(1),
+                name: Some("app::allocate".into()),
+                filename: Some("src/allocate.rs".into()),
+                line: Some(9),
+                column: None,
+            }],
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+        Analyzer::new(config).analyze(&model)
+    };
+
+    let report = analyze(
+        vec![allocation_event(1, 1_024, 1)],
+        Config {
+            large_allocation_bytes: 1_024,
+            very_large_allocation_bytes: 2_048,
+            high_allocation_count: 10,
+            high_allocated_bytes: 10_000,
+            ..Config::default()
+        },
+    );
+    let [large] = report.findings.as_slice() else {
+        panic!("the exact large-allocation boundary must produce one finding")
+    };
+    assert_eq!(large.title, "Large allocation");
+    assert_eq!(large.severity, Severity::Medium);
+    assert_eq!(large.score, 1_024);
+    assert_eq!(
+        large.explanation,
+        "Total bytes measure allocation traffic. A missing free does not prove a leak."
+    );
+    assert_eq!(
+        large.next_step,
+        "Check whether the largest buffer needs to be contiguous or can be reused. Compare allocation count and total bytes under the same workload."
+    );
+
+    let report = analyze(
+        vec![allocation_event(1, 100, 1), allocation_event(2, 100, 1)],
+        Config {
+            large_allocation_bytes: 1_000,
+            very_large_allocation_bytes: 2_000,
+            high_allocation_count: 2,
+            high_allocated_bytes: 200,
+            ..Config::default()
+        },
+    );
+    let [churn] = report.findings.as_slice() else {
+        panic!("the exact churn boundaries must produce one finding")
+    };
+    assert_eq!(churn.title, "High allocation churn");
+    assert_eq!(churn.severity, Severity::Medium);
+    assert_eq!(churn.score, 200);
+    assert_eq!(
+        churn.next_step,
+        "Test reusing buffers across iterations instead of allocating them on each pass. Compare allocation count and total bytes under the same workload."
+    );
+
+    let report = analyze(
+        vec![allocation_event(1, 1_000, 1), allocation_event(2, 1_000, 1)],
+        Config {
+            large_allocation_bytes: 1_000,
+            very_large_allocation_bytes: 10_000,
+            high_allocation_count: 2,
+            high_allocated_bytes: 500,
+            ..Config::default()
+        },
+    );
+    let [both] = report.findings.as_slice() else {
+        panic!("large repeated allocations must produce one combined finding")
+    };
+    assert_eq!(both.title, "Large repeated allocations");
+    assert_eq!(both.severity, Severity::High);
+    assert_eq!(both.score, 2_000);
+    assert_eq!(
+        both.next_step,
+        "Test reusing storage across iterations or processing the largest values in chunks. Compare allocation count and total bytes under the same workload."
+    );
+
+    let report = analyze(
+        vec![allocation_event(1, 999, 1)],
+        Config {
+            large_allocation_bytes: 1_000,
+            high_allocation_count: 2,
+            high_allocated_bytes: 1_000,
+            ..Config::default()
+        },
+    );
+    assert!(report.findings.is_empty());
+
+    for (count, size) in [(2, 99), (1, 200)] {
+        let report = analyze(
+            (0..count).map(|index| allocation_event(index + 1, size, 1)).collect(),
+            Config {
+                large_allocation_bytes: 10_000,
+                very_large_allocation_bytes: 20_000,
+                high_allocation_count: 2,
+                high_allocated_bytes: 200,
+                ..Config::default()
+            },
+        );
+        assert!(report.findings.is_empty(), "count={count}, size={size}");
+    }
+
+    let report = analyze(
+        vec![allocation_event(1, 2_048, 1)],
+        Config {
+            large_allocation_bytes: 1,
+            very_large_allocation_bytes: 2_048,
+            high_allocation_count: 10,
+            high_allocated_bytes: 10_000,
+            ..Config::default()
+        },
+    );
+    assert_eq!(report.findings[0].severity, Severity::High);
+
+    let report = analyze(
+        (0..7).map(|index| allocation_event(index + 1, 50, 1)).collect(),
+        Config {
+            large_allocation_bytes: 10_000,
+            very_large_allocation_bytes: 20_000,
+            high_allocation_count: 7,
+            high_allocated_bytes: 100,
+            ..Config::default()
+        },
+    );
+    assert_eq!(report.findings[0].severity, Severity::Medium);
 }
 
 #[test]
@@ -389,6 +665,82 @@ fn analyzer_keeps_the_strongest_duplicate_and_distinct_evidence_at_the_same_site
 }
 
 #[test]
+fn analyzer_sorts_unsorted_candidates_round_robins_kinds_and_preserves_sources() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![io_event(EventKind::IoReadFinished, 1, IoOutcome::Error)],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let event_id = model.capture().events().iter().next().unwrap().id();
+    let mut event = finding(FindingKind::IoFailures, "same", "same", 1);
+    event.source = Some(FindingSource::Event(event_id));
+    let findings = vec![
+        finding(FindingKind::CacheMisses, "cache low", "z", 1),
+        finding(FindingKind::Allocation, "allocation low", "z", 1),
+        finding(FindingKind::CacheMisses, "cache high", "a", 9),
+        finding(FindingKind::Allocation, "allocation high", "a", 10),
+        event,
+    ];
+    let report = Analyzer::custom(
+        vec![Box::new(FixedAnalysis { findings })],
+        Config {
+            max_category_findings: 10,
+            max_findings: 3,
+            ..Config::default()
+        },
+    )
+    .analyze(&model);
+    assert_eq!(
+        report.findings.iter().map(|finding| finding.title.as_str()).collect::<Vec<_>>(),
+        ["allocation high", "cache high", "same"]
+    );
+    assert!(matches!(report.findings[2].source, Some(FindingSource::Event(_))));
+    assert_eq!(report.omitted, 2);
+}
+
+#[test]
+fn analyzer_keeps_identical_findings_from_distinct_events() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            events: vec![
+                io_event(EventKind::IoReadFinished, 1, IoOutcome::Error),
+                io_event(EventKind::IoReadFinished, 2, IoOutcome::Error),
+            ],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let findings = model
+        .capture()
+        .events()
+        .iter()
+        .map(|event| event.id())
+        .map(|id| {
+            let mut finding = finding(FindingKind::IoFailures, "same", "same", 1);
+            finding.source = Some(FindingSource::Event(id));
+            finding
+        })
+        .collect();
+    let report = Analyzer::custom(vec![Box::new(FixedAnalysis { findings })], Config::default()).analyze(&model);
+    assert_eq!(report.findings.len(), 2);
+}
+
+#[test]
+fn analyzer_reports_capture_loss_from_the_model_summary() {
+    let report = Analyzer::custom(Vec::new(), Config::default()).analyze(&empty_model(3, 2));
+    assert_eq!(
+        report.capture_warning.as_deref(),
+        Some(
+            "The recorder overwrote 2 of 3 accepted events (66.6%). Counts, timings, and percentages below describe only retained events."
+        )
+    );
+}
+
+#[test]
 fn analyzer_applies_slow_poll_category_and_report_caps() {
     let slow = (0..7).map(|index| {
         finding(
@@ -425,12 +777,14 @@ fn analyzer_applies_slow_poll_category_and_report_caps() {
     let findings = slow.chain(asynchronous).chain(allocations).chain(cache).collect();
     let config = Config {
         max_slow_poll_task_findings: 3,
+        max_category_findings: 8,
+        max_findings: 30,
         ..Config::default()
     };
     let report = Analyzer::custom(vec![Box::new(FixedAnalysis { findings })], config).analyze(&empty_model(0, 0));
 
-    assert_eq!(report.findings.len(), 20);
-    assert_eq!(report.omitted, 12);
+    assert_eq!(report.findings.len(), 24);
+    assert_eq!(report.omitted, 8);
     assert_eq!(
         report
             .findings
@@ -453,7 +807,7 @@ fn analyzer_applies_slow_poll_category_and_report_caps() {
             .iter()
             .filter(|finding| finding.kind.category() == Category::Allocation)
             .count(),
-        6
+        8
     );
     assert_eq!(
         report
@@ -461,7 +815,55 @@ fn analyzer_applies_slow_poll_category_and_report_caps() {
             .iter()
             .filter(|finding| finding.kind.category() == Category::Cache)
             .count(),
-        6
+        8
+    );
+}
+
+#[test]
+fn analyzer_enforces_category_caps_independently() {
+    let findings = (0..10)
+        .map(|index| {
+            finding(
+                FindingKind::Allocation,
+                &format!("allocation {index}"),
+                &format!("allocation {index}"),
+                100 - index,
+            )
+        })
+        .chain((0..10).map(|index| {
+            finding(
+                FindingKind::CacheMisses,
+                &format!("cache {index}"),
+                &format!("cache {index}"),
+                100 - index,
+            )
+        }))
+        .collect();
+    let report = Analyzer::custom(
+        vec![Box::new(FixedAnalysis { findings })],
+        Config {
+            max_category_findings: 4,
+            ..Config::default()
+        },
+    )
+    .analyze(&empty_model(0, 0));
+    assert_eq!(report.findings.len(), 8);
+    assert_eq!(report.omitted, 12);
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .filter(|finding| finding.kind == FindingKind::Allocation)
+            .count(),
+        4
+    );
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .filter(|finding| finding.kind == FindingKind::CacheMisses)
+            .count(),
+        4
     );
 }
 
@@ -532,6 +934,66 @@ fn standard_analyzer_separates_cache_lookup_results_and_io_cancellations_from_er
         .find(|finding| finding.kind == FindingKind::CacheMisses)
         .unwrap();
     assert_eq!(misses.evidence, "Hits: 40; misses: 60 (60% of 100 hit/miss outcomes).");
+}
+
+#[test]
+fn cache_analysis_requires_both_lookup_volume_and_miss_ratio_and_skips_empty_tiers() {
+    let analyze = |events, cache_lookups, cache_miss_percent| {
+        let model = Model::from_snapshot(DecodedSnapshot {
+            events: Events {
+                events,
+                ..Events::default()
+            },
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+        Analyzer::new(Config {
+            cache_lookups,
+            cache_miss_percent,
+            ..Config::default()
+        })
+        .analyze(&model)
+    };
+    let cache = |tier, sequence, kind| Event {
+        thread_id: ThreadId::new(1),
+        sequence: EventSequence::new(sequence),
+        timestamp: EventTimestamp::from_ticks(sequence),
+        kind,
+        payload: EventPayload::Object(ObjectId::new(tier)),
+        call_stack: Vec::new(),
+    };
+
+    let report = analyze(
+        vec![
+            cache(0, 0, EventKind::CacheInserted),
+            cache(1, 1, EventKind::CacheHit),
+            cache(2, 2, EventKind::CacheHit),
+            cache(2, 3, EventKind::CacheMiss),
+            cache(3, 4, EventKind::CacheInserted),
+        ],
+        2,
+        50,
+    );
+    assert!(!report.findings.iter().any(|finding| finding.kind == FindingKind::CacheErrors));
+    let [misses] = report.findings.as_slice() else {
+        panic!("the second tier must produce one miss-rate finding")
+    };
+    assert_eq!(misses.kind, FindingKind::CacheMisses);
+    assert_eq!(misses.location, "primary cache tier 0x2");
+
+    let below_volume = analyze(vec![cache(1, 1, EventKind::CacheHit), cache(1, 2, EventKind::CacheMiss)], 3, 50);
+    assert!(below_volume.findings.is_empty());
+
+    let below_ratio = analyze(
+        vec![
+            cache(1, 1, EventKind::CacheHit),
+            cache(1, 2, EventKind::CacheHit),
+            cache(1, 3, EventKind::CacheMiss),
+        ],
+        3,
+        34,
+    );
+    assert!(below_ratio.findings.is_empty());
 }
 
 #[test]
@@ -740,6 +1202,7 @@ fn submicrosecond_runtime_samples_and_short_blocking_work_use_precise_advice() {
         ..Config::default()
     })
     .analyze(&model);
+    snapshots::assert_debug_snapshot!("runtime_precision_hotspots", report);
     let poll = report
         .findings
         .iter()
@@ -1026,9 +1489,391 @@ fn runtime_hotspot_model() -> Model {
 }
 
 #[test]
+fn runtime_samples_fill_missing_stack_attribution_but_keep_the_first_equal_stack() {
+    let mut events = vec![runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0])];
+    let mut sequence = 2;
+    let mut timestamp = 1;
+    for task in 1..=3 {
+        let mut enqueued = runtime_event(sequence, timestamp, EventKind::TaskEnqueued, None, task, 1, [1, 0]);
+        sequence += 1;
+        timestamp += 1;
+        let mut start = runtime_event(sequence, timestamp, EventKind::TaskPollStarted, Some(1), task, 1, [0, 0]);
+        sequence += 1;
+        timestamp += 10_000_000;
+        let mut finish = runtime_event(sequence, timestamp, EventKind::TaskPollFinished, Some(1), task, 1, [10_000_000, 0]);
+        sequence += 1;
+        timestamp += 1;
+        if task == 1 {
+            enqueued.call_stack.clear();
+            start.call_stack.clear();
+            finish.call_stack.clear();
+        } else if task == 3 {
+            enqueued.call_stack = vec![Address::new(101)];
+            start.call_stack = vec![Address::new(101)];
+            finish.call_stack = vec![Address::new(101)];
+        }
+        events.extend([enqueued, start, finish]);
+    }
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            recording: Policies {
+                runtime_tasks: seismograph::recorder::Policy::all(false),
+                ..Policies::default()
+            },
+            events,
+            ..Events::default()
+        },
+        sources: vec![runtime_source(&[1])],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::new(Config {
+        long_async_poll: jiff::SignedDuration::from_millis(1),
+        very_long_async_poll: jiff::SignedDuration::from_millis(10),
+        ..Config::default()
+    })
+    .analyze(&model);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::LongAsyncPoll)
+        .unwrap();
+    let Some(FindingSource::Stack(stack)) = &finding.source else {
+        panic!("the equal-duration samples must retain stack attribution")
+    };
+    assert_eq!(model.capture().stack(stack), Some(&[Address::new(100)][..]));
+}
+
+#[test]
+fn slow_poll_classification_is_strict_at_the_duration_boundary() {
+    let mut events = vec![runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0])];
+    let mut sequence = 2;
+    let mut timestamp = 1;
+    for _ in 0..3 {
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskPollStarted,
+            Some(1),
+            1,
+            1,
+            [0, 0],
+        ));
+        sequence += 1;
+        timestamp += 500_000;
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskPollFinished,
+            Some(1),
+            1,
+            1,
+            [500_000, 0],
+        ));
+        sequence += 1;
+        timestamp += 1;
+    }
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            recording: Policies {
+                runtime_tasks: seismograph::recorder::Policy::all(false),
+                ..Policies::default()
+            },
+            events,
+            ..Events::default()
+        },
+        sources: vec![runtime_source(&[1])],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    assert!(
+        !Analyzer::default()
+            .analyze(&model)
+            .findings
+            .iter()
+            .any(|finding| finding.kind == FindingKind::SlowTaskPoll)
+    );
+}
+
+#[test]
+fn slow_poll_severity_requires_both_half_the_polls_and_a_long_duration() {
+    let severity = |durations: &[u64]| {
+        let mut events = vec![runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0])];
+        let mut sequence = 2;
+        let mut timestamp = 1;
+        for &duration in durations {
+            events.push(runtime_event(
+                sequence,
+                timestamp,
+                EventKind::TaskPollStarted,
+                Some(1),
+                1,
+                1,
+                [0, 0],
+            ));
+            sequence += 1;
+            timestamp += duration;
+            events.push(runtime_event(
+                sequence,
+                timestamp,
+                EventKind::TaskPollFinished,
+                Some(1),
+                1,
+                1,
+                [duration, 0],
+            ));
+            sequence += 1;
+            timestamp += 1;
+        }
+        let model = Model::from_snapshot(DecodedSnapshot {
+            events: Events {
+                recording: Policies {
+                    runtime_tasks: seismograph::recorder::Policy::all(false),
+                    ..Policies::default()
+                },
+                events,
+                ..Events::default()
+            },
+            sources: vec![runtime_source(&[1])],
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+        Analyzer::default()
+            .analyze(&model)
+            .findings
+            .into_iter()
+            .find(|finding| finding.kind == FindingKind::SlowTaskPoll)
+            .unwrap()
+            .severity
+    };
+
+    let mut exact = vec![10_000_000; 5];
+    exact.extend([100_000; 5]);
+    assert_eq!(severity(&exact), Severity::High);
+
+    let mut below_half = vec![10_000_000; 4];
+    below_half.extend([100_000; 6]);
+    assert_eq!(severity(&below_half), Severity::Medium);
+
+    let mut short = vec![1_000_000; 5];
+    short.extend([100_000; 5]);
+    assert_eq!(severity(&short), Severity::Medium);
+}
+
+#[test]
+fn initial_only_tasks_do_not_inflate_slow_poll_task_counts() {
+    let mut events = vec![
+        runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0]),
+        runtime_event(2, 1, EventKind::TaskEnqueued, None, 7, 1, [1, 0]),
+        runtime_event(3, 60_000_000, EventKind::TaskMaterialized, Some(1), 7, 1, [60_000_000, 0]),
+    ];
+    let mut sequence = 4;
+    let mut timestamp = 60_000_001;
+    for _ in 0..3 {
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskPollStarted,
+            Some(1),
+            8,
+            1,
+            [0, 0],
+        ));
+        sequence += 1;
+        timestamp += 1_000_000;
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskPollFinished,
+            Some(1),
+            8,
+            1,
+            [1_000_000, 0],
+        ));
+        sequence += 1;
+        timestamp += 1;
+    }
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            recording: Policies {
+                runtime_tasks: seismograph::recorder::Policy::all(false),
+                ..Policies::default()
+            },
+            events,
+            ..Events::default()
+        },
+        sources: vec![runtime_source(&[1])],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::default().analyze(&model);
+    let slow = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::SlowTaskPoll)
+        .unwrap();
+    assert!(slow.evidence.starts_with("1 of 1 tasks exceeded"));
+}
+
+#[test]
+fn initial_queue_waits_are_reported_without_completed_polls() {
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            recording: Policies {
+                runtime_tasks: seismograph::recorder::Policy::all(false),
+                ..Policies::default()
+            },
+            events: vec![
+                runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0]),
+                runtime_event(2, 1, EventKind::TaskEnqueued, None, 7, 1, [1, 0]),
+                runtime_event(3, 60_000_000, EventKind::TaskMaterialized, Some(1), 7, 1, [60_000_000, 0]),
+            ],
+            ..Events::default()
+        },
+        sources: vec![runtime_source(&[1])],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+    let report = Analyzer::default().analyze(&model);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::LongSchedulingDelay)
+        .unwrap();
+    assert_eq!(finding.evidence, "Recorded initial queue waits: 1; mean 60ms; longest 60ms.");
+    assert!(matches!(finding.source, Some(FindingSource::Stack(_))));
+
+    let permissive = Analyzer::new(Config {
+        long_async_poll: jiff::SignedDuration::from_nanos(-1),
+        very_long_async_poll: jiff::SignedDuration::from_nanos(-1),
+        ..Config::default()
+    })
+    .analyze(&model);
+    assert!(!permissive.findings.iter().any(|finding| finding.kind == FindingKind::LongAsyncPoll));
+}
+
+fn equal_delay_model(ready_stack: Option<u64>) -> Model {
+    let mut enqueued_initial = runtime_event(2, 1, EventKind::TaskEnqueued, None, 7, 1, [1, 0]);
+    enqueued_initial.call_stack = vec![Address::new(100)];
+    let mut materialized = runtime_event(3, 60_000_001, EventKind::TaskMaterialized, Some(1), 7, 1, [60_000_000, 0]);
+    materialized.call_stack = vec![Address::new(100)];
+    let mut enqueued_ready = runtime_event(4, 60_000_002, EventKind::TaskEnqueued, None, 8, 1, [1, 0]);
+    let mut ready = runtime_event(5, 60_000_100, EventKind::TaskReady, None, 8, 1, [0, 0]);
+    let mut poll_started = runtime_event(6, 120_000_100, EventKind::TaskPollStarted, Some(1), 8, 1, [60_000_000, 0]);
+    let mut poll_finished = runtime_event(7, 120_001_100, EventKind::TaskPollFinished, Some(1), 8, 1, [1_000, 0]);
+    for event in [&mut enqueued_ready, &mut ready, &mut poll_started, &mut poll_finished] {
+        event.call_stack = ready_stack.map_or_else(Vec::new, |address| vec![Address::new(address)]);
+    }
+    Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            recording: Policies {
+                runtime_tasks: seismograph::recorder::Policy::all(false),
+                ..Policies::default()
+            },
+            events: vec![
+                runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0]),
+                enqueued_initial,
+                materialized,
+                enqueued_ready,
+                ready,
+                poll_started,
+                poll_finished,
+            ],
+            ..Events::default()
+        },
+        sources: vec![runtime_source(&[1])],
+        ..DecodedSnapshot::default()
+    })
+    .unwrap()
+}
+
+fn scheduling_source_stack(model: &Model) -> Option<&[Address]> {
+    let report = Analyzer::default().analyze(model);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::LongSchedulingDelay)
+        .unwrap();
+    assert!(finding.evidence.contains("initial queue waits"));
+    assert!(finding.evidence.contains("ready-to-poll delays"));
+    let Some(FindingSource::Stack(stack)) = &finding.source else {
+        return None;
+    };
+    model.capture().stack(stack)
+}
+
+#[test]
+fn equal_delays_prefer_an_attributed_initial_wait_over_an_unattributed_ready_delay() {
+    let model = equal_delay_model(None);
+    assert_eq!(scheduling_source_stack(&model), Some(&[Address::new(100)][..]));
+}
+
+#[test]
+fn equal_attributed_delays_prefer_the_ready_delay_stack() {
+    let model = equal_delay_model(Some(101));
+    assert_eq!(scheduling_source_stack(&model), Some(&[Address::new(101)][..]));
+}
+
+#[test]
+fn blocking_severity_uses_exact_queue_and_execution_boundaries() {
+    let severity = |queue: u64, execution: u64| {
+        let mut events = vec![runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [2, 0])];
+        let mut sequence = 2;
+        let mut timestamp = 1;
+        for task in 1..=3 {
+            events.push(runtime_event(
+                sequence,
+                timestamp,
+                EventKind::BlockingTaskStarted,
+                Some(1),
+                task,
+                2,
+                [queue, 0],
+            ));
+            sequence += 1;
+            timestamp += execution;
+            events.push(runtime_event(
+                sequence,
+                timestamp,
+                EventKind::BlockingTaskCompleted,
+                Some(1),
+                task,
+                2,
+                [execution, 0],
+            ));
+            sequence += 1;
+            timestamp += 1;
+        }
+        let model = Model::from_snapshot(DecodedSnapshot {
+            events: Events {
+                recording: Policies {
+                    runtime_tasks: seismograph::recorder::Policy::all(false),
+                    ..Policies::default()
+                },
+                events,
+                ..Events::default()
+            },
+            sources: vec![runtime_source(&[2])],
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+        Analyzer::default()
+            .analyze(&model)
+            .findings
+            .into_iter()
+            .find(|finding| finding.kind == FindingKind::BlockingQueue)
+            .unwrap()
+            .severity
+    };
+    assert_eq!(severity(500_000_000, 999_000_000), Severity::High);
+    assert_eq!(severity(50_000_000, 1_000_000_000), Severity::High);
+}
+
+#[test]
 fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
     let model = runtime_hotspot_model();
     let report = Analyzer::default().analyze(&model);
+    snapshots::assert_debug_snapshot!("runtime_hotspots", report);
     for kind in [
         FindingKind::SlowTaskPoll,
         FindingKind::LongAsyncPoll,

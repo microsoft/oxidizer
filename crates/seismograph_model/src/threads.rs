@@ -165,7 +165,10 @@ impl Builder {
             .into_iter()
             .filter(|(_, thread)| !selected || !thread.events.is_empty())
             .map(|(id, thread)| {
-                let retained = u64::try_from(thread.events.len()).unwrap_or(u64::MAX);
+                let retained = u64::try_from(thread.events.len()).unwrap_or(
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                    u64::MAX,
+                );
                 let events_summary = EventSummary {
                     reported: thread.reported,
                     retained,
@@ -184,9 +187,18 @@ impl Builder {
             .into_boxed_slice();
         Model {
             summary: Summary {
-                threads: u64::try_from(threads.len()).unwrap_or(u64::MAX),
-                metadata_threads: u64::try_from(metadata_threads).unwrap_or(u64::MAX),
-                event_threads: u64::try_from(event_threads).unwrap_or(u64::MAX),
+                threads: u64::try_from(threads.len()).unwrap_or(
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                    u64::MAX,
+                ),
+                metadata_threads: u64::try_from(metadata_threads).unwrap_or(
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                    u64::MAX,
+                ),
+                event_threads: u64::try_from(event_threads).unwrap_or(
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                    u64::MAX,
+                ),
                 events: capture_events,
             },
             threads,
@@ -325,7 +337,10 @@ fn relationship_operations(
                         is_self: participant_id == thread_id,
                         summary: RelationshipSummary {
                             events: participant.events,
-                            objects: u64::try_from(participant.objects.len()).unwrap_or(u64::MAX),
+                            objects: u64::try_from(participant.objects.len()).unwrap_or(
+                                // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                                u64::MAX,
+                            ),
                         },
                         objects: participant.objects.into_boxed_slice(),
                     })
@@ -348,6 +363,7 @@ fn relationship_operations(
 
 fn relationship_objects(allocations: &allocations::Model, primitives: &primitives::Model) -> Vec<(ObjectIdentity, Vec<RelationshipFact>)> {
     let expected_facts = allocations.records().len().saturating_add(primitives.facts().len());
+    // #[gamma::skip(arith.div_to_mul, arith.div_to_rem, literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "This division only provides a HashMap capacity hint; it does not affect relationship contents or ordering.")]
     let mut objects = HashMap::<ObjectIdentity, Vec<RelationshipFact>>::with_capacity(expected_facts / 2);
     for record in allocations.records() {
         objects
@@ -385,8 +401,11 @@ fn add_relationship_object(
     while start < groups.len() {
         let thread_id = groups[start].thread_id;
         let operation = groups[start].operation;
+        // #[gamma::skip(arith.add_to_mul, literal.int_decrement, tag = "equivalent", reason = "Starting at start instead of start + 1 makes the loop consume the known matching element first and then reach the same end index.")]
         let mut end = start + 1;
+        // #[gamma::skip(cond.negate, tag = "timeout", reason = "Negating this continuation condition keeps the loop running after end reaches the group boundary, so indexing cannot make forward progress to a valid termination.")]
         while end < groups.len() && groups[end].thread_id == thread_id && groups[end].operation == operation {
+            // #[gamma::skip(literal.int_decrement, stmt.delete_assign, tag = "timeout", reason = "Without a positive increment, a matching group cannot advance end and the loop necessarily fails to terminate.")]
             end += 1;
         }
         let own_events = groups[start..end]
@@ -408,6 +427,7 @@ fn add_relationship_object(
                 related_stacks: history.stacks.clone(),
             });
         }
+        // #[gamma::skip(stmt.delete_assign, tag = "outofmem", reason = "Without advancing start to the completed group boundary, the outer loop repeats the same object forever and grows participant objects without bound.")]
         start = end;
     }
 }
@@ -444,8 +464,11 @@ fn related_histories(operation: Operation, groups: &[FactGroup]) -> Vec<Particip
     let mut start = 0;
     while start < groups.len() {
         let thread_id = groups[start].thread_id;
+        // #[gamma::skip(arith.add_to_mul, literal.int_decrement, tag = "equivalent", reason = "Starting at start instead of start + 1 makes the loop consume the known matching element first and then reach the same end index.")]
         let mut end = start + 1;
+        // #[gamma::skip(cond.negate, tag = "timeout", reason = "Negating this continuation condition keeps the loop running after end reaches the thread boundary, so indexing cannot make forward progress to a valid termination.")]
         while end < groups.len() && groups[end].thread_id == thread_id {
+            // #[gamma::skip(literal.int_decrement, stmt.delete_assign, tag = "timeout", reason = "Without a positive increment, a matching group cannot advance end and the loop necessarily fails to terminate.")]
             end += 1;
         }
         let related = groups[start..end]
@@ -456,6 +479,7 @@ fn related_histories(operation: Operation, groups: &[FactGroup]) -> Vec<Particip
             let events = stacks.iter().fold(0_u64, |total, stack| total.saturating_add(stack.events));
             histories.push(ParticipantHistory { thread_id, events, stacks });
         }
+        // #[gamma::skip(stmt.delete_assign, tag = "outofmem", reason = "Without advancing start to the completed thread boundary, the outer loop repeats the same history forever and grows the result without bound.")]
         start = end;
     }
     histories
@@ -525,7 +549,7 @@ impl Participant {
         &self.summary
     }
 
-    /// Returns related objects without per-iteration identity lookups.
+    /// Returns related objects in identity order without per-iteration lookups.
     #[must_use]
     pub fn objects(&self) -> &[RelatedObject] {
         &self.objects
@@ -566,6 +590,7 @@ impl RelatedObject {
 
 impl StackGroups {
     fn from_vec(mut stacks: Vec<StackGroup>) -> Self {
+        // #[gamma::skip(match_arm.never_matches, tag = "equivalent", reason = "Falling through to Many preserves the same empty or one-element slice for lengths zero and one; the specialized variants only avoid an Arc allocation.")]
         match stacks.len() {
             0 => Self::Empty,
             1 => Self::One(stacks.pop().expect("the length was checked to be one")),
@@ -618,5 +643,138 @@ impl std::fmt::Debug for Thread {
             .field("events", &self.events.summary())
             .field("operations", &self.operations.len())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use seismograph::recorder::event::ObjectId;
+    use seismograph::recorder::thread::ThreadId;
+
+    use super::{
+        FactGroup, RelationshipFact, StackGroups, ThreadOperationBuilder, add_relationship_object, fact_groups, related_histories,
+        stack_groups,
+    };
+    use crate::operations::Operation;
+    use crate::{ObjectIdentity, StackId};
+
+    fn fact(thread: u64, operation: Operation, stack: Option<usize>) -> RelationshipFact {
+        RelationshipFact {
+            thread_id: ThreadId::new(thread),
+            operation,
+            stack_id: stack.map(|index| StackId::from_index(index).unwrap()),
+        }
+    }
+
+    #[test]
+    fn relationship_grouping_sorts_merges_and_partitions_histories() {
+        let groups = fact_groups(vec![
+            fact(2, Operation::MutexContention, Some(2)),
+            fact(1, Operation::MutexContention, None),
+            fact(1, Operation::MutexAccess, Some(1)),
+            fact(1, Operation::MutexContention, None),
+            fact(2, Operation::MutexAccess, Some(0)),
+        ]);
+        assert_eq!(groups.len(), 4);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| (
+                    group.thread_id.get(),
+                    group.operation,
+                    group.stack_id.as_ref().map(StackId::get),
+                    group.events,
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (1, Operation::MutexAccess, Some(1), 1),
+                (1, Operation::MutexContention, None, 2),
+                (2, Operation::MutexAccess, Some(0), 1),
+                (2, Operation::MutexContention, Some(2), 1),
+            ]
+        );
+
+        let histories = related_histories(Operation::MutexAccess, &groups);
+        assert_eq!(histories.len(), 2);
+        assert_eq!(
+            histories
+                .iter()
+                .map(|history| (history.thread_id.get(), history.events, history.stacks.as_slice().len()))
+                .collect::<Vec<_>>(),
+            [(1, 3, 2), (2, 2, 2)]
+        );
+
+        let stacks = stack_groups(groups.iter());
+        assert_eq!(
+            stacks
+                .as_slice()
+                .iter()
+                .map(|stack| (stack.stack_id().map(|id| id.get()), stack.events()))
+                .collect::<Vec<_>>(),
+            [(None, 2), (Some(0), 1), (Some(1), 1), (Some(2), 1)]
+        );
+    }
+
+    #[test]
+    fn stack_group_storage_covers_empty_single_and_many_representations() {
+        assert!(StackGroups::from_vec(Vec::new()).as_slice().is_empty());
+        let one = stack_groups([&FactGroup {
+            thread_id: ThreadId::new(1),
+            operation: Operation::MutexAccess,
+            stack_id: None,
+            events: 3,
+        }]);
+        assert_eq!(one.as_slice().len(), 1);
+        assert_eq!(one.as_slice()[0].events(), 3);
+
+        let many = stack_groups([
+            &FactGroup {
+                thread_id: ThreadId::new(1),
+                operation: Operation::MutexAccess,
+                stack_id: Some(StackId::from_index(1).unwrap()),
+                events: 2,
+            },
+            &FactGroup {
+                thread_id: ThreadId::new(2),
+                operation: Operation::MutexAccess,
+                stack_id: Some(StackId::from_index(0).unwrap()),
+                events: 1,
+            },
+            &FactGroup {
+                thread_id: ThreadId::new(3),
+                operation: Operation::MutexAccess,
+                stack_id: Some(StackId::from_index(0).unwrap()),
+                events: 4,
+            },
+        ]);
+        assert_eq!(
+            many.as_slice()
+                .iter()
+                .map(|stack| (stack.stack_id().unwrap().get(), stack.events()))
+                .collect::<Vec<_>>(),
+            [(0, 5), (1, 2)]
+        );
+    }
+
+    #[test]
+    fn relationship_object_building_keeps_operations_separate() {
+        let mut builders = BTreeMap::<ThreadId, BTreeMap<Operation, ThreadOperationBuilder>>::new();
+        add_relationship_object(
+            &ObjectIdentity::Address(ObjectId::new(1)),
+            vec![
+                fact(1, Operation::MutexAccess, Some(0)),
+                fact(1, Operation::MutexAccess, Some(1)),
+                fact(1, Operation::MutexContention, Some(1)),
+                fact(2, Operation::MutexRelease, Some(2)),
+            ],
+            &mut builders,
+        );
+        let owner = builders.get(&ThreadId::new(1)).unwrap();
+        assert_eq!(owner.len(), 2);
+        assert_eq!(owner.get(&Operation::MutexAccess).unwrap().events, 2);
+        assert_eq!(owner.get(&Operation::MutexAccess).unwrap().objects, 1);
+        assert_eq!(owner.get(&Operation::MutexContention).unwrap().events, 1);
     }
 }

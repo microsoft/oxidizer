@@ -98,3 +98,71 @@ impl Config {
         duration >= self.long_blocking_execution
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+
+    use super::Config;
+
+    #[test]
+    fn default_policy_and_threshold_boundaries_are_exact() {
+        let config = Config::default();
+        assert_eq!(
+            (
+                config.large_allocation_bytes,
+                config.very_large_allocation_bytes,
+                config.high_allocation_count,
+                config.high_allocated_bytes,
+                config.contention_events,
+                config.slow_task_poll_percent,
+                config.cache_lookups,
+                config.cache_miss_percent,
+                config.max_category_findings,
+                config.max_slow_poll_task_findings,
+                config.max_findings,
+            ),
+            (256 * 1_024, 1_024 * 1_024, 1_000, 8 * 1_024 * 1_024, 50, 10, 100, 50, 8, 5, 20)
+        );
+        assert_eq!(
+            (
+                config.long_async_poll,
+                config.very_long_async_poll,
+                config.slow_task_poll,
+                config.long_blocking_queue,
+                config.very_long_blocking_queue,
+                config.long_blocking_execution,
+            ),
+            (
+                SignedDuration::from_millis(10),
+                SignedDuration::from_millis(50),
+                SignedDuration::from_micros(500),
+                SignedDuration::from_millis(50),
+                SignedDuration::from_millis(500),
+                SignedDuration::from_millis(250),
+            )
+        );
+
+        assert!(!config.has_frequent_slow_polls(1, 0));
+        assert!(!config.has_frequent_slow_polls(1, 10));
+        assert!(config.has_frequent_slow_polls(2, 10));
+        assert!(config.has_frequent_slow_polls(2, 19));
+        let third = Config {
+            slow_task_poll_percent: 33,
+            ..config
+        };
+        assert!(third.has_frequent_slow_polls(1, 3));
+
+        assert!(!config.is_long_async_poll(SignedDuration::from_millis(9), 3));
+        assert!(!config.is_long_async_poll(SignedDuration::from_millis(10), 2));
+        assert!(config.is_long_async_poll(SignedDuration::from_millis(10), 3));
+        assert!(config.is_long_async_poll(SignedDuration::from_millis(50), 1));
+
+        assert!(!config.is_long_blocking_queue(SignedDuration::from_millis(49), 3));
+        assert!(!config.is_long_blocking_queue(SignedDuration::from_millis(50), 2));
+        assert!(config.is_long_blocking_queue(SignedDuration::from_millis(50), 3));
+
+        assert!(!config.is_long_blocking_execution(SignedDuration::from_millis(249)));
+        assert!(config.is_long_blocking_execution(SignedDuration::from_millis(250)));
+    }
+}

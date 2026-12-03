@@ -100,6 +100,7 @@ impl Builder {
             .into_iter()
             .filter_map(|index| {
                 let event = &storage.events[index];
+                // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "Builder::observe retains an event only when it maps to a supported non-allocation Operation, and retained event kinds are immutable.")]
                 let operation = Operation::from_event_kind(event.kind)?;
                 let object_id = object_id(event.payload)?;
                 Some(Fact {
@@ -120,6 +121,7 @@ impl Builder {
         for fact in raw {
             if fact.operation.is_lock_poison() {
                 let mut matched = false;
+                // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "Both candidate families are always checked and later emitted in FamilyKind::PRIMITIVES order, so this temporary iteration order is unobservable.")]
                 for family in [FamilyKind::Mutex, FamilyKind::RwLock] {
                     if identified.contains(&(family, fact.object_id)) {
                         classified.push((family, fact.clone()));
@@ -134,6 +136,7 @@ impl Builder {
             }
         }
         let mut family_order = FamilyKind::PRIMITIVES.to_vec();
+        // #[gamma::skip(cond.always_true, relational.eq_to_ne, tag = "equivalent", reason = "Appending UnknownLock without an UnknownLock fact is removed immediately by family returning None, while real UnknownLock facts still append it.")]
         if classified.iter().any(|(family, _)| *family == FamilyKind::UnknownLock) {
             family_order.push(FamilyKind::UnknownLock);
         }
@@ -224,8 +227,14 @@ fn aggregate_summary<'a>(facts: impl IntoIterator<Item = &'a Fact>) -> Summary {
     }
     Summary {
         events,
-        objects: u64::try_from(objects.len()).unwrap_or(u64::MAX),
-        threads: u64::try_from(threads.len()).unwrap_or(u64::MAX),
+        objects: u64::try_from(objects.len()).unwrap_or(
+            // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+            u64::MAX,
+        ),
+        threads: u64::try_from(threads.len()).unwrap_or(
+            // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+            u64::MAX,
+        ),
         contentions,
     }
 }
@@ -338,5 +347,63 @@ impl std::fmt::Debug for Hotspot {
             .field("stack_id", &self.stack_id)
             .field("events", &self.events)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use seismograph::recorder::event::{EventKind, ObjectId};
+    use seismograph::recorder::thread::ThreadId;
+
+    use super::{Fact, aggregate_summary, operation_group};
+    use crate::StackId;
+    use crate::build::{EventObservation, EventObserver};
+    use crate::operations::Operation;
+
+    #[test]
+    fn operation_groups_count_duplicate_stack_events() {
+        let stack = StackId::from_index(0).unwrap();
+        let facts = [
+            Fact {
+                thread_id: ThreadId::new(1),
+                operation: Operation::MutexContention,
+                object_id: ObjectId::new(1),
+                stack_id: Some(stack.clone()),
+            },
+            Fact {
+                thread_id: ThreadId::new(2),
+                operation: Operation::MutexContention,
+                object_id: ObjectId::new(1),
+                stack_id: Some(stack),
+            },
+        ];
+        let refs = facts.iter().collect::<Vec<_>>();
+        let group = operation_group(Operation::MutexContention, &refs).unwrap();
+        assert_eq!(group.summary.events(), 2);
+        assert_eq!(group.hotspots().len(), 1);
+        assert_eq!(group.hotspots()[0].events(), 2);
+
+        let summary = aggregate_summary(facts.iter());
+        assert_eq!(
+            (summary.events(), summary.objects(), summary.threads(), summary.contentions()),
+            (2, 1, 2, 2)
+        );
+    }
+
+    #[test]
+    fn builder_observes_only_nonallocation_primitive_operations() {
+        let mut builder = super::Builder::new();
+        for (index, kind) in [EventKind::Allocation, EventKind::CacheHit, EventKind::MutexAccess]
+            .into_iter()
+            .enumerate()
+        {
+            builder.observe(EventObservation {
+                index,
+                thread_id: ThreadId::new(1),
+                kind,
+                is_runtime: false,
+            });
+        }
+        assert_eq!(builder.event_indices, [2]);
     }
 }

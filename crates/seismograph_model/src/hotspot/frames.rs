@@ -45,9 +45,11 @@ impl<'a> Frames<'a> {
 fn internal(name: &str, file: &str, kind: StackKind) -> bool {
     let name = name.trim_start_matches('<');
     let file = file.replace('\\', "/").to_ascii_lowercase();
+    // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "The array is consumed only by any(), so prefix order cannot change the boolean result.")]
     ["std::", "core::", "alloc::", "seismograph::", "backtrace::"]
         .iter()
         .any(|prefix| name.starts_with(prefix))
+        // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "The array is consumed only by any(), so path-fragment order cannot change the boolean result.")]
         || ["/library/std/src/", "/library/core/src/", "/library/alloc/src/", "/seismograph/"]
             .iter()
             .any(|part| file.contains(part))
@@ -60,4 +62,107 @@ fn internal(name: &str, file: &str, kind: StackKind) -> bool {
             }
             StackKind::Contention => name.starts_with("performables::") || file.contains("/performables/"),
         }
+}
+
+#[cfg(test)]
+mod tests {
+    use seismograph::recorder::event::Address;
+    use seismograph::snapshot::Symbol;
+
+    use super::{Frames, StackKind, internal};
+
+    #[test]
+    fn internal_frames_cover_runtime_names_and_cross_platform_paths() {
+        for name in [
+            "std::sync::lock",
+            "core::task::poll",
+            "alloc::alloc::alloc",
+            "seismograph::record",
+            "backtrace::trace",
+            "<std::future::Future>::poll",
+        ] {
+            assert!(internal(name, "", StackKind::Contention), "{name}");
+        }
+        for file in [
+            "/rust/library/std/src/sync.rs",
+            "/rust/library/core/src/task.rs",
+            "/rust/library/alloc/src/boxed.rs",
+            "/repo/seismograph/src/lib.rs",
+            r"C:\RUST\LIBRARY\STD\SRC\SYNC.RS",
+        ] {
+            assert!(internal("", file, StackKind::Contention), "{file}");
+        }
+        for (name, file) in [
+            ("rallocator::record", ""),
+            ("seismograph_rallocator::record", ""),
+            ("", "/repo/rallocator/src/lib.rs"),
+            ("", r"C:\repo\seismograph_rallocator\src\lib.rs"),
+        ] {
+            assert!(internal(name, file, StackKind::Allocation), "{name} {file}");
+            assert!(!internal(name, file, StackKind::Contention), "{name} {file}");
+        }
+        for (name, file) in [("performables::mutex::lock", ""), ("", "/repo/performables/src/mutex.rs")] {
+            assert!(internal(name, file, StackKind::Contention), "{name} {file}");
+            assert!(!internal(name, file, StackKind::Allocation), "{name} {file}");
+        }
+        assert!(!internal("application::work", "src/work.rs", StackKind::Allocation));
+    }
+
+    #[test]
+    fn application_uses_the_first_noninternal_symbol_and_formats_locations() {
+        let symbols = [
+            Symbol {
+                address: Address::new(1),
+                name: Some("std::alloc::alloc".into()),
+                filename: None,
+                line: None,
+                column: None,
+            },
+            Symbol {
+                address: Address::new(2),
+                name: None,
+                filename: None,
+                line: None,
+                column: None,
+            },
+            Symbol {
+                address: Address::new(3),
+                name: Some("app::work".into()),
+                filename: Some("src/work.rs".into()),
+                line: Some(42),
+                column: None,
+            },
+            Symbol {
+                address: Address::new(4),
+                name: None,
+                filename: Some("src/file_only.rs".into()),
+                line: None,
+                column: None,
+            },
+            Symbol {
+                address: Address::new(5),
+                name: Some("app::name_only".into()),
+                filename: None,
+                line: None,
+                column: None,
+            },
+        ];
+        let frames = Frames::new(&symbols);
+        assert_eq!(
+            frames.application(
+                &[Address::new(99), Address::new(1), Address::new(2), Address::new(3)],
+                StackKind::Allocation,
+            ),
+            Some("app::work (src/work.rs:42)".into())
+        );
+        assert_eq!(
+            frames.application(&[Address::new(4)], StackKind::Allocation),
+            Some("src/file_only.rs".into())
+        );
+        assert_eq!(
+            frames.application(&[Address::new(5)], StackKind::Allocation),
+            Some("app::name_only".into())
+        );
+        assert_eq!(frames.application(&[Address::new(1), Address::new(2)], StackKind::Allocation), None);
+    }
 }

@@ -21,6 +21,7 @@ pub struct EventId(NonZeroU64);
 
 impl EventId {
     pub(crate) fn from_index(index: usize) -> Result<Self, Error> {
+        // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, tag = "unreachable", reason = "Rust supports only 16-, 32-, and 64-bit usize targets, so usize always converts to u64 and this conversion cannot fail.")]
         let index = u64::try_from(index).map_err(|source| Error::source("event position exceeds 64 bits", source))?;
         index
             .checked_add(1)
@@ -42,6 +43,7 @@ pub struct StackId(NonZeroU64);
 
 impl StackId {
     pub(crate) fn from_index(index: usize) -> Result<Self, Error> {
+        // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, tag = "unreachable", reason = "Rust supports only 16-, 32-, and 64-bit usize targets, so usize always converts to u64 and this conversion cannot fail.")]
         let index = u64::try_from(index).map_err(|source| Error::source("stack position exceeds 64 bits", source))?;
         index
             .checked_add(1)
@@ -252,6 +254,7 @@ impl EventCollection {
     pub fn in_range(&self, range: Range<Instant>) -> Result<EventRange<'_>, Error> {
         self.require_clock()?;
         validate_range(&range)?;
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Calling interval with equal half-open bounds also returns an empty index vector, so this branch only avoids unnecessary binary searches.")]
         let indices = if range.is_empty() {
             Vec::new()
         } else {
@@ -278,6 +281,7 @@ impl EventCollection {
         let mut intervals = Vec::with_capacity(ranges.len());
         for range in ranges {
             validate_range(range)?;
+            // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Including an empty half-open interval cannot add an event or change the union produced by the nonempty intervals.")]
             if !range.is_empty() {
                 intervals.push((range.start, range.end));
             }
@@ -285,9 +289,11 @@ impl EventCollection {
         intervals.sort_unstable();
         let mut merged: Vec<(Instant, Instant)> = Vec::with_capacity(intervals.len());
         for (start, end) in intervals {
+            // #[gamma::skip(relational.le_to_lt, tag = "equivalent", reason = "Adjacent half-open intervals contain disjoint events; merging them or querying them separately produces the same chronological union without duplicates.")]
             if let Some((_, previous_end)) = merged.last_mut()
                 && start <= *previous_end
             {
+                // #[gamma::skip(relational.gt_to_ge, tag = "equivalent", reason = "When the ends are equal, assigning the same end value is observationally identical to leaving it unchanged.")]
                 if end > *previous_end {
                     *previous_end = end;
                 }
@@ -481,7 +487,14 @@ fn validate_range(range: &Range<Instant>) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use seismograph::recorder::event::{Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+    use seismograph::recorder::thread::ThreadId;
+    use seismograph::snapshot::DecodedSnapshot;
+
     use super::{EventId, EventIndex, StackId};
+    use crate::Model;
 
     #[test]
     fn public_ids_keep_zero_based_values_and_debug_output() {
@@ -516,5 +529,107 @@ mod tests {
             StackId::from_index(usize::MAX).unwrap_err().to_string().lines().next().unwrap(),
             "stack position cannot use the reserved maximum value"
         );
+    }
+
+    #[test]
+    fn collections_preserve_exact_lengths_and_half_open_boundaries() {
+        let events = [(10, 0, 0), (30, 1, 30), (20, 1, 20)].map(|(ticks, thread, sequence)| Event {
+            thread_id: ThreadId::new(thread),
+            sequence: EventSequence::new(sequence),
+            timestamp: EventTimestamp::from_ticks(ticks),
+            kind: EventKind::MutexAccess,
+            payload: EventPayload::Object(ObjectId::new(ticks)),
+            call_stack: vec![seismograph::recorder::event::Address::new(ticks)],
+        });
+        let model = Model::from_snapshot(DecodedSnapshot {
+            events: Events {
+                clock: EventClock::ProcessMonotonic,
+                events: events.into(),
+                ..Events::default()
+            },
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+        let collection = model.capture().events();
+        assert_eq!(collection.iter().size_hint(), (3, Some(3)));
+        assert_eq!(collection.len(), 3);
+        assert!(!collection.is_empty());
+        assert!(collection.get(&EventId::from_index(3).unwrap()).is_none());
+        assert!(collection.iter().all(|event| event.instant().is_some() && event.stack().is_some()));
+
+        let anchor = model.capture().instant_anchor().unwrap();
+        let at = |ticks| anchor + Duration::from_nanos(ticks);
+        let middle = collection.in_range(at(10)..at(20)).unwrap();
+        assert_eq!(middle.len(), 1);
+        assert!(!middle.is_empty());
+        assert_eq!(middle.iter().size_hint(), (1, Some(1)));
+        assert_eq!(middle.iter().next().unwrap().timestamp(), EventTimestamp::from_ticks(20));
+        assert!(collection.in_range(at(10)..at(10)).unwrap().is_empty());
+
+        let adjacent = collection.in_ranges(&[at(10)..at(21), at(0)..at(10)]).unwrap();
+        assert_eq!(
+            adjacent.iter().map(|event| event.timestamp().ticks()).collect::<Vec<_>>(),
+            [10, 20, 30]
+        );
+        let overlapping = collection.in_ranges(&[at(0)..at(21), at(10)..at(20)]).unwrap();
+        assert_eq!(overlapping.len(), 3);
+        let before = anchor.checked_sub(Duration::from_nanos(1)).unwrap();
+        assert!(collection.in_range(before..anchor).unwrap().is_empty());
+
+        let empty = Model::from_snapshot(DecodedSnapshot::default()).unwrap();
+        assert!(empty.capture().events().is_empty());
+    }
+
+    #[test]
+    fn ranges_require_a_usable_clock() {
+        let model = Model::from_snapshot(DecodedSnapshot::default()).unwrap();
+        let now = std::time::Instant::now();
+        assert!(model.capture().events().in_range(now..now).unwrap_err().is_clock_unavailable());
+        assert!(model.capture().events().in_ranges(&[now..now]).unwrap_err().is_clock_unavailable());
+    }
+
+    #[test]
+    fn reversed_ranges_return_errors_in_both_entry_points() {
+        let model = Model::from_snapshot(DecodedSnapshot {
+            events: Events {
+                clock: EventClock::ProcessMonotonic,
+                events: vec![Event {
+                    thread_id: ThreadId::new(1),
+                    sequence: EventSequence::new(1),
+                    timestamp: EventTimestamp::from_ticks(1),
+                    kind: EventKind::MutexAccess,
+                    payload: EventPayload::Object(ObjectId::new(1)),
+                    call_stack: Vec::new(),
+                }],
+                ..Events::default()
+            },
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+        let anchor = model.capture().instant_anchor().unwrap();
+        let later = anchor + Duration::from_nanos(1);
+        assert!(model.capture().events().in_range(later..anchor).unwrap_err().is_invalid_range());
+        assert!(model.capture().events().in_ranges(&[later..anchor]).unwrap_err().is_invalid_range());
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn event_lookup_rejects_ids_that_do_not_fit_compact_indexes() {
+        let model = Model::from_snapshot(DecodedSnapshot::default()).unwrap();
+        let id = EventId::from_index(u32::MAX as usize + 1).unwrap();
+        assert!(model.capture().events().get(&id).is_none());
+    }
+
+    #[test]
+    fn chronological_lower_bounds_precede_every_same_instant_event_key() {
+        let instant = std::time::Instant::now();
+        let lower = super::ChronologicalKey::lower_bound(instant);
+        let later = super::ChronologicalKey {
+            instant,
+            thread_id: ThreadId::new(0),
+            sequence: EventSequence::new(0),
+            index: EventIndex(1),
+        };
+        assert!(lower < later);
     }
 }

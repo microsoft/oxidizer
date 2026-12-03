@@ -120,8 +120,22 @@ impl std::error::Error for Error {
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
+    use std::fmt::Write as _;
 
     use super::{Error, ErrorKind};
+
+    struct FailingWriter(&'static str);
+
+    impl std::fmt::Write for FailingWriter {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            if s == self.0 { Err(std::fmt::Error) } else { Ok(()) }
+        }
+    }
+
+    fn assert_display_failure_is_propagated(error: &Error, rejected: &'static str) {
+        let mut writer = FailingWriter(rejected);
+        assert!(write!(&mut writer, "{error}").is_err());
+    }
 
     #[test]
     fn unsupported_timestamp_errors_keep_their_kind_and_diagnostics() {
@@ -150,5 +164,27 @@ mod tests {
             assert!(display.starts_with("failed\n"));
             assert!(display.lines().count() > 1);
         }
+    }
+
+    #[test]
+    fn display_propagates_writer_failures() {
+        let error = Error::with_backtrace(ErrorKind::UnsupportedValue, "failed", None, std::backtrace::Backtrace::disabled());
+        assert_display_failure_is_propagated(&error, "failed");
+
+        let error = Error::with_backtrace(
+            ErrorKind::UnsupportedValue,
+            "failed",
+            Some(Box::new(std::io::Error::other("cause"))),
+            std::backtrace::Backtrace::disabled(),
+        );
+        assert_display_failure_is_propagated(&error, "cause");
+
+        let error = Error::with_backtrace(
+            ErrorKind::UnsupportedValue,
+            "failed",
+            None,
+            std::backtrace::Backtrace::force_capture(),
+        );
+        assert_display_failure_is_propagated(&error, "\n");
     }
 }

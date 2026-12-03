@@ -176,16 +176,24 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
             model.io().resources().len(),
             model.io().summary().operations(),
             model.io().summary().events(),
+            model.io().summary().reads(),
+            model.io().summary().writes(),
             model.io().summary().requested_bytes(),
             model.io().summary().completed_bytes(),
+            model.io().summary().errors(),
+            model.io().summary().failures(),
         ),
-        (3, 5, 12, u64::MAX, u64::MAX)
+        (3, 5, 12, 4, 2, u64::MAX, u64::MAX, 3, 2)
     );
     let operation = model.io().operation(IoOperationId::from_raw(u64::MAX).unwrap()).unwrap();
     assert_eq!(operation.kind(), &OperationKind::Write);
     assert_eq!(operation.resource_id(), IoResourceId::from_raw(u64::MAX).unwrap());
     assert_eq!(operation.resource_kind(), IoResourceKind::NamedPipe);
     assert_eq!(operation.buffer_id(), None);
+    assert_eq!(operation.requested_bytes(), 2);
+    assert_eq!(operation.completed_bytes(), 2);
+    assert_eq!(operation.buffer_len(), u64::MAX);
+    assert_eq!(operation.buffer_span_count(), u32::MAX);
     assert_eq!(operation.started_at(), Some(EventTimestamp::from_ticks(10)));
     assert_eq!(operation.finished_at(), Some(EventTimestamp::from_ticks(5)));
     assert_eq!(operation.duration(), Some(Duration::ZERO));
@@ -205,8 +213,13 @@ fn io_pairs_source_order_boundaries_and_owns_operations_under_final_resources() 
     assert_eq!(start_only.duration(), None);
     assert_eq!(finish_only.timestamp(), EventTimestamp::from_ticks(u64::MAX));
     assert_eq!(start_only.timestamp(), EventTimestamp::from_ticks(0));
+    assert!(start_only.stack_id().is_some());
     assert!(start_only.last_failure_event_id().is_none());
     assert_eq!(repeated.duration(), Some(Duration::from_nanos(6)));
+    assert_eq!(repeated.events().summary().retained, 4);
+    assert_eq!(repeated.events().summary().selected, 4);
+    assert!(model.io().operation(IoOperationId::from_raw(99).unwrap()).is_none());
+    assert!(model.io().get(IoResourceId::from_raw(99).unwrap()).is_none());
 }
 
 #[test]
@@ -361,6 +374,13 @@ fn cache_keeps_composite_tiers_exact_counts_nonlookups_and_direct_children() {
     let wide = ExactRatio::new(u64::MAX - 1, u64::MAX).unwrap();
     assert!(wide.is_at_least_percent(99));
     assert_eq!(wide.percent(), 99);
+    let half = ExactRatio::new(1, 2).unwrap();
+    assert!(half.is_at_least_percent(50));
+    assert!(!half.is_at_least_percent(51));
+    assert_eq!(half.percent(), 50);
+    assert!(!ExactRatio::new(1, 101).unwrap().is_at_least_percent(1));
+    assert_eq!(ExactRatio::new(u64::MAX, 1).unwrap().percent(), u64::MAX);
+    assert_eq!(ExactRatio::new(0, 0), None);
 }
 
 #[test]

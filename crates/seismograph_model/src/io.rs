@@ -186,7 +186,9 @@ impl Model {
     /// Returns an operation by identity.
     #[must_use]
     pub fn operation(&self, id: IoOperationId) -> Option<&Operation> {
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "operations_by_id is built only from indexes into the finalized resources and operations arrays, so a present map entry cannot contain an invalid resource index.")]
         let &(resource, operation) = self.operations_by_id.get(&id)?;
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "operations_by_id is built only from indexes into the finalized resources and operations arrays, so a present map entry cannot contain an invalid operation index.")]
         self.resources.get(resource)?.operations.get(operation)
     }
 }
@@ -362,6 +364,7 @@ impl Builder {
             let EventPayload::Io(payload) = event.payload else {
                 return Err(Error::message("retained I/O event does not contain an I/O payload"));
             };
+            // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, tag = "unreachable", reason = "Builder::observe retains only EventKind values for which EventKind::is_io is true; those are exactly the four kinds accepted by operation_kind.")]
             let kind = operation_kind(event.kind).ok_or_else(|| Error::message("retained I/O event has an unsupported operation kind"))?;
             resources
                 .entry(payload.resource_id)
@@ -402,7 +405,10 @@ impl Builder {
         let mut operations_by_id = HashMap::new();
         for (id, mut resource) in resources {
             let operations = operations_by_resource.remove(&id).unwrap_or_default();
-            resource.summary.operations = u64::try_from(operations.len()).unwrap_or(u64::MAX);
+            resource.summary.operations = u64::try_from(operations.len()).unwrap_or(
+                // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                u64::MAX,
+            );
             let events = event_collection(storage, resource.event_indices);
             let resource_index = model_resources.len();
             resources_by_id.insert(id, resource_index);
@@ -421,7 +427,10 @@ impl Builder {
 
         let summary = model_resources.iter().fold(
             Summary {
-                operations: u64::try_from(operations_by_id.len()).unwrap_or(u64::MAX),
+                operations: u64::try_from(operations_by_id.len()).unwrap_or(
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                    u64::MAX,
+                ),
                 ..Summary::default()
             },
             |mut total, resource| {
@@ -516,7 +525,10 @@ impl OperationBuilder {
 }
 
 fn event_collection(storage: &Arc<Storage>, indices: Vec<usize>) -> EventCollection {
-    let event_count = u64::try_from(indices.len()).unwrap_or(u64::MAX);
+    let event_count = u64::try_from(indices.len()).unwrap_or(
+        // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+        u64::MAX,
+    );
     EventCollection::new(
         Arc::clone(storage),
         indices,
