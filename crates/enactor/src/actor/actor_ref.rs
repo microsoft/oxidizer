@@ -733,8 +733,8 @@ mod tests {
         let identity = message.identity();
         let error = actor_ref.try_tell(message).expect_err("full inbox should return the message");
 
-        let full = error.is_full();
-        assert_eq!((full, error.into_message().identity()), (true, identity));
+        let reason = (error.is_full(), error.is_closed());
+        assert_eq!((reason, error.into_message().identity()), ((true, false), identity));
     }
 
     #[test]
@@ -748,8 +748,8 @@ mod tests {
         let identity = message.identity();
         let error = actor_ref.try_tell(message).expect_err("closed inbox should return the message");
 
-        let closed = error.is_closed();
-        assert_eq!((closed, error.into_message().identity()), (true, identity));
+        let reason = (error.is_full(), error.is_closed());
+        assert_eq!((reason, error.into_message().identity()), ((false, true), identity));
     }
 
     #[test]

@@ -217,14 +217,14 @@ async fn try_recv_takes_ready_messages_without_waiting(cx: TaskContext) {
         let _ = results_tx.send((
             first.ok(),
             inbox.try_recv().ok(),
-            inbox.try_recv().map_err(|error| error.is_empty()),
+            inbox.try_recv().map_err(|error| (error.is_empty(), error.is_closed())),
         ));
     });
 
     actor.tell(1).await.unwrap();
     actor.tell(2).await.unwrap();
 
-    assert_eq!(results.await.unwrap(), (Some(1), Some(2), Err(true)));
+    assert_eq!(results.await.unwrap(), (Some(1), Some(2), Err((true, false))));
 }
 
 #[arty::test]

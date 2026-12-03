@@ -392,7 +392,10 @@ mod tests {
 
         // The stop is the 65th request, so the first call does not read it.
         assert_eq!(inbox.try_recv().ok(), Some(7));
-        assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
+        assert_eq!(
+            inbox.try_recv().map_err(|error| (error.is_empty(), error.is_closed())).err(),
+            Some((false, true))
+        );
         assert!(matches!(inbox.exit(), LoopExit::Stopped));
     }
 
