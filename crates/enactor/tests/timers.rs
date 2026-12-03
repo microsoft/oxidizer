@@ -173,6 +173,37 @@ async fn interval_keeps_sending_while_the_mailbox_stays_empty(cx: TaskContext, c
 }
 
 #[arty::test]
+async fn timer_started_before_a_mailbox_message_starts_at_that_receive(cx: TaskContext, control: ClockControl) {
+    let (started_tx, started) = oneshot::channel();
+    let (first_two_tx, first_two) = oneshot::channel();
+    let (release_tx, release) = oneshot::channel::<()>();
+    let (third_tx, third) = oneshot::channel();
+    let actor = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
+        ctx.start_timer(Duration::from_secs(1), 1);
+        let _ = started_tx.send(());
+        let first = inbox.recv().await.ok();
+        // The handler of the timer message starts the next timer.
+        ctx.start_timer(Duration::from_secs(1), 2);
+        let second = inbox.recv().await.ok();
+        let _ = first_two_tx.send((first, second));
+        // The handler of the mailbox message runs until the test releases it.
+        let _ = release.await;
+        let _ = third_tx.send(inbox.recv().await.ok());
+    });
+    started.await.unwrap();
+    control.advance(Duration::from_secs(1));
+    actor.tell(100).await.unwrap();
+    assert_eq!(first_two.await.unwrap(), (Some(1), Some(100)));
+
+    // The second timer started at the receive that gave the mailbox message,
+    // so it is due once the mailbox handler has taken a second.
+    control.advance(Duration::from_secs(1));
+    release_tx.send(()).unwrap();
+
+    assert_eq!(within_turns(third).await.unwrap(), Some(2));
+}
+
+#[arty::test]
 async fn cancelling_one_timer_keeps_the_other_running(cx: TaskContext, control: ClockControl) {
     let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
     actor.tell(Message::StartTimer(Duration::from_secs(1))).await.unwrap();

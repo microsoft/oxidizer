@@ -165,6 +165,11 @@ impl<M: Message> Inbox<M> {
                 State::Stopped => return Poll::Ready(Err(RecvError::new())),
             }
 
+            if let Some(timers) = &mut self.timers {
+                // Timers that started since the last receive start their
+                // delays here, even when the mailbox goes first.
+                timers.take_changes(cx);
+            }
             let timers_first = !self.after_timer;
             if timers_first && let Poll::Ready(message) = self.poll_timers(cx) {
                 return Poll::Ready(Ok(message));

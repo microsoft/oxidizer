@@ -121,6 +121,10 @@ pub(crate) struct Timers<M: Message> {
     restart: Option<Started<M>>,
     /// Wakes the actor at the earliest deadline.
     wake: Option<(Instant, Delay)>,
+    /// Whether cancels wait that the last call of `take_changes` did not read.
+    /// The timers then give no message, because one of them can cancel the
+    /// timer that is due.
+    cancels_left: bool,
 }
 
 impl<M: Message> Timers<M> {
@@ -136,6 +140,8 @@ impl<M: Message> Timers<M> {
             deadlines: HashMap::new(),
             restart: None,
             wake: None,
+            // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "The inbox calls take_changes, which sets this flag, before each poll_next, so the first value is never read.")]
+            cancels_left: false,
         };
         let starts = TimerStarter {
             started: started_tx,
@@ -148,11 +154,11 @@ impl<M: Message> Timers<M> {
 
     /// Returns the next message of a timer that is due.
     ///
-    /// The delay of a new timer, and the next period of an interval, starts
-    /// here. A delay is at least 1 millisecond, so such a timer is never due in
-    /// the same poll, and the inbox reads its mailbox first.
+    /// Call [`take_changes`](Self::take_changes) first in the same receive.
     pub(crate) fn poll_next(&mut self, cx: &mut TaskContext<'_>) -> Poll<M> {
-        ready!(self.take_changes(cx));
+        if self.cancels_left {
+            return Poll::Pending;
+        }
 
         let Some(earliest) = self.running.first_entry() else {
             // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "A delay kept for a timer that is gone only wakes the actor once more, and the next poll finds nothing due.")]
@@ -180,12 +186,14 @@ impl<M: Message> Timers<M> {
     }
 
     /// Adds the timers that started and removes the timers that were
-    /// cancelled since the last poll.
+    /// cancelled since the last receive.
     ///
-    /// Returns `Pending` when more cancels wait than one poll reads. The
-    /// timers then give no message until the next poll reads the rest,
-    /// because one of them can cancel the timer that is due.
-    fn take_changes(&mut self, cx: &mut TaskContext<'_>) -> Poll<()> {
+    /// The inbox calls it once in each receive, before it picks the timers or
+    /// the mailbox. So the delay of a new timer, and the next period of an
+    /// interval, starts at that receive, even when the mailbox goes first. A
+    /// delay is at least 1 millisecond, so such a timer is never due in the
+    /// same receive.
+    pub(crate) fn take_changes(&mut self, cx: &mut TaskContext<'_>) {
         let now = self.clock.instant();
         if let Some(interval) = self.restart.take() {
             self.schedule(now, interval);
@@ -193,18 +201,19 @@ impl<M: Message> Timers<M> {
         while let Poll::Ready(Some(started)) = self.started.poll_next_unpin(cx) {
             self.schedule(now, started);
         }
+        self.cancels_left = true;
         for _ in 0..CANCELS_PER_POLL {
             let Poll::Ready(Some(id)) = self.cancels.poll_next_unpin(cx) else {
-                return Poll::Ready(());
+                self.cancels_left = false;
+                return;
             };
             if let Some(deadline) = self.deadlines.remove(&id) {
                 self.running.remove(&(deadline, id));
             }
         }
         // The cancels left in the queue do not wake the actor again, so ask
-        // for the next poll here.
+        // for the next receive here.
         cx.waker().wake_by_ref();
-        Poll::Pending
     }
 
     fn schedule(&mut self, now: Instant, Started { id, delay, timer }: Started<M>) {
@@ -252,18 +261,24 @@ mod tests {
         }
     }
 
+    /// Polls the timers as one receive of the inbox does.
+    fn receive(timers: &mut Timers<u32>, cx: &mut TaskContext<'_>) -> Poll<u32> {
+        timers.take_changes(cx);
+        timers.poll_next(cx)
+    }
+
     #[test]
     fn a_timer_that_fired_leaves_no_entry() {
         let control = ClockControl::new();
         let (mut timers, starter) = Timers::new(control.to_clock());
         let mut cx = TaskContext::from_waker(Waker::noop());
         let _timer = starter.start_once(Duration::from_millis(1), 7_u32);
-        assert!(timers.poll_next(&mut cx).is_pending());
+        assert!(receive(&mut timers, &mut cx).is_pending());
 
         control.advance(Duration::from_millis(1));
 
         assert_eq!(
-            (timers.poll_next(&mut cx), timers.running.len(), timers.deadlines.len()),
+            (receive(&mut timers, &mut cx), timers.running.len(), timers.deadlines.len()),
             (Poll::Ready(7), 0, 0)
         );
     }
@@ -278,15 +293,15 @@ mod tests {
         let mut cx = TaskContext::from_waker(&waker);
         let other = starter.start_once(Duration::from_millis(1), 0_u32);
         let _due = starter.start_once(Duration::from_millis(1), 7_u32);
-        assert!(timers.poll_next(&mut cx).is_pending());
+        assert!(receive(&mut timers, &mut cx).is_pending());
         for _ in 0..cancels {
             other.cancel();
         }
         control.advance(Duration::from_millis(1));
         let wakes_before = counter.0.load(Ordering::Relaxed);
 
-        let first = timers.poll_next(&mut cx);
-        let second = timers.poll_next(&mut cx);
+        let first = receive(&mut timers, &mut cx);
+        let second = receive(&mut timers, &mut cx);
         (first, second, counter.0.load(Ordering::Relaxed) - wakes_before)
     }
 
