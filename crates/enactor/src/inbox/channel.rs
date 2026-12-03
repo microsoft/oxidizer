@@ -12,8 +12,6 @@
 //! A bounded channel allocates room for messages only as they queue up. An
 //! actor that gets few messages then keeps a small mailbox.
 
-use std::error::Error;
-use std::fmt;
 use std::task::{Context as TaskContext, Poll};
 
 use futures::FutureExt;
@@ -32,44 +30,23 @@ pub(crate) enum TrySendError<T> {
     Closed(T),
 }
 
-/// The inbox is closed, and no message is left to receive.
-///
-/// Returned by [`Inbox::recv`](crate::Inbox::recv). Like
-/// [`std::sync::mpsc::RecvError`], it carries no data.
+/// Why a receive that does not wait returned no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecvError;
-
-impl fmt::Display for RecvError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the inbox is closed")
-    }
-}
-
-impl Error for RecvError {}
-
-/// A receive that does not wait returned no message.
-///
-/// Returned by [`Inbox::try_recv`](crate::Inbox::try_recv). It mirrors
-/// [`std::sync::mpsc::TryRecvError`], but uses `Closed` because a stop or a
-/// drain closes the inbox while senders still exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TryRecvError {
-    /// The inbox is open, but no message is ready.
+pub(crate) enum TryRecvKind {
+    /// The channel is open, but no value is ready.
     Empty,
-    /// The inbox is closed, and no message is left to receive.
+    /// The channel is closed, and no value is left to receive.
     Closed,
 }
 
-impl fmt::Display for TryRecvError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Empty => "the inbox is empty",
-            Self::Closed => "the inbox is closed",
-        })
+impl TryRecvKind {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Closed => "closed",
+        }
     }
 }
-
-impl Error for TryRecvError {}
 
 /// Sends values through a channel.
 #[derive(Debug)]
@@ -134,14 +111,14 @@ impl<T> Receiver<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`TryRecvError::Empty`] if the channel is open but empty, or
-    /// [`TryRecvError::Closed`] if it is closed and exhausted.
-    pub(crate) fn try_recv(&self) -> Result<T, TryRecvError> {
+    /// Returns [`TryRecvKind::Empty`] if the channel is open but empty, or
+    /// [`TryRecvKind::Closed`] if it is closed and exhausted.
+    pub(crate) fn try_recv(&self) -> Result<T, TryRecvKind> {
         self.0.try_recv().map_err(|error| {
             if error.is_empty() {
-                TryRecvError::Empty
+                TryRecvKind::Empty
             } else {
-                TryRecvError::Closed
+                TryRecvKind::Closed
             }
         })
     }
@@ -149,11 +126,9 @@ impl<T> Receiver<T> {
     /// Polls for the next value. While the channel is empty, the task of `cx`
     /// gets a wake-up when a value arrives or the channel closes.
     ///
-    /// # Errors
-    ///
-    /// Returns [`RecvError`] if the channel is closed and exhausted.
-    pub(crate) fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<T, RecvError>> {
-        self.0.poll_recv(cx).map(|result| result.map_err(|_closed| RecvError))
+    /// Returns `None` once the channel is closed and exhausted.
+    pub(crate) fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Option<T>> {
+        self.0.poll_recv(cx).map(Result::ok)
     }
 
     /// Closes the channel to new sends.
@@ -182,7 +157,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
 
-    use super::{SendError, TryRecvError, TrySendError, bounded};
+    use super::{SendError, TryRecvKind, TrySendError, bounded};
 
     /// Records whether a waker was woken.
     #[derive(Default)]
@@ -220,7 +195,7 @@ mod tests {
         let mut send = pin!(tx.send(2));
         assert!(send.as_mut().poll(&mut cx).is_pending());
 
-        assert_eq!(rx.poll_recv(&mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(1)));
+        assert_eq!(rx.poll_recv(&mut Context::from_waker(Waker::noop())), Poll::Ready(Some(1)));
 
         assert!(flag.0.load(Ordering::SeqCst), "a receive must wake a waiting send");
         assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
@@ -246,15 +221,15 @@ mod tests {
         rx.close();
 
         assert!(tx.is_closed());
-        assert_eq!((rx.try_recv(), rx.try_recv()), (Ok(1), Err(TryRecvError::Closed)));
+        assert_eq!((rx.try_recv(), rx.try_recv()), (Ok(1), Err(TryRecvKind::Closed)));
     }
 
     #[test]
     fn try_recv_tells_an_empty_channel_from_a_closed_one() {
         let (tx, rx) = bounded::<u32>(1);
 
-        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(rx.try_recv(), Err(TryRecvKind::Empty));
         tx.close();
-        assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(rx.try_recv(), Err(TryRecvKind::Closed));
     }
 }

@@ -21,67 +21,83 @@ use crate::{AskError, Message, Reply, TellError};
 
 /// A message that [`ActorRef::try_tell`] did not put in the mailbox.
 ///
-/// Like [`std::sync::mpsc::TrySendError`], it gives the message back. It
-/// implements [`Error`](std::error::Error) for any message type. `Debug`
-/// prints only the variant name, so the message type needs no `Debug` impl.
+/// [`is_full`](Self::is_full) and [`is_closed`](Self::is_closed) tell why, and
+/// [`into_message`](Self::into_message) gives the message back. `Debug` prints
+/// only why, so the message type needs no `Debug` impl.
 ///
 /// # Examples
 ///
 /// ```
-/// use enactor::{ActorRef, TryTellError};
+/// use enactor::ActorRef;
 ///
 /// // Keep a sample only if the actor has room for it now.
 /// fn offer(actor: &ActorRef<u32>, sample: u32) -> Option<u32> {
 ///     match actor.try_tell(sample) {
 ///         Ok(()) => None,
-///         Err(TryTellError::Full(sample)) => Some(sample),
-///         Err(TryTellError::Closed(_)) => None,
+///         Err(error) if error.is_full() => Some(error.into_message()),
+///         Err(_closed) => None,
 ///     }
 /// }
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum TryTellError<M> {
-    /// The mailbox has no free space.
-    Full(M),
-    /// The mailbox is closed, because the actor stopped, drained, or ended.
-    Closed(M),
+#[ohno::error]
+#[no_debug]
+#[display("the actor inbox is {}", kind.as_str())]
+pub struct TryTellError<M> {
+    kind: TryTellKind,
+    message: M,
 }
 
-impl<M> TryTellError<M> {
-    /// Returns the message that was not sent.
-    #[must_use]
-    pub fn into_message(self) -> M {
+/// Why [`ActorRef::try_tell`] did not put a message in the mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TryTellKind {
+    /// The mailbox has no free space.
+    Full,
+    /// The mailbox is closed, because the actor stopped, drained, or ended.
+    Closed,
+}
+
+impl TryTellKind {
+    const fn as_str(self) -> &'static str {
         match self {
-            Self::Full(message) | Self::Closed(message) => message,
+            Self::Full => "full",
+            Self::Closed => "closed",
         }
     }
 }
 
+impl<M> TryTellError<M> {
+    /// Returns `true` if the mailbox had no free space.
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.kind == TryTellKind::Full
+    }
+
+    /// Returns `true` if the mailbox is closed, because the actor stopped,
+    /// drained, or ended.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.kind == TryTellKind::Closed
+    }
+
+    /// Returns the message that was not sent.
+    #[must_use]
+    pub fn into_message(self) -> M {
+        self.message
+    }
+}
+
+/// Prints only why the message was not sent, so the message type needs no `Debug` impl.
 impl<M> fmt::Debug for TryTellError<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Full(_) => "Full(..)",
-            Self::Closed(_) => "Closed(..)",
-        })
+        f.debug_struct("TryTellError").field("kind", &self.kind).finish_non_exhaustive()
     }
 }
-
-impl<M> fmt::Display for TryTellError<M> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Full(_) => "the actor inbox is full",
-            Self::Closed(_) => "the actor inbox is closed",
-        })
-    }
-}
-
-impl<M> std::error::Error for TryTellError<M> {}
 
 impl<M> From<TrySendError<M>> for TryTellError<M> {
     fn from(error: TrySendError<M>) -> Self {
         match error {
-            TrySendError::Full(message) => Self::Full(message),
-            TrySendError::Closed(message) => Self::Closed(message),
+            TrySendError::Full(message) => Self::new(TryTellKind::Full, message),
+            TrySendError::Closed(message) => Self::new(TryTellKind::Closed, message),
         }
     }
 }
@@ -285,9 +301,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`TryTellError::Full`] if the mailbox has no free space, or
-    /// [`TryTellError::Closed`] if the mailbox is closed. Both give the message
-    /// back.
+    /// Returns a [`TryTellError`] if the mailbox has no free space, or if it is
+    /// closed. [`TryTellError::is_full`] and [`TryTellError::is_closed`] tell
+    /// which, and [`TryTellError::into_message`] gives the message back.
     ///
     /// # Examples
     ///
@@ -557,7 +573,7 @@ mod tests {
 
     use super::{ActorId, ActorRef, TryTellError};
     use crate::error::CanceledError;
-    use crate::inbox::{Control, Signal, TryRecvError, channel};
+    use crate::inbox::{Control, Signal, TryRecvKind, TrySendError, channel};
     use crate::{Reply, TellError};
 
     enum ControlOnlyMessage {}
@@ -632,7 +648,7 @@ mod tests {
             Err(returned) => assert_eq!(returned.identity(), identity),
         }
 
-        assert!(matches!(message_rx.try_recv(), Err(TryRecvError::Closed)));
+        assert!(matches!(message_rx.try_recv(), Err(TryRecvKind::Closed)));
     }
 
     #[test]
@@ -717,10 +733,8 @@ mod tests {
         let identity = message.identity();
         let error = actor_ref.try_tell(message).expect_err("full inbox should return the message");
 
-        let TryTellError::Full(returned) = error else {
-            panic!("full inbox should report Full");
-        };
-        assert_eq!(returned.identity(), identity);
+        let full = error.is_full();
+        assert_eq!((full, error.into_message().identity()), (true, identity));
     }
 
     #[test]
@@ -734,21 +748,19 @@ mod tests {
         let identity = message.identity();
         let error = actor_ref.try_tell(message).expect_err("closed inbox should return the message");
 
-        let TryTellError::Closed(returned) = error else {
-            panic!("closed inbox should report Closed");
-        };
-        assert_eq!(returned.identity(), identity);
+        let closed = error.is_closed();
+        assert_eq!((closed, error.into_message().identity()), (true, identity));
     }
 
     #[test]
     fn try_tell_error_formats_without_the_message() {
         struct Opaque;
 
-        let error = TryTellError::Full(Opaque);
+        let error = TryTellError::from(TrySendError::Full(Opaque));
 
         assert_eq!(
             (format!("{error:?}"), error.to_string()),
-            ("Full(..)".to_owned(), "the actor inbox is full".to_owned())
+            ("TryTellError { kind: Full, .. }".to_owned(), "the actor inbox is full".to_owned())
         );
     }
 
@@ -789,7 +801,7 @@ mod tests {
         }
 
         assert!(matches!(control_rx.try_recv(), Ok(Control::Signal(Signal::Stop))));
-        assert!(matches!(control_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(matches!(control_rx.try_recv(), Err(TryRecvKind::Empty)));
     }
 
     #[test]

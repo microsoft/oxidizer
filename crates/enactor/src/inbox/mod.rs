@@ -16,15 +16,14 @@ use std::fmt;
 use std::future::poll_fn;
 use std::task::{Context as TaskContext, Poll};
 
-pub(crate) use self::channel::{Receiver, SendError, Sender, TrySendError};
-pub use self::channel::{RecvError, TryRecvError};
+pub(crate) use self::channel::{Receiver, SendError, Sender, TryRecvKind, TrySendError};
 pub(crate) use self::control::{Control, Signal};
 use self::delivery::Delivery;
 pub(crate) use self::delivery::MessageStream;
 use self::state::State;
-use crate::Message;
 use crate::exit::LoopExit;
 use crate::timer::{TimerStarter, Timers};
+use crate::{Message, RecvError, TryRecvError};
 
 /// Number of [`Inbox::recv`] calls between two cooperative yields.
 ///
@@ -141,7 +140,7 @@ impl<M: Message> Inbox<M> {
             // After a stop, no request can change the state.
             while budget > 0 && self.state() != State::Stopped {
                 // A closed control queue only means that no more requests can come.
-                let Poll::Ready(Ok(control)) = self.control_rx.poll_recv(cx) else {
+                let Poll::Ready(Some(control)) = self.control_rx.poll_recv(cx) else {
                     // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "The loop then polls the empty control queue forever, because the cap counts only the requests that it reads.")]
                     break;
                 };
@@ -151,19 +150,19 @@ impl<M: Message> Inbox<M> {
             match self.state() {
                 State::Running => {}
                 State::Draining => return Poll::Ready(self.recv_while_draining()),
-                State::Stopped => return Poll::Ready(Err(RecvError)),
+                State::Stopped => return Poll::Ready(Err(RecvError::new())),
             }
 
             if let Poll::Ready(message) = self.timers.poll_next(cx) {
                 return Poll::Ready(Ok(message));
             }
             match self.delivery.poll_recv(cx) {
-                Poll::Ready(Ok(message)) => return Poll::Ready(Ok(message)),
+                Poll::Ready(Some(message)) => return Poll::Ready(Ok(message)),
                 // A stop or drain request from a handle queues itself before
                 // it closes the mailbox, so read the request that closed it.
-                Poll::Ready(Err(RecvError)) => match self.control_rx.try_recv() {
+                Poll::Ready(None) => match self.control_rx.try_recv() {
                     Ok(control) => self.transition(control),
-                    Err(_) => return Poll::Ready(Err(RecvError)),
+                    Err(_) => return Poll::Ready(Err(RecvError::new())),
                 },
                 Poll::Pending => return Poll::Pending,
             }
@@ -179,8 +178,9 @@ impl<M: Message> Inbox<M> {
     ///
     /// # Errors
     ///
-    /// Returns [`TryRecvError::Empty`] if no message is ready, or
-    /// [`TryRecvError::Closed`] after a stop, or after a drain delivers the last
+    /// Returns a [`TryRecvError`] for which [`is_empty`](TryRecvError::is_empty)
+    /// is `true` if no message is ready. Its [`is_closed`](TryRecvError::is_closed)
+    /// is `true` after a stop, or after a drain delivers the last
     /// message in the mailbox.
     ///
     /// # Examples
@@ -201,9 +201,9 @@ impl<M: Message> Inbox<M> {
     /// ```
     pub fn try_recv(&self) -> Result<M, TryRecvError> {
         match self.advance() {
-            State::Running => self.delivery.try_recv(),
+            State::Running => self.delivery.try_recv().map_err(TryRecvError::new),
             State::Draining => self.try_recv_while_draining(),
-            State::Stopped => Err(TryRecvError::Closed),
+            State::Stopped => Err(TryRecvError::new(TryRecvKind::Closed)),
         }
     }
 
@@ -242,17 +242,14 @@ impl<M: Message> Inbox<M> {
     }
 
     fn recv_while_draining(&self) -> Result<M, RecvError> {
-        match self.delivery.try_recv() {
-            Ok(message) => Ok(message),
-            Err(TryRecvError::Empty | TryRecvError::Closed) => Err(RecvError),
-        }
+        self.delivery.try_recv().map_err(|_no_message| RecvError::new())
     }
 
     fn try_recv_while_draining(&self) -> Result<M, TryRecvError> {
-        match self.delivery.try_recv() {
-            Ok(message) => Ok(message),
-            Err(TryRecvError::Empty | TryRecvError::Closed) => Err(TryRecvError::Closed),
-        }
+        // During a drain, an empty mailbox means that the drain is done.
+        self.delivery
+            .try_recv()
+            .map_err(|_no_message| TryRecvError::new(TryRecvKind::Closed))
     }
 
     /// Closes the mailbox and applies `signal` at once.
@@ -289,7 +286,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
-    use super::{Control, Inbox, LoopExit, Signal, TryRecvError, TrySendError, channel};
+    use super::{Control, Inbox, LoopExit, Signal, TrySendError, channel};
 
     /// Counts its wake-ups.
     #[derive(Default)]
@@ -387,8 +384,8 @@ mod tests {
         control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
 
         // The stop is the 65th request, so the first call does not read it.
-        assert_eq!(inbox.try_recv(), Ok(7));
-        assert_eq!(inbox.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(inbox.try_recv().ok(), Some(7));
+        assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
         assert!(matches!(inbox.exit(), LoopExit::Stopped));
     }
 
@@ -403,7 +400,7 @@ mod tests {
         }
         control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
 
-        assert_eq!(inbox.try_recv(), Err(TryRecvError::Closed));
+        assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
     }
 
     #[test]
@@ -484,7 +481,7 @@ mod tests {
             .try_send(Control::Signal(Signal::Stop))
             .expect("stop upgrade should enqueue");
 
-        assert!(matches!(inbox.try_recv(), Err(TryRecvError::Closed)));
+        assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
     }
 
     #[test]
@@ -502,9 +499,9 @@ mod tests {
                 .expect("drain requests should enqueue");
         }
 
-        assert_eq!(inbox.try_recv(), Ok(7));
-        assert_eq!(inbox.try_recv(), Ok(8));
-        assert!(matches!(inbox.try_recv(), Err(TryRecvError::Closed)));
+        assert_eq!(inbox.try_recv().ok(), Some(7));
+        assert_eq!(inbox.try_recv().ok(), Some(8));
+        assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
     }
 
     #[test]
@@ -535,9 +532,9 @@ mod tests {
         // The handle queued the request, but it has not closed the mailbox yet.
         control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
 
-        assert_eq!(inbox.try_recv(), Ok(7));
+        assert_eq!(inbox.try_recv().ok(), Some(7));
         assert_eq!(message_tx.try_send(8), Err(TrySendError::Closed(8)));
-        assert_eq!(inbox.try_recv(), Err(TryRecvError::Closed));
+        assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
     }
 
     #[test]

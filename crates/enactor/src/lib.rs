@@ -317,9 +317,9 @@ mod timer;
 
 #[doc(inline)]
 pub use actor::{Actor, ActorId, ActorRef, Context, TryTellError};
-pub use error::{AskError, CompletionTimeoutError, TellError};
+pub use error::{AskError, CompletionTimeoutError, RecvError, TellError, TryRecvError};
 pub use exit::ActorExit;
-pub use inbox::{Inbox, RecvError, TryRecvError};
+pub use inbox::Inbox;
 #[doc(inline)]
 pub use message::Message;
 #[doc(inline)]

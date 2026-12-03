@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use arty::task::Context as TaskContext;
-use enactor::{ActorExit, ActorRef, ActorSystem, Context, Inbox, RecvError, Reply, TryRecvError};
+use enactor::{ActorExit, ActorRef, ActorSystem, Context, Inbox, Reply};
 use futures::poll;
 
 use crate::support::within_turns;
@@ -214,22 +214,32 @@ async fn try_recv_takes_ready_messages_without_waiting(cx: TaskContext) {
     let (results_tx, results) = oneshot::channel();
     let actor: ActorRef<u32> = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
         let first = inbox.recv().await;
-        let _ = results_tx.send((first, inbox.try_recv(), inbox.try_recv()));
+        let _ = results_tx.send((
+            first.ok(),
+            inbox.try_recv().ok(),
+            inbox.try_recv().map_err(|error| error.is_empty()),
+        ));
     });
 
     actor.tell(1).await.unwrap();
     actor.tell(2).await.unwrap();
 
-    assert_eq!(results.await.unwrap(), (Ok(1), Ok(2), Err(TryRecvError::Empty)));
+    assert_eq!(results.await.unwrap(), (Some(1), Some(2), Err(true)));
 }
 
-#[test]
-fn inbox_errors_say_why_no_message_came() {
-    let texts = [
-        RecvError.to_string(),
-        TryRecvError::Empty.to_string(),
-        TryRecvError::Closed.to_string(),
-    ];
+#[arty::test]
+async fn inbox_errors_say_why_no_message_came(cx: TaskContext) {
+    let (texts_tx, texts) = oneshot::channel();
+    let _actor: ActorRef<u32> = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
+        let empty = inbox.try_recv().unwrap_err();
+        ctx.actor_ref().stop().await.unwrap();
+        let closed = inbox.recv().await.unwrap_err();
+        let still_closed = inbox.try_recv().unwrap_err();
+        let _ = texts_tx.send([empty.to_string(), closed.to_string(), still_closed.to_string()]);
+    });
 
-    assert_eq!(texts, ["the inbox is closed", "the inbox is empty", "the inbox is closed"]);
+    assert_eq!(
+        texts.await.unwrap(),
+        ["the inbox is empty", "the inbox is closed", "the inbox is closed"]
+    );
 }

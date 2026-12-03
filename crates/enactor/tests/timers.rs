@@ -213,8 +213,8 @@ async fn receive_loop_gets_timer_messages_first(cx: TaskContext, control: ClockC
         // The timer continues after its handle is dropped.
         ctx.start_timer(Duration::from_secs(1), 7);
         let _ = waiting_tx.send(());
-        let first = inbox.recv().await;
-        let second = inbox.recv().await;
+        let first = inbox.recv().await.ok();
+        let second = inbox.recv().await.ok();
         let _ = first_two_tx.send((first, second));
     });
     // The body waits in `recv`, so the delay of its timer has started.
@@ -223,7 +223,7 @@ async fn receive_loop_gets_timer_messages_first(cx: TaskContext, control: ClockC
     actor.tell(1).await.unwrap();
     control.advance(Duration::from_secs(1));
 
-    assert_eq!(first_two.await.unwrap(), (Ok(7), Ok(1)));
+    assert_eq!(first_two.await.unwrap(), (Some(7), Some(1)));
 }
 
 #[arty::test]

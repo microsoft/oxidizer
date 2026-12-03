@@ -169,7 +169,7 @@ impl<M: Message> SpawnedActor<M> {
     ///
     /// # Errors
     ///
-    /// Returns [`TryTellError::Full`] or [`TryTellError::Closed`] with the message.
+    /// Returns a [`TryTellError`] that gives the message back, as [`ActorRef::try_tell`] does.
     pub fn try_tell(&self, message: M) -> Result<(), TryTellError<M>> {
         self.actor.try_tell(message)
     }

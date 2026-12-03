@@ -10,7 +10,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorSystem, Context, TryTellError};
+use enactor::{Actor, ActorRef, ActorSystem, Context};
 use futures::poll;
 
 /// Upper bound for completion waits that are expected to succeed.
@@ -376,7 +376,7 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
 
     let (original, received) = oneshot::channel();
     let full = spawned.try_tell(LifecycleMessage::Ack(Ack { ack: original })).unwrap_err();
-    assert!(matches!(full, TryTellError::Full(_)), "a full inbox reports Full");
+    assert!(full.is_full(), "a full inbox reports that it is full");
     let mut pending = Box::pin(spawned.tell_owned(full.into_message()));
     assert!(poll!(&mut pending).is_pending());
     let (waiting, delivered) = oneshot::channel();
@@ -394,10 +394,13 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
     let (original, received) = oneshot::channel();
     let message = spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: original })).await.unwrap_err();
     let closed = spawned.try_tell(message).unwrap_err();
-    assert!(matches!(closed, TryTellError::Closed(_)), "a closed inbox reports Closed");
+    assert!(closed.is_closed(), "a closed inbox reports that it is closed");
     assert_eq!(
         (format!("{closed:?}"), closed.to_string()),
-        ("Closed(..)".to_owned(), "the actor inbox is closed".to_owned())
+        (
+            "TryTellError { kind: Closed, .. }".to_owned(),
+            "the actor inbox is closed".to_owned()
+        )
     );
     if let LifecycleMessage::Ack(returned) = closed.into_message() {
         returned.ack.send(()).unwrap();

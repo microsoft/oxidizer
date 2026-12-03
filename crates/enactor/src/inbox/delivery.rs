@@ -11,7 +11,7 @@ use std::task::{Context as TaskContext, Poll};
 
 use futures::{Stream, StreamExt};
 
-use super::channel::{Receiver, RecvError, TryRecvError};
+use super::channel::{Receiver, TryRecvKind};
 use crate::Message;
 
 pub(crate) type MessageStream<M> = Pin<Box<dyn Stream<Item = M> + Send>>;
@@ -27,13 +27,13 @@ impl<M: Message> Delivery<M> {
         Self { channel, stream }
     }
 
-    /// Polls for the next message, and returns `Err(RecvError)` once the
-    /// channel is closed and exhausted.
+    /// Polls for the next message, and returns `None` once the channel is
+    /// closed and exhausted.
     ///
     /// The channel comes before the merged stream, so a hot stream cannot
     /// starve the messages sent to the actor. A closed channel ends delivery,
     /// even if the stream has more items.
-    pub(crate) fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<M, RecvError>> {
+    pub(crate) fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Option<M>> {
         loop {
             if let Poll::Ready(result) = self.channel.poll_recv(cx) {
                 return Poll::Ready(result);
@@ -42,7 +42,7 @@ impl<M: Message> Delivery<M> {
                 return Poll::Pending;
             };
             match stream.poll_next_unpin(cx) {
-                Poll::Ready(Some(message)) => return Poll::Ready(Ok(message)),
+                Poll::Ready(Some(message)) => return Poll::Ready(Some(message)),
                 // Read the channel again: the stream may have sent or closed
                 // something before it ended.
                 Poll::Ready(None) => self.stream = None,
@@ -52,7 +52,7 @@ impl<M: Message> Delivery<M> {
     }
 
     /// Returns a buffered channel message without waiting.
-    pub(crate) fn try_recv(&self) -> Result<M, TryRecvError> {
+    pub(crate) fn try_recv(&self) -> Result<M, TryRecvKind> {
         self.channel.try_recv()
     }
 
@@ -71,13 +71,13 @@ mod tests {
     use futures::stream;
 
     use super::{Delivery, MessageStream};
-    use crate::inbox::{RecvError, channel};
+    use crate::inbox::channel;
 
     fn stream_of(items: &[u8]) -> MessageStream<u8> {
         Box::pin(stream::iter(items.to_vec()))
     }
 
-    fn recv(delivery: &mut Delivery<u8>) -> impl Future<Output = Result<u8, RecvError>> {
+    fn recv(delivery: &mut Delivery<u8>) -> impl Future<Output = Option<u8>> {
         poll_fn(|cx| delivery.poll_recv(cx))
     }
 
@@ -87,7 +87,7 @@ mod tests {
         let mut delivery = Delivery::new(rx, None);
         tx.try_send(7).expect("message should queue");
 
-        assert_eq!(block_on(recv(&mut delivery)), Ok(7));
+        assert_eq!(block_on(recv(&mut delivery)), Some(7));
     }
 
     #[test]
@@ -96,7 +96,7 @@ mod tests {
         let mut delivery = Delivery::new(rx, None);
         drop(tx);
 
-        assert_eq!(block_on(recv(&mut delivery)), Err(RecvError));
+        assert_eq!(block_on(recv(&mut delivery)), None);
     }
 
     #[test]
@@ -105,7 +105,7 @@ mod tests {
         tx.try_send(1).expect("message should queue");
         let mut delivery = Delivery::new(rx, Some(stream_of(&[10, 20])));
 
-        assert_eq!(block_on(recv(&mut delivery)), Ok(1));
+        assert_eq!(block_on(recv(&mut delivery)), Some(1));
     }
 
     #[test]
@@ -114,7 +114,7 @@ mod tests {
         let (_tx, rx) = channel::bounded::<u8>(4);
         let mut delivery = Delivery::new(rx, Some(stream_of(&[10])));
 
-        assert_eq!(block_on(recv(&mut delivery)), Ok(10));
+        assert_eq!(block_on(recv(&mut delivery)), Some(10));
     }
 
     #[test]
@@ -124,7 +124,7 @@ mod tests {
         drop(tx);
 
         // A closed mailbox stops the actor even though the stream has items.
-        assert_eq!(block_on(recv(&mut delivery)), Err(RecvError));
+        assert_eq!(block_on(recv(&mut delivery)), None);
     }
 
     #[test]
@@ -138,7 +138,7 @@ mod tests {
         assert!(delivery.poll_recv(&mut cx).is_pending());
 
         tx.try_send(42).expect("message should queue");
-        assert_eq!(block_on(recv(&mut delivery)), Ok(42));
+        assert_eq!(block_on(recv(&mut delivery)), Some(42));
     }
 
     #[test]
@@ -150,7 +150,7 @@ mod tests {
 
         drop(tx);
 
-        assert_eq!(delivery.poll_recv(&mut cx), Poll::Ready(Err(RecvError)));
+        assert_eq!(delivery.poll_recv(&mut cx), Poll::Ready(None));
     }
 
     #[test]
