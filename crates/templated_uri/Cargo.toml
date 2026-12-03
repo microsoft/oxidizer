@@ -108,7 +108,7 @@ name = "uri_templating"
 path = "examples/uri_templating.rs"
 
 [[test]]
-name = "gamma_survivor_contracts"
+name = "uri_contracts"
 required-features = ["serde"]
 
 [[test]]

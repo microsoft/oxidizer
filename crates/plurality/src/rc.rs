@@ -71,7 +71,7 @@ unsafe fn inc_count(refcount: *mut AtomicU32) -> u32 {
 #[cfg(test)]
 #[cfg(not(loom))]
 #[test]
-fn gamma_survivor_private_rc_increment_returns_exact_previous_count() {
+fn private_rc_increment_returns_exact_previous_count() {
     for old in [1, 7, (u32::MAX / 2) - 1] {
         let mut count = AtomicU32::new(old);
         // SAFETY: this local counter has exclusive single-thread access.
@@ -284,7 +284,7 @@ impl_handle_common_unsized!(Rc);
 
 #[cfg(all(test, not(loom)))]
 #[test]
-fn nov4_rc_clone_checks_the_actual_increment_result_at_the_overflow_boundary() {
+fn rc_clone_checks_the_actual_increment_result_at_the_overflow_boundary() {
     use crate::atomic::Ordering::Relaxed;
 
     let pool = crate::Pool::<u32>::new();

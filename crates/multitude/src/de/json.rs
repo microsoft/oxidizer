@@ -491,13 +491,13 @@ impl<T, A: Allocator + Clone> Vec<'_, T, A> {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod callback_tests {
     use alloc::string::ToString;
 
     use super::*;
 
     #[test]
-    fn gamma_survivor_callback_seed_returns_exact_sentinel_error_and_stops() {
+    fn callback_seed_returns_exact_sentinel_error_and_stops() {
         let arena = Arena::new();
         let mut saved = None;
         let mut calls = 0;

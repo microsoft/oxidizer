@@ -69,7 +69,7 @@ rustls = { workspace = true, features = ["tls12", "std", "aws-lc-rs"], default-f
 static_assertions = { workspace = true }
 
 [[test]]
-name = "gamma_survivor_contracts"
+name = "identity_options"
 required-features = ["native-tls", "rustls"]
 
 # >>> anvil-managed: anvil-lints

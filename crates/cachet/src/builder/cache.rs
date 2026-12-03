@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     #[cfg(any(test, feature = "memory"))]
-    fn gamma_round2_memory_builder_installs_an_eviction_hook_only_when_requested() {
+    fn memory_builder_installs_an_eviction_hook_only_when_requested() {
         let clock = tick::Clock::new_frozen();
         let plain = crate::Cache::builder::<i32, i32>(clock.clone()).memory_with(|builder| builder);
         assert!(plain.eviction_hook.is_none());

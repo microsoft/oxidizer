@@ -81,11 +81,11 @@ name = "query_allocations"
 required-features = ["query"]
 
 [[test]]
-name = "gamma_round2_query"
+name = "query_error_offsets"
 required-features = ["query"]
 
 [[test]]
-name = "gamma_survivor_query"
+name = "query_contracts"
 required-features = ["query"]
 
 # >>> anvil-managed: anvil-lints

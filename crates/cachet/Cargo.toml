@@ -153,11 +153,11 @@ name = "future_size"
 required-features = ["memory"]
 
 [[test]]
-name = "gamma_round2_request_ids"
+name = "request_ids"
 required-features = ["test-util"]
 
 [[test]]
-name = "gamma_survivor_contracts"
+name = "cache_contracts"
 required-features = ["logs", "service"]
 
 [[test]]

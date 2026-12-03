@@ -61,12 +61,12 @@ use crate::Arena;
 mod dynamic_value;
 mod entry;
 mod enum_value;
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))] // Test-only allocator and visitor fixtures.
-#[path = "value/gamma_survivor.rs"]
-mod gamma_survivor;
 mod map;
 mod number;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))] // Test-only allocator and visitor fixtures.
+#[path = "value/replay_tests.rs"]
+mod replay_tests;
 #[cfg(test)]
 mod tests;
 

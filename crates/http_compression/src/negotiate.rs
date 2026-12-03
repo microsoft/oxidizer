@@ -216,7 +216,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_selection_empty_offer_and_unnameable_first_format() {
+    fn selection_empty_offer_and_unnameable_first_format() {
         assert_eq!(select(&headers("identity;q=0,*;q=0"), &[]), Selection::Identity);
         assert_eq!(
             select(&headers("*"), &[Format::Deflate, Format::Gzip]),

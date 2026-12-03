@@ -97,15 +97,15 @@ name = "conversions"
 required-features = ["bytes-compat"]
 
 [[test]]
-name = "gamma_round2_metrics"
+name = "buffer_metrics"
 required-features = ["std", "bytes-compat"]
 
 [[test]]
-name = "gamma_round2_views"
+name = "segmented_views"
 required-features = ["seismograph", "test-util", "bytes-compat"]
 
 [[test]]
-name = "gamma_survivor_buffers"
+name = "buffer_boundaries"
 required-features = ["test-util", "bytes-compat"]
 
 [[test]]

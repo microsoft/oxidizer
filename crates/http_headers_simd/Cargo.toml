@@ -41,11 +41,11 @@ name = "http_headers_simd_no_std_dispatch"
 harness = false
 
 [[test]]
-name = "gamma_afternoon_survivors"
+name = "vector_lane_boundaries"
 required-features = ["benchmarking"]
 
 [[test]]
-name = "gamma_survivors"
+name = "scanner_boundaries"
 required-features = ["benchmarking", "std"]
 
 # >>> anvil-managed: anvil-lints

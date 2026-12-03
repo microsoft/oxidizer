@@ -914,7 +914,7 @@ unsafe fn write_dst_prefix_and_init<T: ?Sized + SmartPointerPointee>(
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod layout_tests {
     use core::mem;
 
     use super::*;
@@ -923,7 +923,7 @@ mod gamma_survivor_tests {
     struct Storage([u8; 96]);
 
     #[test]
-    fn gamma_survivor_dst_prefix_payload_offsets_and_immutable_canaries() {
+    fn dst_prefix_payload_offsets_and_immutable_canaries() {
         let word = mem::size_of::<usize>();
         let mut expected = [0xa5_u8; 96];
         expected[16 - word..16].copy_from_slice(&3_usize.to_ne_bytes());
@@ -954,7 +954,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_exact_dst_hint_geometry_and_saturation() {
+    fn exact_dst_hint_geometry_and_saturation() {
         for align in [1_usize, 2, 4, 8, 16, 64, 4096] {
             for metadata in [0_usize, mem::size_of::<usize>()] {
                 for payload in [0_usize, 1, 2, 7, 64, 65536, usize::MAX - 1, usize::MAX] {

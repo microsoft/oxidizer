@@ -148,7 +148,7 @@ name = "construction"
 required-features = ["rt"]
 
 [[test]]
-name = "gamma_survivor_configuration"
+name = "builder_defaults"
 required-features = ["rt"]
 
 [[test]]

@@ -321,15 +321,15 @@ name = "decompression"
 required-features = ["test-util", "compression-all"]
 
 [[test]]
-name = "gamma_round2_native_default"
+name = "native_backend_selection"
 required-features = ["tokio", "native-tls"]
 
 [[test]]
-name = "gamma_survivor_contracts"
+name = "fake_transport_contracts"
 required-features = ["test-util"]
 
 [[test]]
-name = "november4_native_default"
+name = "native_tls_options"
 required-features = ["tokio", "native-tls"]
 
 [[test]]

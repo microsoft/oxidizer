@@ -28,7 +28,7 @@ std = []
 static_assertions = { workspace = true }
 
 [[test]]
-name = "gamma_survivor_relocation"
+name = "container_relocation"
 required-features = ["std"]
 
 [[test]]

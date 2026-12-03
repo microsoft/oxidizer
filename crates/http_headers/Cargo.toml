@@ -243,23 +243,23 @@ name = "field_value_allocations"
 required-features = ["http"]
 
 [[test]]
-name = "gamma_afternoon_errors"
+name = "metadata_errors"
 required-features = ["headers-all", "http", "serde"]
 
 [[test]]
-name = "gamma_afternoon_survivors"
+name = "parser_boundaries"
 required-features = ["headers-all", "http"]
 
 [[test]]
-name = "gamma_nov6_contracts"
+name = "construction_errors"
 required-features = ["headers-range", "headers-cache-control", "headers-websocket"]
 
 [[test]]
-name = "gamma_round2_survivors"
+name = "list_and_token_boundaries"
 required-features = ["headers-all", "http", "serde"]
 
 [[test]]
-name = "gamma_survivors"
+name = "header_contracts"
 required-features = ["headers-all", "http", "serde"]
 
 [[test]]

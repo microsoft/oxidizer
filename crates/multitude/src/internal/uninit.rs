@@ -375,11 +375,11 @@ impl<T> Drop for InitGuard<T> {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod copy_tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_copy_exact_length_and_destination_canaries() {
+    fn copy_exact_length_and_destination_canaries() {
         let source = core::array::from_fn::<_, 160, _>(|index| u8::try_from(index).unwrap());
         for len in 0..=80 {
             let mut destination = [0xa5; 160];

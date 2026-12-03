@@ -50,11 +50,11 @@ name = "dynamic"
 required-features = ["test-util"]
 
 [[test]]
-name = "gamma_round2_debug"
+name = "mock_debug"
 required-features = ["test-util"]
 
 [[test]]
-name = "gamma_survivor_mock"
+name = "mock_failures"
 required-features = ["test-util"]
 
 [[test]]

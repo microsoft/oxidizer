@@ -211,7 +211,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_zero_delay_is_an_infinite_sequence_without_advancing_attempt_state() {
+    fn zero_delay_is_an_infinite_sequence_without_advancing_attempt_state() {
         let mut delays = DelaysIter {
             props: BackoffOptions {
                 base_delay: Duration::ZERO,
@@ -229,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_overflowing_jitter_retains_the_nonfinite_previous_position() {
+    fn overflowing_jitter_retains_the_nonfinite_previous_position() {
         let mut previous = 7.0;
         assert_eq!(
             decorrelated_jitter_backoff_v2(u32::MAX, Duration::from_secs(1), &mut previous, &Rnd::new_fixed(0.5)),

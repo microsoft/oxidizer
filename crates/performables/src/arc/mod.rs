@@ -1170,7 +1170,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_affinity_cache_hit_binds_an_unregistered_clone_owner() {
+    fn affinity_cache_hit_binds_an_unregistered_clone_owner() {
         let (source, destination) = Relocator::between_threads().relocate(&mut ());
         let mut first = Arc::<u64, PerThread>::new_with(|| 42);
         let mut unregistered = first.clone();
@@ -1182,7 +1182,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_affinity_materialization_selects_a_reentrant_cache_winner() {
+    fn affinity_materialization_selects_a_reentrant_cache_winner() {
         use std::cell::RefCell;
         use std::rc::Rc;
 
@@ -1215,7 +1215,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_affinity_owner_metadata_is_bound_for_every_relocation_branch() {
+    fn affinity_owner_metadata_is_bound_for_every_relocation_branch() {
         let (source, destination) = Relocator::between_threads().relocate(&mut ());
         let source = source.unwrap();
         let mut value = Arc::<u64, PerThread>::new_with(|| 42);

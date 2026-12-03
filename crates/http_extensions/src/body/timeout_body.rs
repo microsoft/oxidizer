@@ -89,7 +89,7 @@ mod tests {
     use crate::{HttpBodyBuilder, HttpBodyOptions, HttpError, Result};
 
     #[test]
-    fn gamma_survivor_timeout_clears_cached_delay_and_inner_body() {
+    fn timeout_clears_cached_delay_and_inner_body() {
         let control = ClockControl::new();
         let mut body = super::TimeoutBody::new(PendingBody, Duration::from_millis(100), &control.to_clock());
         let mut context = Context::from_waker(futures::task::noop_waker_ref());

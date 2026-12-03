@@ -138,7 +138,7 @@ name = "from_attribute"
 required-features = ["test-util"]
 
 [[test]]
-name = "gamma_survivor_errors"
+name = "error_chain_formatting"
 required-features = ["app-err"]
 
 [[test]]

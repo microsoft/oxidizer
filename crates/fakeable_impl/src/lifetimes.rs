@@ -201,7 +201,7 @@ mod tests {
     };
 
     #[test]
-    fn gamma_survivor_nested_reference_helpers_preserve_outer_elision() {
+    fn nested_reference_helpers_preserve_outer_elision() {
         let mut ty: syn::Type = parse_quote!(&Option<&str>);
         let lifetime = parse_quote!('chosen);
         assert_eq!(count_nested_elided_references(&ty, false), 1);

@@ -51,7 +51,7 @@ name = "fake_write"
 required-features = ["test-util"]
 
 [[test]]
-name = "gamma_survivor_reads"
+name = "read_boundaries"
 required-features = ["test-util", "futures-stream"]
 
 [[test]]

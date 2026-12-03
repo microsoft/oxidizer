@@ -157,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_nov6_component_constructor_propagates_capacity_failure() {
+    fn component_constructor_propagates_capacity_failure() {
         FAIL_COMPONENT_CAPACITY.set(true);
         let result = super::from_components(None, None, "/", None, None);
         assert!(!FAIL_COMPONENT_CAPACITY.replace(false));
@@ -168,7 +168,7 @@ mod tests {
     use crate::{DecodeErrorKind, FieldName};
 
     #[test]
-    fn gamma_afternoon_component_capacity_counts_every_delimiter_and_propagates_overflow() {
+    fn component_capacity_counts_every_delimiter_and_propagates_overflow() {
         assert_eq!(super::component_capacity(3, [None; 6]), Ok(3));
         for (index, separator) in [1, 2, 1, 1, 1, 1].into_iter().enumerate() {
             let mut components = [None; 6];

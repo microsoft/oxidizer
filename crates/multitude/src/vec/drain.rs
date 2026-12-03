@@ -224,11 +224,11 @@ impl<T, A: Allocator + Clone> Drop for Drain<'_, '_, T, A> {
 }
 
 #[cfg(test)]
-mod gamma_nov4_tests {
+mod tail_cleanup_tests {
     use crate::Arena;
 
     #[test]
-    fn gamma_nov4_close_tail_disarms_both_the_count_and_old_source_offset() {
+    fn close_tail_disarms_both_the_count_and_old_source_offset() {
         let arena = Arena::new();
         let mut values = arena.alloc_vec();
         values.extend([11_u32, 23, 37, 41, 53]);

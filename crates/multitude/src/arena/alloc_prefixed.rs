@@ -245,7 +245,7 @@ fn write_prefixed_payload<T: Copy>(base: NonNull<u8>, src: &[T]) -> NonNull<T> {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod layout_tests {
     use super::*;
 
     fn check<T>() {
@@ -267,7 +267,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_exact_slice_prefix_geometry_and_overflow() {
+    fn exact_slice_prefix_geometry_and_overflow() {
         check::<()>();
         check::<u8>();
         check::<u16>();

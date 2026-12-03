@@ -97,7 +97,7 @@ name = "controlled_clock"
 required-features = ["test-util", "coarse-time", "tokio"]
 
 [[test]]
-name = "gamma_survivor_clock"
+name = "timer_boundaries"
 required-features = ["test-util"]
 
 [[test]]

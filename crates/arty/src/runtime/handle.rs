@@ -256,7 +256,7 @@ fn panic_shutdown_from_worker(operation: &str) -> ! {
 // These checks inject worker failures or retain the private joiner after consuming the runtime.
 mod tests {
     #[test]
-    fn gamma_round2_worker_stop_disarms_drop_shutdown_before_reporting_the_programming_error() {
+    fn worker_stop_disarms_drop_shutdown_before_reporting_the_programming_error() {
         let shutdown = crate::runtime::shutdown::Shutdown::default();
         let endpoint = worker_endpoint(
             crate::runtime::worker::asynchronous::command_channel().0,

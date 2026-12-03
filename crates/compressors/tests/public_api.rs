@@ -19,7 +19,7 @@ static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPo
 
 #[cfg(all(feature = "deflate", not(feature = "zlib")))]
 #[test]
-fn afternoon_raw_deflate_pool_restores_raw_headers_without_the_zlib_feature() {
+fn raw_deflate_pool_restores_raw_headers_without_the_zlib_feature() {
     let resources = Resources::new(RESOURCES.memory().clone()).with_pool_capacity(1);
     let plain = b"raw deflate must retain its framing when a pooled decompressor is reset";
     let compressed = compressors::format::compress(Format::Deflate, plain.as_slice(), &resources).unwrap();

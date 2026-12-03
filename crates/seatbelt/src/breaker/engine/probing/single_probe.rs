@@ -76,7 +76,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_a_replacement_probe_restarts_the_entire_cooldown() {
+    fn a_replacement_probe_restarts_the_entire_cooldown() {
         let now = tick::ClockControl::new().to_clock().instant();
         let cooldown = Duration::from_secs(5);
         let mut probe = SingleProbe::new(cooldown, AbandonedPolicy::default());
@@ -93,7 +93,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_single_probe_records_first_entry_and_rejects_exact_cooldown_boundary() {
+    fn single_probe_records_first_entry_and_rejects_exact_cooldown_boundary() {
         let now = tick::ClockControl::new().to_clock().instant();
         let mut probe = SingleProbe::new(Duration::from_secs(5), AbandonedPolicy::default());
         assert_eq!(probe.allow_probe(now), AllowProbeResult::Accepted);

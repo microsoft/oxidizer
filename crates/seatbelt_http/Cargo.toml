@@ -58,7 +58,7 @@ name = "clone_strategy"
 required-features = ["retry", "hedging"]
 
 [[test]]
-name = "gamma_survivor_routing"
+name = "retry_routing"
 required-features = ["retry"]
 
 # >>> anvil-managed: anvil-lints

@@ -508,7 +508,7 @@ impl CacheTelemetry {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_round2_disabled_error_logging_does_not_format_or_emit_a_trace() {
+    fn disabled_error_logging_does_not_format_or_emit_a_trace() {
         use tracing_subscriber::util::SubscriberInitExt;
 
         let capture = testing_aids::tracing_logs::Capture::new();
@@ -518,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_insert_rejection_callbacks_preserve_the_fallback_role() {
+    fn insert_rejection_callbacks_preserve_the_fallback_role() {
         #[derive(Clone)]
         struct Roles(std::sync::Arc<std::sync::Mutex<Vec<(bool, std::time::Duration)>>>);
 
@@ -553,7 +553,7 @@ mod tests {
 
     #[cfg(any(test, feature = "memory"))]
     #[test]
-    fn gamma_survivor_private_memory_notifications_emit_standalone_nonfallback_callbacks() {
+    fn private_memory_notifications_emit_standalone_nonfallback_callbacks() {
         type RecordedEvent = (String, bool, Duration, RequestId);
 
         #[derive(Clone, Default)]

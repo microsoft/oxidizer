@@ -69,7 +69,7 @@ name = "handle"
 required-features = ["tokio"]
 
 [[test]]
-name = "gamma_survivor_spawner"
+name = "spawner_selection"
 required-features = ["tokio"]
 
 [[test]]

@@ -572,7 +572,7 @@ fn root_path(path: &str) -> String {
 }
 
 #[test]
-fn gamma_round2_rooted_descriptor_paths_allow_leading_whitespace() {
+fn rooted_descriptor_paths_allow_leading_whitespace() {
     for path in [
         " ::external::Type",
         " crate::Type",
@@ -601,7 +601,7 @@ mod tests {
 
     static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
-    fn descriptor_pool_for_round2() -> DescriptorPool {
+    fn nested_descriptor_pool() -> DescriptorPool {
         use prost_types::field_descriptor_proto::{Label, Type};
         use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet};
 
@@ -618,8 +618,8 @@ mod tests {
             .collect();
         DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
             file: vec![FileDescriptorProto {
-                name: Some("round2.proto".to_owned()),
-                package: Some("round2".to_owned()),
+                name: Some("nested_fields.proto".to_owned()),
+                package: Some("nested_fields".to_owned()),
                 syntax: Some("proto3".to_owned()),
                 message_type: vec![
                     DescriptorProto {
@@ -629,7 +629,7 @@ mod tests {
                             number: Some(1),
                             label: Some(Label::Optional.into()),
                             r#type: Some(Type::Message.into()),
-                            type_name: Some(".round2.Inner".to_owned()),
+                            type_name: Some(".nested_fields.Inner".to_owned()),
                             ..Default::default()
                         }],
                         ..Default::default()
@@ -665,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_in_memory_unary_descriptors_emit_unary_not_streaming_transcoders() {
+    fn in_memory_unary_descriptors_emit_unary_not_streaming_transcoders() {
         use prost_reflect::prost::Message as _;
         use prost_types::descriptor_proto::ExtensionRange;
         use prost_types::field_descriptor_proto::{Label, Type};
@@ -731,7 +731,7 @@ mod tests {
         .encode_to_vec();
         append_descriptor_message(&mut service, 2, &method);
         let mut file = FileDescriptorProto {
-            name: Some("round2_unary.proto".to_owned()),
+            name: Some("unary.proto".to_owned()),
             dependency: vec!["http.proto".to_owned()],
             message_type: vec![DescriptorProto {
                 name: Some("Input".to_owned()),
@@ -755,22 +755,22 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_missing_nested_descriptor_paths_preserve_the_dotted_diagnostic() {
-        let pool = descriptor_pool_for_round2();
-        let input = pool.get_message_by_name("round2.Input").unwrap();
+    fn missing_nested_descriptor_paths_preserve_the_dotted_diagnostic() {
+        let pool = nested_descriptor_pool();
+        let input = pool.get_message_by_name("nested_fields.Input").unwrap();
         let path = vec!["nested".to_owned(), "absent".to_owned()];
         let error = validate_path_field("Fetch", &path, &input).unwrap_err().to_string();
         assert!(error.contains("nested.absent"), "{error}");
-        assert!(error.contains("round2.Inner"), "{error}");
-        assert_eq!(enum_field_rust_type(&input, &path, "round2", &[]), None);
-        assert_eq!(enum_field_rust_type(&input, &["absent".to_owned()], "round2", &[]), None);
+        assert!(error.contains("nested_fields.Inner"), "{error}");
+        assert_eq!(enum_field_rust_type(&input, &path, "nested_fields", &[]), None);
+        assert_eq!(enum_field_rust_type(&input, &["absent".to_owned()], "nested_fields", &[]), None);
     }
 
     #[test]
-    fn gamma_round2_binding_parse_failures_remain_recoverable_before_construction() {
-        let pool = descriptor_pool_for_round2();
-        let input = pool.get_message_by_name("round2.Input").unwrap();
-        let descriptor = pool.get_message_by_name("round2.Rule").unwrap();
+    fn binding_parse_failures_remain_recoverable_before_construction() {
+        let pool = nested_descriptor_pool();
+        let input = pool.get_message_by_name("nested_fields.Input").unwrap();
+        let descriptor = pool.get_message_by_name("nested_fields.Rule").unwrap();
         for (fields, diagnostic) in [
             (vec![], "no URL pattern"),
             (vec![("get", "/{")], "/{"),

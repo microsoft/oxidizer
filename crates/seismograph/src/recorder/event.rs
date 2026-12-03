@@ -139,11 +139,11 @@ thread_local! {
 }
 
 #[cfg(test)]
-mod november_clock_tests {
+mod clock_tests {
     use super::{Duration, EventTimestamp, TEST_EVENT_ELAPSED};
 
     #[test]
-    fn november_actual_event_clock_preserves_zero_exact_ticks_and_saturates_without_native_clock_observation() {
+    fn actual_event_clock_preserves_zero_exact_ticks_and_saturates_without_native_clock_observation() {
         struct Restore(Option<Duration>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -1093,7 +1093,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_timestamp_saturation_preserves_the_full_u64_boundary() {
+    fn timestamp_saturation_preserves_the_full_u64_boundary() {
         assert_eq!(EventTimestamp::saturated_timestamp_ticks(37), 37);
         assert_eq!(EventTimestamp::saturated_timestamp_ticks(u128::from(u64::MAX)), u64::MAX);
         assert_eq!(EventTimestamp::saturated_timestamp_ticks(u128::from(u64::MAX) + 1), u64::MAX);

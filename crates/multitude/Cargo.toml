@@ -195,27 +195,27 @@ name = "dst"
 required-features = ["dst"]
 
 [[test]]
-name = "gamma_round2_allocations"
+name = "allocation_boundaries"
 required-features = ["stats", "utf16", "serde_json"]
 
 [[test]]
-name = "gamma_round2_derive"
+name = "derive_defaults"
 required-features = ["serde_json"]
 
 [[test]]
-name = "gamma_survivor_de"
+name = "deserialization_boundaries"
 required-features = ["serde_json"]
 
 [[test]]
-name = "gamma_survivor_global_reserve"
+name = "reservation_failures"
 required-features = ["serde"]
 
 [[test]]
-name = "gamma_survivor_runtime"
+name = "arena_collections"
 required-features = ["stats", "utf16", "dst", "bytesbuf"]
 
 [[test]]
-name = "gamma_survivor_serde_model"
+name = "serde_callbacks"
 required-features = ["serde"]
 
 [[test]]

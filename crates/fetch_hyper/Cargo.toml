@@ -100,7 +100,7 @@ name = "smoke"
 required-features = ["native-tls"]
 
 [[test]]
-name = "gamma_survivor_contracts"
+name = "native_tls_identity"
 required-features = ["native-tls"]
 
 [[test]]

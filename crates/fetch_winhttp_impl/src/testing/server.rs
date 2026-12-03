@@ -64,7 +64,7 @@ fn into_response(plan: ResponsePlan) -> Response<ResponseBody> {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod startup_tests {
     use std::cell::{Cell, RefCell};
     use std::pin::Pin;
     use std::task::{Context, Poll, Waker};
@@ -72,8 +72,8 @@ mod gamma_survivor_tests {
 
     use http_body::Body as _;
 
-    use super::super::startup::gamma_round2::{GammaListener, GammaRuntime, tls_config};
     use super::super::startup::run_worker;
+    use super::super::startup::startup_test_util::{ScriptedListener, ScriptedRuntime, tls_config};
     use super::*;
 
     #[test]
@@ -81,7 +81,7 @@ mod gamma_survivor_tests {
         miri,
         ignore = "native tests cover TLS fixture initialization and ALPN; the crypto provider requires foreign functions"
     )]
-    fn november6_actual_server_start_preserves_the_tls_acceptor_and_bind_address() {
+    fn actual_server_start_preserves_the_tls_acceptor_and_bind_address() {
         let mut config = tls_config();
         config.alpn_protocols = vec![b"declared-protocol".to_vec()];
         let acceptor = TlsAcceptor::from(Arc::new(config));
@@ -106,7 +106,7 @@ mod gamma_survivor_tests {
         miri,
         ignore = "native tests cover TLS fixture startup and shutdown; the crypto provider requires foreign functions"
     )]
-    fn gamma_round2_tcp_startup_retains_configured_worker_state_and_shutdown() {
+    fn tcp_startup_retains_configured_worker_state_and_shutdown() {
         let address: SocketAddr = "[::1]:3123".parse().unwrap();
         let worker_state = RefCell::new(None);
         let shutdown_receiver = RefCell::new(None);
@@ -117,7 +117,7 @@ mod gamma_survivor_tests {
             IpAddr::V6(Ipv6Addr::LOCALHOST),
             |bind| {
                 assert_eq!(bind, "[::1]:0".parse().unwrap());
-                GammaListener {
+                ScriptedListener {
                     address,
                     nonblocking: Cell::new(None),
                 }
@@ -134,7 +134,7 @@ mod gamma_survivor_tests {
             },
             |name, work| {
                 assert_eq!(name, "fetch-winhttp-test-server");
-                run_worker(&GammaRuntime, work);
+                run_worker(&ScriptedRuntime, work);
                 47
             },
         );
@@ -155,7 +155,7 @@ mod gamma_survivor_tests {
         miri,
         ignore = "native tests cover TLS fixture initialization and ALPN; the crypto provider requires foreign functions"
     )]
-    fn gamma_round2_tls_startup_forwards_names_ordered_alpn_and_acceptor() {
+    fn tls_startup_forwards_names_ordered_alpn_and_acceptor() {
         let issued = Cell::new(0);
         let result = TestServer::start_tls_with(
             ResponseScript::Repeat(ResponsePlan::status(StatusCode::ACCEPTED)),
@@ -193,7 +193,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_round2_finish_waits_for_shutdown_before_taking_snapshot() {
+    fn finish_waits_for_shutdown_before_taking_snapshot() {
         let (sender, receiver) = oneshot::channel();
         let mut server = stopped_server(Transport::Http, Some(sender));
         let state = Arc::clone(&server.state);
@@ -205,14 +205,14 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_round2_stop_propagates_a_worker_panic() {
+    fn stop_propagates_a_worker_panic() {
         let mut server = stopped_server(Transport::Http, None);
-        server.thread = Some(thread::spawn(|| panic!("gamma_round2_worker")));
+        server.thread = Some(thread::spawn(|| panic!("worker")));
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.stop())).is_err());
         assert!(server.thread.is_none());
     }
 
-    async fn gamma_round2_request(state: Arc<State>) -> String {
+    async fn send_test_request(state: Arc<State>) -> String {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let (io, mut peer) = tokio::io::duplex(4096);
@@ -229,7 +229,7 @@ mod gamma_survivor_tests {
         miri,
         ignore = "native tests cover HTTP/1 fixture request sequencing and recording; Hyper reads the OS wall clock"
     )]
-    fn gamma_round2_handler_sequences_and_records_in_memory_requests() {
+    fn handler_sequences_and_records_in_memory_requests() {
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
             let state = Arc::new(State {
                 script: ResponseScript::Sequence(vec![
@@ -241,7 +241,7 @@ mod gamma_survivor_tests {
                 connections: AtomicUsize::new(0),
             });
             for expected in [StatusCode::CREATED, StatusCode::ACCEPTED] {
-                let response = gamma_round2_request(Arc::clone(&state)).await;
+                let response = send_test_request(Arc::clone(&state)).await;
                 assert!(response.starts_with(&format!("HTTP/1.1 {expected}\r\n")), "{response}");
             }
             let records = state.requests.lock().unwrap();
@@ -261,7 +261,7 @@ mod gamma_survivor_tests {
         miri,
         ignore = "native tests cover repeating response scripts without recording; Hyper reads the OS wall clock"
     )]
-    fn gamma_round2_repeating_handler_does_not_accumulate_records() {
+    fn repeating_handler_does_not_accumulate_records() {
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
             let state = Arc::new(State {
                 script: ResponseScript::Repeat(ResponsePlan::status(StatusCode::FORBIDDEN)),
@@ -269,14 +269,14 @@ mod gamma_survivor_tests {
                 requests: Mutex::new(Vec::new()),
                 connections: AtomicUsize::new(0),
             });
-            let response = gamma_round2_request(Arc::clone(&state)).await;
+            let response = send_test_request(Arc::clone(&state)).await;
             assert!(response.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{response}");
             assert!(state.requests.lock().unwrap().is_empty());
         });
     }
 
     #[test]
-    fn gamma_survivor_stopped_server_urls_and_snapshot_order_are_exact() {
+    fn stopped_server_urls_and_snapshot_order_are_exact() {
         let server = stopped_server(Transport::Http, None);
         assert_eq!(server.url("/path?q=1"), "http://127.0.0.1:8123/path?q=1");
         for index in [2, 0, 1] {
@@ -302,7 +302,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_server_stop_and_drop_signal_in_process_shutdown() {
+    fn server_stop_and_drop_signal_in_process_shutdown() {
         let (sender, mut receiver) = oneshot::channel();
         let mut server = stopped_server(Transport::Http, Some(sender));
         server.stop();
@@ -315,7 +315,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_scripted_response_preserves_status_headers_and_stalling() {
+    fn scripted_response_preserves_status_headers_and_stalling() {
         let plan = ResponsePlan::status(StatusCode::ACCEPTED)
             .header(http::HeaderName::from_static("x-marker"), http::HeaderValue::from_static("value"));
         let response = into_response(plan);

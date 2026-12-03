@@ -139,15 +139,15 @@ name = "channel"
 required-features = ["seismograph"]
 
 [[test]]
-name = "gamma_round2_telemetry"
+name = "operation_telemetry"
 required-features = ["seismograph"]
 
 [[test]]
-name = "gamma_survivor_native_condition"
+name = "native_condition_telemetry"
 required-features = ["seismograph"]
 
 [[test]]
-name = "gamma_survivor_telemetry"
+name = "completion_telemetry"
 required-features = ["seismograph"]
 
 [[test]]

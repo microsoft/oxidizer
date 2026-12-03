@@ -334,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_blocking_async_barrier_cancels_the_arrival_when_its_injected_parker_unwinds() {
+    fn blocking_async_barrier_cancels_the_arrival_when_its_injected_parker_unwinds() {
         let barrier = super::Barrier::<crate::sync::Async>::new(2);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::sync::effects::with_park(
@@ -359,18 +359,18 @@ mod tests {
     }
     #[test]
     #[cfg(any(test, feature = "seismograph"))]
-    fn gamma_round2_native_barrier_tracks_each_phase_transition_and_completion_without_parking() {
+    fn native_barrier_tracks_each_phase_transition_and_completion_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         for leader in [false, true] {
             let barrier = super::Barrier::<Sync>::new(2);
             if leader {
                 barrier.raw.phase.lock().unwrap().arrived = 1;
             }
-            let accesses = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierAccess);
-            let releases = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierRelease);
-            let contentions = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierContention);
+            let accesses = crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierAccess);
+            let releases = crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierRelease);
+            let contentions = crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierContention);
             let mut waits = 0;
             let outcome = barrier.wait_with(|mut phase| {
                 waits += 1;
@@ -385,15 +385,15 @@ mod tests {
             assert_eq!(phase.generation, 1);
             drop(phase);
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierAccess),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierAccess),
                 accesses + 1
             );
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierRelease),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierRelease),
                 releases + usize::from(leader)
             );
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::BarrierContention),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::BarrierContention),
                 contentions + usize::from(!leader)
             );
         }
@@ -406,7 +406,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_registration_completion_marks_the_barrier_wait_terminal() {
+    fn registration_completion_marks_the_barrier_wait_terminal() {
         let barrier = Barrier::<Async>::new(2);
         let mut wait = barrier.wait_async();
         let context = Context::from_waker(Waker::noop());
@@ -422,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_single_party_arrival_does_not_change_the_packed_state() {
+    fn single_party_arrival_does_not_change_the_packed_state() {
         let barrier = Barrier::<Async>::new(1);
         let before = barrier.raw.state.load(Ordering::Acquire);
         assert!(barrier.wait().is_leader());
@@ -430,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_barrier_terminal_metadata_and_native_generation_wrap_are_exact() {
+    fn barrier_terminal_metadata_and_native_generation_wrap_are_exact() {
         let single = Barrier::<Sync>::new(1);
         assert!(single.wait().is_leader());
         assert_eq!(single.raw.phase.lock().unwrap().generation, 0);

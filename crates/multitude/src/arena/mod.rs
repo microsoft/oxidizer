@@ -13,7 +13,7 @@ use allocator_api2::alloc::{Allocator, Global};
 use crate::AllocError;
 
 #[cfg(test)]
-mod gamma_survivor_state;
+mod state_tests;
 use crate::arena_builder::ArenaBuilder;
 #[cfg(any(test, feature = "stats"))]
 use crate::arena_stats::ArenaStats;

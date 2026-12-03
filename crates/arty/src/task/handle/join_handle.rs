@@ -14,14 +14,14 @@ use crate::runtime::worker::asynchronous::LocalWorker as AsyncLocalWorker;
 use crate::runtime::worker::blocking::{LocalWorker as BlockingLocalWorker, PoolIdentity};
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod cancellation_tests {
     use arty_executor::TaskCompletion;
 
     use super::*;
     use crate::task::handle::JoinHandlePool;
 
     #[test]
-    fn gamma_round2_cancelled_sender_publishes_an_error_instead_of_only_closing_the_channel() {
+    fn cancelled_sender_publishes_an_error_instead_of_only_closing_the_channel() {
         let pool = JoinHandlePool::new(Shutdown::default());
         let (mut handle, sender) = pool.handle::<()>();
         sender.cancelled(ShutdownCause::default());

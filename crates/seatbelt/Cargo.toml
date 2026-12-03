@@ -238,7 +238,7 @@ name = "fallback"
 required-features = ["fallback"]
 
 [[test]]
-name = "gamma_survivor_contracts"
+name = "middleware_contracts"
 required-features = [
     "retry",
     "timeout",

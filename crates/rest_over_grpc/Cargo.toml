@@ -154,11 +154,11 @@ name = "build_api"
 required-features = ["build", "private-test-util", "build-openapi"]
 
 [[test]]
-name = "gamma_survivor_build"
+name = "descriptor_building"
 required-features = ["build", "build-openapi"]
 
 [[test]]
-name = "gamma_survivor_protocol"
+name = "protocol_boundaries"
 required-features = ["serving"]
 
 [[test]]

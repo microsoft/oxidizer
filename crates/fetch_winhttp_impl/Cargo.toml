@@ -148,7 +148,7 @@ tokio = { workspace = true, features = [
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 
 [[test]]
-name = "gamma_survivor_contracts"
+name = "response_fixtures"
 required-features = ["private-test-util"]
 
 # >>> anvil-managed: anvil-lints

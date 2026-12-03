@@ -9,7 +9,7 @@ use core::ptr;
 use crate::BytesView;
 
 #[test]
-fn gamma_round2_contiguous_array_fast_path_and_empty_decline() {
+fn contiguous_array_fast_path_and_empty_decline() {
     let mut empty = BytesView::new();
     assert_eq!(empty.get_array_from_first_span::<0>(), None);
     let mut view = BytesView::from(b"abcdef".to_vec());

@@ -1174,7 +1174,7 @@ fn bridge_type_path(path: &str) -> TokenStream {
 }
 
 #[test]
-fn gamma_round2_bridge_paths_preserve_macro_roots_and_leading_space() {
+fn bridge_paths_preserve_macro_roots_and_leading_space() {
     for (input, expected) in [
         ("  $crate::pb::Input", "$ crate :: pb :: Input"),
         ("  crate::pb::Input", "crate :: pb :: Input"),
@@ -1244,7 +1244,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_affix_signatures_keep_each_dotted_field_component() {
+    fn affix_signatures_keep_each_dotted_field_component() {
         let parsed = PathTemplate::parse("/prefix-{outer.inner}.suffix/{tail=**}", Grammar::default().with_segment_affixes()).unwrap();
         assert_eq!(
             capture_signature(&parsed),
@@ -1256,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_captureless_variants_and_serviceless_transcoders_remain_unit_shaped() {
+    fn captureless_variants_and_serviceless_transcoders_remain_unit_shaped() {
         let variant = RouteVariant {
             name: "Fetch".to_owned(),
             signature: vec![],

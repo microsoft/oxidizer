@@ -223,7 +223,7 @@ fn render_files(transcoder: &TokenStream, outputs: Vec<GeneratedOutput>) -> std:
 }
 
 #[test]
-fn gamma_round2_rendered_module_keeps_each_bridge_and_service_separator() {
+fn rendered_module_keeps_each_bridge_and_service_separator() {
     let first = quote::quote!(
         trait First {}
     );
@@ -388,7 +388,7 @@ mod tests {
 
     #[cfg(any(test, feature = "build-openapi"))]
     #[test]
-    fn gamma_round2_render_failure_returns_before_invoking_any_output_writer() {
+    fn render_failure_returns_before_invoking_any_output_writer() {
         use prost_types::{DescriptorProto, FileDescriptorProto, FileDescriptorSet};
 
         use crate::build::openapi::Builder;
@@ -397,7 +397,7 @@ mod tests {
 
         let pool = prost_reflect::DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
             file: vec![FileDescriptorProto {
-                name: Some("round2_empty.proto".to_owned()),
+                name: Some("empty.proto".to_owned()),
                 message_type: vec![DescriptorProto {
                     name: Some("Empty".to_owned()),
                     ..Default::default()

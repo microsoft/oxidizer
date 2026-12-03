@@ -59,15 +59,15 @@ harness = false
 required-features = ["codegen"]
 
 [[test]]
-name = "gamma_round2_codegen"
+name = "codegen_structure"
 required-features = ["codegen"]
 
 [[test]]
-name = "gamma_survivor_generation"
+name = "generation_contracts"
 required-features = ["codegen"]
 
 [[test]]
-name = "gamma_survivor_macro"
+name = "macro_validation"
 required-features = ["codegen"]
 
 [[test]]

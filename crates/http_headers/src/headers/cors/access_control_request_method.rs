@@ -421,7 +421,7 @@ mod tests {
     use crate::{DecodeErrorKind, FieldName, FieldValue};
 
     #[test]
-    fn gamma_afternoon_method_display_propagates_invalid_extension_storage() {
+    fn method_display_propagates_invalid_extension_storage() {
         let value = AccessControlRequestMethodOwned {
             method: RequestMethodStore::Extension(FieldValue::from_static("bad method")),
         };

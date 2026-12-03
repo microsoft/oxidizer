@@ -130,7 +130,7 @@ name = "router_resolve_cg"
 required-features = ["test-util"]
 
 [[test]]
-name = "gamma_survivor_contracts"
+name = "body_and_routing"
 required-features = ["json"]
 
 [[test]]

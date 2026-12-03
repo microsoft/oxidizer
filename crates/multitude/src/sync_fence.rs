@@ -12,7 +12,7 @@ pub(crate) fn fence(order: Ordering) {
 
 #[cfg(test)]
 #[test]
-fn gamma_nov6_relaxed_fence_is_rejected() {
+fn relaxed_fence_is_rejected() {
     assert!(std::panic::catch_unwind(|| fence(Ordering::Relaxed)).is_err());
 }
 
@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_nov4_arc_final_release_acquires_before_the_payload_destructor() {
+    fn arc_final_release_acquires_before_the_payload_destructor() {
         let arena = crate::Arena::new();
         let dropped = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
         let value = arena.alloc_arc(Payload(std::sync::Arc::clone(&dropped)));
@@ -141,7 +141,7 @@ mod tests {
 
     #[cfg(any(test, feature = "bytesbuf"))]
     #[test]
-    fn gamma_nov4_arena_block_last_release_acquires_before_releasing_its_arc() {
+    fn arena_block_last_release_acquires_before_releasing_its_arc() {
         use bytesbuf::mem::Memory;
         let arena = crate::Arena::new();
         let mut buffer = arena.reserve(17);

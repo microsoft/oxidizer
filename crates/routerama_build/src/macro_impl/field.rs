@@ -82,7 +82,7 @@ pub(crate) fn is_capture_cow(ty: &Type) -> bool {
 }
 
 #[test]
-fn gamma_round2_capture_types_reject_other_referents_containers_and_extra_arguments() {
+fn capture_types_reject_other_referents_containers_and_extra_arguments() {
     assert!(is_capture_str_reference(&syn::parse_quote!(&'p str)));
     for ty in [
         syn::parse_quote!(&'p u32),

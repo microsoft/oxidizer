@@ -51,11 +51,11 @@ windows-sys = { workspace = true, features = [
 tempfile = { workspace = true }
 
 [[test]]
-name = "gamma_mocked_survivors"
+name = "registry_transport"
 required-features = ["test-util"]
 
 [[test]]
-name = "gamma_round2_wire"
+name = "wire_scalars"
 required-features = ["test-util"]
 
 [[test]]

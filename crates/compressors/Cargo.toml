@@ -101,7 +101,7 @@ name = "compressors_codec"
 required-features = ["brotli", "deflate", "futures-stream", "gzip", "zlib", "zstd"]
 
 [[test]]
-name = "gamma_survivors"
+name = "compression_boundaries"
 required-features = ["deflate", "gzip", "brotli", "zstd", "futures-stream"]
 
 [[test]]

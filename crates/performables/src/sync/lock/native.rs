@@ -126,15 +126,15 @@ impl<T: ?Sized> RwLockWriteGuard<'_, T, Sync> {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod gamma_round2_tests {
+mod contention_tests {
     use seismograph::recorder::event::EventKind as RecordedKind;
 
     use super::*;
-    use crate::gamma_round2_telemetry::recorded_test_events;
+    use crate::telemetry_test_util::recorded_test_events;
 
     #[test]
-    fn gamma_round2_native_cold_acquisition_records_contention_after_a_resolved_conflict() {
-        crate::gamma_round2_telemetry::enable_recording();
+    fn native_cold_acquisition_records_contention_after_a_resolved_conflict() {
+        crate::telemetry_test_util::enable_recording();
         let lock = RwLock::new(37);
         let held = lock.write();
         assert!(lock.try_read().is_none());

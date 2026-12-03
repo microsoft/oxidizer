@@ -362,7 +362,7 @@ mod tests {
     use crate::fake::FakeDeps;
 
     #[test]
-    fn gamma_round2_router_without_alternatives_is_not_attached_to_the_request() {
+    fn router_without_alternatives_is_not_attached_to_the_request() {
         let handler = FakeHandler::from_fn(|request| {
             assert!(request.extensions().get::<Router>().is_none());
             HttpResponseBuilder::new_fake().status(StatusCode::OK).build()
