@@ -1852,7 +1852,7 @@ mod tests {
     }
 
     #[test]
-    fn nov6_writer_quiescence_checks_the_next_recorder_after_an_inactive_head() {
+    fn writer_quiescence_checks_the_next_recorder_after_an_inactive_head() {
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         let deadline = io.instant();
         let head = ThreadRecorder::new();
@@ -1874,7 +1874,7 @@ mod tests {
     }
 
     #[test]
-    fn november_each_contended_recorder_policy_spins_once_then_reacquires_or_returns_the_exact_deadline_failure() {
+    fn each_contended_recorder_policy_spins_once_then_reacquires_or_returns_the_exact_deadline_failure() {
         thread_local! {
             static PAUSES: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0, 0]) };
         }
@@ -1944,7 +1944,7 @@ mod tests {
     }
 
     #[test]
-    fn november_wait_expiration_yields_only_before_the_exact_deadline_without_scheduler_or_clock_observation() {
+    fn wait_expiration_yields_only_before_the_exact_deadline_without_scheduler_or_clock_observation() {
         thread_local! {
             static YIELDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         }
@@ -1971,7 +1971,7 @@ mod tests {
     }
 
     #[test]
-    fn november_statistics_requests_only_counters_and_preserves_every_result_without_observing_a_clock() {
+    fn statistics_requests_only_counters_and_preserves_every_result_without_observing_a_clock() {
         let expected = Statistics {
             thread_count: 7,
             total_events: 13,
@@ -2003,7 +2003,7 @@ mod tests {
     }
 
     #[test]
-    fn november_backtrace_capture_preserves_zero_partial_and_full_reported_prefix_including_zero_addresses() {
+    fn backtrace_capture_preserves_zero_partial_and_full_reported_prefix_including_zero_addresses() {
         let enabled = encode_policy(RecordingPolicy::all(true));
         for count in [0, 1, 2, MAX_STACK_FRAMES] {
             let mut frames = [0; MAX_STACK_FRAMES];
@@ -2030,7 +2030,7 @@ mod tests {
     }
 
     #[test]
-    fn november_thread_recorder_allocation_preserves_layout_pointer_and_null_failure_before_initialization() {
+    fn thread_recorder_allocation_preserves_layout_pointer_and_null_failure_before_initialization() {
         let layout = Layout::new::<ThreadRecorder>();
         let pointer = NonNull::<ThreadRecorder>::dangling().as_ptr();
         assert_eq!(
@@ -2063,7 +2063,7 @@ mod tests {
 
     #[test]
     #[cfg(all(target_os = "windows", not(miri)))]
-    fn november_windows_stack_capture_forwards_exact_skip_capacity_and_reported_count_without_native_capture() {
+    fn windows_stack_capture_forwards_exact_skip_capacity_and_reported_count_without_native_capture() {
         for count in [0, 1, MAX_STACK_FRAMES] {
             let mut frames = [u64::MAX; MAX_STACK_FRAMES];
             let reported = capture_windows_stack_with(&mut frames, |skip, capacity, addresses| {
@@ -2093,7 +2093,7 @@ mod tests {
     }
 
     #[test]
-    fn nov6_shared_unsupported_stack_capture_returns_exact_zero_without_touching_destination() {
+    fn shared_unsupported_stack_capture_returns_exact_zero_without_touching_destination() {
         for length in [0, 1, MAX_STACK_FRAMES] {
             let mut frames = vec![17; length];
             assert_eq!(capture_unsupported_stack(&mut frames), 0);
@@ -2102,14 +2102,14 @@ mod tests {
     }
 
     #[test]
-    fn november_suppression_tls_failure_is_conservatively_suppressed_without_native_tls_teardown() {
+    fn suppression_tls_failure_is_conservatively_suppressed_without_native_tls_teardown() {
         for (result, expected) in [(Err(()), true), (Ok(false), false), (Ok(true), true)] {
             assert_eq!(suppression_active_with(|| result), expected);
         }
     }
 
     #[test]
-    fn gamma_round2_snapshot_events_keep_the_frozen_limit_when_the_ring_has_newer_entries() {
+    fn snapshot_events_keep_the_frozen_limit_when_the_ring_has_newer_entries() {
         let recorder = ThreadRecorder::new();
         let capacity = EventBufferCapacity::new(64);
         for id in [17, 23, 31] {
@@ -2142,7 +2142,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_configuration_retries_after_a_scripted_release_before_expiration() {
+    fn configuration_retries_after_a_scripted_release_before_expiration() {
         let _test = TEST_LOCK.lock().unwrap();
         let mut held = Some(ConfigurationLock::acquire());
         let deadline = seismograph_protocol::io::MonitorIo::new_mocked().0.instant();
@@ -2159,7 +2159,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_selection_rejects_a_session_changed_during_revalidation() {
+    fn selection_rejects_a_session_changed_during_revalidation() {
         let _test = TEST_LOCK.lock().unwrap();
         let _restore = RecorderPolicyRestore::capture();
         ACTIVE_SESSION.store(13, Ordering::Release);
@@ -2172,7 +2172,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_writer_activation_is_visible_until_its_guard_drops() {
+    fn writer_activation_is_visible_until_its_guard_drops() {
         let recorder = ThreadRecorder::new();
         assert!(!recorder.writer_active.load(Ordering::Acquire));
         let guard = activate_writer(&recorder);
@@ -2182,7 +2182,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_backtrace_policy_and_frame_projection_use_exact_scripted_values() {
+    fn backtrace_policy_and_frame_projection_use_exact_scripted_values() {
         let enabled = encode_policy(RecordingPolicy::all(false));
         let with_backtraces = encode_policy(RecordingPolicy::all(true));
         assert!(backtrace_capture_enabled(BacktraceCapture::Always, enabled));
@@ -2200,7 +2200,7 @@ mod tests {
 
     #[cfg(all(target_os = "windows", not(miri)))]
     #[test]
-    fn gamma_round2_windows_stack_arguments_and_copy_count_are_exact_without_unwinding() {
+    fn windows_stack_arguments_and_copy_count_are_exact_without_unwinding() {
         let mut addresses = [99; MAX_STACK_FRAMES];
         addresses[..3].copy_from_slice(&[17, 23, 31]);
         let mut frames = [71; MAX_STACK_FRAMES];
@@ -2249,7 +2249,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_activity_aggregation_respects_zero_sessions_and_detail_selection() {
+    fn activity_aggregation_respects_zero_sessions_and_detail_selection() {
         let _test = TEST_LOCK.lock().unwrap();
         let _suppression = SuppressionGuard::enter();
         let _restore = RecorderPolicyRestore::capture();
@@ -2308,7 +2308,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_busy_configuration_returns_exact_snapshot_reset_and_activity_errors() {
+    fn busy_configuration_returns_exact_snapshot_reset_and_activity_errors() {
         let _test = TEST_LOCK.lock().unwrap();
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         let _configuration = ConfigurationLock::acquire_until(io.instant()).unwrap();
@@ -2331,7 +2331,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_retain_snapshot_distinguishes_absent_and_first_session_observations() {
+    fn retain_snapshot_distinguishes_absent_and_first_session_observations() {
         let _test = TEST_LOCK.lock().unwrap();
         let _restore = RecorderPolicyRestore::capture();
         let owner = OwnedRecorder::new();
@@ -2348,7 +2348,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_configuration_retires_the_active_epoch_without_a_clock() {
+    fn configuration_retires_the_active_epoch_without_a_clock() {
         let _test = TEST_LOCK.lock().unwrap();
         let _restore = RecorderPolicyRestore::capture();
         for active in [0, 1] {
@@ -2363,7 +2363,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_wait_expiration_includes_the_exact_frozen_deadline() {
+    fn wait_expiration_includes_the_exact_frozen_deadline() {
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         let now = io.instant();
         assert!(!wait_expired_at(now, now + Duration::from_secs(1)));
@@ -2372,7 +2372,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_reset_freezes_stops_and_restores_all_policy_words() {
+    fn reset_freezes_stops_and_restores_all_policy_words() {
         let _test = TEST_LOCK.lock().unwrap();
         let _suppression = SuppressionGuard::enter();
         let _restore = RecorderPolicyRestore::capture();
@@ -2425,7 +2425,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_reset_failures_restore_the_previous_stop_boundary_and_policies() {
+    fn reset_failures_restore_the_previous_stop_boundary_and_policies() {
         let _test = TEST_LOCK.lock().unwrap();
         let _suppression = SuppressionGuard::enter();
         let _restore = RecorderPolicyRestore::capture();
@@ -2495,7 +2495,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_initial_configuration_advances_one_generation_and_publishes_it() {
+    fn initial_configuration_advances_one_generation_and_publishes_it() {
         let _test = TEST_LOCK.lock().unwrap();
         let _suppression = SuppressionGuard::enter();
         let _restore = RecorderPolicyRestore::capture();
@@ -2528,7 +2528,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_policy_restoration_keeps_disabled_session_zero() {
+    fn policy_restoration_keeps_disabled_session_zero() {
         let _test = TEST_LOCK.lock().unwrap();
         let _suppression = SuppressionGuard::enter();
         let _restore = RecorderPolicyRestore::capture();
@@ -2552,7 +2552,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_disabled_runtime_policy_prevents_even_explicit_backtrace_capture() {
+    fn disabled_runtime_policy_prevents_even_explicit_backtrace_capture() {
         let _test = TEST_LOCK.lock().unwrap();
         let _restore = RecorderPolicyRestore::capture();
         RUNTIME_TASK_POLICY.store(
@@ -2572,7 +2572,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_local_ring_reset_reuse_and_release_preserve_activity() {
+    fn local_ring_reset_reuse_and_release_preserve_activity() {
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         let deadline = io.instant();
         let recorder = ThreadRecorder::new();
@@ -2623,7 +2623,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_wrapped_ring_snapshot_has_exact_retained_sequence_and_loss() {
+    fn wrapped_ring_snapshot_has_exact_retained_sequence_and_loss() {
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         let deadline = io.instant();
         let recorder = ThreadRecorder::new();
@@ -2659,7 +2659,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_retired_budget_retains_exact_boundary_and_forgets_on_release() {
+    fn retired_budget_retains_exact_boundary_and_forgets_on_release() {
         let _test = TEST_LOCK.lock().unwrap();
         let owner = OwnedRecorder::new();
         let recorder = owner.recorder;
@@ -2685,7 +2685,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_retirement_registers_only_live_ring_bytes() {
+    fn retirement_registers_only_live_ring_bytes() {
         let _test = TEST_LOCK.lock().unwrap();
         let saved = {
             let mut retired = retired_rings();
@@ -2738,7 +2738,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_thread_name_uses_the_entire_fixed_capacity() {
+    fn thread_name_uses_the_entire_fixed_capacity() {
         let name = "n".repeat(MAX_THREAD_NAME_LEN + 1);
         std::thread::Builder::new()
             .name(name)
@@ -2759,7 +2759,7 @@ mod tests {
         .unwrap();
     }
 
-    fn gamma_unmix(mut value: u64) -> ObjectId {
+    fn unmix(mut value: u64) -> ObjectId {
         value ^= (value >> 31) ^ (value >> 62);
         value = value.wrapping_mul(0x3196_42b2_d24d_8ec3);
         value ^= (value >> 27) ^ (value >> 54);
@@ -2769,7 +2769,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_empty_recorder_state_and_retired_pointer_identity() {
+    fn empty_recorder_state_and_retired_pointer_identity() {
         let first = ThreadRecorder::new();
         let second = ThreadRecorder::new();
         assert!(retired_ring_matches(&first, &first));
@@ -2783,7 +2783,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_never_backtrace_has_exactly_zero_frames() {
+    fn never_backtrace_has_exactly_zero_frames() {
         struct Restore(u64);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -2802,23 +2802,23 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_sampling_includes_exact_nonpower_threshold() {
+    fn sampling_includes_exact_nonpower_threshold() {
         for denominator in [3, 5, 7, 999_999] {
             let sampling = EventSampling::one_in(denominator).unwrap();
             let threshold = u64::MAX / denominator as u64;
-            assert!(sampling.includes(gamma_unmix(threshold - 1)));
-            assert!(sampling.includes(gamma_unmix(threshold)));
-            assert!(!sampling.includes(gamma_unmix(threshold + 1)));
+            assert!(sampling.includes(unmix(threshold - 1)));
+            assert!(sampling.includes(unmix(threshold)));
+            assert!(!sampling.includes(unmix(threshold + 1)));
         }
         for denominator in [2, 4, 64] {
             let sampling = EventSampling::one_in(denominator).unwrap();
-            assert!(sampling.includes(gamma_unmix(denominator as u64)));
-            assert!(!sampling.includes(gamma_unmix(denominator as u64 + 1)));
+            assert!(sampling.includes(unmix(denominator as u64)));
+            assert!(!sampling.includes(unmix(denominator as u64 + 1)));
         }
     }
 
     #[test]
-    fn gamma_survivor_selection_revalidates_without_reading_clock_or_recording() {
+    fn selection_revalidates_without_reading_clock_or_recording() {
         struct Restore(u64, u64);
         impl Drop for Restore {
             fn drop(&mut self) {

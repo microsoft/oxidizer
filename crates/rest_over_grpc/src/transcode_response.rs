@@ -290,7 +290,7 @@ mod tests {
 
     #[cfg(any(feature = "serving", feature = "axum"))]
     #[test]
-    fn gamma_round2_stream_headers_strip_hop_by_hop_and_replace_content_type() {
+    fn stream_headers_strip_hop_by_hop_and_replace_content_type() {
         let mut destination = HeaderMap::new();
         destination.insert(header::CONTENT_TYPE, HeaderValue::from_static("old"));
         let mut custom = HeaderMap::new();

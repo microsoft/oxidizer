@@ -12,7 +12,7 @@ use super::response_body::ResponseBody;
 use super::route::Route;
 
 #[test]
-fn gamma_round2_path_fields_split_dots_and_deduplicate_across_affix_bindings() {
+fn path_fields_split_dots_and_deduplicate_across_affix_bindings() {
     let template = |path| PathTemplate::parse(path, http_path_template::Grammar::default().with_segment_affixes()).unwrap();
     let rule = HttpRule::new("Get", HttpMethod::GET, template("/v/{outer.inner}/{outer.inner}"))
         .add_binding(Binding::new(HttpMethod::GET, template("/x/pre-{other.key}.json/{outer.inner}")));

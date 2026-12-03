@@ -35,7 +35,7 @@ fn format(record: &SdkLogRecord, scope: &InstrumentationScope, config: LogFormat
 }
 
 #[test]
-fn gamma_survivor_minimal_omits_metadata_and_propagates_escaped_brace_write_errors() {
+fn minimal_omits_metadata_and_propagates_escaped_brace_write_errors() {
     let (record, scope) = create_record_and_scope(|r| {
         r.set_body("prefix{{name}}".into());
         r.set_target("must-not-appear");
@@ -50,7 +50,7 @@ fn gamma_survivor_minimal_omits_metadata_and_propagates_escaped_brace_write_erro
 }
 
 #[test]
-fn gamma_round2_unclosed_placeholder_decodes_inner_braces_and_returns_writer_errors() {
+fn unclosed_placeholder_decodes_inner_braces_and_returns_writer_errors() {
     let (record, scope) = create_record_and_scope(|r| r.set_body("{unclosed{{tail".into()));
     assert_eq!(format(&record, &scope, LogFormatConfig::minimal()), "{unclosed{tail\n");
     for capacity in [0, "{unclosed".len()] {

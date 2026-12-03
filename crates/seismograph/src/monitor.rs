@@ -1005,7 +1005,7 @@ mod io_tests;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov6_monitor_drop_joins_its_listener_once_before_removing_the_descriptor() {
+    fn monitor_drop_joins_its_listener_once_before_removing_the_descriptor() {
         thread_local! {
             static JOINS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         }
@@ -1048,7 +1048,7 @@ mod tests {
     }
 
     #[test]
-    fn november_listener_join_policy_consumes_each_owner_once_and_reports_only_an_actual_join_failure_without_threads() {
+    fn listener_join_policy_consumes_each_owner_once_and_reports_only_an_actual_join_failure_without_threads() {
         for failed in [false, true] {
             let events = std::cell::RefCell::new(Vec::new());
             finish_listener_thread(
@@ -1070,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn november_public_monitor_start_preserves_directory_failure_before_any_listener_or_thread_is_created() {
+    fn public_monitor_start_preserves_directory_failure_before_any_listener_or_thread_is_created() {
         let (io, control) = MonitorIo::new_mocked();
         control.fail_next(
             seismograph_protocol::io::IoOperation::CreateDirectory,

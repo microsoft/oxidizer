@@ -470,7 +470,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_observation_writers_return_truncation_at_each_field() {
+    fn observation_writers_return_truncation_at_each_field() {
         for length in 0..OBSERVATION_LEN {
             let mut output = vec![0xa5; length];
             let mut writer = Writer {
@@ -498,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_reader_length_overflow_is_an_error_not_a_panic() {
+    fn reader_length_overflow_is_an_error_not_a_panic() {
         let mut reader = Reader { input: &[1], position: 1 };
         assert_eq!(reader.bytes(usize::MAX).unwrap_err().kind(), ErrorKind::LengthOverflow);
         assert_eq!(reader.position, 1);

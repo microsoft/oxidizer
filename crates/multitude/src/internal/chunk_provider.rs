@@ -707,7 +707,7 @@ impl<A: Allocator + Clone> Chunk<A> {
 
 #[cfg(test)]
 impl<A: Allocator + Clone> ChunkProvider<A> {
-    pub(crate) fn gamma_survivor_byte_budget(&self) -> usize {
+    pub(crate) fn configured_byte_budget(&self) -> usize {
         self.config.byte_budget
     }
 }
@@ -730,7 +730,7 @@ mod tests {
 
     #[cfg(feature = "stats")]
     #[test]
-    fn gamma_round2_provider_generation_starts_empty_and_refunds_a_single_wasted_byte() {
+    fn provider_generation_starts_empty_and_refunds_a_single_wasted_byte() {
         let provider = ChunkProvider::new(Global, ChunkProviderConfig::default());
         assert_eq!(provider.normal_chunks_allocated_since_reset.load(Ordering::Relaxed), 0);
         assert_eq!(provider.wasted_tail_bytes(), 0);
@@ -758,14 +758,14 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct GammaBackingAllocator {
+    struct TrackingBackingAllocator {
         live: Rc<Cell<usize>>,
         fail: Rc<Cell<bool>>,
     }
 
     // SAFETY: allocation and deallocation are forwarded unchanged to Global.
     // A requested allocation failure returns Err without allocating storage.
-    unsafe impl Allocator for GammaBackingAllocator {
+    unsafe impl Allocator for TrackingBackingAllocator {
         fn allocate(&self, layout: core::alloc::Layout) -> Result<NonNull<[u8]>, allocator_api2::alloc::AllocError> {
             if self.fail.get() {
                 return Err(allocator_api2::alloc::AllocError);
@@ -784,10 +784,10 @@ mod tests {
 
     #[cfg(feature = "stats")]
     #[test]
-    fn gamma_survivor_provider_floor_eviction_and_straggler_release_resources() {
-        let allocator = GammaBackingAllocator::default();
+    fn provider_floor_eviction_and_straggler_release_resources() {
+        let allocator = TrackingBackingAllocator::default();
         let provider = ChunkProvider::new(allocator.clone(), ChunkProviderConfig::default());
-        let header = Chunk::<GammaBackingAllocator>::header_size();
+        let header = Chunk::<TrackingBackingAllocator>::header_size();
         for class in [0, 1, 2] {
             let chunk = provider.allocate_fresh(SizeClass::new(class)).unwrap();
             // SAFETY: this test owns the freshly allocated chunk's sole reference.
@@ -832,13 +832,13 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_provider_oversized_exact_slack_and_failure_rollback() {
+    fn provider_oversized_exact_slack_and_failure_rollback() {
         for minimum in [0_usize, 1, 2, 7, 8, 9, 4097] {
-            let allocator = GammaBackingAllocator::default();
+            let allocator = TrackingBackingAllocator::default();
             let provider = ChunkProvider::new(allocator.clone(), ChunkProviderConfig::default());
             let word = mem::align_of::<usize>();
             let payload = (minimum + word - 1).div_ceil(word) * word;
-            let total = (Chunk::<GammaBackingAllocator>::header_size() + payload).div_ceil(word) * word;
+            let total = (Chunk::<TrackingBackingAllocator>::header_size() + payload).div_ceil(word) * word;
             let chunk = provider.acquire_oversized(minimum).unwrap();
             assert_eq!(allocator.live.get(), 1);
             assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), total);
@@ -851,24 +851,24 @@ mod tests {
             assert_eq!(allocator.live.get(), 0);
             assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), 0);
         }
-        let allocator = GammaBackingAllocator::default();
+        let allocator = TrackingBackingAllocator::default();
         allocator.fail.set(true);
         let provider = ChunkProvider::new(allocator.clone(), ChunkProviderConfig::default());
-        gamma_survivor_expect_error(provider.acquire_oversized(4097));
+        expect_error(provider.acquire_oversized(4097));
         assert_eq!(allocator.live.get(), 0);
         assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), 0);
         for minimum in [usize::MAX, usize::MAX - 7, usize::MAX - 14] {
-            gamma_survivor_expect_error(provider.acquire_oversized(minimum));
+            expect_error(provider.acquire_oversized(minimum));
             assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), 0);
         }
         let zero_budget = ChunkProvider::new(Global, ChunkProviderConfig::new(0, 4096));
-        gamma_survivor_expect_error(zero_budget.acquire_oversized(1));
+        expect_error(zero_budget.acquire_oversized(1));
         assert_eq!(zero_budget.bytes_outstanding.load(Ordering::Relaxed), 0);
     }
 
     #[cfg(feature = "stats")]
     #[test]
-    fn gamma_survivor_provider_exact_size_class_reuse_and_draining() {
+    fn provider_exact_size_class_reuse_and_draining() {
         let header = Chunk::<Global>::header_size();
         for total in [MIN_CHUNK_BYTES, MIN_CHUNK_BYTES + 1, 1024, 1025, MAX_CHUNK_BYTES] {
             let provider = ChunkProvider::new(Global, ChunkProviderConfig::new(usize::MAX, MAX_CHUNK_BYTES - header));
@@ -905,14 +905,14 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_provider_rounding_routing_and_budget_state() {
+    fn provider_rounding_routing_and_budget_state() {
         let word = mem::align_of::<usize>();
         assert_eq!(oversized_payload_align_slack(), word - 1);
         for n in [0, 1, word - 1, word, word + 1, 511, usize::MAX - word, usize::MAX] {
             let rounded = (n as u128).div_ceil(word as u128) * (word as u128);
             match usize::try_from(rounded) {
                 Ok(expected) => assert_eq!(round_up_to_word_align(n).unwrap(), expected),
-                Err(_) => gamma_survivor_expect_error(round_up_to_word_align(n)),
+                Err(_) => expect_error(round_up_to_word_align(n)),
             }
         }
         for n in [
@@ -937,7 +937,7 @@ mod tests {
         assert_eq!(provider.cache_class.load(Ordering::Relaxed), 0);
         provider.reserve_bytes(usize::MAX).unwrap();
         assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), usize::MAX);
-        gamma_survivor_expect_error(provider.reserve_bytes(1));
+        expect_error(provider.reserve_bytes(1));
         assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), usize::MAX);
         provider.release_reservation(usize::MAX - 7);
         assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), 7);
@@ -946,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_provider_equal_floor_preserves_lifo_and_never_lowers_floor() {
+    fn provider_equal_floor_preserves_lifo_and_never_lowers_floor() {
         let provider = ChunkProvider::new(Global, ChunkProviderConfig::default());
         let header = Chunk::<Global>::header_size();
         provider.preallocate(SizeClass::ZERO).unwrap();
@@ -975,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_provider_contended_cache_preserves_every_node() {
+    fn provider_contended_cache_preserves_every_node() {
         let provider = ChunkProvider::new(Global, ChunkProviderConfig::default());
         PUSH_RETRY_COUNT.with(|count| count.set(0));
         let first = provider.allocate_fresh(SizeClass::ZERO).unwrap();
@@ -1140,7 +1140,7 @@ mod tests {
         assert_eq!(provider.bytes_allocated(), 0);
         assert_eq!(provider.bytes_outstanding.load(Ordering::Relaxed), 0);
     }
-    fn gamma_survivor_expect_error<T, E>(result: Result<T, E>) {
+    fn expect_error<T, E>(result: Result<T, E>) {
         let Err(_) = result else {
             panic!("the fixture requires this operation to return its injected error");
         };

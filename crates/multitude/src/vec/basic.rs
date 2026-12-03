@@ -422,11 +422,11 @@ const fn extend_needs_growth(remaining: usize, additional: usize) -> bool {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod growth_policy_tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_growth_policy_exact_floor_and_saturation() {
+    fn growth_policy_exact_floor_and_saturation() {
         for current in [0_usize, 1, 2, 3, 4, 127, usize::MAX / 2, usize::MAX] {
             for needed in [0_usize, 1, 2, 3, 4, 5, 128, usize::MAX] {
                 let wide = ((current as u128) * 2).max(needed as u128).max(4);

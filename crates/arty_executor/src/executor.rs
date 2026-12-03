@@ -385,7 +385,7 @@ const TASKS_TOUCHED_PER_CYCLE_BUCKETS: &[Magnitude] = &[0, 1, 10, 100, 1_000];
 const TASKS_MANAGED_PER_CYCLE_BUCKETS: &[Magnitude] = &[0, 1, 10, 100, 1_000];
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod shutdown_tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::task::Poll;
@@ -413,7 +413,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn nov4_finish_drop_cancels_only_during_unwinding_without_recording_drop_metrics() {
+    fn finish_drop_cancels_only_during_unwinding_without_recording_drop_metrics() {
         #[derive(Debug)]
         struct CountCancellation(Rc<std::cell::Cell<usize>>);
         impl crate::TaskCompletion<()> for CountCancellation {
@@ -452,13 +452,13 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_new_executor_uses_a_coarse_stopwatch() {
+    fn new_executor_uses_a_coarse_stopwatch() {
         let executor = Executor::builder().build();
         assert!(format!("{:?}", executor.stopwatch).contains("Coarse"));
     }
 
     #[test]
-    fn gamma_round2_empty_accept_preserves_the_active_queue_allocation() {
+    fn empty_accept_preserves_the_active_queue_allocation() {
         let executor = Executor::builder().build();
         let mut active = VecDeque::with_capacity(23);
         assert_eq!(executor.shared.accept_new_tasks(&mut active), 0);
@@ -543,7 +543,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_poll_metric_counts_and_magnitudes_are_exact_including_zero() {
+    fn poll_metric_counts_and_magnitudes_are_exact_including_zero() {
         for (pending, completed) in [(0, 0), (1, 0), (0, 1), (3, 2)] {
             let inactive_before = metric(&TASKS_INACTIVATED);
             let completed_before = metric(&TASKS_COMPLETED);
@@ -571,7 +571,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_accept_poll_reactivate_and_abort_each_report_exact_task_totals() {
+    fn accept_poll_reactivate_and_abort_each_report_exact_task_totals() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));
@@ -628,7 +628,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_shutdown_during_poll_counts_and_cancels_every_remaining_task() {
+    fn shutdown_during_poll_counts_and_cancels_every_remaining_task() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let shutdown = executor.shutdown();
@@ -660,7 +660,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_executor_drop_flushes_abort_metrics_without_counting_them_as_normal_drops() {
+    fn executor_drop_flushes_abort_metrics_without_counting_them_as_normal_drops() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         executor
@@ -681,7 +681,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_finish_cycle_records_time_advanced_by_a_polled_task() {
+    fn finish_cycle_records_time_advanced_by_a_polled_task() {
         let control = tick::ClockControl::new_at(SystemTime::UNIX_EPOCH);
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(control.to_simple_clock());
@@ -707,7 +707,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_abort_preparation_clears_queued_wakes_before_task_retirement() {
+    fn abort_preparation_clears_queued_wakes_before_task_retirement() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));
@@ -743,7 +743,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_shutdown_cancellation_reports_its_normal_drop_metric() {
+    fn shutdown_cancellation_reports_its_normal_drop_metric() {
         let mut executor = Executor::builder().build();
         executor
             .tasks()
@@ -763,7 +763,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_remote_only_wakes_keep_the_executor_runnable() {
+    fn remote_only_wakes_keep_the_executor_runnable() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));

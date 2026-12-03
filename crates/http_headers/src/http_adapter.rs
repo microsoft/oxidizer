@@ -376,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn http_adapter_gamma_afternoon_preserves_native_and_buffered_ownership_policies() {
+    fn http_adapter_preserves_native_and_buffered_ownership_policies() {
         for length in [1, 64, 65] {
             let bytes = vec![b'a'; length];
             let mut output = HttpOutput::default();
@@ -409,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn http_adapter_gamma_afternoon_returns_reservation_failures_without_committing() {
+    fn http_adapter_returns_reservation_failures_without_committing() {
         let mut map = HeaderMap::new();
         map.insert(http::header::USER_AGENT, HeaderValue::from_static("original"));
         let original = map.clone();
@@ -433,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn http_adapter_gamma_afternoon_returns_both_buffer_reservation_failures() {
+    fn http_adapter_returns_both_buffer_reservation_failures() {
         let mut map = HeaderMap::new();
         map.insert(http::header::USER_AGENT, HeaderValue::from_static("original"));
         let original = map.clone();

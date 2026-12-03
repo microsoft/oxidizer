@@ -249,7 +249,7 @@ mod tests {
     use crate::mocks::raw_handle;
 
     #[test]
-    fn gamma_survivor_raw_header_second_query_errors_and_length_diagnostics() {
+    fn raw_header_second_query_errors_and_length_diagnostics() {
         let mut bindings = MockBindings::new();
         bindings.expect_query_headers().returning(|_, _, buffer, byte_len| {
             if buffer.is_none() {
@@ -298,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_legacy_header_query_rejects_odd_size_and_native_failure() {
+    fn legacy_header_query_rejects_odd_size_and_native_failure() {
         for odd in [true, false] {
             let mut bindings = MockBindings::new();
             bindings.expect_query_headers().returning(move |_, _, buffer, byte_len| {

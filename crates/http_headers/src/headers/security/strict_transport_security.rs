@@ -1024,7 +1024,7 @@ impl<'a> Iterator for HstsItems<'a> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_hsts_canonical_scanner_reports_only_complete_canonical_forms() {
+    fn hsts_canonical_scanner_reports_only_complete_canonical_forms() {
         for (wire, age, subdomains, preload) in [
             (b"max-age=123".as_slice(), 123, false, false),
             (b"max-age=9", 9, false, false),

@@ -1068,7 +1068,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_negotiation_skips_head_and_disabled_formats() {
+    fn negotiation_skips_head_and_disabled_formats() {
         for (formats, method) in [(&[Format::Gzip][..], Method::HEAD), (&[][..], Method::GET)] {
             let layer = Compression::server(crate::testing::RESOURCES.clone()).compress_responses(formats);
             let request = http::Request::builder()
@@ -1083,7 +1083,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_not_acceptable_removes_content_range() {
+    fn not_acceptable_removes_content_range() {
         let response = http::Response::builder()
             .status(StatusCode::OK)
             .header(CONTENT_RANGE, "bytes 0-3/8")
@@ -1098,7 +1098,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_decompression_requires_a_coding_header() {
+    fn decompression_requires_a_coding_header() {
         let headers = HeaderMap::new();
         assert!(!wants_decompression(&[Format::Gzip], &headers));
     }

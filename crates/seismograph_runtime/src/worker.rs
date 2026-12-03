@@ -56,7 +56,10 @@ impl WorkerRole {
         }
     }
 
-    pub(crate) const fn from_wire_value(value: u8) -> Option<Self> {
+    /// Decodes the role stored in worker metadata and worker-start events.
+    /// Returns `None` for an unknown role code.
+    #[must_use]
+    pub const fn from_wire_value(value: u8) -> Option<Self> {
         match value {
             1 => Some(Self::Core),
             2 => Some(Self::Blocking),

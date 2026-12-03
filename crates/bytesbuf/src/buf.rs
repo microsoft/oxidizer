@@ -1526,7 +1526,7 @@ mod tests {
     #![allow(clippy::indexing_slicing, reason = "Fine in test code, we prefer panic on error")]
 
     #[test]
-    fn gamma_nov6_append_checks_capacity_before_changing_any_state() {
+    fn append_checks_capacity_before_changing_any_state() {
         let mut buffer = super::BytesBuf::new();
         // Keep the content length consistent with its spans so a debug assertion
         // cannot substitute for the capacity guard under test.
@@ -1542,7 +1542,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_put_small_accepts_an_exactly_filling_slice() {
+    fn put_small_accepts_an_exactly_filling_slice() {
         let memory = FixedBlockMemory::new(std::num::NonZero::new(4).unwrap());
         let mut buffer = memory.reserve(4);
         assert!(buffer.put_small(b"ABCD"));
@@ -1551,7 +1551,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_unequal_spare_blocks_split_without_skipping_an_oversized_tail_block() {
+    fn unequal_spare_blocks_split_without_skipping_an_oversized_tail_block() {
         use std::num::NonZero;
 
         use crate::mem::testing::std_alloc_block;
@@ -1573,7 +1573,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_append_itself_rejects_total_capacity_overflow_before_mutation() {
+    fn append_itself_rejects_total_capacity_overflow_before_mutation() {
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
         let mut buffer = super::BytesBuf::new();
@@ -1589,7 +1589,7 @@ mod tests {
 
     #[cfg(feature = "seismograph")]
     #[test]
-    fn gamma_round2_append_nonempty_buffer_does_not_inherit_incoming_identity() {
+    fn append_nonempty_buffer_does_not_inherit_incoming_identity() {
         let mut buffer = super::BytesBuf::new();
         buffer.put_bytes(crate::BytesView::from(b"left".to_vec()));
         let old = buffer.identity.get_or_allocate();
@@ -1603,7 +1603,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_capacity_overflow_rejects_before_mutating_state() {
+    fn capacity_overflow_rejects_before_mutating_state() {
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
         use crate::mem::testing::TransparentMemory;
@@ -1624,7 +1624,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_debug_formats_ordered_frozen_and_spare_spans() {
+    fn debug_formats_ordered_frozen_and_spare_spans() {
         use crate::mem::testing::TransparentMemory;
 
         let memory = TransparentMemory::new();
@@ -1646,7 +1646,7 @@ mod tests {
 
     #[cfg(feature = "seismograph")]
     #[test]
-    fn gamma_survivor_identity_transfers_only_for_nonempty_consumption() {
+    fn identity_transfers_only_for_nonempty_consumption() {
         use crate::mem::testing::TransparentMemory;
 
         let mut buffer = TransparentMemory::new().reserve(8);

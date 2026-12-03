@@ -69,11 +69,11 @@ fn failed(operation: &str, error: &std::io::Error) -> ! {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod ownership_tests {
     use super::{Mutex, Unlock};
 
     #[test]
-    fn gamma_survivor_unlock_drop_releases_ownership_but_transfer_keeps_it() {
+    fn unlock_drop_releases_ownership_but_transfer_keeps_it() {
         let mutex = Mutex::new();
         let ownership = Unlock::new(&mutex, mutex.try_lock().unwrap());
         assert!(ownership.guard.is_some());
