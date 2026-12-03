@@ -42,9 +42,9 @@ impl fmt::Debug for RawHandle {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod debug_tests {
     #[test]
-    fn gamma_survivor_raw_handle_debug_preserves_pointer_value() {
+    fn raw_handle_debug_preserves_pointer_value() {
         let handle = crate::mocks::raw_handle(0x1234);
         assert_eq!(format!("{handle:?}"), format!("{:p}", handle.as_ptr()));
         assert!(!format!("{handle:?}").is_empty());

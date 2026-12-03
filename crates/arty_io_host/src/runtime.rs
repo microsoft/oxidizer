@@ -259,7 +259,7 @@ impl IoRuntime {
 mod tests {
     // The public API cannot pause both resolutions between slot lookup and initialization.
     #[test]
-    fn gamma_survivor_resolve_context_preserves_prior_registry_failure_without_panicking() {
+    fn resolve_context_preserves_prior_registry_failure_without_panicking() {
         let runtime = IoRuntime::new(Sink::noop());
         runtime.fail(&DriverError::from_message("prior registry failure"));
         let error = runtime.resolve_context::<TestContext>(()).err().unwrap();

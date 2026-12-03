@@ -577,7 +577,7 @@ mod dst_panic_safety {
     }
 }
 
-mod from_coverage_extras_dst {
+mod allocation_layouts {
     #![allow(clippy::items_after_statements, reason = "test-local types are declared near use")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests exercise method-call clone syntax")]
     #![allow(dead_code, reason = "helper fields preserve test layouts")]
@@ -748,7 +748,7 @@ mod from_coverage_extras_dst {
     }
 }
 
-mod from_mutants_extras_dst {
+mod layout_and_ownership {
     #![allow(clippy::items_after_statements, reason = "test-local types are declared near use")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests exercise method-call clone syntax")]
     #![allow(dead_code, reason = "helper fields preserve test layouts")]

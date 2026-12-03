@@ -342,7 +342,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn november_public_descriptor_read_rejects_parentless_paths_at_the_backend_before_decoding() {
+    fn public_descriptor_read_rejects_parentless_paths_at_the_backend_before_decoding() {
         let (io, control) = MonitorIo::new_mocked();
         let value = descriptor();
         let path = Path::new("");
@@ -355,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_descriptor_reader_preserves_post_open_errors_and_the_byte_limit() {
+    fn descriptor_reader_preserves_post_open_errors_and_the_byte_limit() {
         struct FailedRead;
         impl Read for FailedRead {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(reader.position(), u64::try_from(MAX_DESCRIPTOR_BYTES + 1).unwrap());
     }
     #[test]
-    fn gamma_survivor_descriptor_decode_rejects_empty_instance_and_wrong_endpoint_independently() {
+    fn descriptor_decode_rejects_empty_instance_and_wrong_endpoint_independently() {
         let value = descriptor();
         let mut bytes = encode_descriptor(&value).unwrap();
         let endpoint_start = 34;
@@ -389,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_descriptor_read_rejects_valid_endpoint_in_wrong_directory() {
+    fn descriptor_read_rejects_valid_endpoint_in_wrong_directory() {
         let (io, control) = crate::io::MonitorIo::new_mocked();
         control.set_owner(MonitorOwner::UnixUser(1001));
         let directory = crate::discovery::Directory::current(&io).unwrap();
@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_descriptor_endpoint_length_and_sid_decode_errors_do_not_panic() {
+    fn descriptor_endpoint_length_and_sid_decode_errors_do_not_panic() {
         let mut value = descriptor();
         let directory = PathBuf::from(format!("/{}", "a".repeat(65_536)));
         value.endpoint = MonitorEndpoint::for_instance(&directory, &value.owner, value.process_id, value.instance_id);

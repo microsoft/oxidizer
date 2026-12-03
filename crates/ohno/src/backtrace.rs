@@ -79,7 +79,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nov6_status_conversion_keeps_unsupported_distinct_and_captures_only_on_demand() {
+    fn status_conversion_keeps_unsupported_distinct_and_captures_only_on_demand() {
         for (status, unsupported) in [(BacktraceStatus::Disabled, false), (BacktraceStatus::Unsupported, true)] {
             let converted = Backtrace::from_status(&status, || panic!("this status must not allocate a captured backtrace"));
             assert_eq!(matches!(converted, Backtrace::Unsupported), unsupported);

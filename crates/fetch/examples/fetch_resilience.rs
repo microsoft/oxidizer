@@ -22,7 +22,7 @@ async fn main() -> Result<(), ohno::AppError> {
         FakeHandler::from_status_codes([StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK]);
 
     // The sink prints the request events.
-    let client = HttpClient::builder_fake(fake_handler, FakeDeps::new(utils::print_sink()))
+    let client = HttpClient::builder_fake(fake_handler, FakeDeps::with_clock(&tick::Clock::new_frozen(), utils::print_sink()))
         .standard_pipeline(|pipeline, _| {
             // Change the retry layer.
             pipeline.retry(|retry| {

@@ -559,7 +559,7 @@ mod tests {
     use crate::typestates::Set;
 
     #[test]
-    fn gamma_round2_empty_enrichment_never_enters_the_downstream_fanout_adapter() {
+    fn empty_enrichment_never_enters_the_downstream_fanout_adapter() {
         let entries = PerformableArc::from(Vec::<EnrichmentEntry>::new());
         let guard = Sink::push_enrichment_with(entries, |_| {
             panic!("empty enrichment must bypass every downstream child clone and push")
@@ -576,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_zero_dispatch_mask_does_not_materialize_or_sample_an_event_view() {
+    fn zero_dispatch_mask_does_not_materialize_or_sample_an_event_view() {
         let step = std::time::Duration::from_millis(1);
         let control = tick::ClockControl::new().auto_advance(step);
         let clock = control.to_simple_clock();
@@ -594,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_composite_retains_only_capacity_for_its_flattened_children() {
+    fn composite_retains_only_capacity_for_its_flattened_children() {
         let sink = Sink::composite([
             Sink::builder("first").clock(SimpleClock::new_frozen()).build(),
             Sink::builder("second").clock(SimpleClock::new_frozen()).build(),
@@ -611,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_empty_enrichment_keeps_each_private_head_unallocated() {
+    fn empty_enrichment_keeps_each_private_head_unallocated() {
         for sink in [
             Sink::builder("single").clock(SimpleClock::new_frozen()).build(),
             Sink::composite([

@@ -7,6 +7,7 @@
 
 #[cfg(any(feature = "brotli", feature = "deflate", feature = "gzip", feature = "zlib", feature = "zstd"))]
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::LazyLock;
 
 use bytesbuf::mem::GlobalPool;
 #[cfg(any(feature = "brotli", feature = "deflate", feature = "gzip", feature = "zlib", feature = "zstd"))]
@@ -14,10 +15,12 @@ use compressors::DecompressorLimits;
 use compressors::format::Format;
 use compressors::{Level, Resources};
 
+static RESOURCES: LazyLock<Resources> = LazyLock::new(|| Resources::new(GlobalPool::new()));
+
 #[cfg(all(feature = "deflate", not(feature = "zlib")))]
 #[test]
-fn afternoon_raw_deflate_pool_restores_raw_headers_without_the_zlib_feature() {
-    let resources = Resources::new(GlobalPool::new()).with_pool_capacity(1);
+fn raw_deflate_pool_restores_raw_headers_without_the_zlib_feature() {
+    let resources = Resources::new(RESOURCES.memory().clone()).with_pool_capacity(1);
     let plain = b"raw deflate must retain its framing when a pooled decompressor is reset";
     let compressed = compressors::format::compress(Format::Deflate, plain.as_slice(), &resources).unwrap();
     for _ in 0..3 {
@@ -93,13 +96,8 @@ fn decompressor_limit_fallbacks_fill_an_unset_output_bound() {
 }
 
 #[test]
-fn resources_expose_one_global_instance_and_usable_memory() {
-    assert!(
-        std::ptr::eq(Resources::global(), Resources::global()),
-        "every caller must see the same global resources"
-    );
-
-    let resources = Resources::new(GlobalPool::new());
+fn resources_expose_usable_memory() {
+    let resources = &RESOURCES;
     assert!(
         resources.memory().reserve(16).remaining_capacity() >= 16,
         "the memory provider must be reachable"
@@ -108,12 +106,19 @@ fn resources_expose_one_global_instance_and_usable_memory() {
 }
 
 #[test]
+fn resources_require_an_application_provider() {
+    let memory = GlobalPool::new();
+    let resources = Resources::new(memory);
+    assert!(resources.memory().reserve(16).remaining_capacity() >= 16);
+}
+
+#[test]
 fn every_enabled_runtime_format_round_trips() {
     let payload = b"runtime selected format ".repeat(200);
 
     for &format in Format::ALL {
-        let compressed = compressors::format::compress(format, payload.as_slice(), Resources::global()).unwrap();
-        let plain = compressors::format::decompress(format, compressed, Resources::global()).unwrap();
+        let compressed = compressors::format::compress(format, payload.as_slice(), &RESOURCES).unwrap();
+        let plain = compressors::format::decompress(format, compressed, &RESOURCES).unwrap();
 
         assert_eq!(plain.to_vec(), payload, "{format:?} failed to round trip");
     }

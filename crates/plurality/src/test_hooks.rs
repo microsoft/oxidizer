@@ -55,7 +55,7 @@ pub(crate) fn with_slot_limit(limit: u64, run: impl FnOnce()) {
 }
 
 #[test]
-fn nov4_final_owner_paths_dispatch_exactly_their_required_acquire_fence() {
+fn final_owner_paths_dispatch_exactly_their_required_acquire_fence() {
     use crate::{MultiPool, Pool};
 
     let pool = Pool::<u32>::new();

@@ -60,6 +60,21 @@ packaged contents.
 
 Pull request titles must follow [Conventional Commits](https://www.conventionalcommits.org/) naming, e.g. `feat(bytesbuf): add new metric` or `fix(cachet): correct eviction logic`.
 
+## Convenience constructors and default values
+
+Convenience constructors and `Default` implementations exist for examples, demos, and
+quick experiments. They may create an instance-local resource pool when this keeps the
+usage short.
+
+If a type has a builder, production services must use that builder and supply
+application-owned resources. A convenience constructor or `Default` implementation must
+not be the documented production setup.
+
+When an affected convenience constructor or `Default` implementation creates or selects
+resources, document this on the type, the convenience constructor, and the `Default`
+implementation. Direct production users to the builder and state that the convenience
+path is for examples and demos.
+
 ## Feature-gated Doctests
 
 Doctests that reference items behind a Cargo feature must compile both with and without that feature; wrap their bodies in hidden `#[cfg(...)]` shims. See [docs/feature-gated-doctests.md](docs/feature-gated-doctests.md).

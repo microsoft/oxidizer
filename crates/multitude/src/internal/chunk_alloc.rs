@@ -123,7 +123,7 @@ mod tests {
     use crate::AllocError;
 
     #[test]
-    fn gamma_nov4_checked_allocation_preserves_exact_address_layout_and_release_order() {
+    fn checked_allocation_preserves_exact_address_layout_and_release_order() {
         let layout = core::alloc::Layout::from_size_align(8, 8).unwrap();
         for (start, accepted, released) in [(isize::MAX as usize - 8, true, false), (isize::MAX as usize - 7, false, true)] {
             let events = core::cell::RefCell::new(alloc::vec::Vec::new());
@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_address_validation_releases_only_the_rejected_high_range() {
+    fn address_validation_releases_only_the_rejected_high_range() {
         for (start, size, accepted, expected_releases) in [
             (64, 8, true, 0),
             (isize::MAX as usize - 8, 8, true, 0),
@@ -214,11 +214,11 @@ mod tests {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod layout_tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_chunk_layout_independent_integer_oracle() {
+    fn chunk_layout_independent_integer_oracle() {
         for align in [1_usize, 2, 4, 8, 16, 64, 4096] {
             for header in [0_usize, 1, 7, 16, 33, usize::MAX - 7, usize::MAX] {
                 for payload in [0_usize, 1, 7, 64, 511, usize::MAX] {
@@ -231,11 +231,11 @@ mod gamma_survivor_tests {
                         let expected_layout = Layout::from_size_align(expected, 65536);
                         match expected_layout {
                             Ok(expected_layout) => assert_eq!(layout.unwrap(), expected_layout),
-                            Err(_) => gamma_survivor_expect_error(layout),
+                            Err(_) => expect_error(layout),
                         }
                     } else {
-                        gamma_survivor_expect_error(actual);
-                        gamma_survivor_expect_error(chunk_layout(header, payload, align, 65536));
+                        expect_error(actual);
+                        expect_error(chunk_layout(header, payload, align, 65536));
                     }
                 }
             }
@@ -244,7 +244,7 @@ mod gamma_survivor_tests {
 }
 
 #[cfg(test)]
-fn gamma_survivor_expect_error<T, E>(result: Result<T, E>) {
+fn expect_error<T, E>(result: Result<T, E>) {
     let Err(_) = result else {
         panic!("the fixture requires this operation to return its injected error");
     };

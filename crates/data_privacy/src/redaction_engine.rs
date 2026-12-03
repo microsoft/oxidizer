@@ -70,7 +70,7 @@ impl RedactionEngine {
     }
 
     #[cfg(test)]
-    pub(super) fn gamma_survivor_inner(engine: &Self) -> &RedactionEngineInner {
+    pub(super) fn test_inner(engine: &Self) -> &RedactionEngineInner {
         &engine.inner
     }
 

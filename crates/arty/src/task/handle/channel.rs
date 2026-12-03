@@ -103,7 +103,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_private_sender_disposal_contains_a_panicking_panic_payload() {
+    fn private_sender_disposal_contains_a_panicking_panic_payload() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_cancelled_sender_publishes_error_and_completed_handle_cannot_be_repolled() {
+    fn cancelled_sender_publishes_error_and_completed_handle_cannot_be_repolled() {
         let pool = JoinHandlePool::new(Shutdown::default());
         let (mut handle, sender) = pool.handle::<u32>();
         let mut context = Context::from_waker(Waker::noop());

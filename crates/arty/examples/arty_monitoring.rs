@@ -35,7 +35,7 @@ use seismograph::recorder::event::{EventClass, EventKind, ObjectId, Record};
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use thread_aware::ThreadAware;
 
-rallocator::rallocator!(backend = dynamic, default = system);
+rallocator::rallocator!(backend = dynamic, default = snmalloc);
 
 const ASYNC_STEPS: usize = 8;
 const ALLOCATIONS_PER_STEP: usize = 64;

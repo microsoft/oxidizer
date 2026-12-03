@@ -34,6 +34,7 @@ mod startup;
 use std::future::poll_fn;
 use std::io::Read as _;
 use std::pin::Pin;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
@@ -48,6 +49,9 @@ pub use server::TestServer;
 use tick::Clock;
 
 use crate::{HttpClientWinHttpExt as _, WinHttpDeps, WinHttpTlsConfig};
+
+/// Supplies the one general-purpose provider for WinHTTP test support.
+pub(crate) static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 /// A client built over the WinHTTP transport, paired with its body builder.
 ///
@@ -80,7 +84,7 @@ pub fn client(versions: &[Version], tls: WinHttpTlsConfig, clock: Clock) -> Test
 ///
 /// Plain HTTP is allowed so a fixture can be reached without TLS.
 pub fn client_builder(versions: &[Version], tls: WinHttpTlsConfig, clock: Clock) -> (HttpClientBuilder, HttpBodyBuilder) {
-    let memory = OpaqueMemory::new(GlobalPool::new());
+    let memory: OpaqueMemory = MEMORY.clone().into();
     let body_builder = HttpBodyBuilder::new(memory.clone(), &clock);
     let deps = WinHttpDeps::builder(clock, memory, Sink::noop()).tls(tls).build();
     let mut builder = HttpClient::builder_winhttp(deps)
@@ -122,12 +126,12 @@ async fn stop_connections(connections: &mut tokio::task::JoinSet<()>) {
 }
 
 #[cfg(test)]
-mod gamma_round2 {
+mod connection_tests {
     use super::*;
 
-    struct GammaTaskDrop(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    struct TaskDropCounter(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
-    impl Drop for GammaTaskDrop {
+    impl Drop for TaskDropCounter {
         fn drop(&mut self) {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -138,11 +142,11 @@ mod gamma_round2 {
         all(miri, windows),
         ignore = "native Windows tests cover fixture task shutdown; Tokio runtime initialization uses IOCP"
     )]
-    async fn gamma_round2_connection_shutdown_aborts_and_joins_every_task() {
+    async fn connection_shutdown_aborts_and_joins_every_task() {
         let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut tasks = tokio::task::JoinSet::new();
         for _ in 0..3 {
-            let probe = GammaTaskDrop(std::sync::Arc::clone(&drops));
+            let probe = TaskDropCounter(std::sync::Arc::clone(&drops));
             tasks.spawn(async move {
                 let _probe = probe;
                 std::future::pending::<()>().await;
@@ -154,7 +158,7 @@ mod gamma_round2 {
     }
 
     #[test]
-    fn gamma_round2_fixture_builder_sets_only_explicit_http_versions() {
+    fn fixture_builder_sets_only_explicit_http_versions() {
         for (versions, expected) in [
             (vec![], vec![Version::HTTP_11, Version::HTTP_2]),
             (vec![Version::HTTP_3], vec![Version::HTTP_3]),

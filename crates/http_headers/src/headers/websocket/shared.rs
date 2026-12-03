@@ -232,7 +232,7 @@ fn validate_present_item(item: &[u8], validate_item: &mut dyn FnMut(&[u8]) -> Re
 
 #[cfg(test)]
 #[test]
-fn gamma_nov6_quoted_line_reports_presence_before_and_after_the_last_comma() {
+fn quoted_line_reports_presence_before_and_after_the_last_comma() {
     for bytes in [b"first,".as_slice(), b"first"] {
         let mut present = false;
         let mut observed = Vec::new();
@@ -346,7 +346,7 @@ impl<'a> Iterator for CommaItems<'a> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_generic_list_helpers_apply_their_own_exact_budget() {
+    fn generic_list_helpers_apply_their_own_exact_budget() {
         let empty_members = format!("{}x", ",".repeat(1024));
         let lines = crate::source::FieldLines::single(&crate::FieldName::SecWebSocketProtocol, empty_members.as_bytes());
         super::validate_list(&lines, &mut |_| Ok(())).unwrap();
@@ -360,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_quoted_line_splitter_preserves_escaped_delimiters_and_presence() {
+    fn quoted_line_splitter_preserves_escaped_delimiters_and_presence() {
         for wire in [b"\"a\\\",b\",c".as_slice(), b"\"ax\",b", b"\"a\\\\\",b", b"a\\,b"] {
             let mut observed = Vec::new();
             let mut present = false;
@@ -394,7 +394,7 @@ mod tests {
         }
     }
     #[test]
-    fn gamma_round2_mixed_plain_quoted_validation_visits_each_member_once() {
+    fn mixed_plain_quoted_validation_visits_each_member_once() {
         let lines = crate::source::FieldLines::single(&crate::FieldName::SecWebSocketExtensions, b"aa,bbb,x;p=\"y\"");
         let mut observed = Vec::new();
         super::validate_list(&lines, &mut |item| {

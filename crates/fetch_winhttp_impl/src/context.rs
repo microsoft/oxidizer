@@ -733,7 +733,6 @@ unsafe impl Sync for RequestContext {}
 mod tests {
     use std::panic::{RefUnwindSafe, UnwindSafe};
 
-    use bytesbuf::mem::GlobalPool;
     use bytesbuf::{BytesBuf, BytesView};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
     use windows::Win32::Networking::WinHttp::{
@@ -749,7 +748,7 @@ mod tests {
     use crate::mocks::{complete, drive, finish, installed, status_info_len};
 
     #[test]
-    fn november4_slot_claim_restores_idle_and_can_be_rearmed() {
+    fn slot_claim_restores_idle_and_can_be_rearmed() {
         use std::sync::atomic::Ordering;
 
         let slot = Box::pin(CallbackOperationSlot::new());
@@ -770,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn november4_all_slot_tags_decode_only_declared_operations() {
+    fn all_slot_tags_decode_only_declared_operations() {
         for tag in u8::MIN..=u8::MAX {
             let expected = OperationKind::ALL.into_iter().find(|kind| *kind as u8 == tag);
             assert_eq!(active_kind(tag), expected, "tag {tag}");
@@ -778,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_operation_claim_publishes_reserved_state_before_any_payload_move() {
+    fn operation_claim_publishes_reserved_state_before_any_payload_move() {
         use std::sync::atomic::{AtomicU8, Ordering};
 
         for kind in [
@@ -803,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_diagnostics_preserve_low_bit_and_idle_claims_are_optional() {
+    fn diagnostics_preserve_low_bit_and_idle_claims_are_optional() {
         let diagnostics = super::SecureFailureDiagnostics::new();
         assert_eq!(diagnostics.observed(), None);
         for flags in [0, 1, 0x8000_0001, u32::MAX] {
@@ -818,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_context_debug_names_and_armed_state() {
+    fn context_debug_names_and_armed_state() {
         let (mut guard, context, contexts, session, closes) = installed();
         let future = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(()));
         // SAFETY: installed retains this context until finish; no mutable reference or callback overlaps this shared read.
@@ -974,7 +973,7 @@ mod tests {
         // slot torn down while still armed owns the only completion sender and
         // the only reference to the buffer lent to WinHTTP, and must release
         // both exactly once, which Miri verifies.
-        let pool = GlobalPool::new();
+        let pool = crate::testing::MEMORY.clone();
         let slot = Box::pin(CallbackOperationSlot::new());
         let buffer = OperationBuffer::write(BytesView::copied_from_slice(b"lent", &pool), 4);
 
@@ -998,7 +997,7 @@ mod tests {
         // was lent, so the error completion has to keep that buffer alive until
         // the caller drops the result. Only the operation that lent nothing may
         // carry nothing.
-        let pool = GlobalPool::new();
+        let pool = crate::testing::MEMORY.clone();
 
         assert!(OperationBuffer::none().into_completion().is_none());
 

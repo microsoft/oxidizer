@@ -86,7 +86,10 @@ fn isolated_pipeline_keeps_supplied_sink() {
 #[test]
 fn shared_pipeline_keeps_supplied_sink() {
     let (sink, processor) = test_emitter(SinkId::new("shared"));
-    let (client, builds) = probe_client(HttpClient::builder_fake(StatusCode::OK, FakeDeps::new(sink)));
+    let (client, builds) = probe_client(HttpClient::builder_fake(
+        StatusCode::OK,
+        FakeDeps::with_clock(&tick::Clock::new_frozen(), sink),
+    ));
 
     send_from_other_threads(&client);
 

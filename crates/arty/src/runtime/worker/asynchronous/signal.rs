@@ -94,7 +94,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_driver_waker_is_installed_once_and_interrupted_for_every_notification() {
+    fn driver_waker_is_installed_once_and_interrupted_for_every_notification() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct Counter(AtomicUsize);
