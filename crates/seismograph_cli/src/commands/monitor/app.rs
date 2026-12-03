@@ -2303,6 +2303,7 @@ fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: 
             // Grid navigation maps both zero and one row to selection index zero.
             // #[gamma::skip(literal.int_increment, reason = "Changing the empty fallback from zero to one cannot change any grid selection because both have last index zero after saturating_sub.")]
             let total = snapshot.map_or(0, |snapshot| super::primitive_ui::total(snapshot, *view));
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "navigate_primitive returns unit; replacing only its result with Default preserves every selection and reset side effect.")]
             navigate_primitive(code, view, total);
         }
         KeyCode::Enter => {
@@ -2418,7 +2419,10 @@ fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option
             view.stack_filter = view.stack_filter.toggle();
             view.stack_scroll = 0;
         }
-        KeyCode::Char('[' | ']') => cycle_thread_sort(view, code == KeyCode::Char(']')),
+        KeyCode::Char('[' | ']') => {
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "cycle_thread_sort returns unit; replacing only its result with Default preserves every sort and selection mutation.")]
+            cycle_thread_sort(view, code == KeyCode::Char(']'));
+        }
         KeyCode::Char('r') => {
             match view.focus {
                 ThreadFocus::Threads => view.thread_descending = !view.thread_descending,
@@ -2520,9 +2524,11 @@ fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Opti
             reset_runtime_selections(view);
         }
         KeyCode::Char('{' | '}') => {
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "cycle_runtime_sort returns unit; replacing only its result with Default preserves every sort and selection mutation.")]
             cycle_runtime_sort(view, code == KeyCode::Char('}'));
         }
         KeyCode::Char('r') => {
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "toggle_runtime_sort_direction returns unit; replacing only its result with Default preserves every direction and selection mutation.")]
             toggle_runtime_sort_direction(view);
         }
         KeyCode::Char('a') => {
