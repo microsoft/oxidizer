@@ -15,11 +15,12 @@ use std::time::Duration;
 
 use common::{
     ABANDONED, ACTIVE, CLIENT_ABANDONED, CLIENT_COMPLETE, CLIENT_DURATION, CLIENT_ERROR, COMPLETE, Capture, Captured, DURATION, Echoing,
-    Probe, Step, TOTAL_ABANDONED, TOTAL_COMPLETE, TOTAL_ERROR, Tenant, client, client_duration, data, duration, poll_frame, scripted,
-    server, sorted, total_duration,
+    PUBLIC, Probe, REQUEST_ID, Step, TOTAL_ABANDONED, TOTAL_COMPLETE, TOTAL_ERROR, Tenant, client, client_duration, data, duration,
+    poll_frame, scripted, server, sorted, total_duration,
 };
 use future_assert::{FutureTestExt, poll_once};
-use http::{Method, StatusCode, Version};
+use http::header::{CONTENT_TYPE, RETRY_AFTER};
+use http::{HeaderValue, Method, StatusCode, Version};
 use http_extensions::{HttpError, HttpRequest, HttpResponse};
 use layered::{Execute, Layer, Service};
 use observed::enrichment::EnrichFnExt;
@@ -538,17 +539,35 @@ fn report_total_duration_switches_to_total_events() {
 }
 
 #[test]
-fn client_complete_severity_depends_on_status() {
+fn client_complete_severity_but_not_fields_depends_on_status() {
     let event_of = |report_total_duration: bool, code: u16| {
         let (sink, capture) = common::capture_sink();
-        client(sink)
+        let service = client(sink)
             .report_total_duration(report_total_duration)
-            .layer(common::responding(StatusCode::from_u16(code).unwrap()))
-            .execute(common::get())
-            .unwrap_ready()
-            .unwrap();
-        let event = capture.single();
-        (event.name, event.severity, event.message, event.measurements)
+            .dimension("region", "west")
+            .request_header_data_classes([(REQUEST_ID, PUBLIC)])
+            .response_header_data_classes([(RETRY_AFTER, PUBLIC)])
+            .request_body_media_types(["application/json"])
+            .unwrap()
+            .response_body_media_types(["application/json"])
+            .unwrap()
+            .layer(Echoing(StatusCode::from_u16(code).unwrap()));
+        let mut request = common::with_headers(HeaderValue::from_static("120")).map(|_| common::in_memory(b"{}"));
+        request
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        common::read_to_end(&service, request);
+        capture.single()
+    };
+    let summary = |event: &Captured| (event.name, event.severity, event.message.clone(), event.measurements.clone());
+    let fields_without_status = |event: &Captured| {
+        [&event.logs, &event.dimensions].map(|fields| {
+            sorted(fields)
+                .into_iter()
+                .filter(|(key, _)| *key != "http.response.status_code")
+                .cloned()
+                .collect::<Vec<_>>()
+        })
     };
     let complete = |severity| {
         (
@@ -567,9 +586,10 @@ fn client_complete_severity_depends_on_status() {
         )
     };
     let codes = [399, 400, 599, 600];
+    let events = [false, true].map(|report_total_duration| codes.map(|code| event_of(report_total_duration, code)));
 
     assert_eq!(
-        [codes.map(|code| event_of(false, code)), codes.map(|code| event_of(true, code))],
+        events.each_ref().map(|events| events.each_ref().map(summary)),
         [
             [
                 complete(Severity::Info),
@@ -584,6 +604,13 @@ fn client_complete_severity_depends_on_status() {
                 total(Severity::Info)
             ],
         ]
+    );
+    // Except the status code, the events of one setting have the fields of the event for the status 399.
+    assert_eq!(
+        events.each_ref().map(|events| events.each_ref().map(fields_without_status)),
+        events
+            .each_ref()
+            .map(|events| events.each_ref().map(|_| fields_without_status(&events[0])))
     );
 }
 
