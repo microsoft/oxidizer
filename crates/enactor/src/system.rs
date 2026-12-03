@@ -14,7 +14,7 @@ use thread_aware::{Unaware, unaware};
 use tick::Clock;
 
 use crate::exit::LoopExit;
-use crate::inbox::{Channel, MessageStream};
+use crate::inbox::{MessageStream, channel};
 use crate::spawn::{ActorBuilder, SpawnedActor};
 use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message};
 
@@ -217,7 +217,7 @@ impl ActorSystem {
     where
         A: Actor,
     {
-        self.dispatch_task(thread, capacity, stream, Box::new(actor), Self::run::<A>)
+        self.dispatch_task(thread, capacity, stream, Box::new(actor), run::<A>)
     }
 
     /// Spawns a receive-loop body with the same options as [`dispatch`](Self::dispatch).
@@ -232,7 +232,7 @@ impl ActorSystem {
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        self.dispatch_task(thread, capacity, stream, body, Self::run_with::<M, F>)
+        self.dispatch_task(thread, capacity, stream, body, run_with::<M, F>)
     }
 
     fn dispatch_task<M, B, Fut>(
@@ -248,8 +248,8 @@ impl ActorSystem {
         B: Send + 'static,
         Fut: Future<Output = Unaware<LoopExit>> + 'static,
     {
-        let (message_tx, message_rx) = Channel::bounded(capacity.get());
-        let (control_tx, control_rx) = Channel::unbounded();
+        let (message_tx, message_rx) = channel::bounded(capacity.get());
+        let (control_tx, control_rx) = channel::unbounded();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         let inbox = Inbox::new(message_rx, control_rx, stream);
         let data: TaskData<M, B> = (self.clone(), unaware((inbox, behavior, actor_ref.clone())));
@@ -310,7 +310,7 @@ impl ActorSystem {
     {
         let data = unaware((actor.exit(), supervisor.clone(), notify));
         // Dropping the join handle does not cancel the monitor task.
-        let _ = self.spawn_internal_task(None, data, Self::run_monitor);
+        let _ = self.spawn_internal_task(None, data, run_monitor);
     }
 
     /// Spawns an internal task on `thread`, or on the worker that this system is bound to.
@@ -331,58 +331,6 @@ impl ActorSystem {
 
         (thread, completion)
     }
-
-    async fn run_monitor<E, S, F>(data: Unaware<(E, ActorRef<S>, F)>)
-    where
-        E: Future<Output = ActorExit>,
-        S: crate::Message,
-        F: FnOnce(ActorExit) -> S,
-    {
-        let (exit, supervisor, notify) = data.into_inner();
-        let notice = notify(exit.await);
-
-        if let Err(closed) = supervisor.tell(notice).await {
-            // The supervisor mailbox is closed, so no actor is left to read the notice.
-            drop(closed);
-        }
-    }
-
-    /// Runs the actor loop until the inbox closes or the actor requests stop.
-    pub(crate) async fn run<A>(data: TaskData<A::Message, Box<A>>) -> Unaware<LoopExit>
-    where
-        A: Actor,
-    {
-        let (system, local) = data;
-        let (mut inbox, mut actor, actor_ref) = local.into_inner();
-        let timers = inbox.timer_starter();
-        let mut ctx = Context::new(actor_ref, system, timers);
-
-        while let Ok(message) = inbox.recv().await {
-            actor.handle(message, &mut ctx).await;
-            ctx.apply(&inbox);
-        }
-
-        let exit = inbox.exit();
-        drop(inbox);
-        actor.on_shutdown().await;
-        unaware(exit)
-    }
-
-    /// Runs a receive-loop body until it returns.
-    pub(crate) async fn run_with<M, F>(data: TaskData<M, F>) -> Unaware<LoopExit>
-    where
-        M: Message,
-        F: AsyncFnOnce(&mut Inbox<M>, &Context<M>),
-    {
-        let (system, local) = data;
-        let (mut inbox, body, actor_ref) = local.into_inner();
-        let timers = inbox.timer_starter();
-        let ctx = Context::new(actor_ref, system, timers);
-
-        body(&mut inbox, &ctx).await;
-
-        unaware(inbox.finish())
-    }
 }
 
 impl From<&TaskContext> for ActorSystem {
@@ -399,10 +347,62 @@ impl ThreadAware for ActorSystem {
     }
 }
 
+async fn run_monitor<E, S, F>(data: Unaware<(E, ActorRef<S>, F)>)
+where
+    E: Future<Output = ActorExit>,
+    S: crate::Message,
+    F: FnOnce(ActorExit) -> S,
+{
+    let (exit, supervisor, notify) = data.into_inner();
+    let notice = notify(exit.await);
+
+    if let Err(closed) = supervisor.tell(notice).await {
+        // The supervisor mailbox is closed, so no actor is left to read the notice.
+        drop(closed);
+    }
+}
+
+/// Runs the actor loop until the inbox closes or the actor requests stop.
+async fn run<A>(data: TaskData<A::Message, Box<A>>) -> Unaware<LoopExit>
+where
+    A: Actor,
+{
+    let (system, local) = data;
+    let (mut inbox, mut actor, actor_ref) = local.into_inner();
+    let timers = inbox.timer_starter();
+    let mut ctx = Context::new(actor_ref, system, timers);
+
+    while let Ok(message) = inbox.recv().await {
+        actor.handle(message, &mut ctx).await;
+        ctx.apply(&inbox);
+    }
+
+    let exit = inbox.exit();
+    drop(inbox);
+    actor.on_shutdown().await;
+    unaware(exit)
+}
+
+/// Runs a receive-loop body until it returns.
+async fn run_with<M, F>(data: TaskData<M, F>) -> Unaware<LoopExit>
+where
+    M: Message,
+    F: AsyncFnOnce(&mut Inbox<M>, &Context<M>),
+{
+    let (system, local) = data;
+    let (mut inbox, body, actor_ref) = local.into_inner();
+    let timers = inbox.timer_starter();
+    let ctx = Context::new(actor_ref, system, timers);
+
+    body(&mut inbox, &ctx).await;
+
+    unaware(inbox.finish())
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use super::{ActorSystem, TaskData};
+    use super::{TaskData, run};
     use crate::{Actor, Context};
 
     /// State size that would dominate every task layer if it were stored inline.
@@ -429,7 +429,7 @@ mod tests {
         let data = size_of::<TaskData<(), Box<LargeActor>>>();
         assert!(data < LARGE_STATE / 8, "spawn data holds the actor inline: {data} bytes");
 
-        let run = returned_future_size(ActorSystem::run::<LargeActor>);
+        let run = returned_future_size(run::<LargeActor>);
         assert!(run < LARGE_STATE / 4, "the actor loop holds the actor inline: {run} bytes");
     }
 }

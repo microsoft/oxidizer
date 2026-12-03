@@ -71,10 +71,6 @@ impl fmt::Display for TryRecvError {
 
 impl Error for TryRecvError {}
 
-/// Creates typed channel endpoints.
-#[derive(Debug)]
-pub(crate) struct Channel<T>(std::marker::PhantomData<fn() -> T>);
-
 /// Sends values through a channel.
 #[derive(Debug)]
 pub(crate) struct Sender<T>(channel::Sender<T>);
@@ -167,18 +163,16 @@ impl<T> Receiver<T> {
     }
 }
 
-impl<T> Channel<T> {
-    /// Creates a bounded channel that allocates room for messages as they queue up.
-    pub(crate) fn bounded(capacity: usize) -> (Sender<T>, Receiver<T>) {
-        let (tx, rx) = channel::bounded_lazy(capacity);
-        (Sender(tx), Receiver(rx))
-    }
+/// Creates a bounded channel that allocates room for messages as they queue up.
+pub(crate) fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    let (tx, rx) = channel::bounded_lazy(capacity);
+    (Sender(tx), Receiver(rx))
+}
 
-    /// Creates an unbounded channel.
-    pub(crate) fn unbounded() -> (Sender<T>, Receiver<T>) {
-        let (tx, rx) = channel::unbounded();
-        (Sender(tx), Receiver(rx))
-    }
+/// Creates an unbounded channel.
+pub(crate) fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
+    let (tx, rx) = channel::unbounded();
+    (Sender(tx), Receiver(rx))
 }
 
 #[cfg(test)]
@@ -188,7 +182,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
 
-    use super::{Channel, SendError, TryRecvError, TrySendError};
+    use super::{SendError, TryRecvError, TrySendError, bounded};
 
     /// Records whether a waker was woken.
     #[derive(Default)]
@@ -202,7 +196,7 @@ mod tests {
 
     #[test]
     fn close_wakes_a_waiting_send_and_returns_its_value() {
-        let (tx, _rx) = Channel::<u32>::bounded(1);
+        let (tx, _rx) = bounded::<u32>(1);
         tx.try_send(1).unwrap();
         let flag = Arc::new(WakeFlag::default());
         let waker = Waker::from(Arc::clone(&flag));
@@ -218,7 +212,7 @@ mod tests {
 
     #[test]
     fn receive_wakes_a_waiting_send() {
-        let (tx, mut rx) = Channel::<u32>::bounded(1);
+        let (tx, mut rx) = bounded::<u32>(1);
         tx.try_send(1).unwrap();
         let flag = Arc::new(WakeFlag::default());
         let waker = Waker::from(Arc::clone(&flag));
@@ -235,7 +229,7 @@ mod tests {
 
     #[test]
     fn try_send_tells_a_full_channel_from_a_closed_one() {
-        let (tx, rx) = Channel::<u32>::bounded(1);
+        let (tx, rx) = bounded::<u32>(1);
         tx.try_send(1).unwrap();
 
         assert_eq!(tx.try_send(2), Err(TrySendError::Full(2)));
@@ -245,7 +239,7 @@ mod tests {
 
     #[test]
     fn close_marks_the_sender_closed_and_keeps_buffered_values() {
-        let (tx, rx) = Channel::<u32>::bounded(2);
+        let (tx, rx) = bounded::<u32>(2);
         tx.try_send(1).unwrap();
         assert!(!tx.is_closed());
 
@@ -257,7 +251,7 @@ mod tests {
 
     #[test]
     fn try_recv_tells_an_empty_channel_from_a_closed_one() {
-        let (tx, rx) = Channel::<u32>::bounded(1);
+        let (tx, rx) = bounded::<u32>(1);
 
         assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
         tx.close();

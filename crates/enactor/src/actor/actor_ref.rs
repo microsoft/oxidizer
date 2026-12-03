@@ -272,6 +272,8 @@ where
     /// }
     /// ```
     pub fn tell_owned(&self, message: M) -> impl Future<Output = Result<(), M>> {
+        // Forward the inbox send future instead of awaiting it in an `async fn`,
+        // which would keep another copy of the message in its own state.
         self.message_tx.send(message).map_err(|error| error.0)
     }
 
@@ -541,7 +543,7 @@ mod tests {
 
     use super::{ActorId, ActorRef, TryTellError};
     use crate::error::CanceledError;
-    use crate::inbox::{Channel, Control, Signal, TryRecvError};
+    use crate::inbox::{Control, Signal, TryRecvError, channel};
     use crate::{Reply, TellError};
 
     enum ControlOnlyMessage {}
@@ -578,8 +580,8 @@ mod tests {
     }
 
     fn assert_waiting_send_race(action: CloseAction) {
-        let (message_tx, message_rx) = Channel::<NonCloneMessage>::bounded(1);
-        let (control_tx, control_rx) = Channel::<Control>::unbounded();
+        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(1);
+        let (control_tx, control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         actor_ref
@@ -623,8 +625,8 @@ mod tests {
     fn tell_futures_add_no_message_copy_to_the_inbox_send() {
         type LargeMessage = [u8; 1024];
 
-        let (message_tx, _message_rx) = Channel::<LargeMessage>::bounded(1);
-        let (control_tx, _control_rx) = Channel::<Control>::unbounded();
+        let (message_tx, _message_rx) = channel::bounded::<LargeMessage>(1);
+        let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let send = actor_ref.message_tx.send([0; 1024]);
@@ -644,8 +646,8 @@ mod tests {
 
     #[test]
     fn tell_owned_waits_for_capacity_without_requiring_clone() {
-        let (message_tx, message_rx) = Channel::<NonCloneMessage>::bounded(1);
-        let (control_tx, _control_rx) = Channel::<Control>::unbounded();
+        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(1);
+        let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         actor_ref
             .try_tell(NonCloneMessage::new(1))
@@ -667,8 +669,8 @@ mod tests {
 
     #[test]
     fn tell_owned_returns_exact_message_when_closed_while_waiting() {
-        let (message_tx, message_rx) = Channel::<NonCloneMessage>::bounded(1);
-        let (control_tx, _control_rx) = Channel::<Control>::unbounded();
+        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(1);
+        let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         actor_ref
             .try_tell(NonCloneMessage::new(1))
@@ -690,8 +692,8 @@ mod tests {
 
     #[test]
     fn try_tell_returns_exact_message_when_full() {
-        let (message_tx, _message_rx) = Channel::<NonCloneMessage>::bounded(1);
-        let (control_tx, _control_rx) = Channel::<Control>::unbounded();
+        let (message_tx, _message_rx) = channel::bounded::<NonCloneMessage>(1);
+        let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         actor_ref
             .try_tell(NonCloneMessage::new(1))
@@ -709,8 +711,8 @@ mod tests {
 
     #[test]
     fn try_tell_returns_exact_message_when_closed() {
-        let (message_tx, _message_rx) = Channel::<NonCloneMessage>::bounded(1);
-        let (control_tx, _control_rx) = Channel::<Control>::unbounded();
+        let (message_tx, _message_rx) = channel::bounded::<NonCloneMessage>(1);
+        let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         block_on(actor_ref.stop()).expect("stop should close the inbox");
 
@@ -753,8 +755,8 @@ mod tests {
 
     #[test]
     fn spammy_lifecycle_requests_all_queue() {
-        let (message_tx, _message_rx) = Channel::<ControlOnlyMessage>::bounded(1);
-        let (control_tx, control_rx) = Channel::<Control>::unbounded();
+        let (message_tx, _message_rx) = channel::bounded::<ControlOnlyMessage>(1);
+        let (control_tx, control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let waker = Waker::noop();
@@ -778,8 +780,8 @@ mod tests {
 
     #[test]
     fn test_ask_returns_tell_error_when_actor_is_closed() {
-        let (message_tx, message_rx) = Channel::<TestMessage>::bounded(1);
-        let (control_tx, _control_rx) = Channel::<Control>::unbounded();
+        let (message_tx, message_rx) = channel::bounded::<TestMessage>(1);
+        let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         drop(message_rx);
 
@@ -790,8 +792,8 @@ mod tests {
 
     #[test]
     fn test_ask_returns_canceled_when_actor_drops_reply() {
-        let (message_tx, mut message_rx) = Channel::<TestMessage>::bounded(1);
-        let (control_tx, _control_rx) = Channel::<Control>::unbounded();
+        let (message_tx, mut message_rx) = channel::bounded::<TestMessage>(1);
+        let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let result = block_on(async {
@@ -818,8 +820,8 @@ mod tests {
 
     #[test]
     fn test_ask_with_sends_payload_and_receives_reply() {
-        let (message_tx, mut message_rx) = Channel::<TestMessage>::bounded(1);
-        let (control_tx, _control_rx) = Channel::<Control>::unbounded();
+        let (message_tx, mut message_rx) = channel::bounded::<TestMessage>(1);
+        let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let result = block_on(async {
