@@ -40,8 +40,11 @@ const MESSAGES_PER_YIELD: u8 = 64;
 ///
 /// Handles on other workers can add requests without end. Without a cap, one
 /// receive could keep reading them and hold its worker. The requests after the
-/// cap wait for the next receive. A poll that reaches the cap yields once, as
-/// after [`MESSAGES_PER_YIELD`] messages.
+/// cap wait for the next receive, which reads them in order, so a stop behind
+/// many drains still takes effect after a few receives. Every request moves
+/// the inbox to draining or stopped, so a receive that reaches the cap goes on
+/// to deliver a message or to end the actor. It never waits with requests
+/// left unread.
 const REQUESTS_PER_RECEIVE: u8 = 64;
 
 /// Lets the other ready tasks on this worker run once before this task continues.
@@ -136,12 +139,7 @@ impl<M: Message> Inbox<M> {
         loop {
             let mut budget = REQUESTS_PER_RECEIVE;
             // After a stop, no request can change the state.
-            while self.state() != State::Stopped {
-                if budget == 0 {
-                    // More requests can wait. Let other tasks run first.
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
-                }
+            while budget > 0 && self.state() != State::Stopped {
                 // A closed control queue only means that no more requests can come.
                 let Poll::Ready(Ok(control)) = self.control_rx.poll_recv(cx) else {
                     // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "The loop then polls the empty control queue forever, because the cap counts only the requests that it reads.")]
@@ -304,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn recv_reads_64_requests_then_yields_before_it_reads_the_rest() {
+    fn recv_reads_64_requests_then_delivers_a_message() {
         let (message_tx, message_rx) = channel::bounded::<u8>(1);
         let (control_tx, control_rx) = channel::unbounded();
         let mut inbox = Inbox::new(message_rx, control_rx, None);
@@ -315,11 +313,37 @@ mod tests {
         let wake_count = Arc::new(WakeCount::default());
         let waker = Waker::from(Arc::clone(&wake_count));
         let mut cx = TaskContext::from_waker(&waker);
-        let mut recv = pin!(inbox.recv());
 
-        assert!(recv.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
-        assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(Ok(7))));
+        let first = pin!(inbox.recv()).poll(&mut cx);
+
+        assert!(matches!(first, Poll::Ready(Ok(7))), "{first:?}");
+        assert_eq!(wake_count.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn recv_reads_a_stop_behind_the_cap_on_a_later_receive() {
+        let (message_tx, message_rx) = channel::bounded::<u8>(2);
+        let (control_tx, control_rx) = channel::unbounded();
+        let mut inbox = Inbox::new(message_rx, control_rx, None);
+        message_tx.try_send(7).unwrap();
+        message_tx.try_send(8).unwrap();
+        for _ in 0..70 {
+            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+        }
+        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+        let mut cx = TaskContext::from_waker(Waker::noop());
+
+        // The first receive reads 64 drains and delivers a message. The second reads the rest and the stop.
+        let first = pin!(inbox.recv()).poll(&mut cx);
+        let second = pin!(inbox.recv()).poll(&mut cx);
+
+        assert!(
+            matches!(
+                (&first, &second, inbox.exit()),
+                (Poll::Ready(Ok(7)), Poll::Ready(Err(_)), LoopExit::Stopped)
+            ),
+            "{first:?} {second:?}"
+        );
     }
 
     #[test]
