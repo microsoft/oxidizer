@@ -3,7 +3,6 @@
 
 #[cfg(not(test))]
 use alloc::boxed::Box;
-use core::mem::MaybeUninit;
 use core::num::NonZero;
 use core::ptr::NonNull;
 use core::sync::atomic::{self, AtomicUsize};
@@ -11,7 +10,7 @@ use core::sync::atomic::{self, AtomicUsize};
 use bytes::Bytes;
 use smallvec::SmallVec;
 
-use crate::mem::{Block, BlockRef, BlockRefDynamic, BlockRefVTable, BlockSize};
+use crate::mem::{BlockRef, BlockRefDynamic, BlockRefVTable, BlockSize};
 use crate::{BytesView, MAX_INLINE_SPANS, Span};
 
 impl From<Bytes> for BytesView {
@@ -19,46 +18,15 @@ impl From<Bytes> for BytesView {
     ///
     /// This operation is always zero-copy, though does cost a small dynamic allocation.
     fn from(value: Bytes) -> Self {
-        // A Bytes instance may contain any number of bytes, same as a BytesView. However, each
-        // block of memory inside BytesView is limited to BlockSize::MAX, which is a smaller size.
-        // Therefore, we may need to chop up the Bytes into smaller slices, so each slice fits in
-        // a BlockSize. This iterator does the job.
-        let bytes_blocks = BytesBlockIterator::new(value);
+        if value.is_empty() {
+            // Preserve the zero-span creation metric without allocating an owner for no data.
+            return Self::from_spans_reversed(SmallVec::new());
+        }
 
-        let blocks = bytes_blocks.map(|bytes| {
-            // SAFETY: We must treat the provided memory capacity as immutable. We do, only using
-            // it to create a `BytesView` over the immutable data that already exists within.
-            // Note that this requirement also extends down the stack - no code that runs in this
-            // function is allowed to create an exclusive reference over the data of the `Bytes`,
-            // even if that exclusive reference is not used for writes (Miri will tell you if you
-            // did it wrong).
-            unsafe { non_empty_bytes_to_immutable_block(bytes) }
-        });
-
-        let spans = blocks.map(|block| {
-            let mut span_builder = block.into_span_builder();
-
-            #[expect(clippy::cast_possible_truncation, reason = "a span can never be larger than BlockSize")]
-            let len = NonZero::new(span_builder.remaining_capacity() as BlockSize).expect("splitting Bytes cannot yield zero-sized chunks");
-
-            // SAFETY: We know that the data is already initialized; we simply declare this to the
-            // SpanBuilder and get it to emit a completed Span from all its contents.
-            unsafe {
-                span_builder.advance(len.get() as usize);
-            }
-
-            span_builder.consume(len)
-        });
-
-        // NB! We cannot use `BytesBuf::from_blocks` because it is not guaranteed to use the
-        // blocks in the same order as they are provided. Instead, we directly construct the inner
-        // span array in the BytesView, which lets us avoid any temporary allocations and resizing.
-        let mut spans_reversed: SmallVec<[Span; MAX_INLINE_SPANS]> = spans.collect();
-
-        // Not ideal but 99.999% of the case this is a 1-element array, so it does not matter.
-        spans_reversed.reverse();
-
-        Self::from_spans_reversed(spans_reversed)
+        non_empty_bytes_to_view(
+            value,
+            NonZero::new(BlockSize::MAX).expect("BlockSize::MAX is non-zero by definition"),
+        )
     }
 }
 
@@ -120,112 +88,91 @@ unsafe impl BlockRefDynamic for BytesBlock {
     }
 }
 
-/// # Panics
-///
-/// Panics if the `Bytes` is larger than `BlockSize::MAX`.
-///
-/// # Safety
-///
-/// The block contents must be treated as immutable because `Bytes` instances are immutable.
-unsafe fn non_empty_bytes_to_immutable_block(bytes: Bytes) -> Block {
+/// Creates immutable spans that share one owned `Bytes` without copying it.
+fn non_empty_bytes_to_view(bytes: Bytes, max_span_len: NonZero<BlockSize>) -> BytesView {
     assert!(!bytes.is_empty());
 
-    let len: BlockSize = bytes
-        .len()
-        .try_into()
-        .expect("length of Bytes instance was greater than BlockSize::MAX");
-
-    let capacity_ptr = NonNull::new(bytes.as_ptr().cast_mut())
-        .expect("guarded by 'is zero sized Bytes' check upstream - non-empty Bytes must have non-null capacity pointer")
-        .cast::<MaybeUninit<u8>>();
-
-    let len = NonZero::new(len).expect("guarded by 'is zero sized Bytes' check upstream");
-
+    let len = bytes.len();
+    let data_ptr = NonNull::new(bytes.as_ptr().cast_mut())
+        .expect("guarded by 'is zero sized Bytes' check upstream - non-empty Bytes must have non-null capacity pointer");
     let block_ptr =
         NonNull::new(Box::into_raw(Box::new(BytesBlock::new(bytes)))).expect("we just allocated it - it cannot possibly be null");
 
     // SAFETY: block_ptr must remain valid until the dynamic fns drop() is called. Yep, it does.
     // We only ever created shared references to the block state - it exists just to track the
     // reference count.
-    let block_ref = unsafe { BlockRef::new(block_ptr, &BLOCK_REF_FNS) };
+    let mut block_ref = Some(unsafe { BlockRef::new(block_ptr, &BLOCK_REF_FNS) });
+    let span_count = len.div_ceil(max_span_len.get() as usize);
+    let mut spans: SmallVec<[Span; MAX_INLINE_SPANS]> = SmallVec::with_capacity(span_count);
+    let mut offset = 0_usize;
 
-    // SAFETY: Block requires us to guarantee exclusive access. We actually cannot do that - this
-    // memory block is shared and immutable, unlike many others! However, the good news is that this
-    // requirement on Block exists to support mutation. As long as we never treat the block as
-    // having mutable contents, we are fine with shared immutable access.
-    unsafe { Block::new(capacity_ptr, len, block_ref) }
+    while offset < len {
+        let remaining = len.checked_sub(offset).expect("offset is advanced only within the Bytes length");
+        let span_len = remaining.min(max_span_len.get() as usize);
+        let next_offset = offset.checked_add(span_len).expect("span end cannot exceed the Bytes length");
+
+        let span_block_ref = if next_offset == len {
+            // The last span keeps the original reference. Earlier spans retain clones so the
+            // backing Bytes is released exactly when the last view no longer references it.
+            block_ref.take().expect("one original block reference exists until the final span")
+        } else {
+            block_ref
+                .as_ref()
+                .expect("one original block reference exists until the final span")
+                .clone()
+        };
+
+        let span_len: BlockSize = span_len.try_into().expect("span length is bounded by BlockSize::MAX");
+
+        // SAFETY: offset is less than len, so it remains within the initialized Bytes allocation.
+        let span_start = unsafe { data_ptr.add(offset) };
+
+        // SAFETY: The Bytes owns this initialized range. All access through the spans is
+        // immutable and span_block_ref keeps the Bytes owner alive until the final reference is
+        // dropped.
+        let span = unsafe { Span::new(span_start, span_len, span_block_ref) };
+        spans.push(span);
+        offset = next_offset;
+    }
+
+    spans.reverse();
+    BytesView::from_spans_reversed(spans)
 }
 
 const BLOCK_REF_FNS: BlockRefVTable<BytesBlock> = BlockRefVTable::from_trait();
 
-/// Returns pieces of a `Bytes` no greater than `BlockSize::MAX` in length.
-struct BytesBlockIterator {
-    remaining: Bytes,
-}
-
-impl BytesBlockIterator {
-    const fn new(bytes: Bytes) -> Self {
-        Self { remaining: bytes }
-    }
-}
-
-impl Iterator for BytesBlockIterator {
-    type Item = Bytes;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.remaining.is_empty() {
-            return None;
-        }
-
-        let bytes_to_take = self.remaining.len().min(BlockSize::MAX as usize);
-        let take = self.remaining.slice(0..bytes_to_take);
-        let keep = self.remaining.slice(bytes_to_take..);
-
-        self.remaining = keep;
-        Some(take)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let blocks_remaining = bytes_block_count(self.remaining.len());
-        (blocks_remaining, Some(blocks_remaining))
-    }
-}
-
-fn bytes_block_count(remaining: usize) -> usize {
-    remaining.div_ceil(BlockSize::MAX as usize)
-}
-
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
-    // These cases inspect the size hint of the private block iterator.
-    use bytes::{BufMut, BytesMut};
+    use std::sync::Arc;
+
+    use new_zealand::nz;
+    use static_assertions::assert_impl_all;
 
     use super::*;
 
-    #[test]
-    fn gamma_round2_bytes_block_count_is_exact_at_the_maximum_block_boundary() {
-        let maximum = BlockSize::MAX as usize;
-        assert_eq!(bytes_block_count(0), 0);
-        assert_eq!(bytes_block_count(maximum - 1), 1);
-        assert_eq!(bytes_block_count(maximum), 1);
-        for (bytes, expected) in [
-            maximum.checked_add(1).map(|bytes| (bytes, 2)),
-            maximum.checked_mul(2).map(|bytes| (bytes, 2)),
-            maximum
-                .checked_mul(2)
-                .and_then(|bytes| bytes.checked_add(1))
-                .map(|bytes| (bytes, 3)),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            assert_eq!(bytes_block_count(bytes), expected);
+    assert_impl_all!(BytesBlock: Send, Sync);
+
+    /// Provides static bytes and records when `Bytes` releases its owner.
+    struct TrackedOwner {
+        data: &'static [u8],
+        drop_count: Arc<AtomicUsize>,
+    }
+
+    impl AsRef<[u8]> for TrackedOwner {
+        fn as_ref(&self) -> &[u8] {
+            self.data
+        }
+    }
+
+    impl Drop for TrackedOwner {
+        fn drop(&mut self) {
+            self.drop_count.fetch_add(1, atomic::Ordering::Relaxed);
         }
     }
 
     #[test]
-    fn gamma_survivor_bytes_state_clone_counts_and_iterator_exhaustion() {
+    fn gamma_survivor_bytes_state_clone_counts() {
         let state = NonNull::from(Box::leak(Box::new(BytesBlock::new(Bytes::from_static(b"prime")))));
         // SAFETY: This initialized Box was transferred into one dynamic owned reference.
         assert_eq!(unsafe { state.as_ref() }.ref_count.load(atomic::Ordering::Relaxed), 1);
@@ -236,62 +183,30 @@ mod tests {
         // SAFETY: The original dynamic reference still owns the state.
         assert_eq!(unsafe { state.as_ref() }.ref_count.load(atomic::Ordering::Relaxed), 1);
         <BytesBlock as BlockRefDynamic>::drop(state);
-        let mut iterator = BytesBlockIterator::new(Bytes::from_static(b"abc"));
-        assert_eq!(iterator.size_hint(), (1, Some(1)));
-        assert_eq!(iterator.next().unwrap().as_ref(), b"abc");
-        assert_eq!(iterator.size_hint(), (0, Some(0)));
-        assert!(iterator.next().is_none());
-        assert!(iterator.next().is_none());
     }
 
     #[test]
-    fn test_bytes_block_iterator_size_hint_single_block() {
-        let bytes = Bytes::from_static(b"Hello, world!");
-        let iterator = BytesBlockIterator::new(bytes);
+    fn multiple_bytes_spans_retain_shared_owner_until_last_drop() {
+        let drop_count = Arc::new(AtomicUsize::new(0));
+        let bytes = Bytes::from_owner(TrackedOwner {
+            data: b"abcdefgh",
+            drop_count: Arc::clone(&drop_count),
+        });
+        let data_ptr = bytes.as_ptr();
+        let view = non_empty_bytes_to_view(bytes, nz!(3));
 
-        let (min, max) = iterator.size_hint();
-        assert_eq!(min, 1);
-        assert_eq!(max, Some(1));
-    }
+        let slices: Vec<_> = view.slices().map(|(slice, _)| slice).collect();
+        assert_eq!(slices.len(), 3);
+        assert_eq!(slices[0].as_ptr(), data_ptr);
+        assert_eq!(slices[1].as_ptr(), data_ptr.wrapping_add(3));
+        assert_eq!(slices[2].as_ptr(), data_ptr.wrapping_add(6));
 
-    #[test]
-    fn test_bytes_block_iterator_size_hint_multiple_blocks() {
-        let mut bytes = BytesMut::new();
+        let subview = view.range(2..7);
+        drop(view);
+        assert_eq!(drop_count.load(atomic::Ordering::Relaxed), 0);
+        assert_eq!(subview, b"cdefg");
 
-        // Create a bytes instance that requires exactly 2 blocks
-        let size = (BlockSize::MAX as usize) + 1000;
-        bytes.put_bytes(0, size);
-        let bytes = bytes.freeze();
-
-        let iterator = BytesBlockIterator::new(bytes);
-
-        let (min, max) = iterator.size_hint();
-        assert_eq!(min, 2);
-        assert_eq!(max, Some(2));
-    }
-
-    #[test]
-    fn test_bytes_block_iterator_size_hint_empty() {
-        let bytes = Bytes::new();
-        let iterator = BytesBlockIterator::new(bytes);
-
-        let (min, max) = iterator.size_hint();
-        assert_eq!(min, 0);
-        assert_eq!(max, Some(0));
-    }
-
-    #[test]
-    fn test_bytes_block_iterator_size_hint_exact_block_size() {
-        let mut bytes = BytesMut::new();
-
-        // Create a bytes instance that is exactly one block size
-        bytes.put_bytes(0, BlockSize::MAX as usize);
-        let bytes = bytes.freeze();
-
-        let iterator = BytesBlockIterator::new(bytes);
-
-        let (min, max) = iterator.size_hint();
-        assert_eq!(min, 1);
-        assert_eq!(max, Some(1));
+        drop(subview);
+        assert_eq!(drop_count.load(atomic::Ordering::Relaxed), 1);
     }
 }

@@ -7,9 +7,10 @@
 //! The `slice_*` benchmarks pair with the Criterion `BytesView/slice_*` benchmarks; `get_byte`
 //! and `get_u32_le` pair with the per-element `BytesView/get_byte_drain` and
 //! `BytesView/get_u32_le_drain` benchmarks (the Callgrind variants isolate a single call).
+//! The `from_*` benchmarks pair with the transfer-and-drop benchmarks in `view.rs`.
 //!
-//! Each setup function builds the view outside the measured region and the benchmark returns its
-//! state so the view's drop (and the `BlockRef` refcount traffic it triggers) is not counted.
+//! Read benchmarks return their setup state so teardown stays outside measurement. Import
+//! benchmarks instead count conversion and the final drop after preparing their input.
 
 #![allow(missing_docs, reason = "no need for API documentation on benchmark code")]
 #![allow(
@@ -37,6 +38,7 @@ mod linux {
     use std::iter;
     use std::num::NonZero;
 
+    use bytes::Bytes;
     use bytesbuf::BytesView;
     use bytesbuf::mem::BlockSize;
     use bytesbuf::mem::testing::FixedBlockMemory;
@@ -54,6 +56,26 @@ mod linux {
 
     fn ten_spans() -> BytesView {
         BytesView::from_views(iter::repeat_n(single_span(), 10))
+    }
+
+    fn vec_input() -> Vec<u8> {
+        TEST_DATA.to_vec()
+    }
+
+    fn bytes_input() -> Bytes {
+        Bytes::copy_from_slice(TEST_DATA)
+    }
+
+    #[library_benchmark]
+    #[bench::input(vec_input())]
+    fn bytes_view_from_vec(input: Vec<u8>) {
+        drop(black_box(BytesView::from(input)));
+    }
+
+    #[library_benchmark]
+    #[bench::input(bytes_input())]
+    fn bytes_view_from_bytes(input: Bytes) {
+        drop(black_box(BytesView::from(input)));
     }
 
     // Range fully within the only span: the single-span fast path.
@@ -99,8 +121,8 @@ mod linux {
     library_benchmark_group!(
         name = bytes_view;
         benchmarks =
-            bytes_view_slice_near, bytes_view_slice_far, bytes_view_slice_very_far,
-            bytes_view_get_byte, bytes_view_get_u32_le
+            bytes_view_from_vec, bytes_view_from_bytes, bytes_view_slice_near, bytes_view_slice_far,
+            bytes_view_slice_very_far, bytes_view_get_byte, bytes_view_get_u32_le
     );
 }
 
