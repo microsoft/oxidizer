@@ -11,16 +11,18 @@
 //!   with a deadline that never passes, so it shows the cost of the deadline.
 //! - `bounded_ask_receive_loop` uses `ActorRef::ask_with` on an actor written
 //!   as a receive loop with [`ActorBuilder::spawn_with`](enactor::ActorBuilder::spawn_with).
-//! - `plain_task` uses a task that reads a bounded `performables` channel and
-//!   replies through a `oneshot` channel. These are the same channels that the
-//!   actor uses, so the difference between `actor` and `plain_task` is the
-//!   cost of the actor layer.
+//! - `plain_task` uses a task that reads a bounded `performables` channel with
+//!   `poll_recv` and replies through a `oneshot` channel. These are the same
+//!   channels that the actor uses, and the task keeps one receive registration
+//!   between requests as the actor does, so the difference between `actor` and
+//!   `plain_task` is the cost of the actor layer.
 //!
 //! Every mailbox holds 10 messages, as in the kameo benchmark. Each sample
 //! spawns its receiver and sends one request before measurement starts.
 
 #![allow(clippy::unwrap_used, reason = "benchmark code")]
 
+use std::future::poll_fn;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
@@ -109,7 +111,9 @@ fn sample_plain_task(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
         .block_on(async move |cx| {
             let (requests, inbox) = channel::bounded_lazy::<(u32, oneshot::Sender<u32>)>(CAPACITY);
             let _task = cx.scheduler().spawn(move |_| async move {
-                while let Ok((value, reply)) = inbox.recv_async().await {
+                let mut inbox = inbox;
+                // Keep one receive registration between requests, as the actor inbox does.
+                while let Ok((value, reply)) = poll_fn(|task_cx| inbox.poll_recv(task_cx)).await {
                     let _ = reply.send(value);
                 }
             });
