@@ -237,12 +237,12 @@
 //!
 //! | Event | Severity | Message | When |
 //! |---|---|---|---|
-//! | `http.client.request.complete` | Debug | `HTTP request completed` | The handler returned a response, with any status. See [Bodies](#bodies) for a logged response body. |
-//! | `http.client.request.error` | Warn | `HTTP request failed` | The handler returned an error or panicked. |
-//! | `http.client.request.abandoned` | Warn | `HTTP request abandoned` | The caller dropped the request future before the handler returned. |
-//! | `http.client.request.total.complete` | Debug | `HTTP request with all its retries completed` | As `http.client.request.complete`, for a request with all its retries. |
-//! | `http.client.request.total.error` | Warn | `HTTP request with all its retries failed` | As `http.client.request.error`, for a request with all its retries. |
-//! | `http.client.request.total.abandoned` | Warn | `HTTP request with all its retries abandoned` | As `http.client.request.abandoned`, for a request with all its retries. |
+//! | `http.client.request.complete` | Debug | `HTTP client request completed` | The handler returned a response, with any status. See [Bodies](#bodies) for a logged response body. |
+//! | `http.client.request.error` | Warn | `HTTP client request failed` | The handler returned an error or panicked. |
+//! | `http.client.request.abandoned` | Warn | `HTTP client request abandoned` | The caller dropped the request future before the handler returned. |
+//! | `http.client.request.total.complete` | Debug | `HTTP client request with all its retries completed` | As `http.client.request.complete`, for a request with all its retries. |
+//! | `http.client.request.total.error` | Warn | `HTTP client request with all its retries failed` | As `http.client.request.error`, for a request with all its retries. |
+//! | `http.client.request.total.abandoned` | Warn | `HTTP client request with all its retries abandoned` | As `http.client.request.abandoned`, for a request with all its retries. |
 //!
 //! Each event has the [attributes](#metric-httpclientrequestduration) of its metric,
 //! `http.client.request.duration` or `http.client.request.total_duration`, and these fields:

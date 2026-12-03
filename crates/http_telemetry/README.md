@@ -240,12 +240,12 @@ hedging.
 
 |Event|Severity|Message|When|
 |-----|--------|-------|----|
-|`http.client.request.complete`|Debug|`HTTP request completed`|The handler returned a response, with any status. See [Bodies](#bodies) for a logged response body.|
-|`http.client.request.error`|Warn|`HTTP request failed`|The handler returned an error or panicked.|
-|`http.client.request.abandoned`|Warn|`HTTP request abandoned`|The caller dropped the request future before the handler returned.|
-|`http.client.request.total.complete`|Debug|`HTTP request with all its retries completed`|As `http.client.request.complete`, for a request with all its retries.|
-|`http.client.request.total.error`|Warn|`HTTP request with all its retries failed`|As `http.client.request.error`, for a request with all its retries.|
-|`http.client.request.total.abandoned`|Warn|`HTTP request with all its retries abandoned`|As `http.client.request.abandoned`, for a request with all its retries.|
+|`http.client.request.complete`|Debug|`HTTP client request completed`|The handler returned a response, with any status. See [Bodies](#bodies) for a logged response body.|
+|`http.client.request.error`|Warn|`HTTP client request failed`|The handler returned an error or panicked.|
+|`http.client.request.abandoned`|Warn|`HTTP client request abandoned`|The caller dropped the request future before the handler returned.|
+|`http.client.request.total.complete`|Debug|`HTTP client request with all its retries completed`|As `http.client.request.complete`, for a request with all its retries.|
+|`http.client.request.total.error`|Warn|`HTTP client request with all its retries failed`|As `http.client.request.error`, for a request with all its retries.|
+|`http.client.request.total.abandoned`|Warn|`HTTP client request with all its retries abandoned`|As `http.client.request.abandoned`, for a request with all its retries.|
 
 Each event has the [attributes](#metric-httpclientrequestduration) of its metric,
 `http.client.request.duration` or `http.client.request.total_duration`, and these fields:
@@ -352,7 +352,7 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbQLt7BuR_Fn0byBS26mhwT_cbyjKEiGKwNc0bGYHvadtzrg9hZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbKAM1LtYyFD8bYQgd_OSTFeobMXSoD3_VFnUbBY9AefKFuRdhZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
  [__link0]: https://crates.io/crates/observed/0.31.0
  [__link1]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes

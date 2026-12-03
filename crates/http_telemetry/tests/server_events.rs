@@ -394,7 +394,7 @@ fn client_complete_event_reports_method_status_version_and_duration() {
             Captured {
                 name: CLIENT_COMPLETE,
                 severity: Some(Severity::Debug),
-                message: Some("HTTP request completed".into()),
+                message: Some("HTTP client request completed".into()),
                 logs: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
@@ -442,7 +442,7 @@ fn client_dropped_future_reports_abandoned_without_status() {
         Captured {
             name: CLIENT_ABANDONED,
             severity: Some(Severity::Warn),
-            message: Some("HTTP request abandoned".into()),
+            message: Some("HTTP client request abandoned".into()),
             logs: vec![
                 ("http.request.method", Value::from("GET")),
                 ("url.scheme", Value::from("https")),
@@ -495,19 +495,19 @@ fn report_total_duration_switches_to_total_events() {
                 (
                     TOTAL_COMPLETE,
                     Some(Severity::Debug),
-                    Some("HTTP request with all its retries completed".into()),
+                    Some("HTTP client request with all its retries completed".into()),
                     vec![total_duration(0.0)]
                 ),
                 (
                     TOTAL_ERROR,
                     Some(Severity::Warn),
-                    Some("HTTP request with all its retries failed".into()),
+                    Some("HTTP client request with all its retries failed".into()),
                     vec![total_duration(0.0)]
                 ),
                 (
                     TOTAL_ABANDONED,
                     Some(Severity::Warn),
-                    Some("HTTP request with all its retries abandoned".into()),
+                    Some("HTTP client request with all its retries abandoned".into()),
                     vec![total_duration(0.0)]
                 ),
             ],
@@ -515,19 +515,19 @@ fn report_total_duration_switches_to_total_events() {
                 (
                     CLIENT_COMPLETE,
                     Some(Severity::Debug),
-                    Some("HTTP request completed".into()),
+                    Some("HTTP client request completed".into()),
                     vec![client_duration(0.0)]
                 ),
                 (
                     CLIENT_ERROR,
                     Some(Severity::Warn),
-                    Some("HTTP request failed".into()),
+                    Some("HTTP client request failed".into()),
                     vec![client_duration(0.0)]
                 ),
                 (
                     CLIENT_ABANDONED,
                     Some(Severity::Warn),
-                    Some("HTTP request abandoned".into()),
+                    Some("HTTP client request abandoned".into()),
                     vec![client_duration(0.0)]
                 ),
             ],
