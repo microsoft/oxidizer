@@ -10,13 +10,15 @@ use std::num::NonZeroUsize;
 
 use arty::core::{Thread, ThreadAware};
 use arty::task::{Context as TaskContext, JoinHandle};
+use performables::arc::{Arc, PerProcess};
 use thread_aware::{Unaware, unaware};
 use tick::Clock;
 
 use crate::exit::LoopExit;
 use crate::inbox::{Channel, MessageStream};
+use crate::registry::{Name, Registry};
 use crate::spawn::{ActorBuilder, SpawnedActor};
-use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message};
+use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message, NameTakenError};
 
 /// Values moved into the task that runs one actor.
 ///
@@ -83,6 +85,10 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).expect("literal is 
 pub struct ActorSystem {
     cx: TaskContext,
     capacity: NonZeroUsize,
+    // Every clone, every `bind`, and the system of every spawned actor share
+    // this registry on purpose: it is the one set of names for the system, on
+    // all workers. Spawns and sends never touch it, so its lock is not on a hot path.
+    registry: Arc<Registry, PerProcess>,
 }
 
 impl ActorSystem {
@@ -90,12 +96,14 @@ impl ActorSystem {
     ///
     /// Actors that you spawn without a thread run on the worker of `cx`.
     /// Mailboxes hold 64 messages until you call
-    /// [`with_capacity`](Self::with_capacity).
+    /// [`with_capacity`](Self::with_capacity). The system starts with an empty
+    /// registry of its own.
     #[must_use]
     pub fn new(cx: &TaskContext) -> Self {
         Self {
             cx: cx.clone(),
             capacity: DEFAULT_CAPACITY,
+            registry: Arc::new(Registry::default()),
         }
     }
 
@@ -104,7 +112,8 @@ impl ActorSystem {
     /// A system that reaches another task in some other way, such as through
     /// shared application state, still spawns on the worker that it came from.
     /// Call `bind` in that task to spawn on its worker. The returned system
-    /// keeps the settings of this one, such as its mailbox capacity.
+    /// keeps the settings of this one, such as its mailbox capacity, and it
+    /// shares the registry of this one.
     ///
     /// # Examples
     ///
@@ -130,7 +139,66 @@ impl ActorSystem {
         Self {
             cx: cx.clone(),
             capacity: self.capacity,
+            registry: self.registry.clone(),
         }
+    }
+
+    /// Registers `actor` under `name`, so that [`lookup`](Self::lookup) finds it.
+    ///
+    /// Every clone of this system, every system from [`bind`](Self::bind), and
+    /// [`Context::system`] inside the actors of this system share one registry.
+    ///
+    /// A name belongs to its actor while the actor takes messages. After a stop
+    /// or drain request, or when the actor ends, the name is free again, for
+    /// example for the new actor that a supervisor starts. The registry drops
+    /// such entries at the next registration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NameTakenError`] if an actor that still takes messages holds
+    /// `name`. The actor that you passed keeps running, without a name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, ActorSystem, Context, Name};
+    ///
+    /// struct Logger;
+    ///
+    /// impl Actor for Logger {
+    ///     type Message = String;
+    ///
+    ///     async fn handle(&mut self, line: String, _ctx: &mut Context<String>) {
+    ///         println!("{line}");
+    ///     }
+    /// }
+    ///
+    /// const LOGGER: Name<String> = Name::from_static("logger");
+    ///
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    /// let system = ActorSystem::new(&cx);
+    /// system.register(LOGGER, system.spawn(Logger))?;
+    ///
+    /// // Code that has the system, or a clone of it, finds the logger by name.
+    /// if let Some(logger) = system.lookup(&LOGGER) {
+    ///     logger.tell("ready".to_owned()).await?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn register<M: Message>(&self, name: Name<M>, actor: impl AsRef<ActorRef<M>>) -> Result<(), NameTakenError> {
+        self.registry.insert(name, actor.as_ref().clone())
+    }
+
+    /// Returns the actor that holds `name`, if it still takes messages.
+    ///
+    /// The handle sends directly to the actor. It does not look up the name
+    /// again for each message. See [`register`](Self::register) for an
+    /// example.
+    #[must_use]
+    pub fn lookup<M: Message>(&self, name: &Name<M>) -> Option<ActorRef<M>> {
+        self.registry.get(name)
     }
 
     /// Sets the mailbox capacity for every later spawn from this system.
@@ -392,6 +460,8 @@ impl From<&TaskContext> for ActorSystem {
 }
 
 impl ThreadAware for ActorSystem {
+    // Only the task context moves to the new worker. The registry stays shared
+    // by every worker on purpose; see its field.
     // #[gamma::skip(parameter.default_shadow, tag = "equivalent", reason = "arty::task::Context::relocate ignores its source argument.")]
     fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
         self.cx.relocate(source, destination);

@@ -3,6 +3,7 @@
 
 //! Errors that actor handles return.
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::time::Duration;
 
@@ -27,6 +28,24 @@ impl CompletionTimeoutError {
     #[must_use]
     pub const fn timeout(&self) -> Duration {
         self.timeout
+    }
+}
+
+/// An actor that still takes messages holds a name in the registry.
+///
+/// [`ActorSystem::register`](crate::ActorSystem::register) returns this error.
+/// The actor that you tried to register keeps running, without a name.
+#[ohno::error]
+#[display("actor name \"{}\" is already taken", name)]
+pub struct NameTakenError {
+    name: Cow<'static, str>,
+}
+
+impl NameTakenError {
+    /// Returns the name that is taken.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
     }
 }
 
