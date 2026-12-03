@@ -5,9 +5,10 @@
 ///
 /// `ask!(actor, Message::Lookup(id))` is short for
 /// `actor.ask(move |reply| Message::Lookup(id, reply))`: it appends the
-/// [`Reply<T>`](crate::Reply) as the last field of the variant. The future owns
-/// a clone of the handle, so it does not borrow `actor`, even when `actor` is
-/// a reference such as `spawned.actor()`.
+/// [`Reply<T>`](crate::Reply) as the last field of the variant. Like
+/// [`ActorRef::ask`](crate::ActorRef::ask), the future borrows `actor`. `actor`
+/// can be an [`ActorRef`](crate::ActorRef), a
+/// [`SpawnedActor`](crate::SpawnedActor), or a reference to one.
 ///
 /// # Examples
 ///
@@ -23,23 +24,21 @@
 /// ```
 #[macro_export]
 macro_rules! ask {
-    ($actor:expr, $($variant:ident)::+ ( $($args:expr),* $(,)? ) $(,)?) => {{
-        let actor = ($actor).clone();
-        async move { actor.ask(move |reply| $($variant)::+($($args,)* reply)).await }
-    }};
-    ($actor:expr, $variant:path $(,)?) => {{
-        let actor = ($actor).clone();
-        async move { actor.ask($variant).await }
-    }};
+    ($actor:expr, $($variant:ident)::+ ( $($args:expr),* $(,)? ) $(,)?) => {
+        ($actor).ask(move |reply| $($variant)::+($($args,)* reply))
+    };
+    ($actor:expr, $variant:path $(,)?) => {
+        ($actor).ask($variant)
+    };
 }
 
 /// Sends an ask message and waits up to a timeout for the reply.
 ///
 /// `ask_timeout!` takes the same message forms as [`ask!`](macro@crate::ask), then a
-/// [`&Clock`](tick::Clock) and a [`Duration`](std::time::Duration). The
-/// future owns clones of the handle and the clock, so it borrows neither.
-/// One deadline covers the wait for mailbox capacity and the wait for the
-/// reply.
+/// [`&Clock`](tick::Clock) and a [`Duration`](std::time::Duration). Like
+/// [`ActorRef::ask_timeout`](crate::ActorRef::ask_timeout), the future borrows
+/// the handle and the clock. One deadline covers the wait for mailbox capacity
+/// and the wait for the reply.
 /// [`AskError::is_timeout`](crate::AskError::is_timeout) reports a missed
 /// deadline.
 ///
@@ -63,22 +62,12 @@ macro_rules! ask {
 /// ```
 #[macro_export]
 macro_rules! ask_timeout {
-    ($actor:expr, $($variant:ident)::+ ( $($args:expr),* $(,)? ), $clock:expr, $timeout:expr $(,)?) => {{
-        let actor = ($actor).clone();
-        let clock = ::core::clone::Clone::clone($clock);
-        let timeout = $timeout;
-        async move {
-            actor
-                .ask_timeout(&clock, timeout, move |reply| $($variant)::+($($args,)* reply))
-                .await
-        }
-    }};
-    ($actor:expr, $variant:path, $clock:expr, $timeout:expr $(,)?) => {{
-        let actor = ($actor).clone();
-        let clock = ::core::clone::Clone::clone($clock);
-        let timeout = $timeout;
-        async move { actor.ask_timeout(&clock, timeout, $variant).await }
-    }};
+    ($actor:expr, $($variant:ident)::+ ( $($args:expr),* $(,)? ), $clock:expr, $timeout:expr $(,)?) => {
+        ($actor).ask_timeout($clock, $timeout, move |reply| $($variant)::+($($args,)* reply))
+    };
+    ($actor:expr, $variant:path, $clock:expr, $timeout:expr $(,)?) => {
+        ($actor).ask_timeout($clock, $timeout, $variant)
+    };
 }
 
 /// Sends a message expression with [`ActorRef::tell`](crate::ActorRef::tell).

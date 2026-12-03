@@ -40,7 +40,7 @@ impl Actor for RouterActor {
     async fn handle(&mut self, msg: RouterMessage, _ctx: &mut Context<RouterMessage>) {
         match msg {
             RouterMessage::Dispatch(value, reply) => {
-                let worker = self.workers[self.next % self.workers.len()].clone();
+                let worker = &self.workers[self.next % self.workers.len()];
                 self.next += 1;
 
                 let response = enactor::ask!(worker, WorkerMessage::Describe(value))

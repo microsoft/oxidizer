@@ -315,16 +315,14 @@ async fn hash_set_keeps_one_handle_per_actor(cx: arty::task::Context) {
 }
 
 #[arty::test]
-async fn ask_macro_futures_do_not_borrow_a_borrowed_handle(cx: arty::task::Context) {
+async fn ask_macro_accepts_a_borrowed_handle(cx: arty::task::Context) {
     let spawned = ActorSystem::new(&cx).builder().spawn(PongActor { count: 0 });
     let (ack, _ack_rx) = oneshot::channel();
 
-    let ping = enactor::ask!(spawned.actor(), Message::Ping);
-    let round_trip = enactor::ask!(spawned.actor(), Message::RoundTrip(Reset { ack }));
-    drop(spawned);
+    let ping = enactor::ask!(spawned.actor(), Message::Ping).await.unwrap();
+    let returned = enactor::ask!(spawned.actor(), Message::RoundTrip(Reset { ack })).await;
 
-    assert_eq!(ping.await.unwrap(), "pong #1");
-    round_trip.await.unwrap();
+    assert_eq!((ping.as_str(), returned.is_ok()), ("pong #1", true));
 }
 
 #[arty::test]
