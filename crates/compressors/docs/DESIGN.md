@@ -123,7 +123,10 @@ stream, so output is provisional until the decompressor reports that it is done.
 
 `Resources` supplies a memory provider and a pool of idle engine state.
 A builder describes engine behavior. Keep one `Resources` value per application,
-or per subsystem that needs separate memory accounting.
+or per subsystem that needs separate memory accounting. The application
+creates or selects the memory provider. `Resources::new` accepts the provider
+and uses the default pool configuration. The application controls provider
+lifetime and configuration.
 
 Recycling is enabled by default. Each engine-building API therefore takes
 `Resources` instead of only a memory provider. `with_pool_capacity` sets the
@@ -168,8 +171,7 @@ default. A build that names no format still gets `Compression`, the builders,
 
 ## Design tenets
 
-- Buffers come from the caller's memory provider. The crate does not select a
-  global allocator instead.
+- Production buffers come from the application's memory provider.
 - Nothing is flattened or copied that the underlying buffers can express
   directly.
 - What is bounded is what the caller retains.

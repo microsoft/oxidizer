@@ -11,12 +11,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use seismograph::recorder::event::{EventKind, EventPayload, EventTimestamp};
+use seismograph::recorder::event::{EventKind, EventPayload, EventSequence, EventTimestamp};
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::thread::ThreadId;
 
 use crate::build::{EventObservation, EventObserver};
-use crate::capture::Storage;
+use crate::capture::{CompactEvent, Storage};
 use crate::{Error, EventCollection, EventId, EventSummary, StackId};
 
 /// Logical I/O operation family.
@@ -94,7 +94,7 @@ struct ResourceBuilder {
     event_indices: Vec<usize>,
     kind: Option<IoResourceKind>,
     summary: Summary,
-    last_failure_index: Option<usize>,
+    last_failure: Option<FailureKey>,
 }
 
 struct OperationBuilder {
@@ -104,8 +104,10 @@ struct OperationBuilder {
     payload: IoEvent,
     started_at: Option<EventTimestamp>,
     finished_at: Option<EventTimestamp>,
-    last_failure_index: Option<usize>,
+    last_failure: Option<FailureKey>,
 }
+
+type FailureKey = (EventTimestamp, ThreadId, EventSequence, usize);
 
 impl Summary {
     /// Returns operations owned by the summarized resources.
@@ -186,7 +188,9 @@ impl Model {
     /// Returns an operation by identity.
     #[must_use]
     pub fn operation(&self, id: IoOperationId) -> Option<&Operation> {
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "operations_by_id is built only from indexes into the finalized resources and operations arrays, so a present map entry cannot contain an invalid resource index.")]
         let &(resource, operation) = self.operations_by_id.get(&id)?;
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "operations_by_id is built only from indexes into the finalized resources and operations arrays, so a present map entry cannot contain an invalid operation index.")]
         self.resources.get(resource)?.operations.get(operation)
     }
 }
@@ -362,11 +366,9 @@ impl Builder {
             let EventPayload::Io(payload) = event.payload else {
                 return Err(Error::message("retained I/O event does not contain an I/O payload"));
             };
+            // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, tag = "unreachable", reason = "Builder::observe retains only EventKind values for which EventKind::is_io is true; those are exactly the four kinds accepted by operation_kind.")]
             let kind = operation_kind(event.kind).ok_or_else(|| Error::message("retained I/O event has an unsupported operation kind"))?;
-            resources
-                .entry(payload.resource_id)
-                .or_default()
-                .record(index, event.kind, &payload);
+            resources.entry(payload.resource_id).or_default().record(index, event, &payload);
 
             let operation = operations.entry(payload.operation_id).or_insert_with(|| OperationBuilder {
                 event_indices: Vec::new(),
@@ -375,7 +377,7 @@ impl Builder {
                 payload,
                 started_at: None,
                 finished_at: None,
-                last_failure_index: None,
+                last_failure: None,
             });
             operation.event_indices.push(index);
             operation.last_index = index;
@@ -386,7 +388,11 @@ impl Builder {
             } else {
                 operation.finished_at = Some(event.timestamp);
                 if payload.outcome == IoOutcome::Error {
-                    operation.last_failure_index = Some(index);
+                    let failure = failure_key(index, event);
+                    // #[gamma::skip(relational.gt_to_ge, tag = "equivalent", reason = "Failure keys include the unique source index, so two retained failure events can never have equal keys.")]
+                    if operation.last_failure.is_none_or(|current| failure > current) {
+                        operation.last_failure = Some(failure);
+                    }
                 }
             }
         }
@@ -402,7 +408,10 @@ impl Builder {
         let mut operations_by_id = HashMap::new();
         for (id, mut resource) in resources {
             let operations = operations_by_resource.remove(&id).unwrap_or_default();
-            resource.summary.operations = u64::try_from(operations.len()).unwrap_or(u64::MAX);
+            resource.summary.operations = u64::try_from(operations.len()).unwrap_or(
+                // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                u64::MAX,
+            );
             let events = event_collection(storage, resource.event_indices);
             let resource_index = model_resources.len();
             resources_by_id.insert(id, resource_index);
@@ -415,13 +424,16 @@ impl Builder {
                 summary: resource.summary,
                 events,
                 operations: operations.into_boxed_slice(),
-                last_failure_event_id: resource.last_failure_index.map(event_id),
+                last_failure_event_id: resource.last_failure.map(|(_, _, _, index)| event_id(index)),
             });
         }
 
         let summary = model_resources.iter().fold(
             Summary {
-                operations: u64::try_from(operations_by_id.len()).unwrap_or(u64::MAX),
+                operations: u64::try_from(operations_by_id.len()).unwrap_or(
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                    u64::MAX,
+                ),
                 ..Summary::default()
             },
             |mut total, resource| {
@@ -453,11 +465,11 @@ impl EventObserver for Builder {
 }
 
 impl ResourceBuilder {
-    fn record(&mut self, index: usize, kind: EventKind, payload: &IoEvent) {
+    fn record(&mut self, index: usize, event: &CompactEvent, payload: &IoEvent) {
         self.event_indices.push(index);
         self.kind = Some(payload.resource_kind);
         self.summary.events = self.summary.events.saturating_add(1);
-        match kind {
+        match event.kind {
             EventKind::IoReadStarted => {
                 self.summary.reads = self.summary.reads.saturating_add(1);
                 self.summary.requested_bytes = self.summary.requested_bytes.saturating_add(payload.requested_bytes);
@@ -473,7 +485,11 @@ impl ResourceBuilder {
                 }
                 if payload.outcome == IoOutcome::Error {
                     self.summary.failures = self.summary.failures.saturating_add(1);
-                    self.last_failure_index = Some(index);
+                    let failure = failure_key(index, event);
+                    // #[gamma::skip(relational.gt_to_ge, tag = "equivalent", reason = "Failure keys include the unique source index, so two retained failure events can never have equal keys.")]
+                    if self.last_failure.is_none_or(|current| failure > current) {
+                        self.last_failure = Some(failure);
+                    }
                 }
             }
             _ => {}
@@ -497,7 +513,7 @@ impl OperationBuilder {
             duration,
             events: event_collection(storage, self.event_indices),
             last_event_id: event_id(self.last_index),
-            last_failure_event_id: self.last_failure_index.map(event_id),
+            last_failure_event_id: self.last_failure.map(|(_, _, _, index)| event_id(index)),
             thread_id: last.thread_id,
             outcome: self.payload.outcome,
             requested_bytes: self.payload.requested_bytes,
@@ -516,7 +532,10 @@ impl OperationBuilder {
 }
 
 fn event_collection(storage: &Arc<Storage>, indices: Vec<usize>) -> EventCollection {
-    let event_count = u64::try_from(indices.len()).unwrap_or(u64::MAX);
+    let event_count = u64::try_from(indices.len()).unwrap_or(
+        // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+        u64::MAX,
+    );
     EventCollection::new(
         Arc::clone(storage),
         indices,
@@ -541,16 +560,21 @@ fn is_start(kind: EventKind) -> bool {
     matches!(kind, EventKind::IoReadStarted | EventKind::IoWriteStarted)
 }
 
+fn failure_key(index: usize, event: &CompactEvent) -> FailureKey {
+    (event.timestamp, event.thread_id, event.sequence, index)
+}
+
 fn event_id(index: usize) -> EventId {
     EventId::from_index(index).expect("I/O source positions were validated while capture storage was built")
 }
 
 #[cfg(test)]
 mod tests {
-    use seismograph::recorder::event::EventKind;
+    use seismograph::recorder::event::{EventKind, EventPayload, EventSequence, EventTimestamp, ObjectId};
     use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
+    use seismograph::recorder::thread::ThreadId;
 
-    use super::{ResourceBuilder, operation_kind};
+    use super::{CompactEvent, ResourceBuilder, operation_kind};
 
     #[test]
     fn unsupported_io_kinds_do_not_change_operation_counts() {
@@ -565,8 +589,17 @@ mod tests {
             resource_kind: IoResourceKind::Other,
             outcome: IoOutcome::Pending,
         };
+        let event = CompactEvent {
+            thread_id: ThreadId::new(1),
+            sequence: EventSequence::new(1),
+            timestamp: EventTimestamp::from_ticks(1),
+            instant: None,
+            kind: EventKind::CacheHit,
+            payload: EventPayload::Object(ObjectId::new(1)),
+            stack: None,
+        };
         let mut resource = ResourceBuilder::default();
-        resource.record(0, EventKind::CacheHit, &payload);
+        resource.record(0, &event, &payload);
         assert_eq!(resource.summary.events(), 1);
         assert_eq!((resource.summary.reads(), resource.summary.writes()), (0, 0));
         assert_eq!(operation_kind(EventKind::CacheHit), None);

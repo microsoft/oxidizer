@@ -70,16 +70,20 @@ fn draw_findings(
     findings: &[&Finding],
     view: HotspotViewState,
 ) {
+    // #[gamma::skip(cond.always_false, reason = "Ratatui ignores every widget rendered into an empty rectangle, so continuing produces the same empty output")]
     if area.is_empty() {
         return;
     }
     let selected = view.selected.min(findings.len().saturating_sub(1));
+    // #[gamma::skip(literal.int_decrement, literal.int_to_one, literal.int_to_zero, reason = "Larger row windows are clipped by the table viewport and its state offset restores the same first rendered and mouse-registered row")]
     let visible = usize::from(area.height.saturating_sub(3));
     let first = selected.saturating_sub(visible.saturating_sub(1));
     let (headers, sorts, widths) = columns(area.width);
     let targets = sorts.iter().copied().map(ListTarget::HotspotHeader).collect::<Vec<_>>();
     let rows = findings.iter().skip(first).take(visible).map(|finding| {
-        let values = if area.width >= 76 {
+        let values = if
+        // #[gamma::skip(literal.int_decrement, reason = "At width 75 the column layout still has only three columns, so Ratatui discards the extra location cell and renders the same row")]
+        area.width >= 76 {
             vec![
                 finding.severity.label().to_owned(),
                 finding.kind.category().label().to_owned(),
@@ -177,6 +181,7 @@ fn columns(width: u16) -> (Vec<&'static str>, Vec<HotspotSort>, Vec<Constraint>)
 }
 
 fn draw_details(frame: &mut ratatui::Frame<'_>, area: Rect, finding: Option<&Finding>, report: &Report) {
+    // #[gamma::skip(cond.always_false, reason = "Ratatui ignores every widget rendered into an empty rectangle, so continuing produces the same empty output")]
     if area.is_empty() {
         return;
     }
@@ -256,13 +261,44 @@ mod tests {
             severity,
             kind,
             title: title.into(),
-            evidence: "evidence".into(),
-            location: "src/lib.rs:1:1".into(),
-            explanation: "explanation".into(),
-            next_step: "instruction".into(),
+            evidence: format!("{title} evidence"),
+            location: format!("src/{title}.rs:1:1"),
+            explanation: format!("{title} explanation"),
+            next_step: format!("{title} instruction"),
             score: 1,
             source: None,
         }
+    }
+
+    fn output(terminal: &Terminal<TestBackend>) -> String {
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
+    fn rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
+        let buffer = terminal.backend().buffer();
+        buffer
+            .content()
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+            .collect()
+    }
+
+    fn capture_with_hotspots(result: Result<Report, String>) -> Box<CapturedSnapshot> {
+        let capture = crate::commands::monitor::snapshot::prepare(seismograph::snapshot::DecodedSnapshot::default()).unwrap();
+        capture.hotspots.set(result).unwrap();
+        capture
+    }
+
+    fn fingerprint(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        })
     }
 
     #[test]
@@ -339,6 +375,101 @@ mod tests {
     }
 
     #[test]
+    fn either_visible_pane_still_renders_when_the_other_is_hidden() {
+        for (areas, title) in [
+            ([Rect::new(0, 0, 80, 12), Rect::default()], "Hotspots"),
+            ([Rect::default(), Rect::new(0, 0, 80, 12)], "Finding Details"),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw(
+                        frame,
+                        &MouseRows::default(),
+                        areas,
+                        None,
+                        Some("snapshot unavailable"),
+                        HotspotViewState {
+                            selected: 0,
+                            sort: HotspotSort::Severity,
+                            descending: true,
+                        },
+                    );
+                })
+                .unwrap();
+            let rendered = output(&terminal);
+            assert!(rendered.contains(title), "{title} pane was not rendered: {rendered}");
+            assert_eq!(rendered.matches("snapshot unavailable").count(), 1);
+        }
+    }
+
+    #[test]
+    fn hotspot_analysis_errors_render_in_both_panes() {
+        let capture = capture_with_hotspots(Err("hotspot analysis failed".into()));
+        let mouse = MouseRows::default();
+        let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                let [left, right] =
+                    ratatui::layout::Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(frame.area());
+                draw(
+                    frame,
+                    &mouse,
+                    [left, right],
+                    Some(&capture),
+                    None,
+                    HotspotViewState {
+                        selected: 0,
+                        sort: HotspotSort::Severity,
+                        descending: true,
+                    },
+                );
+            })
+            .unwrap();
+        let rendered = output(&terminal);
+        assert!(rendered.contains("Hotspots"), "{rendered}");
+        assert!(rendered.contains("Finding Details"), "{rendered}");
+        assert_eq!(rendered.matches("hotspot analysis failed").count(), 2);
+    }
+
+    #[test]
+    fn full_draw_sorts_findings_and_clamps_the_details_selection() {
+        let capture = capture_with_hotspots(Ok(Report {
+            findings: vec![
+                finding(Severity::Medium, FindingKind::CacheMisses, "cache"),
+                finding(Severity::High, FindingKind::Allocation, "allocation"),
+                finding(Severity::Medium, FindingKind::Contention, "contention"),
+            ],
+            ..Report::default()
+        }));
+        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                let [top, bottom] = ratatui::layout::Layout::vertical([Constraint::Length(8), Constraint::Min(1)]).areas(frame.area());
+                draw(
+                    frame,
+                    &MouseRows::default(),
+                    [top, bottom],
+                    Some(&capture),
+                    None,
+                    HotspotViewState {
+                        selected: usize::MAX,
+                        sort: HotspotSort::Severity,
+                        descending: true,
+                    },
+                );
+            })
+            .unwrap();
+        let rendered = output(&terminal);
+        let allocation = rendered.find("allocation").unwrap();
+        let cache = rendered.find("cache").unwrap();
+        let contention = rendered.find("contention").unwrap();
+        assert!(allocation < cache && cache < contention, "{rendered}");
+        assert!(rendered.contains("contention instruction"), "{rendered}");
+        assert!(!rendered.contains("No actionable hotspot"), "{rendered}");
+    }
+
+    #[test]
     fn findings_and_next_step_render_with_sort_targets() {
         let report = Report {
             findings: vec![finding(Severity::High, FindingKind::Allocation, "large allocation")],
@@ -362,13 +493,7 @@ mod tests {
                 draw_details(frame, right, findings.first().copied(), &report);
             })
             .unwrap();
-        let output = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
+        let output = output(&terminal);
 
         assert!(output.contains("Next step"));
         assert!(output.contains("10.0% overwritten"));
@@ -394,16 +519,306 @@ mod tests {
                 );
             })
             .unwrap();
-        let output = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
+        let output = output(&terminal);
 
         assert!(output.contains("No actionable hotspot"));
         assert!(output.contains("Evidence limit"));
         assert!(output.contains("25.0% overwritten"));
+    }
+
+    #[test]
+    fn responsive_findings_render_every_visible_field_in_column_order() {
+        let report = Report {
+            findings: vec![finding(Severity::High, FindingKind::Allocation, "allocation")],
+            ..Report::default()
+        };
+        let view = HotspotViewState {
+            selected: 0,
+            sort: HotspotSort::Finding,
+            descending: false,
+        };
+        let findings = sorted_findings(&report, view);
+        for (width, expected, absent) in [
+            (
+                100,
+                vec![
+                    "Severity",
+                    "Category",
+                    "Finding",
+                    "Location",
+                    "High",
+                    "Allocation",
+                    "allocation",
+                    "src/allocation.rs:1:1",
+                ],
+                vec![],
+            ),
+            (
+                76,
+                vec![
+                    "Severity",
+                    "Category",
+                    "Finding",
+                    "Location",
+                    "High",
+                    "Allocation",
+                    "allocation",
+                    "src/allocation.rs:",
+                ],
+                vec![],
+            ),
+            (
+                75,
+                vec!["Severity", "Category", "Finding", "High", "Allocation", "allocation"],
+                vec!["Location", "src/allocation.rs:1:1"],
+            ),
+            (
+                60,
+                vec!["Severity", "Category", "Finding", "High", "Allocation", "allocation"],
+                vec!["Location", "src/allocation.rs:1:1"],
+            ),
+            (
+                52,
+                vec!["Severity", "Category", "Finding", "High", "Allocation", "allocation"],
+                vec!["Location", "src/allocation.rs:1:1"],
+            ),
+            (
+                51,
+                vec!["Severity", "Finding", "High", "allocation"],
+                vec!["Category", "Location", "Allocation", "src/allocation.rs:1:1"],
+            ),
+            (
+                45,
+                vec!["Severity", "Finding", "High", "allocation"],
+                vec!["Category", "Location", "Allocation", "src/allocation.rs:1:1"],
+            ),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw_findings(frame, &MouseRows::default(), frame.area(), &report, &findings, view);
+                })
+                .unwrap();
+            let rendered = output(&terminal);
+            if let Some(expected_fingerprint) = match width {
+                100 => Some(2_169_857_546_676_228_795),
+                60 => Some(17_505_124_583_559_742_176),
+                45 => Some(13_431_825_627_986_897_240),
+                _ => None,
+            } {
+                assert_eq!(fingerprint(&rendered), expected_fingerprint, "width {width}");
+            }
+            let mut previous = 0;
+            for value in expected {
+                let position = rendered
+                    .find(value)
+                    .unwrap_or_else(|| panic!("{value} missing at width {width}: {rendered}"));
+                assert!(position >= previous, "{value} rendered out of order at width {width}");
+                previous = position;
+            }
+            for value in absent {
+                assert!(!rendered.contains(value), "{value} should be hidden at width {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn findings_scroll_to_the_selection_and_register_only_rendered_rows() {
+        let report = Report {
+            findings: ["a", "b", "c", "d", "e", "f"]
+                .into_iter()
+                .map(|title| finding(Severity::Medium, FindingKind::Contention, title))
+                .collect(),
+            ..Report::default()
+        };
+        let view = HotspotViewState {
+            selected: usize::MAX,
+            sort: HotspotSort::Finding,
+            descending: false,
+        };
+        let findings = sorted_findings(&report, view);
+        let mouse = MouseRows::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                mouse.begin(frame.area());
+                draw_findings(frame, &mouse, frame.area(), &report, &findings, view);
+            })
+            .unwrap();
+        let rendered = output(&terminal);
+        for title in ["src/d.rs", "src/e.rs", "src/f.rs"] {
+            assert!(rendered.contains(title), "{title} missing: {rendered}");
+        }
+        for title in ["src/a.rs", "src/b.rs", "src/c.rs"] {
+            assert!(!rendered.contains(title), "{title} should be above the viewport: {rendered}");
+        }
+        let area = terminal.backend().buffer().area;
+        assert_eq!(mouse.at(area, 1, 2), Some((ListTarget::HotspotFindings, 3)));
+        assert_eq!(mouse.at(area, 1, 3), Some((ListTarget::HotspotFindings, 4)));
+        assert_eq!(mouse.at(area, 1, 4), Some((ListTarget::HotspotFindings, 5)));
+        assert_eq!(mouse.at(area, 1, 5), None);
+
+        let short_report = Report {
+            findings: vec![
+                finding(Severity::Medium, FindingKind::Contention, "a"),
+                finding(Severity::Medium, FindingKind::Contention, "b"),
+            ],
+            ..Report::default()
+        };
+        let short_findings = sorted_findings(&short_report, view);
+        terminal
+            .draw(|frame| {
+                mouse.begin(frame.area());
+                draw_findings(frame, &mouse, frame.area(), &short_report, &short_findings, view);
+            })
+            .unwrap();
+        assert_eq!(mouse.at(area, 1, 2), Some((ListTarget::HotspotFindings, 0)));
+        assert_eq!(mouse.at(area, 1, 3), Some((ListTarget::HotspotFindings, 1)));
+        assert_eq!(mouse.at(area, 1, 4), None);
+    }
+
+    #[test]
+    fn finding_cells_keep_severity_and_selection_styles_separate() {
+        let report = Report {
+            findings: vec![
+                finding(Severity::High, FindingKind::Allocation, "allocation"),
+                finding(Severity::Medium, FindingKind::Contention, "contention"),
+            ],
+            ..Report::default()
+        };
+        let view = HotspotViewState {
+            selected: 1,
+            sort: HotspotSort::Finding,
+            descending: false,
+        };
+        let findings = sorted_findings(&report, view);
+        let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_findings(frame, &MouseRows::default(), frame.area(), &report, &findings, view);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(1, 2)].style().fg, Some(Color::LightRed));
+        assert_eq!(buffer[(11, 2)].style().fg, Some(Color::Reset));
+        let selected = table_ui::selection_style(true);
+        assert_eq!((buffer[(1, 3)].style().fg, buffer[(1, 3)].style().bg), (selected.fg, selected.bg));
+    }
+
+    #[test]
+    fn finding_details_render_complete_evidence_in_reading_order() {
+        let finding = finding(Severity::Medium, FindingKind::Contention, "mutex");
+        let report = Report {
+            findings: vec![finding.clone()],
+            capture_warning: Some("warning text".into()),
+            omitted: 0,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| draw_details(frame, frame.area(), Some(&finding), &report))
+            .unwrap();
+        let rendered = output(&terminal);
+        assert_eq!(fingerprint(&rendered), 7_502_924_593_282_068_675);
+        let expected = [
+            "Medium",
+            "Contention",
+            "mutex",
+            "src/mutex.rs:1:1",
+            "mutex evidence",
+            "Why it matters",
+            "mutex explanation",
+            "Next step",
+            "mutex instruction",
+            "Evidence limit",
+            "warning text",
+        ];
+        let mut previous = 0;
+        for value in expected {
+            let position = rendered.find(value).unwrap_or_else(|| panic!("{value} missing: {rendered}"));
+            assert!(position >= previous, "{value} rendered out of order");
+            previous = position;
+        }
+        assert_eq!(severity_style(&Severity::High).fg, Some(Color::LightRed));
+        assert_eq!(severity_style(&Severity::Medium).fg, Some(Color::Yellow));
+    }
+
+    #[test]
+    fn finding_details_preserve_leading_whitespace_and_nonempty_style() {
+        let mut finding = finding(Severity::Medium, FindingKind::Contention, "mutex");
+        finding.explanation = "  indented explanation that wraps onto another line".into();
+        let report = Report {
+            findings: vec![finding.clone()],
+            ..Report::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(32, 18)).unwrap();
+        terminal
+            .draw(|frame| draw_details(frame, frame.area(), Some(&finding), &report))
+            .unwrap();
+        let rendered_rows = rows(&terminal);
+        assert!(
+            rendered_rows.iter().any(|row| row.starts_with("│  indented explanation")),
+            "{rendered_rows:#?}"
+        );
+        assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::Reset));
+
+        terminal
+            .draw(|frame| draw_details(frame, frame.area(), None, &Report::default()))
+            .unwrap();
+        assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::DarkGray));
+    }
+
+    #[test]
+    fn omitted_and_unavailable_reports_have_distinct_messages() {
+        let report = Report {
+            omitted: 3,
+            ..Report::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        terminal
+            .draw(|frame| {
+                let [top, bottom] = ratatui::layout::Layout::vertical([Constraint::Length(8), Constraint::Length(8)]).areas(frame.area());
+                draw_findings(
+                    frame,
+                    &MouseRows::default(),
+                    top,
+                    &report,
+                    &[],
+                    HotspotViewState {
+                        selected: 0,
+                        sort: HotspotSort::Severity,
+                        descending: true,
+                    },
+                );
+                draw_details(frame, bottom, None, &report);
+            })
+            .unwrap();
+        let rendered = output(&terminal);
+        assert_eq!(fingerprint(&rendered), 14_406_502_671_242_246_636);
+        assert!(rendered.contains("3 hidden by limits"));
+        assert!(rendered.contains("Report li"));
+        assert!(rendered.contains("Increase the report limits"));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                let [left, right] =
+                    ratatui::layout::Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(frame.area());
+                draw(
+                    frame,
+                    &MouseRows::default(),
+                    [left, right],
+                    None,
+                    Some("snapshot unavailable"),
+                    HotspotViewState {
+                        selected: 0,
+                        sort: HotspotSort::Severity,
+                        descending: true,
+                    },
+                );
+            })
+            .unwrap();
+        let rendered = output(&terminal);
+        assert_eq!(fingerprint(&rendered), 12_742_385_617_433_332_102);
+        assert_eq!(rendered.matches("snapshot unavailable").count(), 2);
     }
 }

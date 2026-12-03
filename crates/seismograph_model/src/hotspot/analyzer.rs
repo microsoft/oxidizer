@@ -29,6 +29,7 @@ impl Analyzer {
     /// Use [`Self::custom`] to run a different set of analyses.
     #[must_use]
     pub fn new(config: Config) -> Self {
+        // #[gamma::skip(collection.reverse_vec, tag = "equivalent", reason = "Built-in detectors produce disjoint FindingKind values, and analyze sorts every candidate by severity, kind, score, and location before applying policy.")]
         Self::custom(
             vec![
                 Box::new(ContentionAnalysis),
@@ -106,8 +107,10 @@ impl Analyzer {
                 None => (None, None),
             };
             if seen.insert((&finding.kind, &finding.title, &finding.location, &finding.evidence, source)) {
+                // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Adding the same constant to every detector-local rank preserves all relative ordering and limit decisions.")]
                 let rank = kind_counts.entry((&finding.severity, &finding.kind)).or_insert(0_usize);
                 ranked.push((Reverse(&finding.severity), *rank, finding));
+                // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Using any fixed positive rank step preserves equality and ordering among detector-local ranks; only deleting the increment changes round-robin policy.")]
                 *rank += 1;
             }
         }
@@ -118,6 +121,7 @@ impl Analyzer {
         let mut slow_sites = 0;
         let mut findings = Vec::new();
         for (_, _, finding) in ranked {
+            // #[gamma::skip(loop.break_to_continue, tag = "equivalent", reason = "Once findings reaches max_findings, every later iteration reaches the same guard and cannot append another finding.")]
             if findings.len() == self.config.max_findings {
                 break;
             }
@@ -181,5 +185,28 @@ mod tests {
         assert_eq!(capture_warning(None, Some(1)), None);
         assert_eq!(capture_warning(Some(1), None), None);
         assert_eq!(capture_warning(Some(100), Some(4)), None);
+        assert_eq!(capture_warning(Some(0), Some(1)), None);
+        assert_eq!(
+            capture_warning(Some(100), Some(5)),
+            Some(
+                "The recorder overwrote 5 of 100 accepted events (5.0%). Counts, timings, and percentages below describe only retained events."
+                    .into()
+            )
+        );
+        assert_eq!(
+            capture_warning(Some(3), Some(1)),
+            Some(
+                "The recorder overwrote 1 of 3 accepted events (33.3%). Counts, timings, and percentages below describe only retained events."
+                    .into()
+            )
+        );
+        assert_eq!(capture_warning(Some(101), Some(5)), None);
+        assert_eq!(
+            capture_warning(Some(3), Some(2)),
+            Some(
+                "The recorder overwrote 2 of 3 accepted events (66.6%). Counts, timings, and percentages below describe only retained events."
+                    .into()
+            )
+        );
     }
 }

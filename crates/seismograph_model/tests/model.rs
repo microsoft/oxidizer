@@ -403,6 +403,7 @@ fn interval_queries_are_half_open_chronological_and_deduplicate_by_event_identit
     assert!(events.in_ranges(&[at(1)..at(3), at(4)..at(3)]).unwrap_err().is_invalid_range());
     let reversed = events.in_range(at(3)..at(2)).unwrap_err();
     assert!(reversed.is_invalid_range());
+    assert_eq!(reversed.to_string().lines().next(), Some("event interval start exceeds its end"));
 }
 
 #[test]
@@ -421,6 +422,7 @@ fn time_queries_reject_an_unavailable_clock_but_known_zero_ticks_are_valid() {
         .in_range(std::time::Instant::now()..std::time::Instant::now())
         .unwrap_err();
     assert!(error.is_clock_unavailable());
+    assert_eq!(error.to_string().lines().next(), Some("capture timestamp clock is unavailable"));
     assert_eq!(unknown.capture().instant_anchor(), None);
     assert_eq!(unknown.capture().events().iter().next().unwrap().instant(), None);
 
@@ -567,6 +569,76 @@ fn overlapping_poll_and_blocking_execution_preserve_the_event_without_assigning_
     assert_eq!(
         model.capture().events().get(item.event_id()).unwrap().kind(),
         EventKind::MutexAccess
+    );
+}
+
+#[test]
+fn overlapping_actors_for_one_task_keep_numeric_lock_history_ambiguous() {
+    let lifecycle = |sequence, kind, worker, duration| {
+        event(
+            1,
+            sequence,
+            sequence,
+            kind,
+            EventPayload::Runtime(RuntimeEvent {
+                runtime_id: RuntimeId::from_raw(1).unwrap(),
+                worker_id: WorkerId::from_raw(worker),
+                type_id: None,
+                subject_id: 7,
+                related_id: 0,
+                value_0: duration,
+                value_1: 0,
+            }),
+            &[],
+        )
+    };
+    let numeric = |sequence, kind| {
+        event(
+            1,
+            sequence,
+            sequence,
+            kind,
+            EventPayload::Numeric(NumericEvent {
+                object_id: ObjectId::new(42),
+                value: 0,
+            }),
+            &[],
+        )
+    };
+    let model = Model::from_snapshot(DecodedSnapshot {
+        events: Events {
+            recording: Policies {
+                runtime_tasks: Policy::all(false),
+                ..Policies::default()
+            },
+            events: vec![
+                lifecycle(1, EventKind::BlockingTaskStarted, 1, 0),
+                lifecycle(2, EventKind::TaskPollStarted, 1, 0),
+                numeric(3, EventKind::MutexAccess),
+                numeric(4, EventKind::LockPoisonObserved),
+                lifecycle(5, EventKind::TaskPollFinished, 1, 3),
+                lifecycle(6, EventKind::BlockingTaskCompleted, 1, 5),
+            ],
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    assert_eq!((model.runtime().summary().polls, model.runtime().summary().executions), (1, 1));
+    assert_eq!(model.task_history().summary().ambiguous(), 2);
+    let [history] = model.task_history().histories() else {
+        panic!("expected one concrete lock history");
+    };
+    assert_eq!(history.family(), Family::Mutex);
+    assert_eq!(
+        history.events().iter().map(HistoryEvent::operation).collect::<Vec<_>>(),
+        [Operation::MutexAccess, Operation::LockPoisonObserved]
+    );
+    assert!(
+        history.events().iter().all(|event| {
+            event.ambiguous() && event.actor().is_none() && event.poll_id().is_none() && event.boundaries() == (None, None)
+        })
     );
 }
 

@@ -102,6 +102,11 @@ impl Filters {
         self.started_at.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn mark_running(&mut self, started_at: Instant) {
+        self.started_at = Some(started_at);
+    }
+
     /// Cancel publication, but retain the worker slot until its CPU work finishes.
     pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -548,11 +553,13 @@ mod tests {
 
     fn wait_for_filter(app: &mut App) {
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut completion_reported = false;
         while app.filters.receiver.is_some() {
             assert!(Instant::now() < deadline, "filter worker did not complete");
-            app.poll_filter();
+            completion_reported |= app.poll_filter();
             thread::yield_now();
         }
+        assert!(completion_reported);
     }
 
     fn include_app() -> FilterSpec {
@@ -706,6 +713,14 @@ mod tests {
     fn visible_input_tail_keeps_the_end_cursor() {
         assert_eq!(visible_tail("crate:long_name|", 5), "name|");
         assert_eq!(visible_tail("anything|", 0), "");
+    }
+
+    #[test]
+    fn animated_status_tracks_filter_workers_without_a_capture() {
+        let mut app = App::new();
+        app.filters.started_at = Some(app.io.instant());
+
+        assert!(app.has_animated_status());
     }
 
     #[test]
@@ -1047,8 +1062,17 @@ mod tests {
         };
         terminal.draw(|frame| app.draw(frame)).unwrap();
         read_terminal(&terminal, &mut rendered);
+        assert!(rendered.contains("Stack filters active (F to edit)"));
         assert!(rendered.contains("Events 1/2 (unknown 0)"));
+        assert!(rendered.contains("Tasks 0/0 (unknown 0)"));
         assert!(rendered.contains("Unfiltered: source accepted/overwritten counters, whole-process counters and heap topology."));
+
+        let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
+        *offline_snapshot_mut(&mut app) = Some(index.render(&FilterSpec::default()));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        read_terminal(&terminal, &mut rendered);
+        assert!(rendered.contains("Stack filter rules retained - current view is unfiltered (F to retry)"));
+
         app.handle_key(KeyCode::Char('F'));
         app.filters.popup.as_mut().unwrap().runtime_stack = RuntimeStackMode::Spawn;
         terminal.draw(|frame| app.draw(frame)).unwrap();

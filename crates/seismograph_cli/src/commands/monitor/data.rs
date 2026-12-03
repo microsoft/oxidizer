@@ -84,10 +84,12 @@ impl CapturedSnapshot {
     }
 
     pub(super) fn source_total_events(&self) -> u64 {
+        // #[gamma::skip(literal.int_increment, tag = "unreachable", reason = "Model construction always stores reported as Some(total_events) for both full and filtered captures.")]
         self.model.capture().events().summary().reported.unwrap_or(0)
     }
 
     pub(super) fn source_lost_events(&self) -> u64 {
+        // #[gamma::skip(literal.int_increment, tag = "unreachable", reason = "Model construction always stores lost as Some(lost_events) for both full and filtered captures.")]
         self.model.capture().events().summary().lost.unwrap_or(0)
     }
 
@@ -2057,8 +2059,13 @@ pub(super) fn hotspot_stack(
             (filter == AllocationStackFilter::All || !is_internal_allocation_frame(lookup)).then(|| format_hotspot_frame(*address, lookup))
         })
         .collect::<Vec<_>>();
-    if filter == AllocationStackFilter::Application && frames.is_empty() && !stack.is_empty() {
-        vec!["No application frames after filtering".into()]
+    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "For the All filter, nonempty input always produces a nonempty frame list, while empty input fails the nested nonempty-stack check.")]
+    if filter == AllocationStackFilter::Application {
+        if frames.is_empty() && !stack.is_empty() {
+            vec!["No application frames after filtering".into()]
+        } else {
+            frames
+        }
     } else {
         frames
     }
@@ -2076,8 +2083,13 @@ pub(super) fn primitive_stack(
             (filter == AllocationStackFilter::All || !is_internal_primitive_frame(lookup)).then(|| format_hotspot_frame(*address, lookup))
         })
         .collect::<Vec<_>>();
-    if filter == AllocationStackFilter::Application && frames.is_empty() && !stack.is_empty() {
-        vec!["No application frames after filtering".into()]
+    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "For the All filter, nonempty input always produces a nonempty frame list, while empty input fails the nested nonempty-stack check.")]
+    if filter == AllocationStackFilter::Application {
+        if frames.is_empty() && !stack.is_empty() {
+            vec!["No application frames after filtering".into()]
+        } else {
+            frames
+        }
     } else {
         frames
     }
@@ -2142,6 +2154,7 @@ pub(super) fn format_hotspot_frame(address: u64, lookup: Option<&seismograph_ral
     let Some(filename) = &lookup.filename else {
         return symbol;
     };
+    // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "The two-element char pattern is an unordered set of path separators, so reversing it matches the same positions.")]
     let filename = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
     match lookup.line {
         Some(line) => format!("{symbol} ({filename}:{line})"),
@@ -2152,3 +2165,149 @@ pub(super) fn format_hotspot_frame(address: u64, lookup: Option<&seismograph_ral
 #[cfg(test)]
 #[path = "data_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod gamma_tests {
+    use std::collections::HashMap;
+
+    use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+    use seismograph::recorder::thread::{ThreadId, ThreadLog};
+    use seismograph::snapshot::DecodedSnapshot;
+    use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
+
+    use super::{AllocationStackFilter, hotspot_stack, is_internal_allocation_frame, is_internal_primitive_frame, primitive_stack};
+
+    fn event(thread_id: u64, sequence: u64) -> Event {
+        Event {
+            thread_id: ThreadId::new(thread_id),
+            sequence: EventSequence::new(sequence),
+            timestamp: EventTimestamp::from_ticks(sequence),
+            kind: EventKind::MutexAccess,
+            payload: EventPayload::Object(ObjectId::new(sequence)),
+            call_stack: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn capture_counts_and_monitor_thread_visibility_use_the_recorded_model() {
+        let snapshot = super::super::snapshot::prepare(DecodedSnapshot {
+            events: Events {
+                total_events: 9,
+                lost_events: 4,
+                threads: vec![
+                    ThreadLog {
+                        thread_id: ThreadId::new(1),
+                        total_events: 1,
+                        name: "worker".into(),
+                        ..ThreadLog::default()
+                    },
+                    ThreadLog {
+                        thread_id: ThreadId::new(2),
+                        total_events: 1,
+                        name: "seismograph-monitor-reader".into(),
+                        ..ThreadLog::default()
+                    },
+                    ThreadLog {
+                        thread_id: ThreadId::new(3),
+                        total_events: 1,
+                        name: "worker-seismograph-monitor".into(),
+                        ..ThreadLog::default()
+                    },
+                ],
+                events: vec![event(1, 1), event(2, 2), event(3, 3)],
+                ..Events::default()
+            },
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+
+        assert_eq!(snapshot.source_total_events(), 9);
+        assert_eq!(snapshot.source_lost_events(), 4);
+        assert_eq!(snapshot.visible_thread_count(), 2);
+        assert!(snapshot.native_heaps().is_none());
+        assert!(snapshot.mimalloc_heaps().is_none());
+
+        let empty = super::super::snapshot::prepare(DecodedSnapshot::default()).unwrap();
+        assert_eq!(empty.source_total_events(), 0);
+        assert_eq!(empty.source_lost_events(), 0);
+    }
+
+    #[test]
+    fn monitor_thread_filter_is_a_prefix_rule() {
+        let visible = |name: &str| {
+            super::super::snapshot::prepare(DecodedSnapshot {
+                events: Events {
+                    threads: vec![ThreadLog {
+                        thread_id: ThreadId::new(1),
+                        total_events: 1,
+                        name: name.into(),
+                        ..ThreadLog::default()
+                    }],
+                    events: vec![event(1, 1)],
+                    ..Events::default()
+                },
+                ..DecodedSnapshot::default()
+            })
+            .unwrap()
+            .visible_thread_count()
+        };
+        assert_eq!(visible("seismograph-monitor-reader"), 0);
+        assert_eq!(visible("worker-seismograph-monitor"), 1);
+    }
+
+    fn lookup(address: u64, symbol: &str, filename: &str) -> AddressLookup {
+        AddressLookup::from_fields(AddressLookupFields {
+            address,
+            symbol: Some(symbol.into()),
+            filename: Some(filename.into()),
+            line: Some(7),
+            column: None,
+        })
+    }
+
+    #[test]
+    fn stack_filters_distinguish_internal_symbols_paths_and_all_frames() {
+        let allocation_internal = lookup(1, "rallocator::allocate", "src/app.rs");
+        let primitive_internal = lookup(2, "performables::mutex", "src/app.rs");
+        let allocation_path = lookup(3, "app::allocate", r"C:\repo\rallocator\src\lib.rs");
+        let primitive_path = lookup(4, "app::lock", "/repo/performables/src/lib.rs");
+        let application = lookup(5, "app::work", "src/work.rs");
+        let lookups = [
+            &allocation_internal,
+            &primitive_internal,
+            &allocation_path,
+            &primitive_path,
+            &application,
+        ]
+        .into_iter()
+        .map(|lookup| (lookup.address, lookup))
+        .collect::<HashMap<_, _>>();
+
+        assert!(is_internal_allocation_frame(Some(&allocation_internal)));
+        assert!(is_internal_allocation_frame(Some(&allocation_path)));
+        assert!(!is_internal_allocation_frame(Some(&application)));
+        assert!(is_internal_primitive_frame(Some(&primitive_internal)));
+        assert!(is_internal_primitive_frame(Some(&primitive_path)));
+        assert!(!is_internal_primitive_frame(Some(&application)));
+
+        assert_eq!(
+            hotspot_stack(&[1, 5], &lookups, AllocationStackFilter::Application),
+            ["app::work (work.rs:7)"]
+        );
+        assert_eq!(
+            hotspot_stack(&[1], &lookups, AllocationStackFilter::Application),
+            ["No application frames after filtering"]
+        );
+        assert_eq!(hotspot_stack(&[1, 5], &lookups, AllocationStackFilter::All).len(), 2);
+
+        assert_eq!(
+            primitive_stack(&[2, 5], &lookups, AllocationStackFilter::Application),
+            ["app::work (work.rs:7)"]
+        );
+        assert_eq!(
+            primitive_stack(&[2], &lookups, AllocationStackFilter::Application),
+            ["No application frames after filtering"]
+        );
+        assert_eq!(primitive_stack(&[2, 5], &lookups, AllocationStackFilter::All).len(), 2);
+    }
+}

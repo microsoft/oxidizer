@@ -188,7 +188,13 @@ fn thread_names(snapshot: &CapturedSnapshot) -> BTreeMap<ThreadId, String> {
         .collect()
 }
 
-fn thread_columns(width: u16, participant: bool, id_width: u16) -> [Column<ThreadRow>; 4] {
+fn thread_id_width(ids: impl Iterator<Item = ThreadId>) -> u16 {
+    ids.fold(10, |width, id| {
+        width.max(u16::try_from(id.get().to_string().len() + 1).expect("a u64 thread ID has at most 20 decimal digits plus the '#' prefix"))
+    })
+}
+
+fn thread_columns(width: u16, id_width: u16) -> [Column<ThreadRow>; 4] {
     [
         Column {
             heading: "ID",
@@ -196,50 +202,31 @@ fn thread_columns(width: u16, participant: bool, id_width: u16) -> [Column<Threa
             alignment: Alignment::Left,
             sortable: true,
             format: |row| format!("#{}", row.id.get()),
-            target: if participant {
-                ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Id)
-            } else {
-                ListTarget::ThreadHeader(ThreadListSort::Id)
-            },
+            target: ListTarget::ThreadHeader(ThreadListSort::Id),
         },
         Column {
             heading: "Name",
-            width: width
-                .saturating_sub(if participant { 29 } else { 35 })
-                .saturating_sub(id_width - 10)
-                .max(12),
+            width: width.saturating_sub(35).saturating_sub(id_width - 10).max(12),
             alignment: Alignment::Left,
             sortable: true,
             format: |row| if row.name.is_empty() { "-".into() } else { row.name.clone() },
-            target: if participant {
-                ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Name)
-            } else {
-                ListTarget::ThreadHeader(ThreadListSort::Name)
-            },
+            target: ListTarget::ThreadHeader(ThreadListSort::Name),
         },
         Column {
-            heading: if participant { "Objects" } else { "Retained" },
-            width: if participant { 7 } else { 9 },
+            heading: "Retained",
+            width: 9,
             alignment: Alignment::Right,
             sortable: true,
             format: |row| format_count(row.retained),
-            target: if participant {
-                ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Objects)
-            } else {
-                ListTarget::ThreadHeader(ThreadListSort::Retained)
-            },
+            target: ListTarget::ThreadHeader(ThreadListSort::Retained),
         },
         Column {
-            heading: if participant { "Events" } else { "Overwritten" },
-            width: if participant { 7 } else { 11 },
+            heading: "Overwritten",
+            width: 11,
             alignment: Alignment::Right,
             sortable: true,
             format: |row| format_count(row.lost),
-            target: if participant {
-                ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Events)
-            } else {
-                ListTarget::ThreadHeader(ThreadListSort::Overwritten)
-            },
+            target: ListTarget::ThreadHeader(ThreadListSort::Overwritten),
         },
     ]
 }
@@ -371,6 +358,7 @@ pub(super) fn draw(
     unavailable: Option<&str>,
     view: ThreadViewState,
 ) {
+    // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "Rendering into five empty rectangles is a no-op; this guard only avoids the cache lock and message setup.")]
     if areas.iter().all(|area| area.is_empty()) {
         return;
     }
@@ -389,6 +377,7 @@ fn messages(frame: &mut ratatui::Frame<'_>, areas: &[Rect; 5], from: usize, mess
         .zip(["Threads", "Operations", "Related Threads", "Objects", "Stack Trace"])
         .skip(from)
     {
+        // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Rendering a widget into an empty rectangle is a no-op, so removing this guard cannot change the terminal buffer.")]
         if !area.is_empty() {
             grid::draw_message(frame, *area, format!(" {title} "), message, false);
         }
@@ -410,6 +399,7 @@ fn draw_threads(
         .filter(|thread| names.get(&thread.id()).is_some_and(|name| name.starts_with("seismograph-monitor")))
         .count();
     let threads = grid.load(
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "This is an opaque cache namespace for the one global thread collection; any stable singleton value has identical behavior.")]
         Source::single(0),
         sort_indices(view)[0],
         view.thread_descending,
@@ -429,10 +419,8 @@ fn draw_threads(
         |left, right| compare_threads(left, right, view),
         view.thread_selected,
     );
-    let id_width = threads.rows().iter().fold(10, |width, row| {
-        width.max(u16::try_from(row.id.get().to_string().len() + 1).unwrap_or(21))
-    });
-    let columns = thread_columns(area.width, false, id_width);
+    let id_width = thread_id_width(threads.rows().iter().map(|row| row.id));
+    let columns = thread_columns(area.width, id_width);
     grid::draw(
         frame,
         mouse,
@@ -480,7 +468,7 @@ fn draw_operations(
                     label: operation_label(operation.operation()),
                     events: operation.summary().events(),
                     objects: operation.summary().objects(),
-                    threads: u64::try_from(operation.participants().len()).unwrap_or(u64::MAX),
+                    threads: u64::try_from(operation.participants().len()).expect("participant counts fit in u64 on supported targets"),
                     contention: operation.operation().is_contention(),
                 })
                 .collect()
@@ -497,6 +485,7 @@ fn draw_operations(
             title: " Operations ".into(),
             context: String::new(),
             detail: None,
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unreachable", reason = "A retained thread row is created only when its operation collection is nonempty.")]
             empty: "No operations match this thread.",
             columns: OPERATION_COLUMNS,
             sort: sort_indices(view)[1],
@@ -514,6 +503,14 @@ fn draw_operations(
         },
     );
     operations.selected(view.operation_selected).map(|row| row.operation)
+}
+
+fn operation_by_kind(thread: &Thread, operation_kind: Operation) -> &threads::ThreadOperation {
+    thread
+        .operations()
+        .iter()
+        .find(|operation| operation.operation() == operation_kind)
+        .expect("a selected operation row comes from the same thread")
 }
 
 fn draw_capture(
@@ -540,19 +537,17 @@ fn draw_capture(
         .expect("a selected thread row comes from the same thread model");
     let selected_operation = draw_operations(frame, mouse, areas[1], &mut queries.operations, thread, view);
     let Some(operation_kind) = selected_operation else {
+        // #[gamma::skip(call.replace_with_default, stmt.delete_call, literal.int_decrement, tag = "unreachable", reason = "A retained thread row is created from retained operations, so its operation collection cannot be empty.")]
         draw_empty_dependents(frame, &areas, 1);
+        // #[gamma::skip(result.ok_to_err, tag = "unreachable", reason = "This return follows the impossible empty-operation state described above.")]
         return Ok(());
     };
-    let operation = thread
-        .operations()
-        .iter()
-        .find(|operation| operation.operation() == operation_kind)
-        .expect("a selected operation row comes from the same thread");
+    let operation = operation_by_kind(thread, operation_kind);
     let operation_index = Operation::ALL
-        .iter()
-        .position(|operation| *operation == operation_kind)
+        .binary_search(&operation_kind)
         .expect("a selected thread operation belongs to the operation catalog");
-    let participant_source = Source::pair(thread_id.get(), u64::try_from(operation_index).unwrap_or(u64::MAX));
+    let operation_index = u64::try_from(operation_index).expect("the operation catalog length fits in u64");
+    let participant_source = Source::pair(thread_id.get(), operation_index);
     let participants = queries.participants.load(
         participant_source,
         sort_indices(view)[2],
@@ -575,7 +570,9 @@ fn draw_capture(
     );
     let selected_participant = draw_participants(frame, mouse, areas[2], &participants, operation_kind, view);
     let Some(participant_id) = selected_participant else {
+        // #[gamma::skip(literal.int_decrement, literal.int_to_zero, tag = "unreachable", reason = "A retained operation row is built from at least one participating thread.")]
         draw_empty_dependents(frame, &areas, 2);
+        // #[gamma::skip(result.ok_to_err, tag = "unreachable", reason = "This return follows the impossible empty-participant state described above.")]
         return Ok(());
     };
     let participant = operation
@@ -583,10 +580,12 @@ fn draw_capture(
         .iter()
         .find(|participant| participant.thread_id() == participant_id)
         .expect("a selected participant row comes from the same operation");
+    // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "Source values form only an opaque equality key for cached object rows; reversing every component is a bijection and preserves cache identity and invalidation.")]
     let object_source = Source::values([
         thread_id.get(),
-        u64::try_from(operation_index).unwrap_or(u64::MAX),
+        operation_index,
         participant_id.get(),
+        // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "This final value is an opaque namespace discriminator for object rows; any stable value preserves cache identity.")]
         0,
     ]);
     let selected_object = draw_objects(frame, mouse, areas[3], &mut queries.objects, participant, object_source, view);
@@ -611,6 +610,7 @@ fn draw_capture(
             view,
         )?;
     } else {
+        // #[gamma::skip(call.replace_with_default, stmt.delete_call, literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, tag = "unreachable", reason = "A retained participant row is built from at least one shared retained object.")]
         draw_empty_dependents(frame, &areas, 3);
     }
     Ok(())
@@ -624,9 +624,7 @@ fn draw_participants(
     operation: Operation,
     view: ThreadViewState,
 ) -> Option<ThreadId> {
-    let participant_width = participants.rows().iter().fold(10, |width, row| {
-        width.max(u16::try_from(row.id.get().to_string().len() + 1).unwrap_or(21))
-    });
+    let participant_width = thread_id_width(participants.rows().iter().map(|row| row.id));
     let columns = participant_columns(area.width, participant_width);
     grid::draw(
         frame,
@@ -694,6 +692,7 @@ fn draw_objects(
             title: " Objects ".into(),
             context: String::new(),
             detail: None,
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unreachable", reason = "A participant row is created only when its shared retained object collection is nonempty.")]
             empty: "No shared retained objects.",
             columns: OBJECT_COLUMNS,
             sort: sort_indices(view)[3],
@@ -739,6 +738,7 @@ fn draw_selected_stacks(
     object: &seismograph_model::threads::RelatedObject,
     view: ThreadViewState,
 ) -> Result<(), String> {
+    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Reloading the same selected object's immutable stack details changes only cache work, not rendered content.")]
     if queries.detail.as_ref().is_none_or(|(cached, _)| cached != &key) {
         let allocation = matches!(key.object, ObjectIdentity::Allocation(_));
         let load = |group: Option<(u64, Option<StackId>)>| {
@@ -750,6 +750,7 @@ fn draw_selected_stacks(
             key,
             InteractionStacks {
                 own: load(top_stack(object.own_stacks()))?,
+                // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "After the selected-thread stack loaded from this snapshot's filter index, loading the related stack from the same immutable index cannot newly fail.")]
                 related: load(top_stack(object.related_stacks()))?,
             },
         ));
@@ -799,4 +800,959 @@ fn draw_stacks(frame: &mut ratatui::Frame<'_>, area: Rect, stacks: &InteractionS
         ),
         area,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+    use seismograph::recorder::thread::ThreadLog;
+    use seismograph::snapshot::{DecodedSnapshot, Symbol};
+
+    use super::*;
+
+    fn view() -> ThreadViewState {
+        ThreadViewState {
+            focus: ThreadFocus::Threads,
+            thread_selected: 0,
+            thread_sort: ThreadListSort::Id,
+            thread_descending: false,
+            operation_selected: 0,
+            operation_sort: ThreadOperationSort::Operation,
+            operation_descending: false,
+            participant_selected: 0,
+            participant_sort: ThreadParticipantSort::Id,
+            participant_descending: false,
+            object_selected: 0,
+            object_sort: ThreadObjectSort::Object,
+            object_descending: false,
+            stack_scroll: 0,
+            stack_filter: super::super::data::AllocationStackFilter::Application,
+        }
+    }
+
+    fn snapshot() -> Box<CapturedSnapshot> {
+        let event = |thread, sequence, kind, object, stack| Event {
+            thread_id: ThreadId::new(thread),
+            sequence: EventSequence::new(sequence),
+            timestamp: EventTimestamp::from_ticks(sequence),
+            kind,
+            payload: EventPayload::Object(ObjectId::new(object)),
+            call_stack: vec![Address::new(stack)],
+        };
+        super::super::snapshot::prepare(DecodedSnapshot {
+            events: Events {
+                total_events: 5,
+                lost_events: 1,
+                threads: vec![
+                    ThreadLog {
+                        thread_id: ThreadId::new(1),
+                        total_events: 2,
+                        name: "producer".into(),
+                        ..ThreadLog::default()
+                    },
+                    ThreadLog {
+                        thread_id: ThreadId::new(2),
+                        total_events: 2,
+                        name: "consumer".into(),
+                        ..ThreadLog::default()
+                    },
+                    ThreadLog {
+                        thread_id: ThreadId::new(3),
+                        total_events: 1,
+                        name: "seismograph-monitor-reader".into(),
+                        ..ThreadLog::default()
+                    },
+                ],
+                events: vec![
+                    event(1, 1, EventKind::ArcClone, 7, 0x1000),
+                    event(2, 2, EventKind::ArcDeref, 7, 0x2000),
+                    event(1, 3, EventKind::ArcDrop, 7, 0x1000),
+                    event(2, 4, EventKind::ArcDrop, 7, 0x2000),
+                    event(3, 5, EventKind::MutexAccess, 8, 0x3000),
+                ],
+                ..Events::default()
+            },
+            symbols: vec![
+                Symbol {
+                    address: Address::new(0x1000),
+                    name: Some("app::produce".into()),
+                    filename: Some("src/producer.rs".into()),
+                    line: Some(10),
+                    column: None,
+                },
+                Symbol {
+                    address: Address::new(0x2000),
+                    name: Some("app::consume".into()),
+                    filename: Some("src/consumer.rs".into()),
+                    line: Some(20),
+                    column: None,
+                },
+            ],
+            ..DecodedSnapshot::default()
+        })
+        .unwrap()
+    }
+
+    fn empty_snapshot() -> Box<CapturedSnapshot> {
+        super::super::snapshot::prepare(DecodedSnapshot::default()).unwrap()
+    }
+
+    fn stack_snapshot() -> Box<CapturedSnapshot> {
+        let event = |sequence, stack| Event {
+            thread_id: ThreadId::new(1),
+            sequence: EventSequence::new(sequence),
+            timestamp: EventTimestamp::from_ticks(sequence),
+            kind: EventKind::ArcClone,
+            payload: EventPayload::Object(ObjectId::new(7)),
+            call_stack: vec![Address::new(stack)],
+        };
+        super::super::snapshot::prepare(DecodedSnapshot {
+            events: Events {
+                total_events: 3,
+                threads: vec![ThreadLog {
+                    thread_id: ThreadId::new(1),
+                    total_events: 3,
+                    name: "worker".into(),
+                    ..ThreadLog::default()
+                }],
+                events: vec![event(1, 0x1000), event(2, 0x2000), event(3, 0x2000)],
+                ..Events::default()
+            },
+            symbols: vec![
+                Symbol {
+                    address: Address::new(0x1000),
+                    name: Some("app::less_frequent".into()),
+                    filename: Some("src/worker.rs".into()),
+                    line: Some(10),
+                    column: None,
+                },
+                Symbol {
+                    address: Address::new(0x2000),
+                    name: Some("app::most_frequent".into()),
+                    filename: Some("src/worker.rs".into()),
+                    line: Some(20),
+                    column: None,
+                },
+            ],
+            ..DecodedSnapshot::default()
+        })
+        .unwrap()
+    }
+
+    fn navigation_snapshot() -> Box<CapturedSnapshot> {
+        let event = |thread, sequence, kind, object, stack| Event {
+            thread_id: ThreadId::new(thread),
+            sequence: EventSequence::new(sequence),
+            timestamp: EventTimestamp::from_ticks(sequence),
+            kind,
+            payload: EventPayload::Object(ObjectId::new(object)),
+            call_stack: vec![Address::new(stack)],
+        };
+        super::super::snapshot::prepare(DecodedSnapshot {
+            events: Events {
+                total_events: 8,
+                threads: vec![
+                    ThreadLog {
+                        thread_id: ThreadId::new(1),
+                        total_events: 5,
+                        name: "zeta".into(),
+                        ..ThreadLog::default()
+                    },
+                    ThreadLog {
+                        thread_id: ThreadId::new(2),
+                        total_events: 3,
+                        name: "alpha".into(),
+                        ..ThreadLog::default()
+                    },
+                ],
+                events: vec![
+                    event(1, 1, EventKind::ArcClone, 7, 0x1000),
+                    event(1, 2, EventKind::ArcClone, 7, 0x1000),
+                    event(1, 3, EventKind::ArcClone, 8, 0x2000),
+                    event(1, 4, EventKind::ArcDrop, 7, 0x5000),
+                    event(1, 5, EventKind::ArcDrop, 8, 0x6000),
+                    event(2, 6, EventKind::ArcDeref, 7, 0x3000),
+                    event(2, 7, EventKind::ArcDeref, 8, 0x4000),
+                    event(2, 8, EventKind::ArcDeref, 8, 0x4000),
+                ],
+                ..Events::default()
+            },
+            symbols: [
+                (0x1000, "app::clone_seven"),
+                (0x2000, "app::clone_eight"),
+                (0x3000, "app::consume_seven"),
+                (0x4000, "app::consume_eight"),
+                (0x5000, "app::drop_seven"),
+                (0x6000, "app::drop_eight"),
+            ]
+            .into_iter()
+            .map(|(address, name)| Symbol {
+                address: Address::new(address),
+                name: Some(name.into()),
+                filename: Some("src/navigation.rs".into()),
+                line: Some(u32::try_from(address / 0x1000).unwrap()),
+                column: None,
+            })
+            .collect(),
+            ..DecodedSnapshot::default()
+        })
+        .unwrap()
+    }
+
+    fn contention_snapshot() -> Box<CapturedSnapshot> {
+        let event = |sequence, kind| Event {
+            thread_id: ThreadId::new(1),
+            sequence: EventSequence::new(sequence),
+            timestamp: EventTimestamp::from_ticks(sequence),
+            kind,
+            payload: EventPayload::Object(ObjectId::new(9)),
+            call_stack: vec![Address::new(0x9000)],
+        };
+        super::super::snapshot::prepare(DecodedSnapshot {
+            events: Events {
+                total_events: 2,
+                threads: vec![ThreadLog {
+                    thread_id: ThreadId::new(1),
+                    total_events: 2,
+                    name: "locker".into(),
+                    ..ThreadLog::default()
+                }],
+                events: vec![event(1, EventKind::MutexAccess), event(2, EventKind::MutexContention)],
+                ..Events::default()
+            },
+            ..DecodedSnapshot::default()
+        })
+        .unwrap()
+    }
+
+    fn output(terminal: &Terminal<TestBackend>) -> String {
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
+    fn areas(width: u16) -> [Rect; 5] {
+        [
+            Rect::new(0, 0, width, 5),
+            Rect::new(0, 5, width, 5),
+            Rect::new(0, 10, width, 5),
+            Rect::new(0, 15, width, 5),
+            Rect::new(0, 20, width, 8),
+        ]
+    }
+
+    fn fingerprint(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+
+    fn thread_row(id: u64, name: &str, retained: u64, lost: u64) -> ThreadRow {
+        ThreadRow {
+            id: ThreadId::new(id),
+            name: name.into(),
+            retained,
+            lost,
+        }
+    }
+
+    fn operation_row(label: &'static str, events: u64, objects: u64, threads: u64) -> OperationRow {
+        OperationRow {
+            operation: Operation::ArcClone,
+            label,
+            events,
+            objects,
+            threads,
+            contention: false,
+        }
+    }
+
+    fn participant_row(id: u64, name: &str, objects: u64, events: u64) -> ParticipantRow {
+        ParticipantRow {
+            id: ThreadId::new(id),
+            name: name.into(),
+            objects,
+            events,
+            is_self: false,
+        }
+    }
+
+    fn object_row(numeric: u64, own: u64, related: u64, total: u64) -> ObjectRow {
+        ObjectRow {
+            identity: ObjectIdentity::Address(ObjectId::new(numeric)),
+            numeric,
+            own,
+            related,
+            total,
+        }
+    }
+
+    #[test]
+    fn sort_indices_cover_every_visible_column() {
+        let mut state = view();
+        let thread_sorts = [
+            ThreadListSort::Id,
+            ThreadListSort::Name,
+            ThreadListSort::Retained,
+            ThreadListSort::Overwritten,
+        ];
+        let operation_sorts = [
+            ThreadOperationSort::Operation,
+            ThreadOperationSort::Events,
+            ThreadOperationSort::Objects,
+            ThreadOperationSort::Threads,
+        ];
+        let participant_sorts = [
+            ThreadParticipantSort::Id,
+            ThreadParticipantSort::Name,
+            ThreadParticipantSort::Objects,
+            ThreadParticipantSort::Events,
+        ];
+        let object_sorts = [
+            ThreadObjectSort::Object,
+            ThreadObjectSort::Own,
+            ThreadObjectSort::Related,
+            ThreadObjectSort::Total,
+        ];
+        let mut observed = Vec::new();
+        for index in 0..4 {
+            state.thread_sort = thread_sorts[index];
+            state.operation_sort = operation_sorts[index];
+            state.participant_sort = participant_sorts[index];
+            state.object_sort = object_sorts[index];
+            observed.push(sort_indices(state));
+        }
+        assert_eq!(observed, [[0, 0, 0, 0], [1, 1, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]]);
+    }
+
+    #[test]
+    fn thread_and_operation_comparators_follow_selected_columns() {
+        let mut state = view();
+        let left = thread_row(1, "alpha", 2, 3);
+        for (sort, right) in [
+            ThreadListSort::Id,
+            ThreadListSort::Name,
+            ThreadListSort::Retained,
+            ThreadListSort::Overwritten,
+        ]
+        .into_iter()
+        .zip([
+            thread_row(2, "alpha", 2, 3),
+            thread_row(2, "beta", 2, 3),
+            thread_row(2, "alpha", 3, 3),
+            thread_row(2, "alpha", 2, 4),
+        ]) {
+            state.thread_sort = sort;
+            assert_eq!(compare_threads(&left, &right, state), Ordering::Less);
+        }
+
+        let left = operation_row("a", 1, 2, 3);
+        for (sort, right) in [
+            ThreadOperationSort::Operation,
+            ThreadOperationSort::Events,
+            ThreadOperationSort::Objects,
+            ThreadOperationSort::Threads,
+        ]
+        .into_iter()
+        .zip([
+            operation_row("b", 1, 2, 3),
+            operation_row("b", 2, 2, 3),
+            operation_row("b", 1, 3, 3),
+            operation_row("b", 1, 2, 4),
+        ]) {
+            state.operation_sort = sort;
+            assert_eq!(compare_operations(&left, &right, state), Ordering::Less);
+        }
+
+        state.thread_sort = ThreadListSort::Name;
+        state.thread_descending = true;
+        assert_eq!(
+            compare_threads(&thread_row(1, "same", 0, 0), &thread_row(2, "same", 0, 0), state),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_threads(&thread_row(1, "alpha", 0, 0), &thread_row(2, "beta", 0, 0), state),
+            Ordering::Greater
+        );
+        state.thread_descending = false;
+        assert_eq!(
+            compare_threads(&thread_row(1, "same", 0, 0), &thread_row(2, "same", 0, 0), state),
+            Ordering::Less
+        );
+        state.thread_sort = ThreadListSort::Retained;
+        state.thread_descending = true;
+        assert_eq!(
+            compare_threads(&thread_row(1, "left", 5, 0), &thread_row(2, "right", 5, 0), state),
+            Ordering::Less
+        );
+    }
+
+    #[test]
+    fn participant_and_object_comparators_follow_selected_columns() {
+        let mut state = view();
+        let left = participant_row(1, "a", 2, 3);
+        for (sort, right) in [
+            ThreadParticipantSort::Id,
+            ThreadParticipantSort::Name,
+            ThreadParticipantSort::Objects,
+            ThreadParticipantSort::Events,
+        ]
+        .into_iter()
+        .zip([
+            participant_row(2, "a", 2, 3),
+            participant_row(2, "b", 2, 3),
+            participant_row(2, "a", 3, 3),
+            participant_row(2, "a", 2, 4),
+        ]) {
+            state.participant_sort = sort;
+            assert_eq!(compare_participants(&left, &right, state), Ordering::Less);
+        }
+
+        let left = object_row(1, 2, 3, 4);
+        for (sort, right) in [
+            ThreadObjectSort::Object,
+            ThreadObjectSort::Own,
+            ThreadObjectSort::Related,
+            ThreadObjectSort::Total,
+        ]
+        .into_iter()
+        .zip([
+            object_row(2, 2, 3, 4),
+            object_row(2, 3, 3, 4),
+            object_row(2, 2, 4, 4),
+            object_row(2, 2, 3, 5),
+        ]) {
+            state.object_sort = sort;
+            assert_eq!(compare_objects(&left, &right, state), Ordering::Less);
+        }
+
+        state.participant_sort = ThreadParticipantSort::Name;
+        state.participant_descending = true;
+        assert_eq!(
+            compare_participants(&participant_row(1, "same", 0, 0), &participant_row(2, "same", 0, 0), state),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_participants(&participant_row(1, "alpha", 0, 0), &participant_row(2, "beta", 0, 0), state),
+            Ordering::Greater
+        );
+        state.participant_descending = false;
+        assert_eq!(
+            compare_participants(&participant_row(1, "same", 0, 0), &participant_row(2, "same", 0, 0), state),
+            Ordering::Less
+        );
+        state.participant_sort = ThreadParticipantSort::Objects;
+        state.participant_descending = true;
+        assert_eq!(
+            compare_participants(&participant_row(1, "left", 5, 0), &participant_row(2, "right", 5, 0), state),
+            Ordering::Less
+        );
+    }
+
+    #[test]
+    fn thread_and_participant_columns_preserve_labels_widths_targets_and_formatting() {
+        let thread = ThreadRow {
+            id: ThreadId::new(42),
+            name: String::new(),
+            retained: 12,
+            lost: 3,
+        };
+        let columns = thread_columns(100, 10);
+        assert_eq!(
+            columns.iter().map(|column| column.heading).collect::<Vec<_>>(),
+            ["ID", "Name", "Retained", "Overwritten"]
+        );
+        assert_eq!(columns.iter().map(|column| column.width).collect::<Vec<_>>(), [10, 65, 9, 11]);
+        assert_eq!(thread_columns(0, 10)[1].width, 12);
+        assert!(columns.iter().all(|column| column.sortable));
+        assert_eq!(
+            columns.iter().map(|column| (column.format)(&thread)).collect::<Vec<_>>(),
+            ["#42", "-", "12", "3"]
+        );
+        assert!(matches!(columns[0].target, ListTarget::ThreadHeader(ThreadListSort::Id)));
+        assert!(matches!(columns[1].target, ListTarget::ThreadHeader(ThreadListSort::Name)));
+        assert!(matches!(columns[2].target, ListTarget::ThreadHeader(ThreadListSort::Retained)));
+        assert!(matches!(columns[3].target, ListTarget::ThreadHeader(ThreadListSort::Overwritten)));
+
+        let participant = ParticipantRow {
+            id: ThreadId::new(7),
+            name: "worker".into(),
+            objects: 4,
+            events: 9,
+            is_self: true,
+        };
+        let columns = participant_columns(100, 10);
+        assert_eq!(
+            columns.iter().map(|column| column.heading).collect::<Vec<_>>(),
+            ["ID", "Name", "Objects", "Events"]
+        );
+        assert_eq!(columns.iter().map(|column| column.width).collect::<Vec<_>>(), [10, 71, 7, 7]);
+        assert_eq!(participant_columns(0, 10)[1].width, 12);
+        assert!(columns.iter().all(|column| column.sortable));
+        assert_eq!(
+            columns.iter().map(|column| (column.format)(&participant)).collect::<Vec<_>>(),
+            ["#7", "worker (self)", "4", "9"]
+        );
+        assert!(matches!(
+            columns[0].target,
+            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Id)
+        ));
+        assert!(matches!(
+            columns[1].target,
+            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Name)
+        ));
+        assert!(matches!(
+            columns[2].target,
+            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Objects)
+        ));
+        assert!(matches!(
+            columns[3].target,
+            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Events)
+        ));
+
+        let unnamed = ParticipantRow {
+            name: String::new(),
+            is_self: false,
+            ..participant
+        };
+        assert_eq!((columns[1].format)(&unnamed), "-");
+        assert_eq!(thread_id_width([ThreadId::new(1), ThreadId::new(u64::MAX)].into_iter()), 21);
+    }
+
+    #[test]
+    fn relationship_labels_cover_all_operation_families() {
+        assert!(relationship_label(Operation::Allocation).contains("resized or deallocated"));
+        assert!(relationship_label(Operation::Deallocation).contains("created or resized"));
+        for (operation, family) in [
+            (Operation::Reallocation, "allocation"),
+            (Operation::ArcClone, "Arc"),
+            (Operation::MutexAccess, "Mutex"),
+            (Operation::RwLockReadAccess, "RwLock"),
+            (Operation::BarrierAccess, "Barrier"),
+            (Operation::CondvarAccess, "Condvar"),
+            (Operation::NotifyAccess, "Notify"),
+            (Operation::OnceAccess, "once-initialized"),
+            (Operation::ChannelSend, "Channel"),
+            (Operation::LockPoisoned, "Mutex or RwLock"),
+        ] {
+            assert!(relationship_label(operation).contains(family), "{operation:?}");
+        }
+    }
+
+    #[test]
+    fn thread_rendering_exposes_relationship_navigation_stacks_and_hidden_sources() {
+        let snapshot = snapshot();
+        let areas = areas(110);
+        let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
+            .unwrap();
+        let rendered = output(&terminal);
+        assert_eq!(fingerprint(&rendered), 2_647_561_211_225_053_012);
+        assert!(rendered.contains("Threads"));
+        assert!(rendered.contains("1 telemetry sources hidden"));
+        assert!(rendered.contains("producer"));
+        assert!(rendered.contains("Arc clone"));
+        assert!(rendered.contains("observed on the same Arc objects"));
+        assert!(rendered.contains("consumer"));
+        assert!(rendered.contains("0000000000000007"));
+        assert!(rendered.contains("Selected thread operation"));
+        assert!(rendered.contains("Related thread operation"));
+        assert!(rendered.contains("app::produce"));
+        assert_eq!(total(&snapshot, ThreadFocus::Threads), 2);
+        assert!(total(&snapshot, ThreadFocus::Operations) > 0);
+
+        let names = thread_names(&snapshot);
+        assert_eq!(names.get(&ThreadId::new(1)).map(String::as_str), Some("producer"));
+        assert!(!names.contains_key(&ThreadId::new(99)));
+    }
+
+    #[test]
+    fn empty_capture_and_default_prompt_render_exact_dependent_messages() {
+        let snapshot = empty_snapshot();
+        for focus in [
+            ThreadFocus::Threads,
+            ThreadFocus::Operations,
+            ThreadFocus::Participants,
+            ThreadFocus::Objects,
+        ] {
+            assert_eq!(total(&snapshot, focus), 0);
+        }
+        let areas = areas(80);
+        let mut terminal = Terminal::new(TestBackend::new(80, 28)).unwrap();
+        terminal
+            .draw(|frame| {
+                assert_eq!(draw_capture(frame, &MouseRows::default(), areas, &snapshot, view()), Ok(()));
+            })
+            .unwrap();
+        let rendered = output(&terminal);
+        for message in [
+            "No retained thread activity.",
+            "No operations match this thread.",
+            "No related retained thread activity for these objects.",
+            "No shared retained objects.",
+            "Select retained activity to inspect its stack.",
+        ] {
+            assert!(rendered.contains(message), "{message}");
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 4)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &MouseRows::default(),
+                    [
+                        Rect::new(0, 0, 80, 4),
+                        Rect::default(),
+                        Rect::default(),
+                        Rect::default(),
+                        Rect::default(),
+                    ],
+                    None,
+                    None,
+                    view(),
+                );
+            })
+            .unwrap();
+        assert!(output(&terminal).contains("Capture a snapshot to inspect thread activity."));
+    }
+
+    #[test]
+    fn dependent_messages_start_at_the_requested_nonempty_panel_and_are_not_focused() {
+        let areas = [
+            Rect::new(0, 0, 80, 4),
+            Rect::new(0, 4, 80, 4),
+            Rect::default(),
+            Rect::new(0, 8, 80, 4),
+            Rect::new(0, 12, 80, 4),
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        terminal.draw(|frame| messages(frame, &areas, 2, "dependent unavailable")).unwrap();
+        let rendered = output(&terminal);
+        assert!(!rendered.contains("Threads"));
+        assert!(!rendered.contains("Operations"));
+        assert!(!rendered.contains("Related Threads"));
+        assert!(rendered.contains("Objects"));
+        assert!(rendered.contains("Stack Trace"));
+        assert_eq!(rendered.matches("dependent unavailable").count(), 2);
+        assert_eq!(terminal.backend().buffer()[(0, 8)].style().fg, Some(Color::DarkGray));
+        assert_eq!(terminal.backend().buffer()[(0, 12)].style().fg, Some(Color::DarkGray));
+
+        terminal.draw(|frame| draw_empty_dependents(frame, &areas, 2)).unwrap();
+        let rendered = output(&terminal);
+        assert!(!rendered.contains("No operations match this thread."));
+        assert!(!rendered.contains("No related retained thread activity"));
+        assert!(rendered.contains("No shared retained objects."));
+        assert!(rendered.contains("Select retained activity to inspect its stack."));
+    }
+
+    #[test]
+    fn cached_thread_and_operation_tables_refresh_when_sort_changes() {
+        let snapshot = navigation_snapshot();
+        let areas = areas(120);
+        let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
+
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
+            .unwrap();
+        let rendered = output(&terminal);
+        assert!(rendered.contains("app::clone_seven"));
+        assert!(rendered.contains("ID▲"));
+        assert!(rendered.contains("Operation▲"));
+        assert!(rendered.contains("Object▲"));
+
+        let mut state = view();
+        state.thread_sort = ThreadListSort::Name;
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
+            .unwrap();
+        let rendered = output(&terminal);
+        assert!(rendered.contains("Arc deref"));
+        assert!(rendered.contains("Name▲"));
+
+        let thread = snapshot.model().threads().get(ThreadId::new(1)).unwrap();
+        let mut operation_grid = Grid::default();
+        terminal
+            .draw(|frame| {
+                assert_eq!(
+                    draw_operations(
+                        frame,
+                        &MouseRows::default(),
+                        Rect::new(0, 0, 120, 8),
+                        &mut operation_grid,
+                        thread,
+                        view(),
+                    ),
+                    Some(Operation::ArcClone)
+                );
+            })
+            .unwrap();
+        state = view();
+        state.operation_sort = ThreadOperationSort::Events;
+        terminal
+            .draw(|frame| {
+                assert_eq!(
+                    draw_operations(
+                        frame,
+                        &MouseRows::default(),
+                        Rect::new(0, 0, 120, 8),
+                        &mut operation_grid,
+                        thread,
+                        state,
+                    ),
+                    Some(Operation::ArcDrop)
+                );
+            })
+            .unwrap();
+        assert!(output(&terminal).contains("Events▲"));
+
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
+            .unwrap();
+        assert!(output(&terminal).contains("app::drop_seven"));
+    }
+
+    #[test]
+    fn cached_participant_and_object_tables_refresh_when_sort_changes() {
+        let snapshot = navigation_snapshot();
+        let areas = areas(120);
+        let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
+
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
+            .unwrap();
+        let mut state = view();
+        state.participant_sort = ThreadParticipantSort::Name;
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rendered = output(&terminal);
+        assert!(rendered.contains("Name▲"));
+        let participant_row = buffer
+            .content()
+            .chunks(usize::from(buffer.area.width))
+            .nth(12)
+            .unwrap()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(participant_row.contains("#2"));
+        assert!(participant_row.contains("alpha"));
+
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
+            .unwrap();
+        state = view();
+        state.object_sort = ThreadObjectSort::Own;
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
+            .unwrap();
+        let rendered = output(&terminal);
+        assert!(rendered.contains("object 0x0000000000000008"));
+        assert!(rendered.contains("app::clone_eight"));
+        assert!(rendered.contains("Own▲"));
+
+        let thread = snapshot.model().threads().get(ThreadId::new(1)).unwrap();
+        let participant = operation_by_kind(thread, Operation::ArcClone)
+            .participants()
+            .iter()
+            .find(|participant| participant.is_self())
+            .unwrap();
+        let mut object_grid = Grid::default();
+        terminal
+            .draw(|frame| {
+                assert_eq!(
+                    draw_objects(
+                        frame,
+                        &MouseRows::default(),
+                        Rect::new(0, 0, 120, 8),
+                        &mut object_grid,
+                        participant,
+                        Source::single(99),
+                        view(),
+                    ),
+                    Some(ObjectIdentity::Address(ObjectId::new(7)))
+                );
+            })
+            .unwrap();
+        let mut objects_by_own = view();
+        objects_by_own.object_sort = ThreadObjectSort::Own;
+        terminal
+            .draw(|frame| {
+                assert_eq!(
+                    draw_objects(
+                        frame,
+                        &MouseRows::default(),
+                        Rect::new(0, 0, 120, 8),
+                        &mut object_grid,
+                        participant,
+                        Source::single(99),
+                        objects_by_own,
+                    ),
+                    Some(ObjectIdentity::Address(ObjectId::new(8)))
+                );
+            })
+            .unwrap();
+        assert!(output(&terminal).contains("Own▲"));
+    }
+
+    #[test]
+    fn selected_operation_uses_its_matching_relationship_and_stack() {
+        let snapshot = navigation_snapshot();
+        let thread = snapshot.model().threads().get(ThreadId::new(1)).unwrap();
+        let mut operations = thread
+            .operations()
+            .iter()
+            .map(seismograph_model::threads::ThreadOperation::operation)
+            .collect::<Vec<_>>();
+        for operation in &operations {
+            assert_eq!(operation_by_kind(thread, *operation).operation(), *operation);
+        }
+        operations.sort_unstable_by_key(|operation| operation_label(*operation));
+        let operation_index = operations.iter().position(|operation| *operation == Operation::ArcDrop).unwrap();
+        let mut state = view();
+        state.operation_selected = operation_index;
+        let areas = areas(120);
+        let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let selected_stack_row = buffer
+            .content()
+            .chunks(usize::from(buffer.area.width))
+            .nth(22)
+            .unwrap()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(selected_stack_row.contains("app::drop_seven"));
+    }
+
+    #[test]
+    fn contention_operations_are_highlighted_without_highlighting_other_operations() {
+        let snapshot = contention_snapshot();
+        let thread = snapshot.model().threads().get(ThreadId::new(1)).unwrap();
+        let mut grid = Grid::default();
+        let mut terminal = Terminal::new(TestBackend::new(100, 8)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_operations(frame, &MouseRows::default(), Rect::new(0, 0, 100, 8), &mut grid, thread, view());
+            })
+            .unwrap();
+        let colors = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter_map(|cell| cell.style().fg)
+            .collect::<Vec<_>>();
+        assert!(colors.contains(&Color::Yellow));
+        assert!(colors.iter().any(|color| *color != Color::Yellow));
+    }
+
+    #[test]
+    fn cache_failures_are_reported_instead_of_panicking() {
+        let snapshot = empty_snapshot();
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = snapshot.ui.threads.lock().unwrap();
+            panic!("poison thread query cache");
+        }));
+        let mut terminal = Terminal::new(TestBackend::new(80, 28)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas(80), Some(&snapshot), None, view()))
+            .unwrap();
+        let rendered = output(&terminal);
+        assert!(rendered.contains("The thread cache is unavailable after a panic:"));
+        assert_eq!(rendered.matches("The thread cache is unavailable").count(), 5);
+        assert_eq!(total(&snapshot, ThreadFocus::Threads), 0);
+    }
+
+    #[test]
+    fn missing_capture_index_reports_stack_loading_failure_in_every_panel() {
+        let mut snapshot = snapshot();
+        snapshot.filter_index = None;
+        let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas(110), Some(&snapshot), None, view()))
+            .unwrap();
+        let rendered = output(&terminal);
+        assert_eq!(rendered.matches("This snapshot has no capture model.").count(), 5);
+    }
+
+    #[test]
+    fn top_stack_uses_the_most_frequent_stack_and_stack_scrolling_clamps_to_content() {
+        let snapshot = stack_snapshot();
+        let thread = snapshot.model().threads().get(ThreadId::new(1)).unwrap();
+        let operation = thread
+            .operations()
+            .iter()
+            .find(|operation| operation.operation() == Operation::ArcClone)
+            .unwrap();
+        let participant = operation.participants().iter().find(|participant| participant.is_self()).unwrap();
+        let object = participant
+            .objects()
+            .iter()
+            .find(|object| object.identity() == &ObjectIdentity::Address(ObjectId::new(7)))
+            .unwrap();
+        assert_eq!(top_stack(&[]), None);
+        let (events, stack_id) = top_stack(object.own_stacks()).unwrap();
+        assert_eq!(events, 2);
+        let stack_id = stack_id.unwrap();
+        assert_eq!(snapshot.model().capture().stack(&stack_id).unwrap(), [Address::new(0x2000)]);
+
+        let detail = primitive_ui::selected_frames(&snapshot, Some(&stack_id), false).unwrap();
+        let stacks = InteractionStacks {
+            own: Some((events, detail)),
+            related: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+        terminal
+            .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 80, 6), &stacks, 7, view()))
+            .unwrap();
+        let rendered = output(&terminal);
+        assert!(rendered.contains("Selected thread operation · 2 event(s)"));
+        assert!(rendered.contains("app::most_frequent"));
+        assert!(rendered.contains("Related thread operation · 0 event(s)"));
+        assert!(!rendered.contains("Backtraces were not captured."));
+
+        let mut scrolled = view();
+        scrolled.stack_scroll = usize::MAX;
+        terminal
+            .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 80, 6), &stacks, 7, scrolled))
+            .unwrap();
+        let rendered = output(&terminal);
+        assert!(!rendered.contains("Selected thread operation · 2 event(s)"));
+        assert!(rendered.contains("app::most_frequent"));
+        assert!(rendered.contains("Related thread operation · 0 event(s)"));
+        assert!(rendered.contains("Backtraces were not captured."));
+    }
+
+    #[test]
+    fn thread_unavailable_message_fills_all_panels() {
+        let areas = [
+            Rect::new(0, 0, 80, 4),
+            Rect::new(0, 4, 80, 4),
+            Rect::new(0, 8, 80, 4),
+            Rect::new(0, 12, 80, 4),
+            Rect::new(0, 16, 80, 4),
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, None, Some("capture failed"), view()))
+            .unwrap();
+        let rendered = output(&terminal);
+        assert_eq!(fingerprint(&rendered), 17_894_151_916_141_393_564);
+        assert_eq!(rendered.matches("capture failed").count(), 5);
+    }
 }

@@ -595,10 +595,12 @@ impl std::error::Error for Error {
 }
 
 fn set_recording(io: &MonitorIo, descriptor: &MonitorDescriptor, configuration: RecordingConfiguration) -> Result<(), Error> {
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests inject command failures; the diff selector cannot associate this private adapter")]
     match command(io, descriptor, &Request::SetRecording(configuration))? {
         Response::Acknowledged => {}
         _ => return Err(Error::UnexpectedResponse),
     }
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests inject readback failures; the diff selector cannot associate this private adapter")]
     if handshake(io, descriptor)? != configuration {
         return Err(Error::ConfigurationMismatch);
     }
@@ -607,8 +609,11 @@ fn set_recording(io: &MonitorIo, descriptor: &MonitorDescriptor, configuration: 
 
 fn handshake(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<RecordingConfiguration, Error> {
     let mut stream = connect(io, descriptor)?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests cover handshake write failures; the diff selector cannot associate this private adapter")]
     write_request(&mut stream, 1, &Request::Hello).map_err(Error::Protocol)?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests cover malformed handshake responses; the diff selector cannot associate this private adapter")]
     let response = match read_control_response(&mut stream).map_err(Error::Protocol)? {
+        // #[gamma::skip(match_guard.always_true, tag = "timeout", reason = "the wrong-instance integration test rejects this mutation, but the campaign exceeded its per-mutant timeout")]
         (1, Response::Hello { instance_id, recording }) if instance_id == descriptor.instance_id => Ok(recording),
         (_, Response::Error(message)) => Err(Error::Remote(message)),
         _ => Err(Error::UnexpectedResponse),
@@ -622,11 +627,15 @@ fn handshake(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<Recording
 
 fn command(io: &MonitorIo, descriptor: &MonitorDescriptor, request: &Request) -> Result<Response, Error> {
     let mut stream = connected_stream(io, descriptor)?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests inject command write failures; the diff selector cannot associate this private adapter")]
     write_request(&mut stream, 2, request).map_err(Error::Protocol)?;
     let snapshot = matches!(request, Request::CaptureSnapshot(_));
+    // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, reason = "snapshot integration tests require the unbounded snapshot response path; the diff selector cannot associate this private adapter")]
     if snapshot {
+        // #[gamma::skip(try.propagate_to_unwrap, reason = "unit tests inject read-timeout setup failures; the diff selector cannot associate this private adapter")]
         stream.set_read_timeout(None).map_err(Error::Io)?;
     }
+    // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, try.propagate_to_unwrap, reason = "tests distinguish large snapshot reads from bounded control reads and malformed frames; the diff selector cannot associate this private adapter")]
     let (request_id, response) = if snapshot {
         read_response(&mut stream)
     } else {
@@ -636,6 +645,7 @@ fn command(io: &MonitorIo, descriptor: &MonitorDescriptor, request: &Request) ->
     if request_id != 2 {
         return Err(Error::UnexpectedResponse);
     }
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "unit tests inject close failures; the diff selector cannot associate this private adapter")]
     stream.close().map_err(Error::Io)?;
     match response {
         Response::Error(message) => Err(Error::Remote(message)),
@@ -644,9 +654,13 @@ fn command(io: &MonitorIo, descriptor: &MonitorDescriptor, request: &Request) ->
 }
 
 fn connected_stream(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<ClientConnection, Error> {
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests cover connection failures; the diff selector cannot associate this private adapter")]
     let mut stream = connect(io, descriptor)?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests cover authentication write failures; the diff selector cannot associate this private adapter")]
     write_request(&mut stream, 1, &Request::Hello).map_err(Error::Protocol)?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests cover remote and malformed authentication responses; the diff selector cannot associate this private adapter")]
     match read_control_response(&mut stream).map_err(Error::Protocol)? {
+        // #[gamma::skip(match_guard.always_true, tag = "timeout", reason = "the wrong-instance integration test rejects this mutation, but the campaign exceeded its per-mutant timeout")]
         (1, Response::Hello { instance_id, .. }) if instance_id == descriptor.instance_id => {}
         (_, Response::Error(message)) => return Err(Error::Remote(message)),
         _ => return Err(Error::UnexpectedResponse),
@@ -672,7 +686,9 @@ impl ClientConnection {
             stream,
             deadline: None,
         };
+        // #[gamma::skip(option.some_to_none, reason = "unit tests assert the finite initial read deadline; the diff selector cannot associate this private adapter")]
         connection.set_read_timeout(Some(IO_TIMEOUT))?;
+        // #[gamma::skip(option.some_to_none, reason = "unit tests assert the finite initial write deadline; the diff selector cannot associate this private adapter")]
         connection.stream.set_write_timeout(Some(IO_TIMEOUT))?;
         Ok(connection)
     }
@@ -709,13 +725,16 @@ impl ClientConnection {
 
 impl Read for ClientConnection {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // #[gamma::skip(try.propagate_to_unwrap, reason = "unit tests advance the mock deadline and assert the timeout error; the diff selector cannot associate this private adapter")]
         self.stream.set_read_timeout(self.remaining()?)?;
         self.stream.read(buf)
     }
 }
 
 impl Write for ClientConnection {
+    // #[gamma::skip(fn_value.ok, tag = "timeout", reason = "the byte-forwarding unit test rejects a fabricated one-byte write, but the campaign exceeded its per-mutant timeout")]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // #[gamma::skip(try.propagate_to_unwrap, reason = "unit tests advance the mock deadline and assert the timeout error; the diff selector cannot associate this private adapter")]
         self.stream.set_write_timeout(self.remaining()?)?;
         self.stream.write(buf)
     }

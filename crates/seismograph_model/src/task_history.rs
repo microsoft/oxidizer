@@ -141,7 +141,53 @@ impl Model {
         let actors = actors(runtime, events.storage.events.len());
         let (mut drafts, summary) = collect_drafts(events, allocations, &actors);
         let histories = object_histories(&mut drafts, &actors);
-        let tasks = task_histories(&histories);
+        let tasks = task_histories(&histories, events);
+        Self {
+            summary,
+            tasks,
+            histories: histories.into_boxed_slice(),
+        }
+    }
+
+    pub(crate) fn project(events: &EventCollection, capture: &Self) -> Self {
+        let mut summary = Summary::default();
+        let mut histories = Vec::new();
+        for history in &capture.histories {
+            let projected = history
+                .events()
+                .iter()
+                .filter(|event| events.get(&event.event_id).is_some())
+                .map(|event| {
+                    if event.ambiguous {
+                        summary.ambiguous = summary.ambiguous.saturating_add(1);
+                    } else if event.actor.is_some() {
+                        summary.attributed = summary.attributed.saturating_add(1);
+                    } else {
+                        summary.unassigned = summary.unassigned.saturating_add(1);
+                    }
+                    HistoryEvent {
+                        event_id: event.event_id.clone(),
+                        operation: event.operation,
+                        actor: event.actor.clone(),
+                        poll_id: event.poll_id.clone(),
+                        ambiguous: event.ambiguous,
+                        boundary_start: event.boundary_start.as_ref().filter(|id| events.get(id).is_some()).cloned(),
+                        boundary_finish: event.boundary_finish.as_ref().filter(|id| events.get(id).is_some()).cloned(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            if projected.is_empty() {
+                continue;
+            }
+            histories.push(ObjectHistory {
+                // #[gamma::skip(expr.decrement, reason = "A usize history count always fits in u64 on supported Rust targets.")]
+                id: HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX)),
+                family: history.family,
+                identity: history.identity.clone(),
+                events: HistoryEvents::from_vec(projected),
+            });
+        }
+        let tasks = task_histories(&histories, events);
         Self {
             summary,
             tasks,
@@ -389,16 +435,21 @@ fn object_histories(drafts: &mut [Draft], actors: &ActorIndex) -> Vec<ObjectHist
             ))
         })
     });
+    // #[gamma::skip(arith.div_to_mul, arith.div_to_rem, literal.int_decrement, literal.int_increment, reason = "This value changes only the initial allocation capacity.")]
     let mut histories = Vec::with_capacity(drafts.len() / 2);
     let mut group_start = 0;
     while group_start < drafts.len() {
+        // #[gamma::skip(arith.add_to_mul, literal.int_decrement, reason = "Starting at group_start instead of group_start + 1 only rechecks the first equal key before advancing.")]
         let mut group_end = group_start + 1;
+        // #[gamma::skip(cond.negate, reason = "Negating the condition keeps incrementing after the group ends because the out-of-range comparison remains false before negation.")]
         while group_end < drafts.len() && drafts[group_end].key == drafts[group_start].key {
+            // #[gamma::skip(stmt.delete_assign, literal.int_decrement, reason = "Without a positive increment, the loop repeats the same group member forever.")]
             group_end += 1;
         }
         let group = &drafts[group_start..group_end];
         let (family, identity) = &group[0].key;
         for range in history_ranges(*family, group) {
+            // #[gamma::skip(expr.decrement, reason = "A usize history count always fits in u64 on supported Rust targets.")]
             let id = HistoryId(u64::try_from(histories.len()).unwrap_or(u64::MAX));
             let mut history_events = Vec::with_capacity(range.len());
             for draft in &group[range] {
@@ -420,12 +471,13 @@ fn object_histories(drafts: &mut [Draft], actors: &ActorIndex) -> Vec<ObjectHist
                 events: HistoryEvents::from_vec(history_events),
             });
         }
+        // #[gamma::skip(stmt.delete_assign, reason = "Deleting this update repeats the same object group forever.")]
         group_start = group_end;
     }
     histories
 }
 
-fn task_histories(histories: &[ObjectHistory]) -> BTreeMap<TaskKey, TaskHistory> {
+fn task_histories(histories: &[ObjectHistory], events: &EventCollection) -> BTreeMap<TaskKey, TaskHistory> {
     let mut tasks = BTreeMap::<TaskKey, BTreeMap<Operation, Vec<Occurrence>>>::new();
     for history in histories {
         for event in history.events.as_slice() {
@@ -450,13 +502,21 @@ fn task_histories(histories: &[ObjectHistory]) -> BTreeMap<TaskKey, TaskHistory>
         .map(|(key, operations)| {
             let operations = operations
                 .into_iter()
-                .map(|(operation, occurrences)| TaskOperation {
-                    operation,
-                    occurrences: occurrences.into_boxed_slice(),
+                .map(|(operation, mut occurrences)| {
+                    occurrences.sort_unstable_by_key(|occurrence| {
+                        let index = usize::try_from(occurrence.event_id.get()).expect("validated event identities fit the platform index");
+                        let event = &events.storage.events[index];
+                        (event.timestamp, event.thread_id, event.sequence, occurrence.event_id.get())
+                    });
+                    TaskOperation {
+                        operation,
+                        occurrences: occurrences.into_boxed_slice(),
+                    }
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
             let events = operations.iter().fold(0_u64, |total, operation| {
+                // #[gamma::skip(expr.decrement, reason = "A usize occurrence count always fits in u64 on supported Rust targets.")]
                 total.saturating_add(u64::try_from(operation.occurrences.len()).unwrap_or(u64::MAX))
             });
             (key.clone(), TaskHistory { key, events, operations })
@@ -553,6 +613,7 @@ impl ActorSelection {
 
 impl HistoryEvents {
     fn from_vec(mut events: Vec<HistoryEvent>) -> Self {
+        // #[gamma::skip(cond.always_false, literal.int_decrement, reason = "The One and one-element Many variants expose the same event slice. This branch is a storage optimization.")]
         if events.len() == 1 {
             Self::One(events.pop().expect("the length was checked to be one"))
         } else {
@@ -580,7 +641,9 @@ fn history_ranges(family: Family, events: &[Draft]) -> Vec<std::ops::Range<usize
         let start = position;
         let timestamp = events[start].timestamp;
         let thread = events[start].thread_id;
+        // #[gamma::skip(cond.negate, relational.lt_to_gt, relational.eq_to_ne, reason = "These mutations leave position unchanged or keep incrementing after the timestamp group ends, so an outer or inner loop cannot terminate.")]
         while position < events.len() && events[position].timestamp == timestamp {
+            // #[gamma::skip(stmt.delete_assign, literal.int_decrement, reason = "Without a positive increment, the loop repeats the same timestamp group forever.")]
             position += 1;
         }
 
@@ -591,10 +654,12 @@ fn history_ranges(family: Family, events: &[Draft]) -> Vec<std::ops::Range<usize
                 .any(|event| matches!(event.operation.event_kind(), kind if kind == create || kind == destroy));
         for (offset, event) in tied.iter().enumerate() {
             let index = start + offset;
+            // #[gamma::skip(logical.or_remove_left, reason = "For unordered ties, the destroy branch below already splits after every event.")]
             if (unordered || event.operation.event_kind() == create) && first < index {
                 ranges.push(first..index);
                 first = index;
             }
+            // #[gamma::skip(logical.or_remove_left, reason = "For unordered ties, the create branch above already splits before every event after the first.")]
             if unordered || event.operation.event_kind() == destroy {
                 ranges.push(first..index + 1);
                 first = index + 1;
@@ -612,5 +677,144 @@ fn object_id(payload: EventPayload) -> Option<ObjectId> {
         EventPayload::Object(object_id) => Some(object_id),
         EventPayload::Numeric(payload) => Some(payload.object_id),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use seismograph::recorder::event::{Event, Events};
+    use seismograph::recorder::runtime::{RuntimeId, TaskId};
+    use seismograph::snapshot::DecodedSnapshot;
+
+    use super::*;
+
+    #[test]
+    fn actor_index_deduplicates_one_actor_but_rejects_conflicting_evidence() {
+        let task = |id| TaskKey::new(RuntimeId::from_raw(1).unwrap(), TaskId::from_raw(id).unwrap());
+        let poll = PollId::new(ThreadId::new(1), EventSequence::new(1), EventSequence::new(2));
+        let fact = |task, poll_id| Actor {
+            task,
+            poll_id,
+            boundary_start: None,
+            boundary_finish: None,
+        };
+        let mut actors = ActorIndex {
+            facts: vec![
+                fact(task(1), Some(poll.clone())),
+                fact(task(1), Some(poll.clone())),
+                fact(
+                    task(1),
+                    Some(PollId::new(ThreadId::new(1), EventSequence::new(3), EventSequence::new(4))),
+                ),
+                fact(task(2), Some(poll)),
+            ],
+            by_event: vec![ActorSelection::UNASSIGNED],
+        };
+        let event_id = EventId::from_index(0).unwrap();
+
+        insert_actor(&mut actors, &event_id, 0);
+        insert_actor(&mut actors, &event_id, 1);
+        assert_eq!(actors.selection(&event_id).index(), Some(0));
+
+        insert_actor(&mut actors, &event_id, 2);
+        assert!(actors.selection(&event_id) == ActorSelection::AMBIGUOUS);
+        assert_eq!(actors.selection(&event_id).index(), None);
+
+        actors.by_event[0] = ActorSelection::assigned(0);
+        insert_actor(&mut actors, &event_id, 3);
+        assert!(actors.selection(&event_id) == ActorSelection::AMBIGUOUS);
+    }
+
+    #[test]
+    fn arc_history_ranges_split_lifetimes_and_cross_thread_ties() {
+        let draft = |index, timestamp, thread, operation| Draft {
+            key: (Family::Arc, ObjectIdentity::Address(ObjectId::new(1))),
+            event_id: EventId::from_index(index).unwrap(),
+            timestamp: EventTimestamp::from_ticks(timestamp),
+            thread_id: ThreadId::new(thread),
+            sequence: EventSequence::new(u64::try_from(index).unwrap()),
+            operation,
+            actor: None,
+            ambiguous: false,
+        };
+        let sequential = [
+            draft(0, 0, 1, Operation::ArcClone),
+            draft(1, 1, 1, Operation::ArcCreate),
+            draft(2, 2, 1, Operation::ArcClone),
+            draft(3, 3, 1, Operation::ArcDrop),
+            draft(4, 4, 1, Operation::ArcClone),
+        ];
+        assert_eq!(history_ranges(Family::Arc, &sequential), [0..1, 1..4, 4..5]);
+
+        let tied_without_boundary = [draft(0, 0, 1, Operation::ArcClone), draft(1, 0, 2, Operation::ArcClone)];
+        assert_eq!(history_ranges(Family::Arc, &tied_without_boundary), vec![0..2]);
+
+        let tied_boundary = [draft(0, 0, 1, Operation::ArcCreate), draft(1, 0, 2, Operation::ArcClone)];
+        assert_eq!(history_ranges(Family::Arc, &tied_boundary), [0..1, 1..2]);
+        assert!(history_ranges(Family::Arc, &[]).is_empty());
+        assert_eq!(history_ranges(Family::Mutex, &sequential), vec![0..sequential.len()]);
+    }
+
+    #[test]
+    fn collection_skips_invalid_allocation_evidence_and_unassigned_histories() {
+        let event = |sequence, kind, payload| Event {
+            thread_id: ThreadId::new(1),
+            sequence: EventSequence::new(sequence),
+            timestamp: EventTimestamp::from_ticks(sequence),
+            kind,
+            payload,
+            call_stack: Vec::new(),
+        };
+        let model = crate::Model::from_snapshot(DecodedSnapshot {
+            events: Events {
+                events: vec![
+                    event(0, EventKind::Allocation, EventPayload::Object(ObjectId::new(1))),
+                    event(
+                        1,
+                        EventKind::MutexAccess,
+                        EventPayload::Runtime(seismograph::recorder::runtime::RuntimeEvent {
+                            runtime_id: RuntimeId::from_raw(1).unwrap(),
+                            worker_id: None,
+                            type_id: None,
+                            subject_id: 0,
+                            related_id: 0,
+                            value_0: 0,
+                            value_1: 0,
+                        }),
+                    ),
+                    event(2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(2))),
+                ],
+                ..Events::default()
+            },
+            ..DecodedSnapshot::default()
+        })
+        .unwrap();
+        let actors = ActorIndex {
+            facts: Vec::new(),
+            by_event: vec![ActorSelection::UNASSIGNED; 3],
+        };
+        let (drafts, summary) = collect_drafts(model.capture().events(), model.allocations(), &actors);
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].key.0, Family::Mutex);
+        assert_eq!(summary.unassigned(), 3);
+
+        let key = TaskKey::new(RuntimeId::from_raw(1).unwrap(), TaskId::from_raw(1).unwrap());
+        let history_event = |index, actor| HistoryEvent {
+            event_id: EventId::from_index(index).unwrap(),
+            operation: Operation::MutexAccess,
+            actor,
+            poll_id: None,
+            ambiguous: false,
+            boundary_start: None,
+            boundary_finish: None,
+        };
+        let histories = [ObjectHistory {
+            id: HistoryId(0),
+            family: Family::Mutex,
+            identity: ObjectIdentity::Address(ObjectId::new(1)),
+            events: HistoryEvents::Many(vec![history_event(0, None), history_event(2, Some(key.clone()))].into_boxed_slice()),
+        }];
+        let tasks = task_histories(&histories, model.capture().events());
+        assert_eq!(tasks.get(&key).unwrap().events(), 1);
     }
 }

@@ -45,6 +45,7 @@ use runtime::RuntimeAnalysis;
 
 fn format_count(value: u64) -> String {
     let digits = value.to_string();
+    // #[gamma::skip(arith.add_to_mul, arith.add_to_sub, arith.div_to_mul, arith.div_to_rem, literal.int_decrement, literal.int_increment, literal.int_to_one, tag = "equivalent", reason = "This expression only reserves String capacity; formatting output is determined by the loop below.")]
     let mut output = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.bytes().enumerate() {
         if index != 0 && (digits.len() - index).is_multiple_of(3) {
@@ -53,4 +54,17 @@ fn format_count(value: u64) -> String {
         output.push(char::from(digit));
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_count;
+
+    #[test]
+    fn count_formatting_places_group_separators() {
+        assert_eq!(
+            [0, 9, 999, 1_000, 12_345, 1_234_567, u64::MAX].map(format_count),
+            ["0", "9", "999", "1,000", "12,345", "1,234,567", "18,446,744,073,709,551,615"]
+        );
+    }
 }

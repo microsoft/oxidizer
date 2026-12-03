@@ -140,7 +140,10 @@ impl SourceSummary {
             session_id: header.session_id,
             round: header.round,
             reported_owners: header.owner_count,
-            retained_owners: u64::try_from(retained_owners).unwrap_or(u64::MAX),
+            retained_owners: u64::try_from(retained_owners).unwrap_or(
+                // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                u64::MAX,
+            ),
             owners_complete: header.owners_complete,
             publication_enabled: header.publication_enabled,
         }
@@ -428,7 +431,12 @@ impl MimallocModel {
         let summary = MimallocSummary {
             source: SourceSummary::new(header, owners.len()),
             active_owners,
-            exited_owners: u64::try_from(owners.len()).unwrap_or(u64::MAX).saturating_sub(active_owners),
+            exited_owners: u64::try_from(owners.len())
+                .unwrap_or(
+                    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+                    u64::MAX,
+                )
+                .saturating_sub(active_owners),
             current_owners: count(&owners, |owner| owner.freshness == native::Freshness::Current),
             busy_owners: count(&owners, |owner| owner.source == mimalloc::ObservationSource::Busy),
             unobserved_owners: count(&owners, |owner| owner.source == mimalloc::ObservationSource::Unobserved),

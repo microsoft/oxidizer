@@ -73,6 +73,7 @@ impl ContentionGroup {
         let mut stacks = self.stacks.into_iter().collect::<Vec<_>>();
         stacks.sort_by_key(|(_, count)| Reverse(*count));
         let site = stacks.iter().find_map(|(id, count)| {
+            // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "Every StackId in the group was cloned from a retained event in this model, so capture.stack must resolve it.")]
             let location = frames.application(model.capture().stack(id)?, StackKind::Contention)?;
             Some((location, id.clone(), count))
         });

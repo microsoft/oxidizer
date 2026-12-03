@@ -80,6 +80,7 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
         sources,
         symbols,
     } = snapshot;
+    // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, reason = "This error needs more than u32::MAX retained events, which cannot fit in a valid snapshot on supported targets.")]
     u32::try_from(events.events.len()).map_err(|source| Error::source("retained event count exceeds 32 bits", source))?;
     let source_metadata = source::decode(&sources)?;
     let runtime_source = source_metadata.runtime.clone();
@@ -99,8 +100,10 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
         interned_stacks: HashMap::new(),
     };
 
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Dispatch can fail only when an event or stack index exceeds its integer representation, which cannot fit in memory on supported targets.")]
     dispatch(events.events, &mut context, &mut builders)?;
 
+    // #[gamma::skip(expr.decrement, reason = "A usize event count always fits in u64 on supported Rust targets.")]
     let retained = u64::try_from(context.events.len()).unwrap_or(u64::MAX);
     let events_summary = EventSummary {
         reported: Some(context.total_events),
@@ -108,6 +111,7 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
         lost: Some(context.lost_events),
         selected: retained,
     };
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "A snapshot timestamp span is at most u64 nanoseconds and the normalized anchor keeps that span in the platform Instant range.")]
     let storage = Arc::new(context.finish()?);
     let capture_events = EventCollection::all(Arc::clone(&storage), events_summary.clone());
     let capture = Capture::new(Arc::clone(&storage), capture_events);
@@ -118,8 +122,15 @@ pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     let primitives = builders.primitives.finish(&storage);
     let threads = builders.threads.finish(&storage, events_summary, &allocations, &primitives);
     let runtime = builders.runtime.finish(&storage, storage.events.len());
-    let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
-    let filter = Arc::new(filter::Index::new(&storage, Arc::clone(&allocations), runtime_source, &runtime)?);
+    let task_history = Arc::new(task_history::Model::new(capture.events(), &runtime, &allocations));
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Filter index errors need more than u32::MAX stacks, tasks, or provenances, which cannot fit in memory on supported targets.")]
+    let filter = Arc::new(filter::Index::new(
+        &storage,
+        Arc::clone(&allocations),
+        Arc::clone(&task_history),
+        runtime_source,
+        &runtime,
+    )?);
     let selection = filter.full_summary(&storage);
     Ok(ModelData {
         capture,
@@ -152,7 +163,9 @@ pub(crate) fn filtered_model(base: &ModelData, requested: &Filter) -> Result<Mod
         });
     }
 
+    // #[gamma::skip(expr.decrement, reason = "A usize event count always fits in u64 on supported Rust targets.")]
     let selected_count = u64::try_from(selected.events.len()).unwrap_or(u64::MAX);
+    // #[gamma::skip(expr.decrement, reason = "A usize event count always fits in u64 on supported Rust targets.")]
     let retained = u64::try_from(storage.events.len()).unwrap_or(u64::MAX);
     let event_summary = EventSummary {
         reported: Some(storage.total_events),
@@ -161,7 +174,9 @@ pub(crate) fn filtered_model(base: &ModelData, requested: &Filter) -> Result<Mod
         selected: selected_count,
     };
     let allocations = Arc::new(builders.allocations.finish_selected(storage, &base.filter.capture_allocations));
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The cache builder observes only cache event kinds that its finish step supports.")]
     let cache = builders.cache.finish(storage)?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The I/O builder observes only I/O event kinds that its finish step supports.")]
     let io = builders.io.finish(storage)?;
     let primitives = builders.primitives.finish(storage);
     let threads = builders.threads.finish(storage, event_summary.clone(), &allocations, &primitives);
@@ -170,7 +185,7 @@ pub(crate) fn filtered_model(base: &ModelData, requested: &Filter) -> Result<Mod
         Arc::clone(storage),
         EventCollection::new(Arc::clone(storage), selected.events, event_summary),
     );
-    let task_history = task_history::Model::new(capture.events(), &runtime, &allocations);
+    let task_history = Arc::new(task_history::Model::project(capture.events(), &base.filter.capture_task_history));
     Ok(ModelData {
         capture,
         allocations,
@@ -188,6 +203,7 @@ pub(crate) fn filtered_model(base: &ModelData, requested: &Filter) -> Result<Mod
 
 fn dispatch(events: Vec<Event>, context: &mut BuildContext, observers: &mut impl EventObserver) -> Result<(), Error> {
     for event in events {
+        // #[gamma::skip(try.propagate_to_unwrap, reason = "record can fail only when an event or stack index exceeds its integer representation, which cannot fit in memory on supported targets.")]
         let observation = context.record(event)?;
         observers.observe(observation);
     }
@@ -208,7 +224,9 @@ impl EventObserver for Builders {
 impl BuildContext {
     fn record(&mut self, event: Event) -> Result<EventObservation, Error> {
         let index = self.events.len();
+        // #[gamma::skip(try.propagate_to_unwrap, expr.increment, reason = "The event vector length always fits the EventId u64 representation on supported targets.")]
         let _id = crate::EventId::from_index(index)?;
+        // #[gamma::skip(cond.always_true, reason = "The source anchor is ignored when the clock has no tick rate, so recording it cannot change the finished model.")]
         if self.clock.ticks_per_second().is_some() {
             self.source_timestamp_anchor = Some(
                 self.source_timestamp_anchor
@@ -221,6 +239,7 @@ impl BuildContext {
             Some(id.clone())
         } else {
             let addresses: Arc<[Address]> = event.call_stack.into();
+            // #[gamma::skip(try.propagate_to_unwrap, reason = "The stack vector length always fits the StackId u64 representation on supported targets.")]
             let id = StackId::from_index(self.stacks.len())?;
             self.stacks.push(Arc::clone(&addresses));
             self.interned_stacks.insert(addresses, id.clone());
@@ -246,12 +265,14 @@ impl BuildContext {
 
     fn finish(mut self) -> Result<Storage, Error> {
         let timing = if let Some((source_anchor, ticks_per_second)) = self.source_timestamp_anchor.zip(self.clock.ticks_per_second()) {
+            // #[gamma::skip(iter.max_to_min, reason = "Every snapshot span is at most u64 nanoseconds, which fits after the current Instant on supported targets. Both anchors are therefore the current Instant.")]
             let maximum_elapsed = self
                 .events
                 .iter()
                 .map(|event| ticks_to_duration(event.timestamp.ticks() - source_anchor.ticks(), ticks_per_second))
                 .max()
                 .unwrap_or_default();
+            // #[gamma::skip(try.propagate_to_unwrap, reason = "A snapshot span is at most u64 nanoseconds and fits in the supported platform Instant range.")]
             Some((source_anchor, ticks_per_second, normalized_anchor(maximum_elapsed)?))
         } else {
             None
@@ -260,6 +281,7 @@ impl BuildContext {
         if let Some((source_anchor, ticks_per_second, anchor)) = timing {
             for event in &mut self.events {
                 let elapsed = ticks_to_duration(event.timestamp.ticks() - source_anchor.ticks(), ticks_per_second);
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "normalized_anchor selects an anchor that can represent the complete snapshot span.")]
                 event.instant = Some(anchor.checked_add(elapsed).ok_or_else(Error::instant_out_of_range)?);
             }
         }
@@ -317,12 +339,19 @@ fn normalized_anchor_with<T: Copy>(
 fn maximum_supported_subtraction(maximum: u64, mut is_supported: impl FnMut(u64) -> bool) -> u64 {
     let mut supported = 0_u64;
     let mut upper = maximum;
+    // #[gamma::skip(cond.negate, relational.lt_to_le, reason = "These conditions either skip the search or repeat the final equal bounds, so they cannot provide a finite mutant result.")]
     while supported < upper {
+        // #[gamma::skip(arith.sub_to_add, reason = "Adding the bounds can increase the upper search bound and prevent convergence.")]
         let difference = upper - supported;
+        // #[gamma::skip(arith.add_to_mul, arith.div_to_rem, arith.rem_to_div, reason = "These midpoint mutations can repeat one bound forever instead of reducing the search interval.")]
+        // #[gamma::skip(literal.int_decrement, literal.int_increment, arith.rem_to_mul, reason = "These midpoint mutations either keep the same result with a linear search or prevent progress at adjacent bounds.")]
         let candidate = supported + difference / 2 + difference % 2;
         if is_supported(candidate) {
+            // #[gamma::skip(stmt.delete_assign, reason = "Deleting this update repeats a supported candidate forever.")]
             supported = candidate;
         } else {
+            // #[gamma::skip(stmt.delete_assign, reason = "Deleting this update repeats an unsupported candidate forever.")]
+            // #[gamma::skip(arith.sub_to_add, arith.sub_to_div, literal.int_decrement, reason = "These mutations do not move the upper bound below an unsupported candidate, so the loop cannot converge.")]
             upper = candidate - 1;
         }
     }
@@ -389,8 +418,40 @@ mod tests {
 
     #[test]
     fn time_normalization_searches_the_supported_platform_range() {
-        assert_eq!(maximum_supported_subtraction(100, |candidate| candidate <= 37), 37);
+        for maximum in 0..=100 {
+            for threshold in 0..=maximum {
+                assert_eq!(
+                    maximum_supported_subtraction(maximum, |candidate| candidate <= threshold),
+                    threshold
+                );
+            }
+        }
         assert_eq!(maximum_supported_subtraction(0, |_| false), 0);
+        assert_eq!(ticks_to_duration(1, 3), Duration::from_nanos(333_333_333));
+        assert_eq!(ticks_to_duration(2, 3), Duration::from_nanos(666_666_666));
+        assert_eq!(ticks_to_duration(1_000_000_001, 1_000_000_000), Duration::new(1, 1));
+        assert_eq!(
+            normalized_anchor_with(
+                Duration::from_nanos(3),
+                5_u64,
+                |instant, span| instant.checked_add(u64::try_from(span.as_nanos()).unwrap()),
+                |_, _| panic!("the fast path must not subtract"),
+            )
+            .unwrap(),
+            5
+        );
+        assert_eq!(
+            normalized_anchor_with(
+                Duration::from_nanos(10),
+                20_u64,
+                |instant, span| instant
+                    .checked_add(u64::try_from(span.as_nanos()).unwrap())
+                    .filter(|value| *value <= 20),
+                |instant, span| instant.checked_sub(u64::try_from(span.as_nanos()).unwrap()),
+            )
+            .unwrap(),
+            10
+        );
         assert!(instant_checked_sub(Instant::now(), Duration::ZERO).is_some());
         assert!(
             normalized_anchor(Duration::MAX)

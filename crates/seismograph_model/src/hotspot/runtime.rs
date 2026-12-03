@@ -21,6 +21,7 @@ impl Analysis for RuntimeAnalysis {
         // A task can run on multiple workers. The runtime owns one copy of each task's samples.
         for task in model.runtime().runtimes().iter().flat_map(crate::runtime::Runtime::tasks) {
             match task.kind() {
+                // #[gamma::skip(match_guard.always_true, tag = "equivalent", reason = "A task with neither an initial queue wait nor a completed poll only creates an empty site entry; it records no sample and produces no finding.")]
                 TaskKind::Asynchronous if task.initial_queue_wait().is_some() || !task.polls().is_empty() => {
                     let site = sites.entry(Site::of(task)).or_default();
                     if let Some(wait) = task.initial_queue_wait() {
@@ -83,6 +84,7 @@ struct Samples {
 
 impl Samples {
     fn observe(&mut self, value: Duration, task: &Task) {
+        // #[gamma::skip(literal.int_increment, logical.or_remove_left, tag = "equivalent", reason = "For the first sample, a positive value exceeds the zero default and a zero value satisfies the equal-value missing-stack arm, so count == 0 is redundant.")]
         if self.count == 0 || value > self.maximum || (value == self.maximum && self.stack.is_none()) {
             self.maximum = value;
             self.stack = task.spawn_stack();
@@ -176,6 +178,7 @@ impl AsyncSite {
             } else {
                 &self.delays
             };
+        // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "Analyzer::analyze later sorts findings by severity and kind, so reversing these two independent finding candidates cannot change the report.")]
         for (samples, count, scheduling) in [
             (&self.polls, self.polls.count, false),
             (longest_delay, self.initial_waits.count + self.delays.count, true),
@@ -296,4 +299,27 @@ fn format_duration(nanos: i128) -> String {
         .print_duration(&duration, jiff::fmt::StdFmtWrite(&mut output))
         .expect("formatting into a String cannot fail");
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{display, format_duration, nanos, signed};
+
+    #[test]
+    fn runtime_duration_formatting_preserves_supported_boundaries() {
+        assert_eq!(format_duration(0), "0s");
+        assert_eq!(format_duration(999), "999ns");
+        assert_eq!(format_duration(1_000), "1µs");
+        assert_eq!(format_duration(999_999), "1ms");
+        assert_eq!(format_duration(1_000_000), "1ms");
+        assert_eq!(format_duration(999_999_999), "1s");
+        assert_eq!(format_duration(1_000_000_000), "1s");
+
+        let duration = Duration::from_nanos(12_345);
+        assert_eq!(nanos(duration), 12_345);
+        assert_eq!(signed(duration).as_nanos(), 12_345);
+        assert_eq!(display(duration), "12.35µs");
+    }
 }

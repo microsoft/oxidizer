@@ -344,6 +344,7 @@ impl Builder {
         let mut grouped = BTreeMap::<TierKey, Vec<Operation>>::new();
         for index in self.event_indices {
             let event = &storage.events[index];
+            // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, tag = "unreachable", reason = "Builder::observe retains an event only when Outcome::from_event_kind returns Some, and retained event kinds are immutable.")]
             let outcome =
                 Outcome::from_event_kind(event.kind).ok_or_else(|| Error::message("retained cache event has an unsupported outcome"))?;
             let key = tier_key(event.payload)
@@ -502,7 +503,10 @@ fn tier_key(payload: EventPayload) -> Option<TierKey> {
 
 fn tier_summary(operations: &[Operation]) -> Summary {
     let mut summary = Summary {
-        events: u64::try_from(operations.len()).unwrap_or(u64::MAX),
+        events: u64::try_from(operations.len()).unwrap_or(
+            // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize is at most 64 bits on every Rust target, so this conversion fallback cannot execute.")]
+            u64::MAX,
+        ),
         ..Summary::default()
     };
     for operation in operations {

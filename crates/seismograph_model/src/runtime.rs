@@ -1074,6 +1074,7 @@ impl EventObserver for Builder {
     fn observe(&mut self, event: EventObservation) {
         self.observed_events = self.observed_events.saturating_add(1);
         self.event_indices_by_thread.entry(event.thread_id).or_default().push(event.index);
+        // #[gamma::skip(cond.always_true, reason = "Non-runtime events are ignored by lifecycle decoding, so adding their indexes changes only sorting work.")]
         if event.is_runtime {
             self.runtime_event_indices.push(event.index);
         }
@@ -1434,6 +1435,7 @@ impl<'a> Finalizer<'a> {
             Some(DiagnosticKind::ExecutionEventsDisabled)
         } else if self.recording.runtime_tasks.event_sampling.get() != 1 {
             Some(DiagnosticKind::ExecutionEventsSampled)
+        // #[gamma::skip(logical.or_remove_right, reason = "A finish on another thread is also absent from the start thread's continuous range and is rejected below.")]
         } else if worker_id != Some(start.worker) || event.thread_id != start.thread {
             Some(DiagnosticKind::ConflictingExecution)
         } else if let Some(indices) = event_indices.as_deref() {
@@ -1502,6 +1504,7 @@ impl<'a> Finalizer<'a> {
                 match event.kind {
                     EventKind::TaskPollStarted => {
                         let nested = !open.is_empty();
+                        // #[gamma::skip(cond.always_true, reason = "When no poll is open, the loop body is empty. When a poll is open, nested is already true.")]
                         if nested {
                             for poll in &mut open {
                                 poll.nested = true;
@@ -1605,8 +1608,11 @@ impl<'a> Finalizer<'a> {
     fn continuous_thread_range(&self, thread: ThreadId, start: usize, finish: usize) -> Option<Vec<usize>> {
         let mut indices = self.event_indices_by_thread.get(&thread)?.clone();
         indices.sort_by_key(|&index| (self.storage.events[index].sequence, index));
+        // #[gamma::skip(try.propagate_to_unwrap, reason = "The start index came from this thread's event index and remains present in its cloned list.")]
         let start = indices.iter().position(|&index| index == start)?;
+        // #[gamma::skip(try.propagate_to_unwrap, reason = "The finish index came from this thread's event index and remains present in its cloned list.")]
         let finish = indices.iter().position(|&index| index == finish)?;
+        // #[gamma::skip(relational.le_to_lt, reason = "A complete execution has distinct start and finish events, so the two positions cannot be equal.")]
         (start <= finish).then(|| indices[start..=finish].to_vec())
     }
 
@@ -1642,6 +1648,7 @@ impl<'a> Finalizer<'a> {
                     ));
                 }
             }
+            // #[gamma::skip(iter.remove_sort, reason = "The grouped BTreeMap already yields each worker's groups in this key order.")]
             groups.sort_by_key(|group| (TaskKindKey::from(&group.kind), group.type_descriptor));
             workers.push(Worker::new(runtime_id, worker_id, &worker_builder, groups));
         }
@@ -1911,6 +1918,7 @@ impl TaskBuilder {
                     if kind == EventKind::TaskSpawned {
                         self.body_size = value_1.checked_sub(1);
                     }
+                // #[gamma::skip(cond.always_true, reason = "Enqueue payloads normalize their parent and body fields to zero, so treating them as spawned preserves None for both fields.")]
                 } else if matches!(kind, EventKind::TaskSpawned | EventKind::BlockingTaskSpawned) {
                     self.parent = TaskId::from_raw(related);
                     self.body_size = (value_0 != 0).then_some(value_0);
@@ -1960,6 +1968,7 @@ impl TaskBuilder {
             }
             _ => {}
         }
+        // #[gamma::skip(option.none_to_some, reason = "Only poll-start return values are read. Other lifecycle event indexes are never queried as poll starts.")]
         None
     }
 
@@ -2144,7 +2153,9 @@ fn validate_poll_range(storage: &Storage, indices: &[usize], duration_nanos: u64
             return Some(DiagnosticKind::ReversedPollTimestamp);
         }
     }
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Every poll range contains its start and finish events.")]
     let start = &storage.events[*indices.first()?];
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Every poll range contains its start and finish events.")]
     let finish = &storage.events[*indices.last()?];
     if finish.timestamp.ticks().checked_sub(start.timestamp.ticks()) != Some(duration_nanos) {
         return Some(DiagnosticKind::PollDurationMismatch);
@@ -2163,7 +2174,9 @@ fn validate_execution_range(storage: &Storage, indices: &[usize], duration_nanos
             return Some(DiagnosticKind::ReversedExecutionTimestamp);
         }
     }
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Every execution range contains its start and finish events.")]
     let start = &storage.events[*indices.first()?];
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Every execution range contains its start and finish events.")]
     let finish = &storage.events[*indices.last()?];
     if finish.timestamp.ticks().checked_sub(start.timestamp.ticks()) != Some(duration_nanos) {
         return Some(DiagnosticKind::ExecutionDurationMismatch);
@@ -2180,11 +2193,14 @@ fn reject_concurrent_polls(candidates: &mut [(TaskKey, PollDraft)]) {
     }
     for mut indices in by_task.into_values() {
         indices.sort_by_key(|&index| candidates[index].1.started_at);
+        // #[gamma::skip(range.exclusive_to_inclusive, reason = "The inclusive endpoint is indices.len(), which is not a valid candidate index and always panics before producing a verdict.")]
         for left in 0..indices.len() {
+            // #[gamma::skip(arith.add_to_mul, literal.int_decrement, reason = "Starting at left only adds a self-comparison on the same thread, which cannot reject a poll.")]
             for right in left + 1..indices.len() {
                 let left_index = indices[left];
                 let right_index = indices[right];
                 if candidates[right_index].1.started_at > candidates[left_index].1.finished_at {
+                    // #[gamma::skip(loop.break_to_continue, reason = "Candidates are sorted by start time. Later candidates also cannot overlap this poll.")]
                     break;
                 }
                 if candidates[left_index].1.thread != candidates[right_index].1.thread {
@@ -2198,6 +2214,7 @@ fn reject_concurrent_polls(candidates: &mut [(TaskKey, PollDraft)]) {
 
 fn event_collection(storage: &Arc<Storage>, mut indices: Vec<usize>) -> EventCollection {
     indices.sort_unstable();
+    // #[gamma::skip(iter.remove_dedup, reason = "Poll and execution ranges contain unique indexes, and task indexes come from a BTreeSet.")]
     indices.dedup();
     let retained = count(indices.len());
     EventCollection::new(
@@ -2214,16 +2231,29 @@ fn event_collection(storage: &Arc<Storage>, mut indices: Vec<usize>) -> EventCol
 
 fn duration_summary(mut samples: Vec<Duration>) -> DurationSummary {
     if samples.is_empty() {
+        // #[gamma::skip(return_value.default, reason = "DurationSummary::default() and Default::default() return the same value.")]
         return DurationSummary::default();
     }
     samples.sort_unstable();
     let total = samples.iter().copied().fold(Duration::ZERO, Duration::saturating_add);
     let count = count(samples.len());
+    let middle = samples.len() / 2;
+    let median = if samples.len().is_multiple_of(2) {
+        let lower = samples[middle - 1];
+        let span = samples[middle]
+            .checked_sub(lower)
+            .expect("sorted samples make the upper middle duration at least the lower middle duration");
+        lower
+            .checked_add(span / 2)
+            .expect("the midpoint cannot exceed the upper middle duration")
+    } else {
+        samples[middle]
+    };
     DurationSummary {
         samples: count,
         total,
         mean: divide_duration(total, count),
-        median: Some(samples[(samples.len() - 1) / 2]),
+        median: Some(median),
         maximum: samples.last().copied(),
     }
 }
@@ -2233,6 +2263,7 @@ fn divide_duration(duration: Duration, divisor: u64) -> Option<Duration> {
         return None;
     }
     let nanos = duration.as_nanos() / u128::from(divisor);
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Dividing a Duration by a positive value cannot exceed Duration::MAX seconds.")]
     let seconds = u64::try_from(nanos / 1_000_000_000).ok()?;
     let subsecond_nanos = u32::try_from(nanos % 1_000_000_000).expect("a nanosecond remainder is always less than one billion");
     Some(Duration::new(seconds, subsecond_nanos))
@@ -2330,6 +2361,7 @@ fn outcome_from_kind(kind: EventKind) -> Option<TaskOutcome> {
 }
 
 fn state_from_outcome(outcome: &TaskOutcome) -> TaskState {
+    // #[gamma::skip(collection.reverse_array, reason = "Each distinct outcome matches one tuple, so tuple order cannot change the result.")]
     [
         (TaskOutcome::Completed, TaskState::Completed),
         (TaskOutcome::Cancelled, TaskState::Cancelled),
@@ -2365,6 +2397,7 @@ fn task_id(kind: EventKind, subject: u64, related: u64) -> Option<TaskId> {
 }
 
 fn count(value: usize) -> u64 {
+    // #[gamma::skip(expr.decrement, reason = "usize always fits in u64 on supported Rust targets, so the fallback is unreachable.")]
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
@@ -2524,30 +2557,51 @@ mod tests {
     #[test]
     fn concurrent_poll_rejection_distinguishes_threads_and_zero_divisors() {
         let key = TaskKey::new(RuntimeId::from_raw(1).unwrap(), TaskId::from_raw(1).unwrap());
-        let draft = |thread| PollDraft {
+        let draft = |thread, started_at, finished_at| PollDraft {
             thread: ThreadId::new(thread),
             worker: WorkerId::from_raw(thread),
             start_index: 0,
             finish_index: 1,
             event_indices: vec![0, 1],
-            started_at: EventTimestamp::from_ticks(1),
-            finished_at: EventTimestamp::from_ticks(2),
+            started_at: EventTimestamp::from_ticks(started_at),
+            finished_at: EventTimestamp::from_ticks(finished_at),
             duration_nanos: 1,
             scheduling_delay_nanos: None,
             outcome: None,
             rejection: None,
         };
-        let mut same_thread = [(key.clone(), draft(1)), (key.clone(), draft(1))];
+        let mut same_thread = [(key.clone(), draft(1, 1, 2)), (key.clone(), draft(1, 1, 2))];
         reject_concurrent_polls(&mut same_thread);
         assert!(same_thread.iter().all(|(_, poll)| poll.rejection.is_none()));
-        let mut different_threads = [(key.clone(), draft(1)), (key, draft(2))];
+        let mut different_threads = [(key.clone(), draft(1, 1, 2)), (key.clone(), draft(2, 1, 2))];
         reject_concurrent_polls(&mut different_threads);
         assert!(
             different_threads
                 .iter()
                 .all(|(_, poll)| poll.rejection == Some(DiagnosticKind::ConcurrentPoll))
         );
+        let mut touching = [(key.clone(), draft(1, 1, 2)), (key, draft(2, 2, 3))];
+        reject_concurrent_polls(&mut touching);
+        assert!(
+            touching
+                .iter()
+                .all(|(_, poll)| poll.rejection == Some(DiagnosticKind::ConcurrentPoll))
+        );
+        let key = TaskKey::new(RuntimeId::from_raw(1).unwrap(), TaskId::from_raw(2).unwrap());
+        let mut already_rejected = [(key.clone(), draft(1, 1, 3)), (key, draft(2, 2, 4))];
+        already_rejected[0].1.rejection = Some(DiagnosticKind::PollDurationMismatch);
+        reject_concurrent_polls(&mut already_rejected);
+        assert_eq!(already_rejected[0].1.rejection, Some(DiagnosticKind::PollDurationMismatch));
+        assert_eq!(already_rejected[1].1.rejection, None);
         assert_eq!(divide_duration(Duration::from_nanos(10), 0), None);
+        assert_eq!(divide_duration(Duration::from_nanos(10), 2), Some(Duration::from_nanos(5)));
+        assert_eq!(divide_duration(Duration::new(2, 1), 2), Some(Duration::new(1, 0)));
+        assert_eq!(divide_duration(Duration::MAX, 1), Some(Duration::MAX));
+        assert_eq!(super::uniform::<u8>(std::iter::empty()), None);
+        assert_eq!(super::uniform([Some(7_u8)].into_iter()), Some(7));
+        assert_eq!(super::uniform([Some(7_u8), Some(7), Some(7)].into_iter()), Some(7));
+        assert_eq!(super::uniform([Some(7_u8), Some(8)].into_iter()), None);
+        assert_eq!(super::uniform([None, Some(7_u8)].into_iter()), None);
     }
 
     fn storage(events: Vec<Event>) -> Arc<crate::capture::Storage> {

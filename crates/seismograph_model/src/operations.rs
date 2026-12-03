@@ -293,7 +293,10 @@ impl Operation {
     /// Callers must also match object identities and any known lifetime bounds.
     #[must_use]
     pub fn is_related(self, kind: EventKind) -> bool {
-        let Some(other) = Self::from_event_kind(kind) else { return false };
+        let Some(other) = Self::from_event_kind(kind) else {
+            // #[gamma::skip(return_value.default, tag = "equivalent", reason = "The function returns bool, whose Default value is the same false result required for unsupported event kinds.")]
+            return false;
+        };
         match self {
             Self::Allocation => matches!(other, Self::Reallocation | Self::Deallocation),
             Self::Deallocation => matches!(other, Self::Allocation | Self::Reallocation),
@@ -317,5 +320,43 @@ impl TryFrom<EventKind> for Operation {
 impl From<Operation> for EventKind {
     fn from(operation: Operation) -> Self {
         operation.event_kind()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use seismograph::recorder::event::EventKind;
+
+    use super::{Family, Operation};
+
+    #[test]
+    fn family_identification_rejects_poison_and_unrelated_events() {
+        for family in Family::PRIMITIVES {
+            for operation in Operation::ALL {
+                let expected = !operation.is_lock_poison() && operation.family() == family;
+                assert_eq!(family.identifies(operation.event_kind()), expected, "{family:?} and {operation:?}");
+            }
+            assert!(!family.identifies(EventKind::CacheHit));
+        }
+        assert!(!Family::UnknownLock.identifies(EventKind::LockPoisoned));
+    }
+
+    #[test]
+    fn related_operations_follow_lifetime_and_lock_poison_rules() {
+        for left in Operation::ALL {
+            for right in Operation::ALL {
+                let expected = match left {
+                    Operation::Allocation => matches!(right, Operation::Reallocation | Operation::Deallocation),
+                    Operation::Deallocation => matches!(right, Operation::Allocation | Operation::Reallocation),
+                    _ => {
+                        left.family() == right.family()
+                            || (left.is_lock_poison() && matches!(right.family(), Family::Mutex | Family::RwLock))
+                            || (right.is_lock_poison() && matches!(left.family(), Family::Mutex | Family::RwLock))
+                    }
+                };
+                assert_eq!(left.is_related(right.event_kind()), expected, "{left:?} and {right:?}");
+            }
+            assert!(!left.is_related(EventKind::CacheHit));
+        }
     }
 }
