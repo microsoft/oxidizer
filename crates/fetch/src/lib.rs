@@ -872,6 +872,9 @@ pub mod resilience;
 /// Standard, custom, and minimal request pipeline configuration.
 pub mod pipeline;
 
+#[cfg(test)]
+pub(crate) mod testing;
+
 /// Longer-form documentation for [`fetch`](crate).
 #[cfg(any(doc, test))]
 pub mod documentation;

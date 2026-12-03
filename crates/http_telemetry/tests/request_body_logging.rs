@@ -10,7 +10,7 @@ mod common;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -33,6 +33,8 @@ use ohno::{ErrorExt, Labeled};
 use tick::ClockControl;
 
 const BODY: &str = "http.request.body.content";
+
+static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 /// A server layer that logs the request bodies of `types`.
 fn logging(types: &[&'static str]) -> impl FnOnce(TelemetryLayer<Server>) -> TelemetryLayer<Server> {
@@ -284,7 +286,7 @@ fn handler_receives_every_frame_and_error_in_order() {
 #[test]
 fn size_hint_and_body_options_are_kept() {
     let clock = ClockControl::new();
-    let bodies = HttpBodyBuilder::new(GlobalPool::new(), &clock.to_clock())
+    let bodies = HttpBodyBuilder::new(MEMORY.clone(), &clock.to_clock())
         .with_options(HttpBodyOptions::new().timeout(Duration::from_secs(10)).buffer_limit(8));
     let chunk = |text: &str| Ok::<_, HttpError>(BytesView::copied_from_slice(text.as_bytes(), &bodies));
     let kept = Arc::default();
