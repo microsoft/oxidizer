@@ -69,6 +69,9 @@ retain boundary/state cases rather than every pair. Native tests and
 `cargo careful` keep the exhaustive combinations. Test buffers are reused and
 assertion diagnostics are formatted only on failure to avoid interpreting
 allocation and formatting work unrelated to the scanner.
+The `http_headers_simd` mutation-regression targets use the same byte probes at
+representative SIMD lanes. Native tests and `cargo careful` keep their
+exhaustive byte and lane products.
 Range-grammar sweeps retain two-specification inputs under Miri without
 repeating every digit/whitespace combination; direct grammar tests and the
 short-input sweep retain those classes. Ordering probes retain equal,
