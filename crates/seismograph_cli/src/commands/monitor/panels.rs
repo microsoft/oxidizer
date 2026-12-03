@@ -60,7 +60,6 @@ enum Split {
     RuntimeTaskSummaryRows,
     RuntimeTaskPollColumns,
     RuntimeTaskDurationColumns,
-    RuntimeTaskEventColumns,
     RuntimeTaskStackColumns,
     Io,
     Cache,
@@ -70,12 +69,12 @@ enum Split {
 #[derive(Default)]
 pub(super) struct Panels {
     pub(super) rows: super::mouse::MouseRows,
-    sizes: [Option<Constraint>; 26],
+    sizes: [Option<Constraint>; 25],
     dragging: Option<(MonitorTab, Split)>,
 }
 
 pub(super) struct Arrangement {
-    pub(super) areas: [Rect; 8],
+    pub(super) areas: [Rect; 7],
     dividers: Vec<Divider>,
 }
 
@@ -96,10 +95,6 @@ impl Panels {
         self.dragging = None;
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one layout dispatcher keeps every tab's draggable split hierarchy together"
-    )]
     pub(super) fn arrange(&self, tab: MonitorTab, area: Rect) -> Arrangement {
         let mut dividers = Vec::new();
         let mut split = |id, direction, parent, default| {
@@ -119,7 +114,7 @@ impl Panels {
             }
             [first, second]
         };
-        let mut areas = [Rect::default(); 8];
+        let mut areas = [Rect::default(); 7];
         match tab {
             MonitorTab::Info => {
                 let [activity, bottom] = split(Split::Info, Direction::Vertical, area, Constraint::Percentage(45));
@@ -172,28 +167,13 @@ impl Panels {
                     Constraint::Percentage(50),
                 );
                 let [notice, events] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(bottom);
-                let [operations, event_details] = split(
-                    Split::RuntimeTaskEventColumns,
-                    Direction::Horizontal,
-                    events,
-                    Constraint::Length(32),
-                );
-                let [occurrences, stack] = split(
+                let [operations, stack] = split(
                     Split::RuntimeTaskStackColumns,
                     Direction::Horizontal,
-                    event_details,
-                    Constraint::Percentage(55),
+                    events,
+                    Constraint::Percentage(50),
                 );
-                areas = [
-                    summary,
-                    polls,
-                    poll_duration,
-                    scheduling_delay,
-                    notice,
-                    operations,
-                    occurrences,
-                    stack,
-                ];
+                areas = [summary, polls, poll_duration, scheduling_delay, notice, operations, stack];
             }
             MonitorTab::Io => {
                 [areas[0], areas[1]] = split(Split::Io, Direction::Vertical, area, Constraint::Percentage(35));
@@ -444,7 +424,6 @@ mod tests {
             Split::RuntimeTaskSummaryRows,
             Split::RuntimeTaskPollColumns,
             Split::RuntimeTaskDurationColumns,
-            Split::RuntimeTaskEventColumns,
             Split::RuntimeTaskStackColumns,
         ];
         let arrangement = Panels::default().arrange(MonitorTab::RuntimeTask, area);
