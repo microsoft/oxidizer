@@ -57,24 +57,29 @@ pub struct TokioDeps {
 }
 
 impl TokioDeps {
-    /// Creates `TokioDeps` with a Tokio clock, the global memory pool and the given sink.
-    ///
-    /// # Panics
-    ///
-    /// Panics if called outside of a Tokio runtime context.
+    /// Creates dependencies with an application-owned clock, memory provider and sink.
     #[must_use]
-    pub fn new(sink: Sink) -> Self {
-        Self::with_clock(&Clock::new_tokio(), sink)
-    }
-
-    /// Creates `TokioDeps` with the given clock and sink, and the global memory pool.
-    #[must_use]
-    pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
+    pub fn new(clock: &Clock, memory: impl Into<OpaqueMemory>, sink: Sink) -> Self {
         Self {
-            memory: OpaqueMemory::new(GlobalPool::new()),
+            memory: memory.into(),
             clock: clock.clone(),
             sink,
         }
+    }
+
+    /// Creates demo dependencies with the given clock and sink and a new global pool.
+    ///
+    /// Production services should use [`new`][Self::new] with an application-owned provider.
+    #[must_use]
+    pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
+        Self::new(clock, GlobalPool::new(), sink)
+    }
+}
+
+/// Creates demo dependencies with a Tokio clock, a new global pool and no telemetry sink.
+impl Default for TokioDeps {
+    fn default() -> Self {
+        Self::with_clock(&Clock::new_tokio(), Sink::noop())
     }
 }
 
@@ -154,7 +159,11 @@ impl HttpClient {
     /// # fn build() -> fetch::HttpClientBuilder {
     /// // An application passes its own sink. `Sink::noop()` drops every event.
     /// HttpClient::builder_tokio_with_options(
-    ///     TokioDeps::new(Sink::noop()),
+    ///     TokioDeps::new(
+    ///         &tick::Clock::new_tokio(),
+    ///         bytesbuf::mem::GlobalPool::new(),
+    ///         Sink::noop(),
+    ///     ),
     ///     TokioTransportOptions::default().socket(SocketOptions::default().no_delay(true)),
     /// )
     /// # }
@@ -167,9 +176,9 @@ impl HttpClient {
 
     /// Creates an HTTP client for Tokio.
     ///
-    /// This method uses the default configuration and [`Sink::noop()`], so the client records no
-    /// telemetry. Use [`builder_tokio`][Self::builder_tokio] to change the configuration or pass
-    /// custom [`TokioDeps`] with a sink.
+    /// This method creates demo dependencies with the default transport and pipeline configuration.
+    /// Production services should use [`builder_tokio`][Self::builder_tokio] with application-owned
+    /// memory and sink dependencies.
     ///
     /// Available only when compiled with the `tokio` feature and a TLS backend
     /// (`rustls` and/or `native-tls`).
@@ -179,7 +188,7 @@ impl HttpClient {
     /// Panics if called outside of a Tokio runtime context.
     #[must_use]
     pub fn new_tokio() -> Self {
-        Self::builder_tokio(TokioDeps::new(Sink::noop())).build()
+        Self::builder_tokio(TokioDeps::default()).build()
     }
 }
 
@@ -324,8 +333,7 @@ fn build_tokio_handler(cx: CustomContext<TokioDeps>, options: &TokioTransportOpt
     let tls_backend = build_tls_backend(&cx.options, cx.tls);
     let connector = TokioConnector::new(options.socket);
 
-    HyperTransportBuilder::new(connector, Spawner::new_tokio(None), cx.clock, cx.options, cx.sink)
-        .body_builder(cx.body_builder)
+    HyperTransportBuilder::new(connector, Spawner::new_tokio(None), cx.clock, cx.body_builder, cx.options, cx.sink)
         .pool_index(cx.pool_index)
         .client_attributes(cx.runtime, cx.transport, cx.client_name)
         .build(tls_backend)
@@ -383,7 +391,7 @@ mod tests {
 
     use super::{HttpConnector, SocketOptions, TokioConnector, widen_socket_buffer_size};
 
-    static_assertions::assert_not_impl_any!(super::TokioDeps: Default);
+    static_assertions::assert_impl_all!(super::TokioDeps: Default);
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and default backend selection")]
