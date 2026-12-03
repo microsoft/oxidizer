@@ -142,7 +142,9 @@
 //! than 1 millisecond counts as 1 millisecond.
 //!
 //! A timer message does not use mailbox space. The actor gets it after stop
-//! and drain requests and before mailbox messages. After a stop or drain
+//! and drain requests and before mailbox messages. After a timer message, a
+//! mailbox message that waits goes first, so timers cannot keep the mailbox
+//! waiting. After a stop or drain
 //! request, timers give no more messages. Every timer ends when its actor ends.
 //! To end a timer earlier, call [`TimerHandle::cancel`].
 //!

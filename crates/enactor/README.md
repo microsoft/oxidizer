@@ -149,7 +149,9 @@ The clock of the Arty runtime measures the time. A delay or a period of less
 than 1 millisecond counts as 1 millisecond.
 
 A timer message does not use mailbox space. The actor gets it after stop
-and drain requests and before mailbox messages. After a stop or drain
+and drain requests and before mailbox messages. After a timer message, a
+mailbox message that waits goes first, so timers cannot keep the mailbox
+waiting. After a stop or drain
 request, timers give no more messages. Every timer ends when its actor ends.
 To end a timer earlier, call [`TimerHandle::cancel`][__link35].
 
@@ -307,7 +309,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbwxSo80f1v8sbXWgUQ2lDdZwbeKCQs7QNMJEbzBsdlLpxrn5hZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbqTMZPqBQ1J0bXhfdIdQVfj0bEuHIgyLflpYblp4aU4pMN1JhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
  [__link0]: https://crates.io/crates/arty/0.7.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox

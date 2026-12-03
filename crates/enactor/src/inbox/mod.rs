@@ -14,7 +14,7 @@ mod state;
 use std::cell::Cell;
 use std::fmt;
 use std::future::poll_fn;
-use std::task::{Context as TaskContext, Poll};
+use std::task::{Context as TaskContext, Poll, ready};
 
 use tick::Clock;
 
@@ -68,8 +68,9 @@ async fn yield_now() {
 /// The mailbox of one actor, which a receive-loop actor reads.
 ///
 /// Messages and stop or drain requests arrive on separate queues, so a stop or
-/// a drain takes effect before the next message. Messages from the timers of
-/// the actor arrive before mailbox messages. An actor that implements
+/// a drain takes effect before the next message. A message from a timer of
+/// the actor arrives before mailbox messages, but after a timer message, a
+/// mailbox message that waits goes first. An actor that implements
 /// [`Actor`](crate::Actor) never sees its inbox. A receive-loop actor gets
 /// `&mut Inbox` and calls [`recv`](Self::recv) itself. See
 /// [`ActorBuilder::spawn_with`](crate::ActorBuilder::spawn_with) for an example.
@@ -78,6 +79,9 @@ pub struct Inbox<M: Message> {
     control_rx: Receiver<Control>,
     /// The timers of the actor. The actor loop creates them with the clock of its worker.
     timers: Option<Timers<M>>,
+    /// Whether the last message came from a timer. A mailbox message that
+    /// waits then goes first, so timers cannot keep the mailbox waiting.
+    after_timer: bool,
     state: Cell<State>,
     /// `recv` calls left before the next cooperative yield.
     recv_budget: u8,
@@ -96,6 +100,7 @@ impl<M: Message> Inbox<M> {
             delivery: Delivery::new(message_rx, stream),
             control_rx,
             timers: None,
+            after_timer: false,
             state: Cell::new(State::Running),
             recv_budget: MESSAGES_PER_YIELD,
         }
@@ -112,9 +117,11 @@ impl<M: Message> Inbox<M> {
     ///
     /// The inbox applies stop and drain requests before it takes a message.
     /// Then it takes a message from a timer that is due, and then a message
-    /// from the mailbox. During a drain, it returns the messages left in the
-    /// mailbox without waiting, then returns an error. Timers give no messages
-    /// after a stop or a drain request.
+    /// from the mailbox. After a timer message, it takes a mailbox message that
+    /// waits first, so timers cannot keep the mailbox waiting. During a drain,
+    /// it returns the messages left in the mailbox without waiting, then
+    /// returns an error. Timers give no messages after a stop or a drain
+    /// request.
     ///
     /// Every 64 calls, `recv` yields once to the other tasks on the worker, even
     /// when a message is ready. A busy actor then cannot keep its worker to
@@ -134,8 +141,9 @@ impl<M: Message> Inbox<M> {
         poll_fn(|cx| self.poll_recv(cx)).await
     }
 
-    /// Checks the sources of the inbox in a fixed order: stop and drain
-    /// requests, then timers that are due, then the mailbox.
+    /// Checks the sources of the inbox: stop and drain requests, then timers
+    /// that are due, then the mailbox. After a timer message, the mailbox goes
+    /// before the timers.
     ///
     /// Each source keeps its registration for a wake-up between polls. So when
     /// a message is ready, a poll creates no future and does not allocate.
@@ -157,22 +165,36 @@ impl<M: Message> Inbox<M> {
                 State::Stopped => return Poll::Ready(Err(RecvError::new())),
             }
 
-            if let Some(timers) = &mut self.timers
-                && let Poll::Ready(message) = timers.poll_next(cx)
-            {
+            let timers_first = !self.after_timer;
+            if timers_first && let Poll::Ready(message) = self.poll_timers(cx) {
                 return Poll::Ready(Ok(message));
             }
             match self.delivery.poll_recv(cx) {
-                Poll::Ready(Some(message)) => return Poll::Ready(Ok(message)),
+                Poll::Ready(Some(message)) => {
+                    self.after_timer = false;
+                    return Poll::Ready(Ok(message));
+                }
                 // A stop or drain request from a handle queues itself before
                 // it closes the mailbox, so read the request that closed it.
                 Poll::Ready(None) => match self.control_rx.try_recv() {
                     Ok(control) => self.transition(control),
                     Err(_) => return Poll::Ready(Err(RecvError::new())),
                 },
-                Poll::Pending => return Poll::Pending,
+                // #[gamma::skip(match_guard.always_false, tag = "equivalent", reason = "The timers were already polled in this receive, so a second poll finds nothing new.")]
+                Poll::Pending if timers_first => return Poll::Pending,
+                Poll::Pending => return self.poll_timers(cx).map(Ok),
             }
         }
+    }
+
+    /// Returns the next message of a timer that is due.
+    fn poll_timers(&mut self, cx: &mut TaskContext<'_>) -> Poll<M> {
+        let Some(timers) = &mut self.timers else {
+            return Poll::Pending;
+        };
+        let message = ready!(timers.poll_next(cx));
+        self.after_timer = true;
+        Poll::Ready(message)
     }
 
     /// Returns the next message if one is ready, without waiting.

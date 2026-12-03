@@ -171,7 +171,9 @@ impl<M: Message> Context<M> {
     ///
     /// A timer message does not use mailbox space. The actor gets it before
     /// any message in the mailbox, but after a stop or drain request. After a
-    /// stop or drain request, timers give no more messages. Use the returned
+    /// timer message, a mailbox message that waits goes first, so timers cannot
+    /// keep the mailbox waiting. After a stop or drain request, timers give no
+    /// more messages. Use the returned
     /// [`TimerHandle`] to cancel the timer.
     ///
     /// # Examples

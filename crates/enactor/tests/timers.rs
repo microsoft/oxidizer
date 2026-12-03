@@ -148,6 +148,31 @@ async fn timer_with_an_earlier_deadline_wakes_a_waiting_actor(cx: TaskContext, c
 }
 
 #[arty::test]
+async fn interval_keeps_sending_while_the_mailbox_stays_empty(cx: TaskContext, control: ClockControl) {
+    let (started_tx, started) = oneshot::channel();
+    let (ticks_tx, ticks) = flume::unbounded();
+    let _actor = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
+        let mut count = 0;
+        ctx.start_interval(Duration::from_secs(1), move || {
+            count += 1;
+            count
+        });
+        let _ = started_tx.send(());
+        while let Ok(tick) = inbox.recv().await {
+            let _ = ticks_tx.send(tick);
+        }
+    });
+    started.await.unwrap();
+
+    control.advance(Duration::from_secs(1));
+    let first = within_turns(ticks.recv_async()).await.unwrap();
+    control.advance(Duration::from_secs(1));
+    let second = within_turns(ticks.recv_async()).await.unwrap();
+
+    assert_eq!((first, second), (1, 2));
+}
+
+#[arty::test]
 async fn cancelling_one_timer_keeps_the_other_running(cx: TaskContext, control: ClockControl) {
     let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
     actor.tell(Message::StartTimer(Duration::from_secs(1))).await.unwrap();
@@ -177,6 +202,25 @@ async fn cancelling_a_timer_that_fired_does_nothing(cx: TaskContext, control: Cl
     sync(&actor).await;
 
     assert_eq!(received(&events), [Event::Fired, Event::Mailbox(1)]);
+}
+
+#[arty::test]
+async fn timer_and_mailbox_messages_take_turns(cx: TaskContext, control: ClockControl) {
+    let (actor, events) = spawn_timer_actor(&ActorSystem::new(&cx));
+    actor.tell(Message::StartTimer(Duration::from_secs(1))).await.unwrap();
+    actor.tell(Message::StartOther(Duration::from_secs(1))).await.unwrap();
+    sync(&actor).await;
+
+    // Both timers are due, and two mailbox messages wait.
+    control.advance(Duration::from_secs(1));
+    actor.tell(Message::Record(Event::Mailbox(1))).await.unwrap();
+    actor.tell(Message::Record(Event::Mailbox(2))).await.unwrap();
+    sync(&actor).await;
+
+    assert_eq!(
+        received(&events),
+        [Event::Fired, Event::Mailbox(1), Event::Fired, Event::Mailbox(2)]
+    );
 }
 
 #[arty::test]
