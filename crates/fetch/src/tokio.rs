@@ -19,6 +19,7 @@ use http_extensions::{HttpError, Result};
 #[cfg(not(test))]
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioIo;
+use observed::Sink;
 use seatbelt::RecoveryInfo;
 use templated_uri::BaseUri;
 use thread_aware::ThreadAware;
@@ -40,7 +41,7 @@ use connector_calls::HttpConnector;
 
 /// Dependencies for HTTP operations on Tokio.
 ///
-/// It contains the clock and memory provider.
+/// It contains the clock, the memory provider and the `observed` sink.
 ///
 /// Set `memory` to select the provider for HTTP body allocations.
 /// Cloning dependencies clones that provider, and relocation forwards to it.
@@ -51,22 +52,34 @@ pub struct TokioDeps {
     pub clock: Clock,
     /// Memory provider for HTTP body allocations.
     pub memory: OpaqueMemory,
-}
-
-impl Default for TokioDeps {
-    fn default() -> Self {
-        Self::with_clock(&Clock::new_tokio())
-    }
+    /// Sink for `observed` telemetry.
+    pub sink: Sink,
 }
 
 impl TokioDeps {
-    /// Creates `TokioDeps` with the given clock and the global memory pool.
+    /// Creates dependencies with an application-owned clock, memory provider and sink.
     #[must_use]
-    pub fn with_clock(clock: &Clock) -> Self {
+    pub fn new(clock: &Clock, memory: impl Into<OpaqueMemory>, sink: Sink) -> Self {
         Self {
-            memory: OpaqueMemory::new(GlobalPool::new()),
+            memory: memory.into(),
             clock: clock.clone(),
+            sink,
         }
+    }
+
+    /// Creates demo dependencies with the given clock and sink and a new global pool.
+    ///
+    /// Production services should use [`new`][Self::new] with an application-owned provider.
+    #[must_use]
+    pub fn with_clock(clock: &Clock, sink: Sink) -> Self {
+        Self::new(clock, GlobalPool::new(), sink)
+    }
+}
+
+/// Creates demo dependencies with a Tokio clock, a new global pool and no telemetry sink.
+impl Default for TokioDeps {
+    fn default() -> Self {
+        Self::with_clock(&Clock::new_tokio(), Sink::noop())
     }
 }
 
@@ -142,9 +155,15 @@ impl HttpClient {
     /// # use fetch::HttpClient;
     /// # use fetch::options::SocketOptions;
     /// # use fetch::tokio::{TokioDeps, TokioTransportOptions};
+    /// # use observed::Sink;
     /// # fn build() -> fetch::HttpClientBuilder {
+    /// // An application passes its own sink. `Sink::noop()` drops every event.
     /// HttpClient::builder_tokio_with_options(
-    ///     TokioDeps::default(),
+    ///     TokioDeps::new(
+    ///         &tick::Clock::new_tokio(),
+    ///         bytesbuf::mem::GlobalPool::new(),
+    ///         Sink::noop(),
+    ///     ),
     ///     TokioTransportOptions::default().socket(SocketOptions::default().no_delay(true)),
     /// )
     /// # }
@@ -157,11 +176,16 @@ impl HttpClient {
 
     /// Creates an HTTP client for Tokio.
     ///
-    /// This method uses the default configuration. Use [`builder_tokio`][Self::builder_tokio] to
-    /// change the configuration or pass custom [`TokioDeps`].
+    /// This method creates demo dependencies with the default transport and pipeline configuration.
+    /// Production services should use [`builder_tokio`][Self::builder_tokio] with application-owned
+    /// memory and sink dependencies.
     ///
     /// Available only when compiled with the `tokio` feature and a TLS backend
     /// (`rustls` and/or `native-tls`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if called outside of a Tokio runtime context.
     #[must_use]
     pub fn new_tokio() -> Self {
         Self::builder_tokio(TokioDeps::default()).build()
@@ -183,6 +207,7 @@ fn create_tokio_builder(
 ) -> HttpClientBuilder {
     let clock = deps.clock.clone();
     let memory = deps.memory.clone();
+    let sink = deps.sink.clone();
 
     HttpClient::builder_custom_internal(
         crate::constants::TOKIO_RUNTIME_NAME,
@@ -192,6 +217,7 @@ fn create_tokio_builder(
         CustomDeps {
             clock,
             memory,
+            sink,
             extras: deps,
         },
     )
@@ -307,10 +333,9 @@ fn build_tokio_handler(cx: CustomContext<TokioDeps>, options: &TokioTransportOpt
     let tls_backend = build_tls_backend(&cx.options, cx.tls);
     let connector = TokioConnector::new(options.socket);
 
-    HyperTransportBuilder::new(connector, Spawner::new_tokio(None), cx.clock, cx.options)
-        .body_builder(cx.body_builder)
+    HyperTransportBuilder::new(connector, Spawner::new_tokio(None), cx.clock, cx.body_builder, cx.options, cx.sink)
         .pool_index(cx.pool_index)
-        .meter(cx.meter)
+        .client_attributes(cx.runtime, cx.transport, cx.client_name)
         .build(tls_backend)
 }
 
@@ -355,14 +380,18 @@ fn with_native_tls_default(builder: TlsBackendBuilder) -> TlsBackendBuilder {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
 
     use bytesbuf::mem::{CallbackMemory, GlobalPool, HasMemory as _, Memory as _, OpaqueMemory};
     use http::StatusCode;
     use http_extensions::FakeHandler;
+    use observed::{Sink, SinkId};
     use thread_aware::{Relocator, unaware};
-    use tick::Clock;
+    use tick::{Clock, ClockControl};
 
     use super::{HttpConnector, SocketOptions, TokioConnector, widen_socket_buffer_size};
+
+    static_assertions::assert_impl_all!(super::TokioDeps: Default);
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and default backend selection")]
@@ -384,7 +413,7 @@ mod tests {
             SocketOptions::default().no_delay(true).send_buffer_size(31).receive_buffer_size(47),
         ] {
             let _client = crate::HttpClient::builder_tokio_with_options(
-                super::TokioDeps::with_clock(&Clock::new_frozen()),
+                super::TokioDeps::with_clock(&Clock::new_frozen(), Sink::noop()),
                 super::TokioTransportOptions::default().socket(socket),
             )
             .minimal_pipeline()
@@ -441,13 +470,17 @@ mod tests {
         let observed = Arc::clone(&seen);
         let options =
             super::TokioTransportOptions::default().socket(SocketOptions::default().send_buffer_size(123).receive_buffer_size(456));
-        let _client = super::create_tokio_builder_with_options(TokioDeps::with_clock(&Clock::new_frozen()), options, move |_, actual| {
-            observed
-                .lock()
-                .unwrap()
-                .push((actual.socket.send_buffer_size, actual.socket.receive_buffer_size));
-            TransportHandler::new(FakeHandler::from_fn(|_| HttpResponseBuilder::new_fake().build()))
-        })
+        let _client = super::create_tokio_builder_with_options(
+            TokioDeps::with_clock(&Clock::new_frozen(), Sink::noop()),
+            options,
+            move |_, actual| {
+                observed
+                    .lock()
+                    .unwrap()
+                    .push((actual.socket.send_buffer_size, actual.socket.receive_buffer_size));
+                TransportHandler::new(FakeHandler::from_fn(|_| HttpResponseBuilder::new_fake().build()))
+            },
+        )
         .minimal_pipeline()
         .build();
         assert_eq!(*seen.lock().unwrap(), [(Some(123), Some(456))]);
@@ -465,6 +498,7 @@ mod tests {
             TokioDeps {
                 clock: Clock::new_frozen(),
                 memory: OpaqueMemory::new(memory),
+                sink: Sink::noop(),
             },
             |cx| {
                 // Exercise both factory inputs without initializing TLS or opening sockets.
@@ -484,11 +518,34 @@ mod tests {
         assert_eq!(*reservations.lock().unwrap(), [17, 19, 29, 31, 37]);
     }
 
+    #[test]
+    #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and deps forwarding")]
+    fn tokio_deps_with_clock_keeps_clock_and_sink() {
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let deps = TokioDeps::with_clock(&ClockControl::new_at(time).to_clock(), Sink::builder("tokio_with_clock").build());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_in_pipeline = Arc::clone(&seen);
+
+        let _client = HttpClient::builder_tokio(deps)
+            .custom_pipeline(move |dispatch, context| {
+                seen_in_pipeline
+                    .lock()
+                    .unwrap()
+                    .push((context.clock().system_time(), context.sink().id()));
+                dispatch
+            })
+            .build();
+
+        assert_eq!(*seen.lock().unwrap(), [(time, SinkId::new("tokio_with_clock"))]);
+    }
+
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn test_builder_tokio() {
         let clock = Clock::new_tokio();
-        let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock)).minimal_pipeline().build();
+        let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
+            .minimal_pipeline()
+            .build();
 
         assert!(matches!(client.pipeline(), Pipeline::Minimal(_)));
 
@@ -535,7 +592,7 @@ mod tests {
     #[tokio::test]
     async fn test_new_tokio() {
         let clock = Clock::new_tokio();
-        let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock)).build();
+        let client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop())).build();
 
         assert!(client.pipeline().is_standard());
     }
@@ -543,7 +600,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn new_tokio_uses_default_deps() {
-        // new_tokio uses TokioDeps::default, Clock::new_tokio, and the standard pipeline.
+        // new_tokio uses TokioDeps::new, Clock::new_tokio, and the standard pipeline.
         let client = HttpClient::new_tokio();
 
         assert!(client.pipeline().is_standard());
@@ -554,7 +611,7 @@ mod tests {
     async fn tokio_client_works_after_relocation() {
         let clock = Clock::new_tokio();
 
-        let mut client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock))
+        let mut client = HttpClient::builder_tokio(TokioDeps::with_clock(&clock, Sink::noop()))
             .custom_pipeline(|_root, _ctx| FakeHandler::from_fn(|_request| HttpResponseBuilder::new_fake().status(StatusCode::OK).build()))
             .build();
 
