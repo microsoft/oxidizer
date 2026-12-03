@@ -107,6 +107,9 @@ function Get-RepositoryCheckSelection {
     $releaseInput = @(
         $ChangedPath | Where-Object {
             $_ -eq 'justfile' -or
+            $_ -like 'justfiles/*' -or
+            $_ -eq '.cargo/config.toml' -or
+            $_ -like '.github/actions/anvil-setup/*' -or
             $_ -eq '.github/workflows/repository-checks.yml' -or
             $_ -eq 'Cargo.toml' -or
             $_ -eq 'Cargo.lock' -or

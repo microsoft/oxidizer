@@ -43,12 +43,27 @@ Describe 'Get-RepositoryCheckSelection' {
             -OsFamily linux `
             -AffectedSelection '--skip' `
             -ChangedPath @('rust-toolchain.toml')
+        $justfilesSelection = Get-RepositoryCheckSelection `
+            -OsFamily linux `
+            -AffectedSelection '--skip' `
+            -ChangedPath @('justfiles/anvil/mod.just')
+        $cargoConfigSelection = Get-RepositoryCheckSelection `
+            -OsFamily linux `
+            -AffectedSelection '--skip' `
+            -ChangedPath @('.cargo/config.toml')
+        $setupActionSelection = Get-RepositoryCheckSelection `
+            -OsFamily linux `
+            -AffectedSelection '--skip' `
+            -ChangedPath @('.github/actions/anvil-setup/action.yml')
 
         $scriptSelection.ReleaseScripts | Should -BeTrue
         $workflowSelection.ReleaseScripts | Should -BeTrue
         $docsSelection.ReleaseScripts | Should -BeFalse
         $manifestSelection.ReleaseScripts | Should -BeTrue
         $toolchainSelection.ReleaseScripts | Should -BeTrue
+        $justfilesSelection.ReleaseScripts | Should -BeTrue
+        $cargoConfigSelection.ReleaseScripts | Should -BeTrue
+        $setupActionSelection.ReleaseScripts | Should -BeTrue
     }
 
     It 'selects feature regression entries as individual affected packages' {
