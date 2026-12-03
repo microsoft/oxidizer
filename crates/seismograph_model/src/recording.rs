@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_SAMPLING_ONE_IN: u32 = 1_048_576;
+const MIN_EVENT_CAPACITY_PER_THREAD: u32 = 64;
+const MAX_EVENT_CAPACITY_PER_THREAD: u32 = 1_048_576;
 
 /// A serializable recording configuration with builder-style setters.
 ///
@@ -166,13 +169,39 @@ impl Profile {
         self
     }
 
-    fn configuration(self) -> RecordingConfiguration {
+    /// Validates protocol limits for this profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when sampling exceeds 1,048,576 or event capacity is
+    /// not a power of two from 64 through 1,048,576.
+    pub fn validate(self) -> Result<(), Error> {
+        let sampling_one_in = self.0.sampling_one_in.get();
+        if sampling_one_in > MAX_SAMPLING_ONE_IN {
+            return Err(Error::InvalidProfile(format!(
+                "sampling_one_in must not exceed {MAX_SAMPLING_ONE_IN}"
+            )));
+        }
+        let event_capacity_per_thread = self.0.event_capacity_per_thread.get();
+        let minimum = MIN_EVENT_CAPACITY_PER_THREAD;
+        let maximum = MAX_EVENT_CAPACITY_PER_THREAD;
+        // #[gamma::skip(expr.decrement, expr.increment, tag = "equivalent", reason = "the adjacent values outside this range are not powers of two, so expanding either boundary by one admits no profile")]
+        if !(minimum..=maximum).contains(&event_capacity_per_thread) || !event_capacity_per_thread.is_power_of_two() {
+            return Err(Error::InvalidProfile(format!(
+                "event_capacity_per_thread must be a power of two from {MIN_EVENT_CAPACITY_PER_THREAD} through {MAX_EVENT_CAPACITY_PER_THREAD}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn configuration(self) -> Result<RecordingConfiguration, Error> {
+        self.validate()?;
         let policy = |enabled| RecordingPolicy {
             enabled,
             capture_backtraces: enabled && self.0.backtraces.0,
             sampling_one_in: if enabled { self.0.sampling_one_in.get() } else { 1 },
         };
-        RecordingConfiguration {
+        Ok(RecordingConfiguration {
             allocations: policy(self.0.allocations.0),
             general_events: policy(self.0.general_events.0),
             arc_dereferences: policy(self.0.arc_dereferences.0),
@@ -180,7 +209,7 @@ impl Profile {
             io: policy(self.0.io.0),
             cache: policy(self.0.cache.0),
             event_capacity_per_thread: self.0.event_capacity_per_thread.get(),
-        }
+        })
     }
 }
 
@@ -423,7 +452,7 @@ impl Process {
     ///
     /// Returns an error when the monitor cannot apply or confirm the profile.
     pub fn start_recording(&self, profile: Profile) -> Result<Recording, Error> {
-        let configuration = profile.configuration();
+        let configuration = profile.configuration()?;
         set_recording(&self.io, &self.descriptor, configuration)?;
         let mut process = self.clone();
         process.recording = configuration;
@@ -551,6 +580,10 @@ pub enum Error {
     UnexpectedResponse,
     /// The monitor did not retain the requested configuration.
     ConfigurationMismatch,
+    /// The monitor applied a configuration but confirmation failed.
+    RecordingUnconfirmed(Box<Self>),
+    /// A profile contains values outside protocol limits.
+    InvalidProfile(String),
     /// No live monitor matches the process identifier.
     ProcessNotFound(u32),
     /// Process identifier zero is not valid.
@@ -558,6 +591,12 @@ pub enum Error {
 }
 
 impl Error {
+    /// Returns true when recording may have started before this error.
+    #[must_use]
+    pub fn may_have_started_recording(&self) -> bool {
+        matches!(self, Self::RecordingUnconfirmed(_))
+    }
+
     fn is_stale_endpoint(&self) -> bool {
         matches!(
             self,
@@ -574,6 +613,10 @@ impl fmt::Display for Error {
             Self::Remote(message) => write!(f, "monitor rejected the request: {message}"),
             Self::UnexpectedResponse => f.write_str("monitor returned an unexpected response"),
             Self::ConfigurationMismatch => f.write_str("monitor did not retain the requested recording configuration"),
+            Self::RecordingUnconfirmed(error) => {
+                write!(f, "recording configuration was applied but could not be confirmed: {error}")
+            }
+            Self::InvalidProfile(message) => write!(f, "invalid recording profile: {message}"),
             Self::ProcessNotFound(process_id) => write!(f, "no live Seismograph monitor found for process {process_id}"),
             Self::InvalidProcessId => f.write_str("process ID must be greater than zero"),
         }
@@ -585,9 +628,11 @@ impl std::error::Error for Error {
         match self {
             Self::Io(error) => Some(error),
             Self::Protocol(error) => Some(error),
+            Self::RecordingUnconfirmed(error) => Some(error),
             Self::Remote(_)
             | Self::UnexpectedResponse
             | Self::ConfigurationMismatch
+            | Self::InvalidProfile(_)
             | Self::ProcessNotFound(_)
             | Self::InvalidProcessId => None,
         }
@@ -601,8 +646,9 @@ fn set_recording(io: &MonitorIo, descriptor: &MonitorDescriptor, configuration: 
         _ => return Err(Error::UnexpectedResponse),
     }
     // #[gamma::skip(try.propagate_to_unwrap, reason = "recording integration tests inject readback failures; the diff selector cannot associate this private adapter")]
-    if handshake(io, descriptor)? != configuration {
-        return Err(Error::ConfigurationMismatch);
+    let confirmed = handshake(io, descriptor).map_err(|error| Error::RecordingUnconfirmed(Box::new(error)))?;
+    if confirmed != configuration {
+        return Err(Error::RecordingUnconfirmed(Box::new(Error::ConfigurationMismatch)));
     }
     Ok(())
 }
@@ -818,7 +864,7 @@ mod tests {
                 },
             ),
         ] {
-            let actual = profile.configuration();
+            let actual = profile.configuration().unwrap();
             assert_eq!(actual, expected, "{profile:?}");
             for policy in [
                 actual.allocations,
@@ -837,7 +883,7 @@ mod tests {
             .io(true)
             .backtraces(true)
             .sampling_one_in(NonZeroU32::new(10).unwrap());
-        let actual = custom.configuration();
+        let actual = custom.configuration().unwrap();
         assert_eq!(
             actual.runtime_tasks,
             RecordingPolicy {
@@ -850,7 +896,7 @@ mod tests {
         assert_eq!(actual.allocations, RecordingPolicy::default());
         assert_eq!(actual.cache, RecordingPolicy::default());
         assert_eq!(
-            Profile::default().runtime_tasks(true).configuration().runtime_tasks,
+            Profile::default().runtime_tasks(true).configuration().unwrap().runtime_tasks,
             RecordingPolicy {
                 enabled: true,
                 capture_backtraces: false,
@@ -873,6 +919,18 @@ mod tests {
             Error::ConfigurationMismatch.to_string(),
             "monitor did not retain the requested recording configuration"
         );
+        let unconfirmed = Error::RecordingUnconfirmed(Box::new(Error::ConfigurationMismatch));
+        assert!(unconfirmed.may_have_started_recording());
+        assert_eq!(
+            unconfirmed.to_string(),
+            "recording configuration was applied but could not be confirmed: monitor did not retain the requested recording configuration"
+        );
+        assert!(unconfirmed.source().is_some());
+        assert_eq!(
+            Error::InvalidProfile("sampling is too large".into()).to_string(),
+            "invalid recording profile: sampling is too large"
+        );
+        assert!(!Error::InvalidProfile("invalid".into()).may_have_started_recording());
         assert_eq!(
             Error::ProcessNotFound(42).to_string(),
             "no live Seismograph monitor found for process 42"
@@ -882,6 +940,7 @@ mod tests {
             Error::Remote("busy".into()),
             Error::UnexpectedResponse,
             Error::ConfigurationMismatch,
+            Error::InvalidProfile("invalid".into()),
             Error::ProcessNotFound(42),
             Error::InvalidProcessId,
         ] {

@@ -318,7 +318,7 @@ fn recording_updates_reject_wrong_acknowledgments_and_readback() {
                     },
                 )],
             ],
-            "monitor did not retain the requested recording configuration",
+            "recording configuration was applied but could not be confirmed: monitor did not retain the requested recording configuration",
         ),
     ] {
         let (io, _control, descriptor, listener) = fixture();
@@ -342,6 +342,60 @@ fn recording_updates_reject_wrong_acknowledgments_and_readback() {
         assert_eq!(process.start_recording(Profile::full()).unwrap_err().to_string(), expected);
         let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(observed.contains(&(2, Request::SetRecording(full))));
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn invalid_profile_limits_fail_before_recording_dispatch() {
+    for profile in [
+        Profile::default()
+            .runtime_tasks(true)
+            .sampling_one_in(NonZeroU32::new(1_048_576).unwrap()),
+        Profile::default()
+            .runtime_tasks(true)
+            .event_capacity_per_thread(NonZeroU32::new(64).unwrap()),
+        Profile::default()
+            .runtime_tasks(true)
+            .event_capacity_per_thread(NonZeroU32::new(1_048_576).unwrap()),
+    ] {
+        profile.validate().unwrap();
+    }
+
+    let invalid = [
+        (
+            Profile::default()
+                .runtime_tasks(true)
+                .sampling_one_in(NonZeroU32::new(1_048_577).unwrap()),
+            "sampling_one_in must not exceed 1048576",
+        ),
+        (
+            Profile::default()
+                .runtime_tasks(true)
+                .event_capacity_per_thread(NonZeroU32::new(65).unwrap()),
+            "event_capacity_per_thread must be a power of two from 64 through 1048576",
+        ),
+        (
+            Profile::default()
+                .runtime_tasks(true)
+                .event_capacity_per_thread(NonZeroU32::new(32).unwrap()),
+            "event_capacity_per_thread must be a power of two from 64 through 1048576",
+        ),
+        (
+            Profile::default()
+                .runtime_tasks(true)
+                .event_capacity_per_thread(NonZeroU32::new(2_097_152).unwrap()),
+            "event_capacity_per_thread must be a power of two from 64 through 1048576",
+        ),
+    ];
+    for (profile, expected) in invalid {
+        assert!(profile.validate().unwrap_err().to_string().contains(expected));
+
+        let (io, _control, descriptor, listener) = fixture();
+        let (requests, worker) = serve(listener, vec![vec![(1, hello(&descriptor, RecordingConfiguration::default()))]]);
+        let process = Client::with_io(io).target(42).unwrap();
+        assert!(process.start_recording(profile).unwrap_err().to_string().contains(expected));
+        assert_eq!(requests.recv_timeout(Duration::from_secs(2)).unwrap(), [(1, Request::Hello)]);
         worker.join().unwrap();
     }
 }

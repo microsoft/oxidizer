@@ -11,6 +11,7 @@ use seismograph_model::recording::Client;
 #[derive(Args, Clone, Copy, Debug)]
 pub(crate) struct VerbArgs;
 
+// #[gamma::skip(fn_value.ok, reason = "list injects mocked discovery and writers; native stdout and registry access are application boundaries")]
 pub(crate) fn verb(_args: VerbArgs) -> Result<(), Box<dyn Error>> {
     let mut output = io::stdout().lock();
     let mut warnings = io::stderr().lock();
