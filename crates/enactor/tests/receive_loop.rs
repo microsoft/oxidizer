@@ -67,7 +67,7 @@ async fn body_runs_a_two_step_protocol(cx: TaskContext) {
     entered.await.unwrap();
     release.send(()).unwrap();
 
-    let reply = spawned.actor().ask_with(Step::Data, 41).await.unwrap();
+    let reply = spawned.actor().ask_with(41, Step::Data).await.unwrap();
 
     assert_eq!((reply, spawned.exit().await), (42, ActorExit::Stopped));
 }
@@ -176,7 +176,7 @@ async fn early_return_cancels_a_buffered_ask(cx: TaskContext) {
     let (gate, entered, release) = Gate::new();
     spawned.actor().tell(Step::Hello(gate)).await.unwrap();
     entered.await.unwrap();
-    let mut ask = Box::pin(spawned.actor().ask_with(Step::Data, 1));
+    let mut ask = Box::pin(spawned.actor().ask_with(1, Step::Data));
     assert!(poll!(&mut ask).is_pending());
 
     release.send(()).unwrap();

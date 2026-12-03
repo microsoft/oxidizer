@@ -82,7 +82,7 @@ async fn block(actor: &ActorRef<Request>) -> oneshot::Sender<()> {
 async fn reply_before_the_deadline_is_returned(cx: TaskContext) {
     let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
 
-    let value = actor.ask_with_timeout(Request::Echo, 7, &frozen_clock(), TIMEOUT).await.unwrap();
+    let value = actor.ask_with_timeout(7, &frozen_clock(), TIMEOUT, Request::Echo).await.unwrap();
 
     assert_eq!(value, 7);
 }
@@ -91,7 +91,7 @@ async fn reply_before_the_deadline_is_returned(cx: TaskContext) {
 async fn missing_reply_times_out(cx: TaskContext) {
     let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
 
-    let error = actor.ask_timeout(Request::Hold, &rushing_clock(), TIMEOUT).await.unwrap_err();
+    let error = actor.ask_timeout(&rushing_clock(), TIMEOUT, Request::Hold).await.unwrap_err();
 
     assert_eq!(
         (error.is_timeout(), error.is_canceled(), error.is_closed(), is_tell_error(&error)),
@@ -111,7 +111,7 @@ async fn full_mailbox_past_the_deadline_times_out(cx: TaskContext) {
     actor.try_tell(Request::Echo(0, queued)).map_err(|_full| ()).unwrap();
 
     let error = actor
-        .ask_with_timeout(Request::Echo, 1, &rushing_clock(), TIMEOUT)
+        .ask_with_timeout(1, &rushing_clock(), TIMEOUT, Request::Echo)
         .await
         .unwrap_err();
 
@@ -124,7 +124,7 @@ async fn stopped_actor_is_not_a_timeout(cx: TaskContext) {
     let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
     actor.stop().await.unwrap();
 
-    let error = actor.ask_timeout(Request::Hold, &rushing_clock(), TIMEOUT).await.unwrap_err();
+    let error = actor.ask_timeout(&rushing_clock(), TIMEOUT, Request::Hold).await.unwrap_err();
 
     assert_eq!((error.is_timeout(), is_tell_error(&error)), (false, true));
 }

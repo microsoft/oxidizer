@@ -191,12 +191,12 @@ impl<M: Message> SpawnedActor<M> {
     /// # Errors
     ///
     /// Returns the same errors as [`ActorRef::ask`].
-    pub fn ask_with<A, R>(&self, request: impl FnOnce(A, Reply<R>) -> M, payload: A) -> impl Future<Output = Result<R, AskError>>
+    pub fn ask_with<A, R>(&self, payload: A, request: impl FnOnce(A, Reply<R>) -> M) -> impl Future<Output = Result<R, AskError>>
     where
         A: Send + 'static,
         R: Send + 'static,
     {
-        self.actor.ask_with(request, payload)
+        self.actor.ask_with(payload, request)
     }
 
     /// Sends a request and waits at most `timeout`, as [`ActorRef::ask_timeout`] does.
@@ -206,14 +206,14 @@ impl<M: Message> SpawnedActor<M> {
     /// Returns the same errors as [`ActorRef::ask_timeout`].
     pub fn ask_timeout<R>(
         &self,
-        request: impl FnOnce(Reply<R>) -> M,
         clock: &Clock,
         timeout: Duration,
+        request: impl FnOnce(Reply<R>) -> M,
     ) -> impl Future<Output = Result<R, AskError>>
     where
         R: Send + 'static,
     {
-        self.actor.ask_timeout(request, clock, timeout)
+        self.actor.ask_timeout(clock, timeout, request)
     }
 
     /// Sends a request with one data field and waits at most `timeout`, as [`ActorRef::ask_with_timeout`] does.
@@ -223,16 +223,16 @@ impl<M: Message> SpawnedActor<M> {
     /// Returns the same errors as [`ActorRef::ask_with_timeout`].
     pub fn ask_with_timeout<A, R>(
         &self,
-        request: impl FnOnce(A, Reply<R>) -> M,
         payload: A,
         clock: &Clock,
         timeout: Duration,
+        request: impl FnOnce(A, Reply<R>) -> M,
     ) -> impl Future<Output = Result<R, AskError>>
     where
         A: Send + 'static,
         R: Send + 'static,
     {
-        self.actor.ask_with_timeout(request, payload, clock, timeout)
+        self.actor.ask_with_timeout(payload, clock, timeout, request)
     }
 
     /// Asks the actor to stop after the current message, as [`ActorRef::stop`] does.

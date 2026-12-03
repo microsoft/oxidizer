@@ -370,10 +370,10 @@ where
     /// }
     ///
     /// async fn name_of(users: &ActorRef<Message>, id: u64) -> Result<Option<String>, AskError> {
-    ///     users.ask_with(Message::Lookup, id).await
+    ///     users.ask_with(id, Message::Lookup).await
     /// }
     /// ```
-    pub async fn ask_with<A, R>(&self, request: impl FnOnce(A, Reply<R>) -> M, payload: A) -> Result<R, AskError>
+    pub async fn ask_with<A, R>(&self, payload: A, request: impl FnOnce(A, Reply<R>) -> M) -> Result<R, AskError>
     where
         A: Send + 'static,
         R: Send + 'static,
@@ -412,7 +412,7 @@ where
     /// // An actor that does not answer within 100 ms counts as unhealthy.
     /// async fn is_healthy(service: &ActorRef<Message>, clock: &Clock) -> Result<bool, AskError> {
     ///     match service
-    ///         .ask_timeout(Message::Health, clock, Duration::from_millis(100))
+    ///         .ask_timeout(clock, Duration::from_millis(100), Message::Health)
     ///         .await
     ///     {
     ///         Err(error) if error.is_timeout() => Ok(false),
@@ -420,7 +420,7 @@ where
     ///     }
     /// }
     /// ```
-    pub async fn ask_timeout<R>(&self, request: impl FnOnce(Reply<R>) -> M, clock: &Clock, timeout: Duration) -> Result<R, AskError>
+    pub async fn ask_timeout<R>(&self, clock: &Clock, timeout: Duration, request: impl FnOnce(Reply<R>) -> M) -> Result<R, AskError>
     where
         R: Send + 'static,
     {
@@ -454,16 +454,16 @@ where
     ///     clock: &Clock,
     /// ) -> Result<Option<String>, AskError> {
     ///     users
-    ///         .ask_with_timeout(Message::Lookup, id, clock, Duration::from_secs(1))
+    ///         .ask_with_timeout(id, clock, Duration::from_secs(1), Message::Lookup)
     ///         .await
     /// }
     /// ```
     pub async fn ask_with_timeout<A, R>(
         &self,
-        request: impl FnOnce(A, Reply<R>) -> M,
         payload: A,
         clock: &Clock,
         timeout: Duration,
+        request: impl FnOnce(A, Reply<R>) -> M,
     ) -> Result<R, AskError>
     where
         A: Send + 'static,
@@ -860,7 +860,7 @@ mod tests {
                 reply.send(42).expect("reply should be received");
             };
 
-            let call = actor_ref.ask_with(TestMessage::Lookup, 10);
+            let call = actor_ref.ask_with(10, TestMessage::Lookup);
             let ((), result) = futures::future::join(receive, call).await;
             result
         });
@@ -878,7 +878,7 @@ mod tests {
         let control = ClockControl::new();
         let clock = control.to_clock();
         let mut cx = TaskContext::from_waker(Waker::noop());
-        let mut ask = pin!(actor_ref.ask_timeout(TestMessage::Ask, &clock, Duration::from_secs(1)));
+        let mut ask = pin!(actor_ref.ask_timeout(&clock, Duration::from_secs(1), TestMessage::Ask));
         assert!(ask.as_mut().poll(&mut cx).is_pending());
 
         // The deadline passes while the request waits for space, and then space opens.

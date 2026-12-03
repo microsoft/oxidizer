@@ -60,9 +60,9 @@ fn sample_actor(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
             let actor: ActorRef<Echo> = ActorSystem::new(&cx).builder().capacity(INBOX_CAPACITY).spawn(EchoActor).into();
-            actor.ask_with(Echo::Ask, 0).await.unwrap();
+            actor.ask_with(0, Echo::Ask).await.unwrap();
 
-            let elapsed = time_sample_async(iters, |_| actor.ask_with(Echo::Ask, 0)).await;
+            let elapsed = time_sample_async(iters, |_| actor.ask_with(0, Echo::Ask)).await;
 
             actor.stop().await.unwrap();
             elapsed
@@ -74,9 +74,9 @@ fn sample_actor_timeout(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
             let actor: ActorRef<Echo> = ActorSystem::new(&cx).builder().capacity(INBOX_CAPACITY).spawn(EchoActor).into();
-            actor.ask_with_timeout(Echo::Ask, 0, cx.clock(), ASK_TIMEOUT).await.unwrap();
+            actor.ask_with_timeout(0, cx.clock(), ASK_TIMEOUT, Echo::Ask).await.unwrap();
 
-            let elapsed = time_sample_async(iters, |_| actor.ask_with_timeout(Echo::Ask, 0, cx.clock(), ASK_TIMEOUT)).await;
+            let elapsed = time_sample_async(iters, |_| actor.ask_with_timeout(0, cx.clock(), ASK_TIMEOUT, Echo::Ask)).await;
 
             actor.stop().await.unwrap();
             elapsed
@@ -96,9 +96,9 @@ fn sample_receive_loop(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
                     }
                 })
                 .into();
-            actor.ask_with(Echo::Ask, 0).await.unwrap();
+            actor.ask_with(0, Echo::Ask).await.unwrap();
 
-            let elapsed = time_sample_async(iters, |_| actor.ask_with(Echo::Ask, 0)).await;
+            let elapsed = time_sample_async(iters, |_| actor.ask_with(0, Echo::Ask)).await;
 
             actor.stop().await.unwrap();
             elapsed

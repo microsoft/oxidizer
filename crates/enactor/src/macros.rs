@@ -69,7 +69,7 @@ macro_rules! ask_timeout {
         let timeout = $timeout;
         async move {
             actor
-                .ask_timeout(move |reply| $($variant)::+($($args,)* reply), &clock, timeout)
+                .ask_timeout(&clock, timeout, move |reply| $($variant)::+($($args,)* reply))
                 .await
         }
     }};
@@ -77,7 +77,7 @@ macro_rules! ask_timeout {
         let actor = ($actor).clone();
         let clock = ::core::clone::Clone::clone($clock);
         let timeout = $timeout;
-        async move { actor.ask_timeout($variant, &clock, timeout).await }
+        async move { actor.ask_timeout(&clock, timeout, $variant).await }
     }};
 }
 

@@ -121,7 +121,7 @@ pub struct AskTimeoutError {
 ///     clock: &Clock,
 /// ) -> Result<u64, &'static str> {
 ///     quotes
-///         .ask_with_timeout(Message::Price, item, clock, Duration::from_secs(1))
+///         .ask_with_timeout(item, clock, Duration::from_secs(1), Message::Price)
 ///         .await
 ///         .map_err(|error| {
 ///             if error.is_timeout() {

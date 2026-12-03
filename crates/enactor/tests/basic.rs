@@ -76,7 +76,7 @@ async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
     assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #1");
     assert_eq!(pong.actor().ask(Message::Ping).await.unwrap(), "pong #2");
     assert_eq!(
-        pong.ask_timeout(Message::Ping, cx.clock(), Duration::from_secs(5)).await.unwrap(),
+        pong.ask_timeout(cx.clock(), Duration::from_secs(5), Message::Ping).await.unwrap(),
         "pong #3"
     );
 
@@ -91,13 +91,13 @@ async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
     assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #1");
 
     let (ack, received) = oneshot::channel();
-    let returned = pong.ask_with(Message::RoundTrip, Reset { ack }).await.unwrap();
+    let returned = pong.ask_with(Reset { ack }, Message::RoundTrip).await.unwrap();
     returned.ack.send(()).unwrap();
     received.await.unwrap();
 
     let (ack, received) = oneshot::channel();
     let returned = pong
-        .ask_with_timeout(Message::RoundTrip, Reset { ack }, cx.clock(), Duration::from_secs(5))
+        .ask_with_timeout(Reset { ack }, cx.clock(), Duration::from_secs(5), Message::RoundTrip)
         .await
         .unwrap();
     returned.ack.send(()).unwrap();
@@ -113,7 +113,7 @@ async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
     let error = pong.ask(Message::Ping).await.unwrap_err();
     assert!(error.is_closed());
     let (ack, _received) = oneshot::channel();
-    let error = pong.ask_with(Message::RoundTrip, Reset { ack }).await.err().unwrap();
+    let error = pong.ask_with(Reset { ack }, Message::RoundTrip).await.err().unwrap();
     assert!(error.is_closed());
     pong.stop().await.unwrap_err();
     pong.drain().await.unwrap_err();
@@ -148,8 +148,8 @@ async fn handle_futures_can_move_between_threads(cx: arty::task::Context) {
     assert_send(&actor.tell(Message::Cancel(Reply::channel().0)));
     assert_send(&actor.tell_owned(Message::Cancel(Reply::channel().0)));
     assert_send(&actor.ask(Message::Ping));
-    assert_send(&actor.ask_with(Message::RoundTrip, Reset { ack }));
-    assert_send(&actor.ask_timeout(Message::Ping, cx.clock(), Duration::from_secs(1)));
+    assert_send(&actor.ask_with(Reset { ack }, Message::RoundTrip));
+    assert_send(&actor.ask_timeout(cx.clock(), Duration::from_secs(1), Message::Ping));
     assert_send(&actor.stop());
     assert_send(&actor.drain());
     assert_send(&pong.exit());
@@ -221,8 +221,8 @@ fn retained_handle_futures_match_actor_ref_sizes() {
         ),
         (
             "ask_with",
-            future_size(|actor: &'static ActorRef<Request>| actor.ask_with(|payload, reply| (payload, reply), [0; 1024])),
-            future_size(|actor: &'static SpawnedActor<Request>| actor.ask_with(|payload, reply| (payload, reply), [0; 1024])),
+            future_size(|actor: &'static ActorRef<Request>| actor.ask_with([0; 1024], |payload, reply| (payload, reply))),
+            future_size(|actor: &'static SpawnedActor<Request>| actor.ask_with([0; 1024], |payload, reply| (payload, reply))),
         ),
         (
             "stop",
