@@ -843,10 +843,10 @@ mod tests {
             connector,
             Spawner::new_tokio(None),
             Clock::new_tokio(),
+            HttpBodyBuilder::new_fake(),
             transport_options,
             Sink::noop(),
         )
-        .body_builder(HttpBodyBuilder::new_fake())
         .build(server.backend(&endpoint, expected_server_name, &[Version::HTTP_11]));
         let body_builder = HttpBodyBuilder::new_fake();
         let request = HttpRequestBuilder::new(&body_builder)

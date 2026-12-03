@@ -257,7 +257,7 @@ mod fake_handler;
 #[cfg(any(feature = "test-util", test))]
 pub use fake_handler::FakeHandler;
 
-#[cfg(test)]
+#[cfg(any(feature = "test-util", test))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod testing;
 
