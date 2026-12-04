@@ -127,6 +127,7 @@ pub struct Builder {
 impl Builder {
     /// Creates a TCP readiness server builder.
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "unviable", reason = "The required monitor, address, and clock have no valid default server configuration.")]
     pub fn new(monitor: Monitor, address: SocketAddr, clock: Clock) -> Self {
         Self { monitor, address, clock }
     }

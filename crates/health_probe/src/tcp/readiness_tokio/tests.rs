@@ -19,7 +19,7 @@ use tokio::runtime::Builder;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{ACCEPT_RETRY_DELAY, HealthMonitor, TcpIo, is_peer_accept_error, serve_with, wait_before_retry};
+use super::{ACCEPT_RETRY_DELAY, Builder as ReadinessBuilder, HealthMonitor, TcpIo, is_peer_accept_error, serve_with, wait_before_retry};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 const ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081);
@@ -255,6 +255,19 @@ fn spawn_server(io: ScriptedIo, monitor: Monitor, clock: Clock) -> JoinHandle<io
         serve_with(io, &mut monitor, ADDRESS, &clock).await
     })
 }
+
+runtime_test!(builder_preserves_required_inputs, {
+    let (_component, monitor, _publisher) = healthy_fixture().await;
+    let control = ClockControl::new();
+    let clock = control.to_clock();
+    let expected_instant = clock.instant();
+
+    let builder = ReadinessBuilder::new(monitor.clone(), ADDRESS, clock);
+
+    assert_eq!(builder.monitor.health(), monitor.health());
+    assert_eq!(builder.address, ADDRESS);
+    assert_eq!(builder.clock.instant(), expected_instant);
+});
 
 runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
     assert!(!is_peer_accept_error(&io::Error::from(io::ErrorKind::Other)));
