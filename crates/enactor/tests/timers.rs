@@ -367,7 +367,9 @@ async fn receive_loop_gets_timer_messages_first(cx: TaskContext, control: ClockC
     // The body waits in `recv`, so the delay of its timer has started.
     waiting.await.unwrap();
 
-    actor.tell(1).await.unwrap();
+    // Without timer priority, the body would get both mailbox values.
+    actor.try_tell(1).unwrap();
+    actor.try_tell(2).unwrap();
     control.advance(Duration::from_secs(1));
 
     assert_eq!(first_two.await.unwrap(), (Some(7), Some(1)));

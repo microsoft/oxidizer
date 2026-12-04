@@ -14,7 +14,6 @@ history.
 - [T12](#t12) — Check that the lazy first send allocates without requiring one allocator call
 - [T13](#t13) — Make poll_recv tests independent of wait-queue selection order
 - [T14](#t14) — Add cross-thread coverage for waker replacement during send
-- [T15](#t15) — Queue a fallback mailbox message in the timer-priority test
 - [T16](#t16) — Make the drop-count test fail without waiting for a blocked receiver
 - [T17](#t17) — Make the closed-supervisor test observe the generated notice
 - [T18](#t18) — Give each producer send a distinct test value
@@ -170,23 +169,6 @@ repeated.
 
 - `crates/performables/tests/channel.rs:381-481`
 - `crates/enactor/tests/exit.rs:283-311`
-
-<a id="t15"></a>
-### T15 — Queue a fallback mailbox message in the timer-priority test
-
-**Area:** `enactor/tests/timers.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784622076)
-
-Queue a second, distinct mailbox value before advancing the controlled clock.
-Use `try_tell` for both mailbox values so both are queued before the actor runs
-again. Keep the `(Some(7), Some(1))` assertion. Correct timer priority returns
-the timer and the first mailbox value; a missing timer returns the two mailbox
-values instead. **References**: - [Timer-priority
-test](https://github.com/microsoft/oxidizer/blob/dbc811d388287a4be79ddf788b88651b94405317/crates/enactor/tests/timers.rs#L323-L342)
-
-- `crates/enactor/tests/timers.rs:323-342`
-- `crates/enactor/src/timer.rs:149-179`
-- `crates/enactor/src/timer.rs:188-215`
 
 <a id="t16"></a>
 ### T16 — Make the drop-count test fail without waiting for a blocked receiver
