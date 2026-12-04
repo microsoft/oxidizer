@@ -63,6 +63,7 @@ impl<T: RequestHandler> Telemetry<T> {
                 ),
                 request_body_buffer: RequestBodyBuffer::NotLogged,
                 response_body_buffer: None,
+                log_exception_messages: server.log_exception_messages,
             },
             &self.sink,
             &self.clock,

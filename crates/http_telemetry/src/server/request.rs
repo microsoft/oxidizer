@@ -72,6 +72,7 @@ pub(crate) struct ServerRequest {
     pub(crate) headers: Option<Box<RequestAndResponseHeaders>>,
     pub(crate) request_body_buffer: RequestBodyBuffer,
     pub(crate) response_body_buffer: Option<BodyBuffer>,
+    pub(crate) log_exception_messages: bool,
 }
 
 impl ServerRequest {
@@ -178,7 +179,7 @@ impl EmitEvents for ServerRequest {
                     route_parameters,
                     status_code: status_code.map(|status_code| status_code.as_u16()),
                     error_type: Text::from(collect_error_labels(error).into_cow()),
-                    exception_message: Some(Text::from(error.message())),
+                    exception_message: self.log_exception_messages.then(|| Text::from(error.message())),
                     duration_secs,
                     request_headers: Headers(headers.and_then(|headers| headers.request.as_ref())),
                     response_headers: Headers(headers.and_then(|headers| headers.response.as_ref())),

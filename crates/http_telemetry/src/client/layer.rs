@@ -37,6 +37,7 @@ pub struct Client {
     pub(crate) request_body_media_types: MediaTypes,
     pub(crate) response_body_media_types: MediaTypes,
     pub(crate) body_size_limit: usize,
+    pub(crate) log_exception_messages: bool,
 }
 
 impl Telemetry<()> {
@@ -57,6 +58,7 @@ impl Telemetry<()> {
                 request_body_media_types: MediaTypes::default(),
                 response_body_media_types: MediaTypes::default(),
                 body_size_limit: DEFAULT_BODY_SIZE_LIMIT,
+                log_exception_messages: false,
             },
         )
     }
@@ -155,6 +157,16 @@ impl TelemetryLayer<Client> {
     #[must_use]
     pub fn body_size_limit(mut self, limit: usize) -> Self {
         self.role.body_size_limit = limit.min(MAX_BODY_SIZE_LIMIT);
+        self
+    }
+
+    /// Sets whether the middleware logs the message of each error that the handler returns, as `exception.message`.
+    ///
+    /// The middleware does not redact the message, so the logs can contain personal data from it. The default is
+    /// `false`.
+    #[must_use]
+    pub fn log_exception_messages(mut self, enabled: bool) -> Self {
+        self.role.log_exception_messages = enabled;
         self
     }
 
