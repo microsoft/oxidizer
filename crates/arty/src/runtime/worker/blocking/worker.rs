@@ -899,11 +899,64 @@ mod tests {
         pool.shutdown_and_join();
     }
 
+    fn worker_lifecycle_threads(
+        runtime_id: seismograph::recorder::runtime::RuntimeId,
+    ) -> (
+        std::collections::BTreeSet<seismograph::recorder::thread::ThreadId>,
+        std::collections::BTreeSet<seismograph::recorder::thread::ThreadId>,
+    ) {
+        let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
+        let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
+        let mut started = std::collections::BTreeSet::new();
+        let mut stopped = std::collections::BTreeSet::new();
+        for event in decoded.events.events {
+            if event.runtime().is_none_or(|payload| payload.runtime_id != runtime_id) {
+                continue;
+            }
+            match event.kind {
+                seismograph::recorder::event::EventKind::WorkerStarted => {
+                    assert!(started.insert(event.thread_id));
+                }
+                seismograph::recorder::event::EventKind::WorkerStopped => {
+                    assert!(stopped.insert(event.thread_id));
+                }
+                _ => {}
+            }
+        }
+        (started, stopped)
+    }
+
+    struct RecordingGuard;
+
+    impl RecordingGuard {
+        fn start() -> Self {
+            seismograph::recorder(
+                seismograph::recorder::Configuration::default()
+                    .runtime_tasks(seismograph::recorder::Policy::enabled())
+                    .event_capacity_per_thread(if cfg!(miri) {
+                        seismograph::recorder::EventBufferCapacity::new(64)
+                    } else {
+                        seismograph::recorder::EventBufferCapacity::default()
+                    }),
+            );
+            seismograph::recorder::clear_buffers().unwrap();
+            Self
+        }
+    }
+
+    impl Drop for RecordingGuard {
+        fn drop(&mut self) {
+            seismograph::recorder(seismograph::recorder::Configuration::default());
+            seismograph::recorder::clear_buffers().unwrap();
+        }
+    }
+
     #[test]
     fn joined_workers_stop_while_the_queue_is_still_owned() {
         use seismograph_runtime::Runtime;
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        let _recording = RecordingGuard::start();
         let runtime = Runtime::builder("joined-blocking-workers").build();
         let mut pool = JoinableThreadPool::new(
             RuntimeName::default(),
@@ -912,15 +965,20 @@ mod tests {
             Arc::new(()),
             crate::runtime::monitoring::LateWorkers::open(runtime.clone()),
         );
+        let retained_queue = std::sync::Arc::clone(&pool.receiver);
         pool.add_threads(2, super::AttachmentMode::Wait);
 
         pool.shutdown_and_join();
-        assert_eq!(runtime.capture().id, runtime.id());
+        let (started, stopped) = worker_lifecycle_threads(runtime.id());
+        assert_eq!(started.len(), 2);
+        assert_eq!(stopped, started);
+        drop(retained_queue);
     }
 
     #[test]
     fn a_monitored_pool_retires_its_worker_when_closed() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        let _recording = RecordingGuard::start();
         let runtime = seismograph_runtime::Runtime::builder("closed-pool").build();
         let pool = Pool::new(
             RuntimeName::default(),
@@ -931,7 +989,9 @@ mod tests {
         pool.start();
         pool.join();
 
-        assert_eq!(runtime.capture().id, runtime.id());
+        let (started, stopped) = worker_lifecycle_threads(runtime.id());
+        assert_eq!(started.len(), 1);
+        assert_eq!(stopped, started);
         assert!(!pool.execute(|| panic!("a closed pool must not accept work")));
     }
 
