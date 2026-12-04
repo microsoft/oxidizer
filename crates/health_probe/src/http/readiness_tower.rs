@@ -85,6 +85,12 @@ pub struct ReadinessService {
     monitor: Monitor,
 }
 
+impl ReadinessService {
+    fn response(&self) -> Response<String> {
+        super::readiness(self.monitor.health(), str::to_owned)
+    }
+}
+
 impl<B> TowerService<Request<B>> for ReadinessService {
     type Response = Response<String>;
     type Error = Infallible;
@@ -95,6 +101,6 @@ impl<B> TowerService<Request<B>> for ReadinessService {
     }
 
     fn call(&mut self, _request: Request<B>) -> Self::Future {
-        ready(Ok(super::readiness(self.monitor.health(), str::to_owned)))
+        ready(Ok(self.response()))
     }
 }
