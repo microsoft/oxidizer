@@ -256,17 +256,16 @@ fn spawn_server(io: ScriptedIo, monitor: Monitor, clock: Clock) -> JoinHandle<io
     })
 }
 
-runtime_test!(builder_preserves_required_inputs, {
+runtime_test!(builder_returns_initial_bind_failure, {
+    let io = ScriptedIo::new([BindStep::Error(io::ErrorKind::PermissionDenied)], std::iter::empty::<AcceptStep>());
     let (_component, monitor, _publisher) = healthy_fixture().await;
-    let control = ClockControl::new();
-    let clock = control.to_clock();
-    let expected_instant = clock.instant();
 
-    let builder = ReadinessBuilder::new(monitor.clone(), ADDRESS, clock);
+    let error = ReadinessBuilder::new(monitor, ADDRESS, Clock::new_frozen())
+        .serve_with_io(io)
+        .await
+        .unwrap_err();
 
-    assert_eq!(builder.monitor.health(), monitor.health());
-    assert_eq!(builder.address, ADDRESS);
-    assert_eq!(builder.clock.instant(), expected_instant);
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 });
 
 runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {

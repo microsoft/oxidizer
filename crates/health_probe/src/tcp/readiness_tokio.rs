@@ -149,8 +149,12 @@ impl Builder {
     /// The future runs until cancellation and does not return successfully.
     #[cfg_attr(coverage_nightly, coverage(off))] // Thin native-I/O entry point delegates to covered policy logic.
     // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "This thin Tokio socket entry point cannot be executed without prohibited host network I/O; deterministic tests cover the delegated readiness policy through scripted I/O.")]
-    pub async fn serve(mut self) -> io::Result<()> {
-        serve_with(TokioTcp, &mut self.monitor, self.address, &self.clock).await
+    pub async fn serve(self) -> io::Result<()> {
+        self.serve_with_io(TokioTcp).await
+    }
+
+    async fn serve_with_io<I: TcpIo + Send + Sync>(mut self, io: I) -> io::Result<()> {
+        serve_with(io, &mut self.monitor, self.address, &self.clock).await
     }
 }
 
