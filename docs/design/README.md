@@ -81,6 +81,11 @@ run nor its no-default-features run selects these combinations. The recipe check
 that each required regression test is present before it runs the tests.
 Both jobs participate in `Required repository checks`.
 
+The workflow uses Anvil's affected package set on Linux, Windows, and macOS
+before it starts test jobs. It runs the release script tests when the script
+inputs change. The required check succeeds when selected jobs succeed and
+unselected jobs skip.
+
 The handwritten `repository-checks.yml` also verifies the
 `http_headers_simd` `no_std` contract with package-isolated unit and integration
 tests on AArch64 and x86-family Linux. The generated Anvil test groups can select the
