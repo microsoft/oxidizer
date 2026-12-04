@@ -3,9 +3,10 @@
 
 //! The full URL of a client request for the field `url.full`.
 
+use std::cell::Cell;
 use std::fmt::{self, Formatter, Write};
 
-use data_privacy::{RedactedDisplay, Redactor};
+use data_privacy::{DataClass, RedactedDisplay, Redactor};
 use templated_uri::{BaseUri, PathAndQuery, Uri};
 
 use crate::shared::known_scheme;
@@ -27,11 +28,16 @@ impl FullUrl {
 }
 
 impl RedactedDisplay for FullUrl {
-    /// Writes the base URI as [`BaseUri`] displays it, but without a user name and a password. Then writes the path and
-    /// the query, redacted according to their data classes, and joined to the base path as [`Uri`] joins them.
+    /// Writes the scheme, the host, the port and the path of the base URI. Then writes the path and the query, redacted
+    /// according to their data classes, without the slashes that the request drops when it joins them to the base path.
     fn fmt(&self, redactor: &dyn Redactor, f: &mut Formatter<'_>) -> fmt::Result {
+        let in_leading_slashes = Cell::new(true);
+        let path_redactor = PathRedactor {
+            redactor,
+            in_leading_slashes: &in_leading_slashes,
+        };
         let path_and_query = fmt::from_fn(|f| match &self.path_and_query {
-            Some(path_and_query) => RedactedDisplay::fmt(path_and_query, redactor, f),
+            Some(path_and_query) => RedactedDisplay::fmt(path_and_query, &path_redactor, f),
             None => Ok(()),
         });
         let Some(base_uri) = &self.base_uri else {
@@ -44,26 +50,53 @@ impl RedactedDisplay for FullUrl {
         }
         f.write_str(base_uri.path().as_str())?;
         write!(
-            WithoutLeadingSlashes {
+            LeadingSlashTrimmer {
                 formatter: f,
-                at_start: true,
+                in_leading_slashes: &in_leading_slashes,
             },
             "{path_and_query}"
         )
     }
 }
 
-/// Writes text to a formatter without the slashes at the start of the text. The base path ends with a slash, so
-/// [`Uri`] joins the path to it without the leading slashes of the path.
-struct WithoutLeadingSlashes<'a, 'f> {
+/// Writes text to a formatter without the slashes at the start of the path. The base path ends with a slash, so the
+/// request joins the path to it without these slashes.
+struct LeadingSlashTrimmer<'a, 'f> {
     formatter: &'a mut Formatter<'f>,
-    at_start: bool,
+    in_leading_slashes: &'a Cell<bool>,
 }
 
-impl Write for WithoutLeadingSlashes<'_, '_> {
+impl Write for LeadingSlashTrimmer<'_, '_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        let s = if self.at_start { s.trim_start_matches('/') } else { s };
-        self.at_start &= s.is_empty();
+        let s = if self.in_leading_slashes.get() {
+            s.trim_start_matches('/')
+        } else {
+            s
+        };
+        if !s.is_empty() {
+            self.in_leading_slashes.set(false);
+        }
         self.formatter.write_str(s)
+    }
+}
+
+/// Redacts each value of the path and the query with `redactor`. Then sets `in_leading_slashes` to `false` if the value
+/// has a character other than a slash, because [`LeadingSlashTrimmer`] does not see a value that `redactor` erases.
+struct PathRedactor<'a> {
+    redactor: &'a dyn Redactor,
+    in_leading_slashes: &'a Cell<bool>,
+}
+
+impl Redactor for PathRedactor<'_> {
+    fn redacts(&self, data_class: &DataClass) -> bool {
+        self.redactor.redacts(data_class)
+    }
+
+    fn redact(&self, data_class: &DataClass, value: &str, output: &mut dyn Write) -> fmt::Result {
+        let result = self.redactor.redact(data_class, value, output);
+        if value.contains(|character| character != '/') {
+            self.in_leading_slashes.set(false);
+        }
+        result
     }
 }
