@@ -11,10 +11,6 @@ history.
 - [T1](#t1) — Add bounded sequence fuzzing for inbox lifecycle transitions
 - [T2](#t2) — Add bounded sequence fuzzing for channel receive registration
 
-### Documentation
-
-- [D1](#d1) — Explain Enactor's lifecycle guarantees in an implementation guide
-
 ### Examples
 
 - [EX1](#ex1) — Clarify that the router sends work to two actors on one Arty worker
@@ -65,22 +61,6 @@ closes, and receiver drops.
 - `crates/performables/src/sync/channel.rs:482-523`
 - `crates/performables/tests/channel.rs:367-457`
 - `crates/performables/tests/loom_sync_primitives.rs:1202-1288`
-
-## Documentation
-
-<a id="d1"></a>
-### D1 — Explain Enactor's lifecycle guarantees in an implementation guide
-
-**Area:** `Cargo.toml` · **Priority:** Medium · **Effort:** Medium
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784622964)
-
-Write a maintainer guide that shows which internal choices keep which public
-guarantees.
-
-- `crates/enactor/src/lib.rs:119-230`
-- `crates/enactor/src/inbox/mod.rs:134-185`
-- `crates/enactor/src/spawn.rs:24-42`
-- `Cargo.toml:130`
 
 ## Examples
 
