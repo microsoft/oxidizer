@@ -174,7 +174,10 @@ impl ActorSystem {
     /// The returned handle cannot wait for the actor to end. To wait, spawn
     /// with [`builder`](Self::builder), which returns a [`SpawnedActor`].
     ///
+    /// Arty records the source location of this call for the actor task.
+    ///
     /// See the [`ActorSystem`] example.
+    #[track_caller]
     pub fn spawn<A>(&self, actor: A) -> ActorRef<A::Message>
     where
         A: Actor,
@@ -187,6 +190,8 @@ impl ActorSystem {
     ///
     /// [`ActorBuilder::spawn_with`] describes how the body runs and how it
     /// ends. The [crate docs](crate#receive-loops) have an example.
+    /// Arty records the source location of this call for the actor task.
+    #[track_caller]
     pub fn spawn_with<M, F>(&self, body: F) -> ActorRef<M>
     where
         M: Message,
@@ -207,6 +212,7 @@ impl ActorSystem {
 
     /// Spawns an actor with the selected thread, inbox capacity, and an
     /// optional stream merged into its inbox.
+    #[track_caller]
     pub(crate) fn dispatch<A>(
         &self,
         thread: Option<Thread>,
@@ -221,6 +227,7 @@ impl ActorSystem {
     }
 
     /// Spawns a receive-loop body with the same options as [`dispatch`](Self::dispatch).
+    #[track_caller]
     pub(crate) fn dispatch_with<M, F>(
         &self,
         thread: Option<Thread>,
@@ -235,6 +242,7 @@ impl ActorSystem {
         self.dispatch_task(thread, capacity, stream, body, run_with::<M, F>)
     }
 
+    #[track_caller]
     fn dispatch_task<M, B, Fut>(
         &self,
         thread: Option<Thread>,
@@ -269,6 +277,7 @@ impl ActorSystem {
     /// Each call sends exactly one notice, even when `actor` already ended.
     /// Two calls on the same actor send two notices. The monitor is a task on
     /// the worker that this system is bound to, and it ends after it sends its notice.
+    /// Arty records the source location of this call for the monitor task.
     ///
     /// # Examples
     ///
@@ -302,6 +311,7 @@ impl ActorSystem {
     ///     }
     /// }
     /// ```
+    #[track_caller]
     pub fn monitor<M, S, F>(&self, actor: &SpawnedActor<M>, supervisor: &ActorRef<S>, notify: F)
     where
         M: crate::Message,
@@ -314,6 +324,7 @@ impl ActorSystem {
     }
 
     /// Spawns an internal task on `thread`, or on the worker that this system is bound to.
+    #[track_caller]
     pub(crate) fn spawn_internal_task<D, F, R>(&self, thread: Option<Thread>, data: D, run: fn(D) -> F) -> (Thread, JoinHandle<R>)
     where
         D: ThreadAware + Send + 'static,
