@@ -3,7 +3,6 @@
 
 //! Errors that actor handles return.
 
-use std::error::Error;
 use std::time::Duration;
 
 use crate::inbox::{SendError as ChannelSendError, TryRecvKind};
@@ -135,16 +134,29 @@ pub struct AskTimeoutError {
 /// }
 /// ```
 #[ohno::error]
-#[from(TellError)]
-#[from(CanceledError)]
-#[from(AskTimeoutError)]
-pub struct AskError;
+#[from(TellError(kind: AskErrorKind::Closed))]
+#[from(CanceledError(kind: AskErrorKind::Canceled))]
+#[from(AskTimeoutError(kind: AskErrorKind::Timeout))]
+pub struct AskError {
+    kind: AskErrorKind,
+}
+
+/// Why an ask did not get an answer.
+///
+/// The error keeps the cause in a field, not only in its source. So the
+/// checks of [`AskError`] stay right when another error wraps the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskErrorKind {
+    Closed,
+    Canceled,
+    Timeout,
+}
 
 impl AskError {
     /// Returns `true` if the mailbox was closed, so the actor did not get the request.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.source().and_then(|s| s.downcast_ref::<TellError>()).is_some()
+        self.kind == AskErrorKind::Closed
     }
 
     /// Returns `true` if the actor dropped the [`Reply`](crate::Reply) without an answer.
@@ -153,13 +165,13 @@ impl AskError {
     /// mailbox, for example after a stop.
     #[must_use]
     pub fn is_canceled(&self) -> bool {
-        self.source().and_then(|s| s.downcast_ref::<CanceledError>()).is_some()
+        self.kind == AskErrorKind::Canceled
     }
 
     /// Returns `true` if the deadline of an ask passed before the answer arrived.
     #[must_use]
     pub fn is_timeout(&self) -> bool {
-        self.source().and_then(|s| s.downcast_ref::<AskTimeoutError>()).is_some()
+        self.kind == AskErrorKind::Timeout
     }
 }
 

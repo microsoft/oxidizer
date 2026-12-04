@@ -8,7 +8,6 @@ history.
 
 ### API and packaging
 
-- [API1](#api1) — Store the AskError category separately from its diagnostic source
 - [API2](#api2) — Restrict the internal ask error causes to crate visibility
 - [API3](#api3) — Store the concrete mapped completion future in shared state
 - [API4](#api4) — Use Signal directly for inbox control requests
@@ -116,21 +115,6 @@ history.
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## API and packaging
-
-<a id="api1"></a>
-### API1 — Store the AskError category separately from its diagnostic source
-
-**Area:** `enactor/src/error.rs` · **Priority:** Medium · **Effort:** Medium
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784626694)
-
-The `AskError` predicates check the type of the immediate source, so an error
-that wraps the source for context breaks the rule that exactly one predicate is
-true. Store the kind in a field.
-
-- `crates/enactor/src/error.rs:102-162`
-- `crates/enactor/src/error.rs:108-134`
-- `crates/enactor/src/error.rs:137-162`
-- `crates/ohno/examples/comprehensive_from_syntax.rs:9-13`
 
 <a id="api2"></a>
 ### API2 — Restrict the internal ask error causes to crate visibility
