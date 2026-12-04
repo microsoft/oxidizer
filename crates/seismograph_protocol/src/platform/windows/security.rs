@@ -1005,7 +1005,12 @@ mod tests {
 
     #[test]
     fn drive_query_preserves_zero_failure_and_exact_full_capacity_utf16_bounds() {
-        for case in ["error", "empty", "unterminated", "ordinary", "capacity"] {
+        let cases: &[&str] = if cfg!(miri) {
+            &["error", "empty", "unterminated", "ordinary"]
+        } else {
+            &["error", "empty", "unterminated", "ordinary", "capacity"]
+        };
+        for &case in cases {
             let prefix = r"\Device\HarddiskVolume";
             let mapping = if case == "capacity" {
                 format!("{prefix}{}", "7".repeat(32_768 - prefix.len() - 1))
@@ -1570,7 +1575,11 @@ mod tests {
 
     #[test]
     fn native_open_rejects_invalid_names_without_entering_the_native_adapter() {
-        for name in [OsString::from("a\0b"), OsString::from("a".repeat(32_768))] {
+        let mut names = vec![OsString::from("a\0b")];
+        if !cfg!(miri) {
+            names.push(OsString::from("a".repeat(32_768)));
+        }
+        for name in names {
             let error = open_native_with::<u8>(
                 NativeOpenRequest {
                     directory: ptr::null_mut(),
@@ -1978,12 +1987,14 @@ mod tests {
             (error.kind(), error.to_string()),
             (io::ErrorKind::InvalidInput, "native name contains a null character".into())
         );
-        let name = "x".repeat(32_768);
-        let error = open_native(None, OsStr::new(&name), 0, 0, 0, None).unwrap_err();
-        assert_eq!(
-            (error.kind(), error.to_string()),
-            (io::ErrorKind::InvalidInput, "native file name is too long".into())
-        );
+        if !cfg!(miri) {
+            let name = "x".repeat(32_768);
+            let error = open_native(None, OsStr::new(&name), 0, 0, 0, None).unwrap_err();
+            assert_eq!(
+                (error.kind(), error.to_string()),
+                (io::ErrorKind::InvalidInput, "native file name is too long".into())
+            );
+        }
         let attributes = std::mem::ManuallyDrop::new(Attributes {
             descriptor: LocalAllocation::Native(ptr::null_mut()),
         });

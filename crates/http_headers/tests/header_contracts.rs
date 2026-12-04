@@ -156,7 +156,12 @@ fn encoded_values_extend_empty_and_nonempty_and_hash_contents() {
 
 #[test]
 fn authorization_validates_every_token_block_and_base64_padding() {
-    for length in 1..=96 {
+    let bearer_lengths: Vec<usize> = if cfg!(miri) {
+        vec![1, 15, 16, 17, 31, 32, 33, 64]
+    } else {
+        (1..=96).collect()
+    };
+    for length in bearer_lengths {
         let token = "a".repeat(length);
         let wire = format!("Bearer  {token}");
         let source = source::<Authorization<Bearer>>(&[&wire]);
@@ -169,7 +174,12 @@ fn authorization_validates_every_token_block_and_base64_padding() {
                 .as_bytes(),
             wire.as_bytes()
         );
-        for index in 0..length {
+        let invalid_indices: Vec<usize> = if cfg!(miri) {
+            vec![0, length / 2, length - 1]
+        } else {
+            (0..length).collect()
+        };
+        for index in invalid_indices {
             let mut invalid = token.as_bytes().to_vec();
             invalid[index] = b'@';
             let invalid = String::from_utf8(invalid).unwrap();
@@ -191,7 +201,8 @@ fn authorization_validates_every_token_block_and_base64_padding() {
     ] {
         rejects::<Authorization<Basic>>(&[invalid]);
     }
-    for length in 0..=24 {
+    let basic_lengths: Vec<usize> = if cfg!(miri) { vec![0, 1, 2, 3, 16, 24] } else { (0..=24).collect() };
+    for length in basic_lengths {
         let username = vec![b'u'; length];
         let password = vec![b'p'; length];
         let mut payload = username.clone();
@@ -443,7 +454,12 @@ fn dates_match_independent_calendar_at_month_century_and_clock_boundaries() {
 
 #[test]
 fn etags_compare_strength_and_scan_every_chunk() {
-    for length in 0..=32 {
+    let lengths: Vec<usize> = if cfg!(miri) {
+        vec![0, 1, 15, 16, 17, 31, 32]
+    } else {
+        (0..=32).collect()
+    };
+    for length in lengths {
         let tag = "a".repeat(length);
         let strong = ETagOwned::strong(&tag).unwrap();
         let weak = ETagOwned::weak(&tag).unwrap();
@@ -466,7 +482,12 @@ fn etags_compare_strength_and_scan_every_chunk() {
         assert!(!strong_view.strong_eq(different_view));
         assert!(!strong_view.weak_eq(different_view));
         assert!(strong_view.weak_eq(weak_view));
-        for position in 0..length {
+        let positions: Vec<usize> = if cfg!(miri) && length > 0 {
+            vec![0, length / 2, length - 1]
+        } else {
+            (0..length).collect()
+        };
+        for position in positions {
             let mut invalid = tag.clone().into_bytes();
             invalid[position] = b'"';
             assert!(ETagOwned::strong(String::from_utf8(invalid).unwrap()).err().is_some());
@@ -476,6 +497,10 @@ fn etags_compare_strength_and_scan_every_chunk() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "sweeps all 1001 quality thousandths; quality parsing and hashing run under Miri on boundary values in tests/negotiation_semantics.rs"
+)]
 fn quality_hashing_and_builder_lengths_cover_every_thousandth() {
     for thousandths in 0..=1000 {
         let quality = Quality::from_thousandths(thousandths).unwrap();
@@ -921,6 +946,10 @@ fn formatting_errors(value: impl fmt::Display) {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "sweeps Display error propagation at every single output byte budget; Display formatting runs under Miri in other tests"
+)]
 fn display_propagates_failure_at_every_output_byte_budget() {
     formatting_errors(AcceptRangesOwned::from_units(["bytes", "items"]).unwrap());
     formatting_errors(AccessControlAllowMethodsOwned::from_methods(["GET", "POST"]).unwrap());
@@ -1044,6 +1073,10 @@ fn limit_kind<H: Field>(wire: &str) -> (Option<DecodeErrorKind>, Option<DecodeEr
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "parses 1024-item and 1100-delimiter list budgets across many headers; list parsing runs under Miri on smaller inputs"
+)]
 fn source_list_budgets_delimiters_empty_members_and_quotes() {
     macro_rules! check {
         ($header:ty, $item:literal, $delimiter:literal) => {
@@ -1405,6 +1438,10 @@ fn host_constructors_retain_numeric_ports_and_future_version() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "constructs 65531..=65536-byte negotiation headers at the byte budget; builder formatting runs under Miri on smaller inputs"
+)]
 fn bounded_negotiation_builder_lengths_at_the_byte_limit() {
     for (length, accepted) in [(65531, true), (65532, true), (65533, false)] {
         let coding = "a".repeat(length);
@@ -1591,6 +1628,10 @@ fn trusted_http_lists_report_error_indices_and_hash_each_line() {
 
 #[cfg(feature = "serde")]
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "deserializes 1024-parameter and 65537-byte serde inputs; serde error handling runs under Miri on smaller inputs"
+)]
 fn serde_preflight_limits_win_over_a_malformed_later_value() {
     macro_rules! early {
         ($owned:ty, $wire:expr) => {
@@ -1620,6 +1661,10 @@ fn serde_preflight_limits_win_over_a_malformed_later_value() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "parses 65535- and 65536-byte Content-Type values; Content-Type parameter iteration runs under Miri on smaller inputs"
+)]
 fn content_type_large_parameter_offsets_fall_back_without_panicking() {
     for type_length in [1, 65535, 65536] {
         let type_ = "a".repeat(type_length);
@@ -1666,6 +1711,10 @@ fn padding_empty_quote_tails_and_opaque_policy_serde_contracts() {
 
 #[cfg(feature = "http")]
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "parses a 65537-byte trusted Accept-Encoding value; weighted negotiation builders run under Miri on smaller inputs"
+)]
 fn trusted_oversized_weighted_member_cannot_reenter_a_bounded_builder() {
     let mut source = http::HeaderMap::new();
     source.insert("accept-encoding", http::HeaderValue::from_str(&"a".repeat(65537)).unwrap());
@@ -1700,6 +1749,10 @@ fn http_announced_maximum_is_checked_without_allocating() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "constructs 65536-byte negotiation component inputs at the byte limit; component validation runs under Miri on smaller inputs"
+)]
 fn negotiation_component_lengths_reject_one_byte_past_every_width() {
     for weight in ["0", "1", "0.1", "0.12", "0.123"] {
         let quality = QualityView::parse(weight.as_bytes(), DecodeMode::Strict).unwrap();

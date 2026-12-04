@@ -307,21 +307,23 @@ mod tests {
             ]
         );
 
-        for count in [MAX_CUSTOM_LIST_ITEMS - 1, MAX_CUSTOM_LIST_ITEMS, MAX_CUSTOM_LIST_ITEMS + 1] {
-            let bytes = iter::repeat_n("alpha", count).collect::<Vec<_>>().join(",");
-            let values = FieldLines::single(&FieldName::Accept, bytes.as_bytes());
-            assert_validated_iteration_matches_checked(&values);
-            let mut entries = values.validated_comma_items();
-            for _ in 0..count.min(MAX_CUSTOM_LIST_ITEMS) {
-                assert_eq!(entries.next(), Some(Ok(b"alpha".as_slice())));
+        if !cfg!(miri) {
+            for count in [MAX_CUSTOM_LIST_ITEMS - 1, MAX_CUSTOM_LIST_ITEMS, MAX_CUSTOM_LIST_ITEMS + 1] {
+                let bytes = iter::repeat_n("alpha", count).collect::<Vec<_>>().join(",");
+                let values = FieldLines::single(&FieldName::Accept, bytes.as_bytes());
+                assert_validated_iteration_matches_checked(&values);
+                let mut entries = values.validated_comma_items();
+                for _ in 0..count.min(MAX_CUSTOM_LIST_ITEMS) {
+                    assert_eq!(entries.next(), Some(Ok(b"alpha".as_slice())));
+                }
+                if count > MAX_CUSTOM_LIST_ITEMS {
+                    assert_eq!(
+                        entries.next(),
+                        Some(Err(DecodeError::new(&FieldName::Accept, DecodeErrorKind::SourceLimitExceeded)))
+                    );
+                }
+                assert_eq!(entries.next(), None);
             }
-            if count > MAX_CUSTOM_LIST_ITEMS {
-                assert_eq!(
-                    entries.next(),
-                    Some(Err(DecodeError::new(&FieldName::Accept, DecodeErrorKind::SourceLimitExceeded)))
-                );
-            }
-            assert_eq!(entries.next(), None);
         }
     }
 

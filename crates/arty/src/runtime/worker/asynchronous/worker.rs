@@ -34,7 +34,9 @@ thread_local! {
     static AFTER_CLOCK_ADVANCE: std::cell::RefCell<Option<Shutdown>> = const { std::cell::RefCell::new(None) };
 }
 
-const COMMANDS_PER_CYCLE: usize = 256;
+// Keep command batches small under Miri so batch-boundary tests exercise full
+// and overflow cycles without interpreting hundreds of queued commands per test.
+const COMMANDS_PER_CYCLE: usize = if cfg!(miri) { 8 } else { 256 };
 
 /// The most tasks that a worker takes from its thread pool in one request phase.
 const JOBS_PER_CYCLE: usize = 256;

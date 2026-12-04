@@ -34,6 +34,10 @@ fn range_windows_retain_a_single_member_starting_at_lane_zero() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive byte-by-tail case-folding mutation sweep; http_headers_simd unit tests cover vector and tail lanes under Miri"
+)]
 fn case_folding_covers_every_byte_in_vector_and_overlapping_tail_lanes() {
     for length in [16, 23, 24, 25, 31, 32, 33, 39, 40, 41, 47, 48, 49, 63, 64, 65] {
         for lane in [0, length / 2, length - 1] {
@@ -60,6 +64,10 @@ fn case_folding_covers_every_byte_in_vector_and_overlapping_tail_lanes() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive 0..=80 tail-length mutation sweep; http_headers_simd unit tests cover vector and tail boundaries under Miri"
+)]
 fn all_tail_lengths_preserve_the_first_match_and_invalid_byte() {
     for length in 0..=80 {
         let input = vec![b'a'; length];
@@ -88,6 +96,10 @@ fn all_tail_lengths_preserve_the_first_match_and_invalid_byte() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive 0..=80 padding-position mutation sweep; http_headers_simd unit tests cover token68 padding boundaries under Miri"
+)]
 fn token68_padding_must_follow_data_and_remain_a_suffix_across_vectors() {
     for length in 0..=80 {
         for data_length in 0..=length {
@@ -104,6 +116,10 @@ fn token68_padding_must_follow_data_and_remain_a_suffix_across_vectors() {
 
 #[cfg(feature = "benchmarking")]
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive lane-by-byte URI backend mutation sweep; http_headers_simd unit tests cover x86 URI kernels under Miri"
+)]
 fn uri_backends_match_the_rfc_byte_grammar_at_every_vector_lane() {
     use http_headers_simd::benchmarking::{is_simple_uri_path_sse2, is_simple_uri_path_sse42, is_simple_uri_path_ssse3};
     use http_headers_simd::is_simple_uri_path;
