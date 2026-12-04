@@ -1,0 +1,21 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: render_popup(&app)
+---
+80x24
+
+
+
+
+
+
+
+    ┌ Recording configuration ─────────────────────────────────────────────┐
+    │> Allocations                                                   off   │
+    │  Events                                                        off   │
+    │  Arc                                                           off   │
+    │  Runtime tasks                                                 off   │
+    │  I/O                                                           off   │
+    │  Cache                                                         off   │
+    │  Event buffer capacity                       65536 events / thread   │
+    └ F1 help · ↑/↓ field · ←/→ change · Enter apply · Esc cancel ─────────┘

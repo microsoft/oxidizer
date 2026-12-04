@@ -1,0 +1,11 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/grid.rs
+expression: buffer_text(&terminal)
+---
+20x6
+┌ Values · 26-50 of┐
+│  Value▲          │
+│      47          │
+│      48          │
+│      49          │
+└──────────────────┘

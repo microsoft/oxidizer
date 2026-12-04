@@ -120,23 +120,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn histogram_labels_increase_precision_to_avoid_collisions() {
+    fn histogram_labels_increase_precision_and_preserve_units() {
         let labels = format_histogram_durations(&[120_000, 670_000, 1_100_000, 1_600_000, 2_000_000]);
 
         assert!(labels.windows(2).all(|pair| pair[0] != pair[1]));
         assert_eq!(&labels[2..], ["1.1ms", "1.6ms", "2.0ms"]);
-    }
-
-    #[test]
-    fn histogram_labels_keep_units_at_nanosecond_precision() {
         let labels = format_histogram_durations(&[1_000_000, 1_000_001]);
 
         assert!(labels.windows(2).all(|pair| pair[0] != pair[1]));
         assert!(labels.iter().all(|label| label.ends_with("ms")));
-    }
 
-    #[test]
-    fn histogram_labels_keep_close_second_values_readable() {
         assert_eq!(
             format_histogram_durations(&[
                 1_250_560_000,

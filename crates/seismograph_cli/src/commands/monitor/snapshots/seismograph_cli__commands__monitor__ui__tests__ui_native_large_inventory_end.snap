@@ -1,0 +1,65 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: render(&app)
+---
+180x60
+┌ large-inventory.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Native allocator ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│OS reserved       16.01 GiB                                                                                                                                                       │
+│Allocator ranges  12.00 MiB    Page-map VA  16.00 GiB                                                                                                                             │
+│Owners 1024 / 1024 [Partial]   Active 1024   Idle 0                                                                                                                               │
+│Observed 1024  Older 0  Unknown 0  Busy 0  Unavailable 0                                                                                                                          │
+│┌───────────┐       ┌────────────────┐       ┌─────────────────┐                                                                                                                  │
+││    OS     │ ────› │ Global backend │ ────› │ Owner frontends │                                                                                                                  │
+│└───────────┘       └────────────────┘       └────────┬────────┘                                                                                                                  │
+│     ‹── Cached ranges              Small slabs · Large ranges · Local caches ⇄ Returns                                                                                           │
+│                                                                                                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Allocator ─────────────────────┐┌ Owner 1024 [Observed] ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Owner 982 Active [Observed]   ││Global backend → Local ranges → Small slabs / Large ranges                                                                                      │
+│  Owner 983 Active [Observed]   ││                      Metadata cache       ⇄ Remote returns                                                                                     │
+│  Owner 984 Active [Observed]   ││                                                                                                                                                │
+│  Owner 985 Active [Observed]   ││Small slabs        704.00 KiB · 4 [Complete]                                                                                                    │
+│  Owner 986 Active [Observed]   ││Large ranges       8.00 MiB [Partial]                                                                                                           │
+│  Owner 987 Active [Observed]   ││Local ranges       3.00 MiB [Complete]                                                                                                          │
+│  Owner 988 Active [Observed]   ││Metadata cache     64.00 KiB [Complete]                                                                                                         │
+│  Owner 989 Active [Observed]   ││Open returns       2 objects                                                                                                                    │
+│  Owner 990 Active [Observed]   ││                                                                                                                                                │
+│  Owner 991 Active [Observed]   ││                                                                                                                                                │
+│  Owner 992 Active [Observed]   ││                                                                                                                                                │
+│  Owner 993 Active [Observed]   ││                                                                                                                                                │
+│  Owner 994 Active [Observed]   ││                                                                                                                                                │
+│  Owner 995 Active [Observed]   ││                                                                                                                                                │
+│  Owner 996 Active [Observed]   ││                                                                                                                                                │
+│  Owner 997 Active [Observed]   ││                                                                                                                                                │
+│  Owner 998 Active [Observed]   ││                                                                                                                                                │
+│  Owner 999 Active [Observed]   ││                                                                                                                                                │
+│  Owner 1000 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1001 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1002 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1003 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1004 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1005 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1006 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1007 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1008 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1009 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1010 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1011 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1012 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1013 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1014 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1015 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1016 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1017 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1018 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1019 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1020 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1021 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1022 Active [Observed]  ││                                                                                                                                                │
+│  Owner 1023 Active [Observed]  ││                                                                                                                                                │
+│› Owner 1024 Active [Observed]  ││                                                                                                                                                │
+└────────────────────────────────┘└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit · Loading snapshot…

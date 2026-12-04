@@ -1,0 +1,9 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/filter_ui.rs
+expression: buffer_text(&banner)
+---
+100x4
+ Latest filter queued... 0.0s - current view remains available
+ Waiting for an indexed snapshot.
+
+ Unfiltered: source accepted/overwritten counters, whole-process counters and heap topology.
