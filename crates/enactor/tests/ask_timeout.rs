@@ -3,13 +3,12 @@
 
 //! Tests for asks with a deadline.
 
-use std::error::Error;
 use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::time::Duration;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorSystem, AskError, Context, Reply, TellError};
+use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
 use futures::poll;
 use oneshot::{Receiver, Sender, channel as oneshot_channel};
 use tick::{Clock, ClockControl};
@@ -63,10 +62,6 @@ fn rushing_clock() -> Clock {
     ClockControl::new().auto_advance_timers(true).to_clock()
 }
 
-fn is_tell_error(error: &AskError) -> bool {
-    error.source().and_then(|source| source.downcast_ref::<TellError>()).is_some()
-}
-
 async fn block(actor: &ActorRef<Request>) -> Sender<()> {
     let (started, started_rx) = oneshot_channel();
     let (release, release_rx) = oneshot_channel();
@@ -102,10 +97,7 @@ async fn missing_reply_times_out(cx: TaskContext) {
     control.advance(TIMEOUT);
     let error = ask.await.unwrap_err();
 
-    assert_eq!(
-        (error.is_timeout(), error.is_canceled(), error.is_closed(), is_tell_error(&error)),
-        (true, false, false, false)
-    );
+    assert_eq!((error.is_timeout(), error.is_canceled(), error.is_closed()), (true, false, false));
 }
 
 #[arty::test]
@@ -135,7 +127,7 @@ async fn stopped_actor_is_not_a_timeout(cx: TaskContext) {
 
     let error = actor.ask_timeout(&frozen_clock(), TIMEOUT, Request::Hold).await.unwrap_err();
 
-    assert_eq!((error.is_timeout(), is_tell_error(&error)), (false, true));
+    assert_eq!((error.is_timeout(), error.is_closed()), (false, true));
 }
 
 #[arty::test]
