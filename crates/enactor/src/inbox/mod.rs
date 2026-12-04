@@ -9,10 +9,11 @@
 pub(crate) use self::channel::{Receiver, SendError, Sender, TryRecvKind, TrySendError};
 pub(crate) use self::control::Signal;
 pub(crate) use self::delivery::MessageStream;
-pub use self::mailbox::Inbox;
+pub use self::inbox::Inbox;
 
 pub(crate) mod channel;
 pub(crate) mod control;
 mod delivery;
-mod mailbox;
+#[expect(clippy::module_inception, reason = "the file is named after the `Inbox` type that it defines")]
+mod inbox;
 mod state;

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! The mailbox of one actor, which a receive-loop actor reads.
+//! The inbox of one actor, which a receive-loop actor reads.
 
 use std::cell::Cell;
 use std::fmt;
