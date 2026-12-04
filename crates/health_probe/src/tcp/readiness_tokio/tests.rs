@@ -93,6 +93,7 @@ struct ScriptedMonitor {
     healthy: Arc<AtomicBool>,
     changes: Arc<Mutex<VecDeque<oneshot::Receiver<()>>>>,
     changed_calls: Arc<AtomicUsize>,
+    changed_completions: Arc<AtomicUsize>,
 }
 
 impl ScriptedMonitor {
@@ -105,6 +106,7 @@ impl ScriptedMonitor {
             healthy: Arc::new(AtomicBool::new(true)),
             changes: Arc::new(Mutex::new(changes.into_iter().collect())),
             changed_calls: Arc::new(AtomicUsize::new(0)),
+            changed_completions: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -112,8 +114,8 @@ impl ScriptedMonitor {
         self.healthy.store(state == Health::Healthy, Ordering::SeqCst);
     }
 
-    fn changed_calls(&self) -> usize {
-        self.changed_calls.load(Ordering::SeqCst)
+    fn changed_completions(&self) -> usize {
+        self.changed_completions.load(Ordering::SeqCst)
     }
 }
 
@@ -130,7 +132,10 @@ impl HealthMonitor for ScriptedMonitor {
         self.changed_calls.fetch_add(1, Ordering::SeqCst);
         let change = self.changes.lock().unwrap().pop_front();
         match change {
-            Some(change) => change.await.unwrap(),
+            Some(change) => {
+                change.await.unwrap();
+                self.changed_completions.fetch_add(1, Ordering::SeqCst);
+            }
             None => std::future::pending().await,
         }
     }
@@ -390,7 +395,7 @@ runtime_test!(ready_retry_delay_is_not_starved_by_healthy_reports, {
     control.advance(ACCEPT_RETRY_DELAY);
     assert!(matches!(futures::poll!(wait.as_mut()), Poll::Ready(())));
     drop(wait);
-    assert_eq!(monitor.changed_calls(), 2);
+    assert_eq!(monitor.changed_completions(), 1);
 });
 
 runtime_test!(health_change_after_rebind_failure_stops_rebinding, {
