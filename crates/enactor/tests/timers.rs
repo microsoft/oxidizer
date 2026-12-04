@@ -9,6 +9,7 @@ use std::time::Duration;
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Inbox, Reply, TimerHandle};
 use futures::poll;
+use performables::sync::channel;
 use tick::ClockControl;
 
 use crate::support::within_turns;
@@ -34,7 +35,7 @@ enum Message {
 }
 
 struct TimerActor {
-    events: flume::Sender<Event>,
+    events: channel::Sender<Event>,
     timer: Option<TimerHandle>,
 }
 
@@ -62,13 +63,13 @@ impl Actor for TimerActor {
             }
             Message::Again => {
                 self.events
-                    .send(Event::Fired)
+                    .try_send(Event::Fired)
                     .expect("each test keeps the event receiver until the actor ends");
                 ctx.start_timer(Duration::ZERO, Message::Again);
             }
             Message::Record(event) => self
                 .events
-                .send(event)
+                .try_send(event)
                 .expect("each test keeps the event receiver until the actor ends"),
             Message::Sync(reply) => {
                 let _ = reply.send(());
@@ -77,8 +78,8 @@ impl Actor for TimerActor {
     }
 }
 
-fn spawn_timer_actor(system: &ActorSystem) -> (ActorRef<Message>, flume::Receiver<Event>) {
-    let (events, received) = flume::unbounded();
+fn spawn_timer_actor(system: &ActorSystem) -> (ActorRef<Message>, channel::Receiver<Event>) {
+    let (events, received) = channel::unbounded();
     (system.spawn(TimerActor { events, timer: None }), received)
 }
 
@@ -90,8 +91,8 @@ async fn sync(actor: &ActorRef<Message>) {
         .expect("the actor runs until the test ends, and it answers every Sync");
 }
 
-fn received(events: &flume::Receiver<Event>) -> Vec<Event> {
-    events.try_iter().collect()
+fn received(events: &channel::Receiver<Event>) -> Vec<Event> {
+    std::iter::from_fn(|| events.try_recv().ok()).collect()
 }
 
 #[arty::test]
@@ -150,7 +151,7 @@ async fn timer_with_an_earlier_deadline_wakes_a_waiting_actor(cx: TaskContext, c
 #[arty::test]
 async fn interval_keeps_sending_while_the_mailbox_stays_empty(cx: TaskContext, control: ClockControl) {
     let (started_tx, started) = oneshot::channel();
-    let (ticks_tx, ticks) = flume::unbounded();
+    let (ticks_tx, ticks) = channel::unbounded();
     let _actor = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
         let mut count = 0;
         ctx.start_interval(Duration::from_secs(1), move || {
@@ -159,7 +160,7 @@ async fn interval_keeps_sending_while_the_mailbox_stays_empty(cx: TaskContext, c
         });
         let _ = started_tx.send(());
         while let Ok(tick) = inbox.recv().await {
-            let _ = ticks_tx.send(tick);
+            let _ = ticks_tx.try_send(tick);
         }
     });
     started.await.unwrap();
@@ -333,7 +334,7 @@ async fn zero_period_counts_as_one_millisecond(cx: TaskContext, control: ClockCo
 #[arty::test]
 async fn drain_ends_the_timers(cx: TaskContext, control: ClockControl) {
     let system = ActorSystem::new(&cx);
-    let (events_tx, events) = flume::unbounded();
+    let (events_tx, events) = channel::unbounded();
     let actor = system.builder().spawn(TimerActor {
         events: events_tx,
         timer: None,

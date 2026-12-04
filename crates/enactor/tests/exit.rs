@@ -14,6 +14,7 @@ use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorSystem, Context};
 use oneshot::{Receiver, Sender, channel as oneshot_channel};
+use performables::sync::channel;
 use thread_aware::unaware;
 
 use crate::support::within_turns;
@@ -269,20 +270,20 @@ fn runtime_stop_reports_aborted() {
 
 /// Records each number that it handles.
 struct Recorder {
-    handled: flume::Sender<u32>,
+    handled: channel::Sender<u32>,
 }
 
 impl Actor for Recorder {
     type Message = u32;
 
     async fn handle(&mut self, id: u32, _ctx: &mut Context<u32>) {
-        self.handled.send(id).expect("the test keeps the receiver until the actor ends");
+        self.handled.try_send(id).expect("the test keeps the receiver until the actor ends");
     }
 }
 
 #[arty::test(workers = 2)]
 async fn drain_handles_every_message_that_a_send_on_another_worker_admitted(cx: TaskContext) {
-    let (handled_tx, handled) = flume::unbounded();
+    let (handled_tx, handled) = channel::unbounded();
     let recorder = ActorSystem::new(&cx).builder().spawn(Recorder { handled: handled_tx });
     let other_worker = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
     let producer = cx
@@ -306,6 +307,8 @@ async fn drain_handles_every_message_that_a_send_on_another_worker_admitted(cx: 
     let admitted = producer.await.unwrap().into_inner();
 
     assert_eq!(recorder.exit().await, ActorExit::Drained);
-    let all_handled: Vec<u32> = std::iter::once(first).chain(handled.try_iter()).collect();
+    let all_handled: Vec<u32> = std::iter::once(first)
+        .chain(std::iter::from_fn(|| handled.try_recv().ok()))
+        .collect();
     assert_eq!(all_handled, admitted);
 }

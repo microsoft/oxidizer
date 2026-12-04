@@ -8,6 +8,7 @@
 //! reference to the old worker.
 
 use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Reply};
+use performables::sync::channel;
 
 const RESTARTS: u32 = 3;
 
@@ -41,7 +42,7 @@ struct Supervisor {
     system: ActorSystem,
     worker: ActorRef<WorkerMessage>,
     restarts: u32,
-    restarted: flume::Sender<u32>,
+    restarted: channel::Sender<u32>,
 }
 
 impl Actor for Supervisor {
@@ -61,7 +62,7 @@ impl Actor for Supervisor {
                     "restart {}: the worker panicked, so the supervisor started a new one",
                     self.restarts
                 );
-                self.restarted.send(self.restarts).expect("main waits for every restart");
+                self.restarted.try_send(self.restarts).expect("main waits for every restart");
             }
             SupervisorMessage::WorkerExited(_) => {}
         }
@@ -71,7 +72,7 @@ impl Actor for Supervisor {
 #[arty::main(panic = ignore)]
 async fn main(cx: arty::task::Context) {
     let system = ActorSystem::new(&cx);
-    let (restarted, restart_count) = flume::unbounded();
+    let (restarted, restart_count) = channel::unbounded();
     let worker = system.builder().spawn(Worker);
     let supervisor: ActorRef<SupervisorMessage> = system.spawn(Supervisor {
         system: system.clone(),

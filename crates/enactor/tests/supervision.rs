@@ -5,6 +5,7 @@
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context};
+use performables::sync::channel;
 
 use crate::support::within_turns;
 
@@ -15,7 +16,7 @@ struct Notice {
 }
 
 struct Recorder {
-    notices: flume::Sender<Notice>,
+    notices: channel::Sender<Notice>,
 }
 
 impl Actor for Recorder {
@@ -29,8 +30,8 @@ impl Actor for Recorder {
     }
 }
 
-fn spawn_recorder(system: &ActorSystem) -> (ActorRef<Notice>, flume::Receiver<Notice>) {
-    let (notices, received) = flume::unbounded();
+fn spawn_recorder(system: &ActorSystem) -> (ActorRef<Notice>, channel::Receiver<Notice>) {
+    let (notices, received) = channel::unbounded();
     (system.spawn(Recorder { notices }), received)
 }
 

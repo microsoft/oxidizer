@@ -56,7 +56,6 @@ tick = { workspace = true }
 arty = { path = "../arty", features = ["rt", "macros", "test-util"] }
 benchmarking = { path = "../benchmarking" }
 criterion = { workspace = true }
-flume = { workspace = true, features = ["async"] }
 futures = { workspace = true, features = ["std", "executor", "async-await"] }
 tick = { path = "../tick", features = ["test-util"] }
 
