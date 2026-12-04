@@ -6,10 +6,6 @@ history.
 
 ## Contents
 
-### Decisions
-
-- [DEC4](#dec4) — Keep one spelling for sending a constructed message
-
 ### API and packaging
 
 - [API1](#api1) — Store the AskError category separately from its diagnostic source
@@ -118,22 +114,6 @@ history.
 - [S21](#s21) — Add inline hints to thin public Enactor wrappers
 - [S22](#s22) — Give the wrapped Performables channel endpoints distinct names
 - [S23](#s23) — Derive actor spawn debug labels from their types
-
-## Decisions
-
-<a id="dec4"></a>
-### DEC4 — Keep one spelling for sending a constructed message
-
-**Area:** `enactor/src/macros.rs` · **Priority:** Medium · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784640311)
-
-Remove the `tell!` macro. An earlier review asked the same, and the macro was
-kept. Decide whether to keep it.
-
-- `crates/enactor/src/macros.rs:73-90`
-- `crates/enactor/src/lib.rs`
-- `crates/enactor/examples/enactor_counter.rs:42-52`
-- `crates/enactor/tests/basic.rs:59-63`
 
 ## API and packaging
 
