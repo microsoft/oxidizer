@@ -6,30 +6,11 @@ history.
 
 ## Contents
 
-### Testing
-
-- [T2](#t2) — Add bounded sequence fuzzing for channel receive registration
-
 ### Style and structure
 
 - [S19](#s19) — Add an inline hint to TryTellError::into_message
 - [S20](#s20) — Add inline hints to trivial public actor accessors
 - [S21](#s21) — Add inline hints to thin public Enactor wrappers
-
-## Testing
-
-<a id="t2"></a>
-### T2 — Add bounded sequence fuzzing for channel receive registration
-
-**Area:** `performables/src/sync/channel.rs` · **Priority:** Medium · **Effort:** Large
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784622748)
-
-Add a Bolero target for the `poll_recv` registration across polls, sends,
-closes, and receiver drops.
-
-- `crates/performables/src/sync/channel.rs:482-523`
-- `crates/performables/tests/channel.rs:367-457`
-- `crates/performables/tests/loom_sync_primitives.rs:1202-1288`
 
 ## Style and structure
 
