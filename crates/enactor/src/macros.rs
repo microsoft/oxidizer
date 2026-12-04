@@ -98,7 +98,7 @@ mod tests {
 
     use crate::Reply;
     use crate::actor::{ActorId, ActorRef};
-    use crate::inbox::{Control, channel};
+    use crate::inbox::{Signal, channel};
 
     enum Message {
         Lookup(u8, Reply<u8>),
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn ask_macro_accepts_constructor_syntax() {
         let (message_tx, mut message_rx) = channel::bounded::<Message>(NonZeroUsize::MIN);
-        let (control_tx, _control_rx) = channel::unbounded::<Control>();
+        let (control_tx, _control_rx) = channel::unbounded::<Signal>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
         let result = block_on(async {

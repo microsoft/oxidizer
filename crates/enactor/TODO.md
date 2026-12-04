@@ -8,7 +8,6 @@ history.
 
 ### API and packaging
 
-- [API4](#api4) — Use Signal directly for inbox control requests
 - [API5](#api5) — Exclude Enactor integration tests from the published crate
 - [API6](#api6) — Declare each new Enactor dependency feature in one place
 
@@ -113,18 +112,6 @@ history.
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## API and packaging
-
-<a id="api4"></a>
-### API4 — Use Signal directly for inbox control requests
-
-**Area:** `enactor/src/inbox/control.rs` · **Priority:** Medium · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784639980)
-
-`Control` has one variant that only wraps `Signal`. Use `Signal` directly.
-
-- `crates/enactor/src/inbox/control.rs:12-44`
-- `crates/enactor/src/inbox/mod.rs:253-256`
-- `crates/enactor/src/actor/context.rs:278-299`
 
 <a id="api5"></a>
 ### API5 — Exclude Enactor integration tests from the published crate

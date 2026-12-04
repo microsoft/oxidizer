@@ -7,7 +7,7 @@ use std::fmt;
 use std::time::Duration;
 
 use super::{ActorId, ActorRef};
-use crate::inbox::{Control, Signal};
+use crate::inbox::Signal;
 use crate::timer::{TimerHandle, TimerStarter};
 use crate::{ActorSystem, Inbox, Message};
 
@@ -57,7 +57,7 @@ pub struct Context<M: Message> {
     actor_ref: ActorRef<M>,
     system: ActorSystem,
     timers: TimerStarter<M>,
-    control: Option<Control>,
+    control: Option<Signal>,
 }
 
 /// Prints the id of the actor, so the message type needs no `Debug` impl.
@@ -278,7 +278,7 @@ impl<M: Message> Context<M> {
     /// mailbox are dropped. A stop wins over an earlier [`drain`](Self::drain)
     /// in the same handler call.
     pub const fn stop(&mut self) {
-        self.control = Some(Control::Signal(Signal::Stop));
+        self.control = Some(Signal::Stop);
     }
 
     /// Handles every message already in the mailbox, then stops this actor.
@@ -287,8 +287,8 @@ impl<M: Message> Context<M> {
     /// current message, so new sends fail. A drain does not replace a
     /// [`stop`](Self::stop) that the handler already requested.
     pub fn drain(&mut self) {
-        if self.control != Some(Control::Signal(Signal::Stop)) {
-            self.control = Some(Control::Signal(Signal::Drain));
+        if self.control != Some(Signal::Stop) {
+            self.control = Some(Signal::Drain);
         }
     }
 
@@ -296,7 +296,7 @@ impl<M: Message> Context<M> {
     ///
     /// After a stop, the next receive from `inbox` fails, so the actor loop ends.
     pub(crate) fn apply(&mut self, inbox: &Inbox<M>) {
-        if let Some(Control::Signal(signal)) = self.control.take() {
+        if let Some(signal) = self.control.take() {
             inbox.request(signal);
         }
     }

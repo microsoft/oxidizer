@@ -19,7 +19,7 @@ use std::task::{Context as TaskContext, Poll, ready};
 use tick::Clock;
 
 pub(crate) use self::channel::{Receiver, SendError, Sender, TryRecvKind, TrySendError};
-pub(crate) use self::control::{Control, Signal};
+pub(crate) use self::control::Signal;
 use self::delivery::Delivery;
 pub(crate) use self::delivery::MessageStream;
 use self::state::State;
@@ -76,7 +76,7 @@ async fn yield_now() {
 /// [`ActorBuilder::spawn_with`](crate::ActorBuilder::spawn_with) for an example.
 pub struct Inbox<M: Message> {
     delivery: Delivery<M>,
-    control_rx: Receiver<Control>,
+    control_rx: Receiver<Signal>,
     /// The timers of the actor. The actor loop creates them with the clock of its worker.
     timers: Option<Timers<M>>,
     /// Whether the last message came from a timer. A mailbox message that
@@ -95,7 +95,7 @@ impl<M: Message> fmt::Debug for Inbox<M> {
 }
 
 impl<M: Message> Inbox<M> {
-    pub(crate) fn new(message_rx: Receiver<M>, control_rx: Receiver<Control>, stream: Option<MessageStream<M>>) -> Self {
+    pub(crate) fn new(message_rx: Receiver<M>, control_rx: Receiver<Signal>, stream: Option<MessageStream<M>>) -> Self {
         Self {
             delivery: Delivery::new(message_rx, stream),
             control_rx,
@@ -153,12 +153,12 @@ impl<M: Message> Inbox<M> {
             let mut budget = REQUESTS_PER_RECEIVE;
             while budget > 0 {
                 // A closed control queue only means that no more requests can come.
-                let Poll::Ready(Some(control)) = self.control_rx.poll_recv(cx) else {
+                let Poll::Ready(Some(signal)) = self.control_rx.poll_recv(cx) else {
                     // #[gamma::skip(loop.break_to_continue, tag = "timeout", reason = "The loop then polls the empty control queue forever, because the cap counts only the requests that it reads.")]
                     break;
                 };
                 budget -= 1;
-                self.transition(control);
+                self.request(signal);
             }
             match self.state() {
                 State::Running => {}
@@ -183,7 +183,7 @@ impl<M: Message> Inbox<M> {
                 // A stop or drain request from a handle queues itself before
                 // it closes the mailbox, so read the request that closed it.
                 Poll::Ready(None) => match self.control_rx.try_recv() {
-                    Ok(control) => self.transition(control),
+                    Ok(signal) => self.request(signal),
                     Err(_) => return Poll::Ready(Err(RecvError::closed())),
                 },
                 // #[gamma::skip(match_guard.always_false, tag = "equivalent", reason = "The timers were already polled in this receive, so a second poll finds nothing new.")]
@@ -259,20 +259,15 @@ impl<M: Message> Inbox<M> {
         self.state.get()
     }
 
-    fn transition(&self, control: Control) {
-        let Control::Signal(signal) = control;
-        self.request(signal);
-    }
-
-    fn try_recv_control(&self) -> Option<Control> {
+    fn try_recv_control(&self) -> Option<Signal> {
         self.control_rx.try_recv().ok()
     }
 
     /// Applies up to [`REQUESTS_PER_RECEIVE`] queued control requests and
     /// returns the current delivery state.
     fn advance(&self) -> State {
-        for control in std::iter::from_fn(|| self.try_recv_control()).take(REQUESTS_PER_RECEIVE.into()) {
-            self.transition(control);
+        for signal in std::iter::from_fn(|| self.try_recv_control()).take(REQUESTS_PER_RECEIVE.into()) {
+            self.request(signal);
         }
 
         self.state()
@@ -325,7 +320,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
-    use super::{Control, Inbox, LoopExit, Signal, TrySendError, channel};
+    use super::{Inbox, LoopExit, Signal, TrySendError, channel};
 
     /// Counts its wake-ups.
     #[derive(Default)]
@@ -344,7 +339,7 @@ mod tests {
         let mut inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
         for _ in 0..70 {
-            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+            control_tx.try_send(Signal::Drain).unwrap();
         }
         let wake_count = Arc::new(WakeCount::default());
         let waker = Waker::from(Arc::clone(&wake_count));
@@ -364,9 +359,9 @@ mod tests {
         message_tx.try_send(7).unwrap();
         message_tx.try_send(8).unwrap();
         for _ in 0..70 {
-            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+            control_tx.try_send(Signal::Drain).unwrap();
         }
-        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+        control_tx.try_send(Signal::Stop).unwrap();
         let mut cx = TaskContext::from_waker(Waker::noop());
 
         // The first receive reads 64 drains and delivers a message. The second reads the rest and the stop.
@@ -389,9 +384,9 @@ mod tests {
         let mut inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
         for _ in 0..63 {
-            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+            control_tx.try_send(Signal::Drain).unwrap();
         }
-        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+        control_tx.try_send(Signal::Stop).unwrap();
         let mut cx = TaskContext::from_waker(Waker::noop());
 
         assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
@@ -404,9 +399,9 @@ mod tests {
         let inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
         for _ in 0..64 {
-            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+            control_tx.try_send(Signal::Drain).unwrap();
         }
-        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+        control_tx.try_send(Signal::Stop).unwrap();
 
         // The stop is the 65th request, so the first call does not read it.
         assert_eq!(inbox.try_recv().ok(), Some(7));
@@ -424,9 +419,9 @@ mod tests {
         let inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
         for _ in 0..63 {
-            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+            control_tx.try_send(Signal::Drain).unwrap();
         }
-        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+        control_tx.try_send(Signal::Stop).unwrap();
 
         assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
     }
@@ -444,7 +439,7 @@ mod tests {
         assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Pending));
 
         control_tx
-            .try_send(Control::Signal(Signal::Stop))
+            .try_send(Signal::Stop)
             .expect("stop control should queue while recv waits");
 
         assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
@@ -464,7 +459,7 @@ mod tests {
 
         message_tx.try_send(7).expect("message should queue while recv waits");
         control_tx
-            .try_send(Control::Signal(Signal::Stop))
+            .try_send(Signal::Stop)
             .expect("stop control should queue while recv waits");
 
         assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
@@ -487,8 +482,8 @@ mod tests {
         let (control_tx, control_rx) = channel::unbounded();
         let mut inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
-        control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
-        control_tx.try_send(Control::Signal(Signal::Stop)).unwrap();
+        control_tx.try_send(Signal::Drain).unwrap();
+        control_tx.try_send(Signal::Stop).unwrap();
         let mut cx = TaskContext::from_waker(Waker::noop());
 
         // The stop behind the drain wins, so the queued message is not delivered.
@@ -504,10 +499,8 @@ mod tests {
 
         message_tx.try_send(7).expect("message should queue before controls are observed");
 
-        control_tx.try_send(Control::Signal(Signal::Drain)).expect("drain should enqueue");
-        control_tx
-            .try_send(Control::Signal(Signal::Stop))
-            .expect("stop upgrade should enqueue");
+        control_tx.try_send(Signal::Drain).expect("drain should enqueue");
+        control_tx.try_send(Signal::Stop).expect("stop upgrade should enqueue");
 
         assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
     }
@@ -522,9 +515,7 @@ mod tests {
         message_tx.try_send(8).expect("second buffered message should queue");
 
         for _ in 0..32 {
-            control_tx
-                .try_send(Control::Signal(Signal::Drain))
-                .expect("drain requests should enqueue");
+            control_tx.try_send(Signal::Drain).expect("drain requests should enqueue");
         }
 
         assert_eq!(inbox.try_recv().ok(), Some(7));
@@ -540,7 +531,7 @@ mod tests {
         // request and closes the mailbox after `recv` found no request, and
         // before `recv` reads the mailbox.
         let drain_from_another_thread = futures::stream::poll_fn(move |_| {
-            control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+            control_tx.try_send(Signal::Drain).unwrap();
             message_tx.close();
             Poll::Ready(None)
         });
@@ -558,7 +549,7 @@ mod tests {
         let inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
         // The handle queued the request, but it has not closed the mailbox yet.
-        control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+        control_tx.try_send(Signal::Drain).unwrap();
 
         assert_eq!(inbox.try_recv().ok(), Some(7));
         assert_eq!(message_tx.try_send(8), Err(TrySendError::Closed(8)));
@@ -572,7 +563,7 @@ mod tests {
         let inbox = Inbox::new(message_rx, control_rx, None);
         // `try_recv` found no request. Then `ActorRef::drain` on another thread
         // queued its request and closed the mailbox before `try_recv` read it.
-        control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+        control_tx.try_send(Signal::Drain).unwrap();
         message_tx.close();
 
         assert!(matches!(inbox.finish(), LoopExit::Drained));
