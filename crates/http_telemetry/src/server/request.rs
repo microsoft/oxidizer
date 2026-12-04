@@ -14,7 +14,7 @@ use observed::{Sink, Text, emit};
 use ohno::ErrorExt;
 use routerama::RouteTemplate;
 
-use super::events::{ActiveRequests, RequestAbandoned, RequestComplete, RequestError, RouteParameters};
+use super::events::{ActiveRequests, PathFields, RequestAbandoned, RequestComplete, RequestError};
 use super::route_fields::RouteFields;
 use super::url_path::UrlPath;
 use crate::body_buffer::BodyBuffer;
@@ -128,11 +128,7 @@ impl EmitEvents for ServerRequest {
                     RouteTemplate::Static(template) => Text::from(*template),
                     RouteTemplate::Shared(template) => Text::from(Arc::clone(template)),
                 }),
-                path.map(|path| UrlPath {
-                    path,
-                    route: route.clone(),
-                }),
-                RouteParameters(route),
+                PathFields(path.map(|path| UrlPath { path, route })),
             )
         };
         match end {
@@ -142,7 +138,7 @@ impl EmitEvents for ServerRequest {
                     SERVER_ERROR_STATUSES.get(start..start + 3)
                 });
                 emit!(self.sink, {
-                    let (route_template, url_path, route_parameters) = match_route();
+                    let (route_template, path_fields) = match_route();
                     RequestComplete {
                         method,
                         method_original: method_original(&self.method),
@@ -152,8 +148,7 @@ impl EmitEvents for ServerRequest {
                         server_address: server_address(),
                         server_port,
                         route_template,
-                        url_path,
-                        route_parameters,
+                        path_fields,
                         status_code: status_code.as_u16(),
                         error_type,
                         duration_secs,
@@ -165,7 +160,7 @@ impl EmitEvents for ServerRequest {
                 });
             }
             RequestEnd::Error(error, status_code) => emit!(self.sink, {
-                let (route_template, url_path, route_parameters) = match_route();
+                let (route_template, path_fields) = match_route();
                 RequestError {
                     method,
                     method_original: method_original(&self.method),
@@ -175,8 +170,7 @@ impl EmitEvents for ServerRequest {
                     server_address: server_address(),
                     server_port,
                     route_template,
-                    url_path,
-                    route_parameters,
+                    path_fields,
                     status_code: status_code.map(|status_code| status_code.as_u16()),
                     error_type: Text::from(collect_error_labels(error).into_cow()),
                     exception_message: self.log_exception_messages.then(|| Text::from(error.message())),
@@ -188,7 +182,7 @@ impl EmitEvents for ServerRequest {
                 }
             }),
             RequestEnd::Panic(status_code) => emit!(self.sink, {
-                let (route_template, url_path, route_parameters) = match_route();
+                let (route_template, path_fields) = match_route();
                 RequestError {
                     method,
                     method_original: method_original(&self.method),
@@ -198,8 +192,7 @@ impl EmitEvents for ServerRequest {
                     server_address: server_address(),
                     server_port,
                     route_template,
-                    url_path,
-                    route_parameters,
+                    path_fields,
                     status_code: status_code.map(|status_code| status_code.as_u16()),
                     error_type: Text::from("panic"),
                     exception_message: None,
@@ -211,7 +204,7 @@ impl EmitEvents for ServerRequest {
                 }
             }),
             RequestEnd::Abandoned(status_code) => emit!(self.sink, {
-                let (route_template, url_path, route_parameters) = match_route();
+                let (route_template, path_fields) = match_route();
                 RequestAbandoned {
                     method,
                     method_original: method_original(&self.method),
@@ -221,8 +214,7 @@ impl EmitEvents for ServerRequest {
                     server_address: server_address(),
                     server_port,
                     route_template,
-                    url_path,
-                    route_parameters,
+                    path_fields,
                     status_code: status_code.map(|status_code| status_code.as_u16()),
                     error_type: "abandoned",
                     duration_secs,

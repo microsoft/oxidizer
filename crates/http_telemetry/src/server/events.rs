@@ -6,11 +6,10 @@
 use std::ops::ControlFlow;
 
 use data_privacy::{Redactor, Sensitive};
+use observed::metadata::{FieldDescriptor, LogFieldEntry};
 use observed::processing::FieldVisitorFn;
 use observed::{Text, Value, VisitFields, event};
-use routerama::RouteHit;
 
-use super::route_fields::RouteParameter;
 use super::url_path::UrlPath;
 use crate::header_fields::Headers;
 use crate::shared::DURATION_BOUNDARIES;
@@ -56,11 +55,8 @@ pub(crate) struct RequestComplete<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) route_template: Option<Text>,
-    #[dimension(log = "url.path")]
-    #[if_none(drop)]
-    pub(crate) url_path: Option<UrlPath<'a>>,
     #[flatten]
-    pub(crate) route_parameters: RouteParameters<'a>,
+    pub(crate) path_fields: PathFields<'a>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]
     #[unredacted]
     pub(crate) status_code: u16,
@@ -126,11 +122,8 @@ pub(crate) struct RequestError<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) route_template: Option<Text>,
-    #[dimension(log = "url.path")]
-    #[if_none(drop)]
-    pub(crate) url_path: Option<UrlPath<'a>>,
     #[flatten]
-    pub(crate) route_parameters: RouteParameters<'a>,
+    pub(crate) path_fields: PathFields<'a>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]
     #[unredacted]
     #[if_none(drop)]
@@ -200,11 +193,8 @@ pub(crate) struct RequestAbandoned<'a> {
     #[unredacted]
     #[if_none(drop)]
     pub(crate) route_template: Option<Text>,
-    #[dimension(log = "url.path")]
-    #[if_none(drop)]
-    pub(crate) url_path: Option<UrlPath<'a>>,
     #[flatten]
-    pub(crate) route_parameters: RouteParameters<'a>,
+    pub(crate) path_fields: PathFields<'a>,
     #[dimension(log = "http.response.status_code", metric = "http.response.status_code")]
     #[unredacted]
     #[if_none(drop)]
@@ -247,19 +237,25 @@ pub(crate) struct ActiveRequests {
     pub(crate) scheme: Option<&'static str>,
 }
 
-pub(crate) struct RouteParameters<'a>(pub(crate) Option<(&'a [RouteParameter], RouteHit<'a, 'a>)>);
+pub(crate) struct PathFields<'a>(pub(crate) Option<UrlPath<'a>>);
 
-impl VisitFields for RouteParameters<'_> {
+impl VisitFields for PathFields<'_> {
     const CONTAINS_METRICS: bool = false;
 
     fn visit_fields(&self, visitor: &mut FieldVisitorFn<'_>) -> ControlFlow<()> {
-        if let Some((parameters, hit)) = &self.0 {
-            for parameter in *parameters {
-                if let Some(unredacted_value) = hit.parameter(&parameter.name) {
-                    let redacted_value = |redactor: &dyn Redactor| {
-                        Value::from_redacted(&Sensitive::new(unredacted_value, parameter.data_class.clone()), redactor)
-                    };
-                    visitor(&parameter.descriptor, &redacted_value)?;
+        // The descriptor that `#[event]` gives a field `url_path` with `#[dimension(log = "url.path")]`.
+        const URL_PATH: FieldDescriptor = FieldDescriptor::new("url_path", Some(LogFieldEntry::new("url.path")), None);
+
+        if let Some(url_path) = &self.0 {
+            visitor(&URL_PATH, &|redactor| Value::from_redacted(url_path, redactor))?;
+            if let Some((parameters, route_hit)) = &url_path.route {
+                for parameter in *parameters {
+                    if let Some(unredacted_value) = route_hit.parameter(&parameter.name) {
+                        let redacted_value = |redactor: &dyn Redactor| {
+                            Value::from_redacted(&Sensitive::new(unredacted_value, parameter.data_class.clone()), redactor)
+                        };
+                        visitor(&parameter.descriptor, &redacted_value)?;
+                    }
                 }
             }
         }

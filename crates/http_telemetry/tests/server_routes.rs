@@ -230,14 +230,17 @@ fn parameters_configured_before_resolver_are_logged() {
 }
 
 #[test]
-fn processor_that_stops_at_parameter_visits_no_later_field() {
-    let stop = StopAt::new("http.route.parameter.");
-    routed(common::stop_sink(&stop))
-        .route_parameter_data_classes([("book", PUBLIC), ("review", PUBLIC)])
-        .layer(common::responding(StatusCode::OK))
-        .execute(common::get_to("/books/rust/reviews/42"))
-        .unwrap_ready()
-        .unwrap();
+fn processor_that_stops_at_url_path_or_parameter_visits_no_later_field() {
+    let after_stop = |prefix| {
+        let stop = StopAt::new(prefix);
+        routed(common::stop_sink(&stop))
+            .route_parameter_data_classes([("book", PUBLIC), ("review", PUBLIC)])
+            .layer(common::responding(StatusCode::OK))
+            .execute(common::get_to("/books/rust/reviews/42"))
+            .unwrap_ready()
+            .unwrap();
+        stop.after_stop()
+    };
 
-    assert_eq!(stop.after_stop(), Some(vec![]));
+    assert_eq!(["url.path", "http.route.parameter."].map(after_stop), [Some(vec![]), Some(vec![])]);
 }
