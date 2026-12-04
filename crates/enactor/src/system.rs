@@ -16,8 +16,7 @@ use tick::Clock;
 
 use crate::exit::LoopExit;
 use crate::inbox::{MessageStream, channel};
-use crate::spawn::{ActorBuilder, SpawnedActor};
-use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message};
+use crate::{Actor, ActorBuilder, ActorExit, ActorId, ActorRef, Context, Inbox, Message, SpawnedActor};
 
 /// Values moved into the task that runs one actor.
 ///

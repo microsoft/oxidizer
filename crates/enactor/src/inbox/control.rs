@@ -6,8 +6,8 @@
 //! The requests use their own queue, so they go before the messages in the
 //! mailbox.
 
-use super::channel::{SendError, Sender};
-use super::state::State;
+use crate::inbox::state::State;
+use crate::inbox::{SendError, Sender};
 
 /// A stop or drain request, sent over the control queue of an inbox.
 #[repr(u8)]

@@ -96,9 +96,8 @@ mod tests {
 
     use futures::executor::block_on;
 
-    use crate::Reply;
-    use crate::actor::{ActorId, ActorRef};
     use crate::inbox::{Signal, channel};
+    use crate::{ActorId, ActorRef, Reply};
 
     enum Message {
         Lookup(u8, Reply<u8>),

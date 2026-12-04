@@ -16,9 +16,10 @@ use tick::Clock;
 
 use crate::exit::LoopExit;
 use crate::inbox::MessageStream;
-use crate::system::{ActorSystem, Dispatched};
+use crate::system::Dispatched;
 use crate::{
-    Actor, ActorExit, ActorId, ActorRef, AskError, CompletionTimeoutError, Context, Inbox, Message, Reply, TellError, TryTellError,
+    Actor, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, Inbox, Message, Reply, TellError,
+    TryTellError,
 };
 
 /// Sets spawn options for one actor.

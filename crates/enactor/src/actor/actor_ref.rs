@@ -16,10 +16,9 @@ use futures::TryFutureExt;
 use futures::future::{Either, select};
 use tick::Clock;
 
-use super::ActorId;
 use crate::error::AskTimeoutError;
 use crate::inbox::{Sender, Signal, TrySendError};
-use crate::{AskError, Message, Reply, TellError};
+use crate::{ActorId, AskError, Message, Reply, TellError};
 
 /// A handle that sends messages and stop or drain requests to one actor.
 ///

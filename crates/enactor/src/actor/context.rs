@@ -6,10 +6,9 @@
 use std::fmt;
 use std::time::Duration;
 
-use super::{ActorId, ActorRef};
 use crate::inbox::Signal;
-use crate::timer::{TimerHandle, TimerStarter};
-use crate::{ActorSystem, Inbox, Message};
+use crate::timer::TimerStarter;
+use crate::{ActorId, ActorRef, ActorSystem, Inbox, Message, TimerHandle};
 
 /// The shortest delay of a timer. A shorter delay or period counts as this one.
 ///

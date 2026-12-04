@@ -82,9 +82,6 @@ history.
 
 ### Style and structure
 
-- [S12](#s12) — Import Enactor's public types from the crate root
-- [S13](#s13) — Use inbox-root paths for internal inbox imports
-- [S14](#s14) — Import Enactor public runtime types from the crate root
 - [S15](#s15) — Import the Reply channel transport symbols at module scope
 - [S16](#s16) — Import shutdown test dependencies explicitly
 - [S17](#s17) — Import oneshot gate types in Enactor integration tests
@@ -1118,49 +1115,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s12"></a>
-### S12 — Import Enactor's public types from the crate root
-
-**Area:** `enactor/src/actor/context.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784631288)
-
-Import `ActorId`, `ActorRef`, `TimerHandle`, `RecvError`, and `TryRecvError`
-from the crate root in these modules. Keep `TimerStarter` and `Receiver` on
-their current internal import paths because those types are internal
-implementation details. This requires no external API change.
-
-- `crates/enactor/src/actor/context.rs:9-11`
-- `crates/enactor/src/actor/actor_ref.rs:17`
-- `crates/enactor/src/inbox/delivery.rs:14`
-
-<a id="s13"></a>
-### S13 — Use inbox-root paths for internal inbox imports
-
-**Area:** `enactor/src/inbox/control.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784631580)
-
-Replace the imports with `use crate::inbox::{SendError, Sender};` and `use
-crate::inbox::state::State;`. Keep `State` visibility unchanged, and leave
-permitted `super` imports in unit tests unchanged.
-
-- `crates/enactor/src/inbox/control.rs:9-10`
-
-<a id="s14"></a>
-### S14 — Import Enactor public runtime types from the crate root
-
-**Area:** `enactor/src/system.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784632110)
-
-Import `ActorBuilder`, `SpawnedActor`, `ActorSystem`, `ActorRef`, and `ActorId`
-from the crate root. Keep the private `Dispatched` import in `crate::runtime`.
-
-- `crates/enactor/src/system.rs:17-18`
-- `crates/enactor/src/spawn.rs:19`
-- `crates/enactor/src/macros.rs:99`
-- `crates/enactor/src/system.rs:18-19`
-- `crates/enactor/src/spawn.rs:19-21`
-- `crates/enactor/src/macros.rs:98-99`
 
 <a id="s15"></a>
 ### S15 — Import the Reply channel transport symbols at module scope
