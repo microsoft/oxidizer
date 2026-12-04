@@ -150,8 +150,9 @@ pub struct Decompress;
 /// }
 ///
 /// let memory = GlobalPool::new();
+/// let resources = Resources::new(memory.clone());
 /// let compressed = compress(
-///     gzip::Compressor::new(&Resources::default()),
+///     gzip::Compressor::new(&resources),
 ///     BytesView::copied_from_slice(b"format agnostic", &memory),
 /// )?;
 ///
@@ -209,14 +210,14 @@ mod tests {
     use crate::testing::view;
 
     #[test]
-    fn gamma_survivor_process_reports_need_input_after_eof() {
+    fn process_reports_need_input_after_eof() {
         let error = process(NeedsMoreForever, view(b"ignored")).unwrap_err();
         assert!(error.is_invalid_state());
         assert_eq!(error.to_string(), "the engine requested input after end of input");
     }
 
     #[test]
-    fn gamma_survivor_process_preserves_initial_push_error() {
+    fn process_preserves_initial_push_error() {
         let error = super::process(crate::testing::RejectsPush, view(b"payload")).unwrap_err();
         assert!(error.is_invalid_state());
         assert_eq!(error.to_string(), "this fixture always rejects pushed input");

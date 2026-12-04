@@ -391,7 +391,7 @@ mod tests {
     use super::{Target, expand_target};
 
     #[test]
-    fn november_multiple_native_group_registrations_preserve_each_exact_group_kind_and_benchmark_association() {
+    fn multiple_native_group_registrations_preserve_each_exact_group_kind_and_benchmark_association() {
         let output = expand(quote! {
             criterion = c,
             groups = {
@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_identity_registration_uses_the_declared_native_group() {
+    fn identity_registration_uses_the_declared_native_group() {
         let output = expand(quote!(criterion = c, groups = { NAMED { benchmarks = [ONE, TWO] } })).unwrap();
         let native_group = super::native_ident("group", "NAMED");
         for identity in ["ONE", "TWO"] {
@@ -431,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_target_group_diagnostics() {
+    fn target_group_diagnostics() {
         for (input, expected) in [
             (
                 "G { benchmarks = [ID], benchmarks = [OTHER] }",
@@ -479,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_target_generated_names_and_trailing_comma() {
+    fn target_generated_names_and_trailing_comma() {
         let output = expand(quote!(criterion = c, groups = { G { benchmarks = [ONE, TWO] } }, allocator = A,)).unwrap();
         let key = "G:ONE:TWO";
         for (kind, prefix) in [("identities", "const"), ("probes", "const"), ("target", "mod")] {

@@ -11,7 +11,7 @@ use bytesbuf::mem::OpaqueMemory;
 use fetch::HttpError;
 use http::HeaderMap;
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, TRANSFER_ENCODING};
-use http_body::{Body, Frame, SizeHint};
+use http_body::{Body, Frame};
 use plurality::{MultiPool, coerce};
 
 use crate::bindings::{Bindings as _, BindingsFacade};
@@ -355,10 +355,6 @@ impl Body for WinHttpResponseBody {
     fn is_end_stream(&self) -> bool {
         matches!(self.state, BodyState::Done)
     }
-
-    fn size_hint(&self) -> SizeHint {
-        SizeHint::default()
-    }
 }
 
 impl WinHttpResponseBody {
@@ -469,7 +465,7 @@ mod tests {
     use std::task::{Context, Waker};
 
     use bytesbuf::BytesBuf;
-    use bytesbuf::mem::{CallbackMemory, GlobalPool, OpaqueMemory};
+    use bytesbuf::mem::{CallbackMemory, OpaqueMemory};
     use http::{HeaderMap, HeaderValue};
     use http_body::Body as _;
     use ohno::Labeled as _;
@@ -496,7 +492,7 @@ mod tests {
     const REQUEST: usize = 103;
 
     #[test]
-    fn gamma_round2_pending_read_remains_live_after_another_pending_poll() {
+    fn pending_read_remains_live_after_another_pending_poll() {
         let BodyHarness { mut body, context, record } = reader([ReadBehavior::Pending], TrailerBehavior::None).into_body();
         let mut cx = Context::from_waker(Waker::noop());
         assert!(body.as_mut().poll_frame(&mut cx).is_pending());
@@ -508,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_disconnected_read_returns_the_protocol_diagnostic() {
+    fn disconnected_read_returns_the_protocol_diagnostic() {
         let mut harness = reader([ReadBehavior::Pending], TrailerBehavior::None);
         let mut read = Box::pin(harness.reader.read_into(BytesBuf::new()));
         assert!(read.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
@@ -522,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_reader_debug_tracks_pending_and_done() {
+    fn reader_debug_tracks_pending_and_done() {
         let BodyHarness { mut body, context, record } = reader([ReadBehavior::Pending], TrailerBehavior::None).into_body();
         assert_eq!(format!("{body:?}"), "WinHttpResponseBody { state: \"ready\" }");
         let mut cx = Context::from_waker(Waker::noop());
@@ -540,12 +536,12 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_declared_read_reserves_even_with_spare_capacity() {
+    fn declared_read_reserves_even_with_spare_capacity() {
         let mut harness = reader_with_length([ReadBehavior::data(b"x".to_vec())], TrailerBehavior::None, Some(300_000));
         let requests = Arc::new(Mutex::new(Vec::new()));
         harness.reader.memory = OpaqueMemory::new(CallbackMemory::new(unaware(Arc::clone(&requests)), |requests, min_bytes| {
             requests.lock().unwrap().push(min_bytes);
-            GlobalPool::new().reserve(min_bytes)
+            crate::testing::MEMORY.clone().reserve(min_bytes)
         }));
         let into = harness.memory.reserve(8);
         let spare = into.remaining_capacity();
@@ -557,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_closed_reader_guard_errors_and_opaque_lengths() {
+    fn closed_reader_guard_errors_and_opaque_lengths() {
         let mut harness = reader([ReadBehavior::SyncError], TrailerBehavior::None);
         drive(harness.reader.read_into(BytesBuf::new())).unwrap_err();
         assert!(
@@ -607,7 +603,7 @@ mod tests {
 
     #[test]
     fn a_filled_buffer_becomes_a_data_frame_and_leaves_spare_capacity() {
-        let pool = GlobalPool::new();
+        let pool = crate::testing::MEMORY.clone();
         let mut buffer = BytesBuf::new();
         buffer.reserve(64, &pool);
         buffer.put_slice(*b"abc");
@@ -824,7 +820,7 @@ mod tests {
         );
         harness.reader.memory = OpaqueMemory::new(CallbackMemory::new(unaware(Arc::clone(&requests)), |requests, min_bytes| {
             requests.lock().unwrap().push(min_bytes);
-            let pool = GlobalPool::new();
+            let pool = crate::testing::MEMORY.clone();
             let mut buffer = pool.reserve(min_bytes);
             // Leave a prefix-sized first region while preserving the requested total capacity.
             let prefix = buffer.first_unfilled_slice().len() - b"abc".len();
@@ -959,7 +955,7 @@ mod tests {
     fn reads_only_the_first_contiguous_region_and_bounds_it_by_u32() {
         // The completion has to fill the region exactly, because a flagged read
         // that comes back short reports a response that has already ended.
-        let mut probe = GlobalPool::new().reserve(8);
+        let mut probe = crate::testing::MEMORY.clone().reserve(8);
         let first_region = probe.first_unfilled_slice().len();
         assert!(first_region < DESIRED_READ_SIZE, "the test requires a small first allocation");
 
@@ -1461,8 +1457,7 @@ mod tests {
         .unwrap();
         let context = installed_context(&guard);
         drop((session, contexts));
-        let memory = OpaqueMemory::new(GlobalPool::new());
-
+        let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
         ReaderHarness {
             reader: WinHttpBodyReader::new(guard, facade, memory.clone(), declared_length),
             memory,

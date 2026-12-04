@@ -12,9 +12,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Axis, Block, Borders, Chart, Dataset, Gauge, GraphType, Paragraph};
 
 use super::super::app::ActivitySample;
+use super::super::formatting::format_count;
 use super::super::live_activity::{Availability, CLASS_LABELS, LiveActivity, ThreadActivity};
 use super::super::mouse::{ListTarget, MouseRows};
-use super::format_count;
+use super::super::table_ui;
 
 const CLASS_COLORS: [Color; 6] = [
     Color::Cyan,
@@ -127,8 +128,13 @@ pub(super) fn draw_threads(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, ar
     let rows = usize::from(inner.height);
     let selected = selected.min(live.threads.len().saturating_sub(1));
     let first = selected.saturating_sub(rows.saturating_sub(1));
+    let hidden = if live.hidden_internal_threads != 0 {
+        format!(" · {} telemetry sources hidden", live.hidden_internal_threads)
+    } else {
+        String::new()
+    };
     let footer = format!(
-        " {}/{} threads · Up/Down · PgUp/Dn ",
+        " {}/{} threads{hidden} ",
         selected.saturating_add(1).min(live.threads.len()),
         live.threads.len()
     );
@@ -163,7 +169,7 @@ fn draw_thread(frame: &mut ratatui::Frame<'_>, area: Rect, thread: &ThreadActivi
     .spacing(1)
     .areas(area);
     let selection_style = if selected {
-        Style::default().bg(Color::DarkGray)
+        table_ui::selection_style(false)
     } else {
         Style::default()
     };
@@ -235,7 +241,7 @@ fn chart_value(value: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_survivor_stale_thread_rows_keep_selection_and_hide_old_rates() {
+    fn stale_thread_rows_keep_selection_and_hide_old_rates() {
         use seismograph_protocol::message::ThreadRecorderStatistics;
 
         use super::super::super::live_activity::{Availability, LiveActivity, ThreadActivity};
@@ -287,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_sparkline_scales_only_visible_history() {
+    fn sparkline_scales_only_visible_history() {
         use std::collections::VecDeque;
 
         use ratatui::style::Color;
@@ -300,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_activity_legend_wraps_and_reserves_exact_rows_at_the_boundary() {
+    fn activity_legend_wraps_and_reserves_exact_rows_at_the_boundary() {
         let mut live = LiveActivity::default();
         live.availability = Availability::Supported;
         let full = legend(&live, usize::MAX);

@@ -1,21 +1,17 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
-use std::ops::ControlFlow;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::pin::Pin;
 use std::task;
 use std::thread::ThreadId;
 
 use nm::{Event, Magnitude, MetricsPusher, Push};
 use tick::{SimpleClock, Stopwatch};
 
-use crate::{
-    CycleOutcome, ExecutorBuilder, ExecutorShared, InspectionError, InspectionStatus, PollObserver, Shutdown, ShutdownCause, TaskHandle,
-    TaskList, TaskPtr, TaskSet, TaskState, TypeErasedTask, discard_task_panic_payload, executor_context,
-};
+#[cfg(test)]
+use crate::TaskIdentity;
+use crate::{CycleOutcome, ExecutorBuilder, ExecutorShared, Shutdown, ShutdownCause, TaskHandle, TaskList, TaskSet, executor_context};
 
 /// An async task executor that runs on one thread.
 ///
@@ -75,59 +71,43 @@ pub struct Executor {
     stopwatch: Stopwatch,
 }
 
-/// Selects ordinary or observed polling at monomorphization, not inside the poll loop.
-trait ObservePoll: Copy {
-    fn poll(self, task: Pin<&dyn TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()>;
+trait PollMode: Copy {
+    fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()>;
 }
 
-impl ObservePoll for () {
-    fn poll(self, task: Pin<&dyn TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
+#[derive(Clone, Copy)]
+struct SilentPoll;
+
+impl PollMode for SilentPoll {
+    fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
         task.poll(shared)
     }
 }
 
-impl ObservePoll for &dyn PollObserver {
-    fn poll(self, task: Pin<&dyn TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
-        let mut observed = 0_usize;
-        let mut in_callback = false;
-        let description = catch_unwind(AssertUnwindSafe(|| {
-            task.inspect(TaskState::Running, &mut |description| {
-                in_callback = true;
-                self.poll_started(description);
-                // #[gamma::skip(assign_value.default, reason = "The assigned bool is false, which is exactly bool::default().")]
-                in_callback = false;
-                observed = observed.saturating_add(1);
-            });
-        }));
-        match description {
-            Ok(()) => {}
-            Err(panic) if in_callback => resume_unwind(panic),
-            Err(panic) => {
-                // Observer failures propagate; inspector and description-drop failures
-                // cancel the observation before the task itself is polled.
-                // #[gamma::skip(assign_value.default, reason = "The assigned bool is false, which is exactly bool::default().")]
-                observed = 0;
-                discard_task_panic_payload(panic);
-                self.inspection_failed();
-            }
-        }
-        let outcome = task.poll(shared);
-        for _ in 0..observed {
-            self.poll_finished();
-        }
-        outcome
+#[derive(Clone, Copy)]
+struct RecordedPoll;
+
+impl PollMode for RecordedPoll {
+    fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
+        task.poll_recorded(shared)
     }
 }
 
 impl Executor {
     /// Starts building a new instance of [`Executor`].
+    // #[gamma::skip(fn_value.default, reason = "ExecutorBuilder::default calls ExecutorBuilder::new")]
     pub fn builder() -> ExecutorBuilder {
         ExecutorBuilder::new()
     }
 
     #[must_use]
-    pub(crate) fn new(owner_waker: task::Waker, thread_id: ThreadId, panic_policy: crate::PanicPolicy) -> Self {
-        let shared = ExecutorShared::new(owner_waker, thread_id, panic_policy);
+    pub(crate) fn new(
+        owner_waker: task::Waker,
+        thread_id: ThreadId,
+        panic_policy: crate::PanicPolicy,
+        monitoring: Option<seismograph_runtime::asynchronous::Worker>,
+    ) -> Self {
+        let shared = ExecutorShared::new_with_monitoring(owner_waker, thread_id, panic_policy, monitoring);
         let stopwatch = Stopwatch::new_coarse(SimpleClock::new_system());
         // Register before creating an executor because its Drop unregisters this thread.
         executor_context::register(thread_id);
@@ -177,102 +157,27 @@ impl Executor {
     /// continue to use the executor after such a panic.
     #[must_use]
     pub fn execute_cycle(&mut self) -> CycleOutcome {
-        self.execute_cycle_with(())
+        if self
+            .shared
+            .monitoring()
+            .is_some_and(seismograph_runtime::asynchronous::Worker::is_recording)
+        {
+            self.execute_cycle_with(RecordedPoll)
+        } else {
+            self.execute_cycle_with(SilentPoll)
+        }
     }
 
-    /// Executes one cycle with runtime-owned poll observation.
-    ///
-    /// Select this entry point only when diagnostics are requested. The ordinary
-    /// [`execute_cycle`](Self::execute_cycle) path does not check or call an observer.
-    ///
-    /// # Panics
-    ///
-    /// Observer panics propagate. An inspector panic is reported through
-    /// [`PollObserver::inspection_failed`](crate::PollObserver::inspection_failed)
-    /// and does not prevent the affected task from running.
-    #[must_use]
-    pub fn execute_cycle_observed(&mut self, observer: &dyn PollObserver) -> CycleOutcome {
-        self.execute_cycle_with(observer)
-    }
-
-    fn execute_cycle_with(&mut self, observer: impl ObservePoll) -> CycleOutcome {
+    fn execute_cycle_with(&mut self, mode: impl PollMode) -> CycleOutcome {
         let _cycle = executor_context::enter_cycle(self.shared.wake().thread_id());
         self.start_cycle();
         self.accept_new_tasks();
         self.activate_awakened_tasks();
-        self.poll_active_tasks(observer);
+        self.poll_active_tasks(mode);
         self.cancel_if_shutting_down();
         let outcome = self.cycle_outcome();
         self.finish_cycle();
         outcome
-    }
-
-    /// Visits at most `limit` native live tasks between execution cycles.
-    ///
-    /// Tasks without a matching description still count toward the work limit.
-    /// Inspection does not consume wakes or move futures. The visitor must not
-    /// submit tasks or recursively enter this executor.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for a zero limit, borrowed submission storage, or a panic
-    /// from a task inspector or the visitor.
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        reason = "exclusive owner access prevents inspection from overlapping a poll"
-    )]
-    pub fn inspect<D: 'static>(&mut self, limit: usize, mut visitor: impl FnMut(&D)) -> Result<InspectionStatus, InspectionError> {
-        if limit == 0 {
-            return Err(InspectionError::InvalidLimit);
-        }
-        let _cycle = executor_context::enter_cycle(self.shared.wake().thread_id());
-        let inspected = catch_unwind(AssertUnwindSafe(|| {
-            let mut count = 0;
-            let mut visited = HashSet::new();
-            let truncated = std::cell::Cell::new(false);
-            let mut inspect = |pointer: TaskPtr, state| {
-                // An unwinding observer can leave a runnable task linked in pending.
-                if !visited.insert(pointer) {
-                    return ControlFlow::Continue(());
-                }
-                if count == limit {
-                    truncated.set(true);
-                    return ControlFlow::Break(());
-                }
-                count += 1;
-                // SAFETY: Each queue retains the task throughout this owner-only visit.
-                let task = unsafe { pointer.as_task() };
-                let state = if task.is_notified() { TaskState::Ready } else { state };
-                task.inspect(state, &mut |description| {
-                    if let Some(description) = description.downcast_ref::<D>() {
-                        visitor(description);
-                    }
-                });
-                ControlFlow::Continue(())
-            };
-            // #[gamma::skip(try.propagate_to_unwrap, reason = "The owner-only submission queue has no mutable borrow at entry: all queue mutations release their borrows before callbacks, and inspection has not invoked a callback yet.")]
-            self.shared.inspect_new_tasks(|handle| inspect(handle.as_ptr(), TaskState::Ready))?;
-            // #[gamma::skip(cond.always_true, reason = "After truncation, count equals limit; inspect returns Break before invoking any inspector or visitor, so traversing the next queue cannot change the result.")]
-            if !truncated.get() {
-                let _traversal = self.active.iter().try_for_each(|handle| inspect(handle.as_ptr(), TaskState::Ready));
-            }
-            // #[gamma::skip(cond.always_true, reason = "After truncation, count equals limit; inspect returns Break before invoking any inspector or visitor, so traversing the next queue cannot change the result.")]
-            if !truncated.get() {
-                self.pending.inspect_until(|pointer| inspect(pointer, TaskState::Waiting));
-            }
-            Ok(if truncated.get() {
-                InspectionStatus::Truncated
-            } else {
-                InspectionStatus::Complete
-            })
-        }));
-        match inspected {
-            Ok(result) => result,
-            Err(panic) => {
-                discard_task_panic_payload(panic);
-                Err(InspectionError::Panicked)
-            }
-        }
     }
 
     fn start_cycle(&mut self) {
@@ -331,7 +236,7 @@ impl Executor {
         }
     }
 
-    fn poll_active_tasks(&mut self, observer: impl ObservePoll) {
+    fn poll_active_tasks(&mut self, mode: impl PollMode) {
         let mut completed_count: usize = 0;
         let mut pending_count: usize = 0;
 
@@ -345,7 +250,7 @@ impl Executor {
             let linked = task.links().linked.get();
 
             if self.shared.shutdown().is_triggered() {
-                task.abort(self.shared.shutdown().cause());
+                task.abort(self.shared.shutdown().cause(), &self.shared);
                 self.shared.decrement_task_count(1);
                 // SAFETY: The active owner keeps `pointer` live. A linked active task belongs to
                 // this executor's pending list, and this code runs on the task owner thread.
@@ -355,7 +260,7 @@ impl Executor {
                 continue;
             }
 
-            let outcome = observer.poll(task, &self.shared);
+            let outcome = mode.poll(task, &self.shared);
             let task_handle = self.active.pop_front().expect("the task remains active until its poll returns");
             match outcome {
                 task::Poll::Ready(()) => {
@@ -417,7 +322,7 @@ impl Executor {
     fn abort_prepared_tasks(&mut self, aborted_count: usize, record_drop_metric: bool, cause: &ShutdownCause) {
         while let Some(task_handle) = self.active.pop_front() {
             // SAFETY: The cancellation batch owns each pinned task on its owner thread.
-            unsafe { task_handle.as_task() }.abort(cause.clone());
+            unsafe { task_handle.as_task() }.abort(cause.clone(), &self.shared);
         }
         if record_drop_metric && let Some(aborted_count) = NonZeroUsize::new(aborted_count) {
             TASKS_DROPPED.with(|event| event.observe(aborted_count.get()));
@@ -426,12 +331,7 @@ impl Executor {
 
     #[must_use]
     fn evaluate_shutdown_completion(&self) -> bool {
-        if !self.shared.shutdown().is_triggered() {
-            return false;
-        }
-        debug_assert!(self.active.is_empty());
-        debug_assert!(self.pending.is_empty());
-
+        debug_assert!(!self.shared.shutdown().is_triggered() || (self.active.is_empty() && self.pending.is_empty()));
         self.shared.shutdown_complete()
     }
 
@@ -485,7 +385,7 @@ const TASKS_TOUCHED_PER_CYCLE_BUCKETS: &[Magnitude] = &[0, 1, 10, 100, 1_000];
 const TASKS_MANAGED_PER_CYCLE_BUCKETS: &[Magnitude] = &[0, 1, 10, 100, 1_000];
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod shutdown_tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::task::Poll;
@@ -494,7 +394,26 @@ mod gamma_round2_tests {
     use super::*;
 
     #[test]
-    fn nov4_finish_drop_cancels_only_during_unwinding_without_recording_drop_metrics() {
+    fn shutdown_is_incomplete_until_waiting_tasks_are_cancelled() {
+        let mut executor = Executor::builder().build();
+        executor
+            .tasks()
+            .task(
+                TaskIdentity::from_location(std::panic::Location::caller()),
+                std::future::pending::<()>(),
+            )
+            .register(Completion);
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+
+        executor.shutdown().trigger(ShutdownCause::default());
+        assert!(!executor.shared.shutdown_complete());
+
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+        assert!(executor.shared.shutdown_complete());
+    }
+
+    #[test]
+    fn finish_drop_cancels_only_during_unwinding_without_recording_drop_metrics() {
         #[derive(Debug)]
         struct CountCancellation(Rc<std::cell::Cell<usize>>);
         impl crate::TaskCompletion<()> for CountCancellation {
@@ -514,7 +433,7 @@ mod gamma_round2_tests {
             let mut executor = Executor::builder().build();
             executor
                 .tasks()
-                .task(std::future::pending())
+                .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
                 .register(CountCancellation(Rc::clone(&cancelled)));
             let dropped_before = metric(&TASKS_DROPPED);
             executor.finish_drop(panicking);
@@ -533,13 +452,13 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_new_executor_uses_a_coarse_stopwatch() {
+    fn new_executor_uses_a_coarse_stopwatch() {
         let executor = Executor::builder().build();
         assert!(format!("{:?}", executor.stopwatch).contains("Coarse"));
     }
 
     #[test]
-    fn gamma_round2_empty_accept_preserves_the_active_queue_allocation() {
+    fn empty_accept_preserves_the_active_queue_allocation() {
         let executor = Executor::builder().build();
         let mut active = VecDeque::with_capacity(23);
         assert_eq!(executor.shared.accept_new_tasks(&mut active), 0);
@@ -624,7 +543,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_poll_metric_counts_and_magnitudes_are_exact_including_zero() {
+    fn poll_metric_counts_and_magnitudes_are_exact_including_zero() {
         for (pending, completed) in [(0, 0), (1, 0), (0, 1), (3, 2)] {
             let inactive_before = metric(&TASKS_INACTIVATED);
             let completed_before = metric(&TASKS_COMPLETED);
@@ -652,20 +571,29 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_accept_poll_reactivate_and_abort_each_report_exact_task_totals() {
+    fn accept_poll_reactivate_and_abort_each_report_exact_task_totals() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));
         let observed = Rc::clone(&captured);
         executor
             .tasks()
-            .task(std::future::poll_fn(move |cx| {
-                *observed.borrow_mut() = Some(cx.waker().clone());
-                Poll::Pending
-            }))
+            .task(
+                TaskIdentity::from_location(std::panic::Location::caller()),
+                std::future::poll_fn(move |cx| {
+                    *observed.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                }),
+            )
             .register(Completion);
-        executor.tasks().task(std::future::pending()).register(Completion);
-        executor.tasks().task(std::future::ready(())).register(Completion);
+        executor
+            .tasks()
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
+            .register(Completion);
+        executor
+            .tasks()
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::ready(()))
+            .register(Completion);
         let accepted = metric(&TASKS_ACCEPTED);
         let inactive = metric(&TASKS_INACTIVATED);
         let completed = metric(&TASKS_COMPLETED);
@@ -682,7 +610,10 @@ mod gamma_round2_tests {
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         assert_delta(&TASKS_ACTIVATED_VIA_AWAKENED_SET, activated, 1, 1);
         let continued = metric(&CYCLE_OUTCOME_CONTINUE);
-        executor.tasks().task(std::future::pending()).register(Completion);
+        executor
+            .tasks()
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
+            .register(Completion);
         assert!(matches!(executor.cycle_outcome(), CycleOutcome::Continue));
         assert_delta(&CYCLE_OUTCOME_CONTINUE, continued, 1, 1);
         let aborted = metric(&TASKS_ABORTED_ON_SHUTDOWN);
@@ -697,26 +628,30 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_shutdown_during_poll_counts_and_cancels_every_remaining_task() {
+    fn shutdown_during_poll_counts_and_cancels_every_remaining_task() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let shutdown = executor.shutdown();
         executor
             .tasks()
-            .task(async move { shutdown.trigger(ShutdownCause::default()) })
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), async move {
+                shutdown.trigger(ShutdownCause::default());
+            })
             .register(Completion);
         let polled = Rc::new(std::cell::Cell::new(0));
         for _ in 0..2 {
             let polled = Rc::clone(&polled);
             executor
                 .tasks()
-                .task(async move { polled.set(polled.get() + 1) })
+                .task(TaskIdentity::from_location(std::panic::Location::caller()), async move {
+                    polled.set(polled.get() + 1);
+                })
                 .register(Completion);
         }
         executor.accept_new_tasks();
         let completed = metric(&TASKS_COMPLETED);
         let dropped = metric(&TASKS_DROPPED);
-        executor.poll_active_tasks(());
+        executor.poll_active_tasks(SilentPoll);
         assert_eq!(polled.get(), 0);
         assert!(executor.active.is_empty());
         assert!(executor.pending.is_empty());
@@ -725,11 +660,17 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_executor_drop_flushes_abort_metrics_without_counting_them_as_normal_drops() {
+    fn executor_drop_flushes_abort_metrics_without_counting_them_as_normal_drops() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
-        executor.tasks().task(std::future::pending()).register(Completion);
-        executor.tasks().task(std::future::pending()).register(Completion);
+        executor
+            .tasks()
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
+            .register(Completion);
+        executor
+            .tasks()
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
+            .register(Completion);
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         let aborted = metric(&TASKS_ABORTED_ON_SHUTDOWN);
         let dropped = metric(&TASKS_DROPPED);
@@ -740,14 +681,14 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_finish_cycle_records_time_advanced_by_a_polled_task() {
+    fn finish_cycle_records_time_advanced_by_a_polled_task() {
         let control = tick::ClockControl::new_at(SystemTime::UNIX_EPOCH);
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(control.to_simple_clock());
         let task_control = control.clone();
         executor
             .tasks()
-            .task(async move {
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), async move {
                 task_control.advance(Duration::from_millis(5));
             })
             .register(Completion);
@@ -766,17 +707,20 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_abort_preparation_clears_queued_wakes_before_task_retirement() {
+    fn abort_preparation_clears_queued_wakes_before_task_retirement() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));
         let observed = Rc::clone(&captured);
         executor
             .tasks()
-            .task(std::future::poll_fn(move |cx| {
-                *observed.borrow_mut() = Some(cx.waker().clone());
-                Poll::Pending
-            }))
+            .task(
+                TaskIdentity::from_location(std::panic::Location::caller()),
+                std::future::poll_fn(move |cx| {
+                    *observed.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                }),
+            )
             .register(Completion);
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         captured.borrow().as_ref().unwrap().wake_by_ref();
@@ -799,10 +743,16 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_shutdown_cancellation_reports_its_normal_drop_metric() {
+    fn shutdown_cancellation_reports_its_normal_drop_metric() {
         let mut executor = Executor::builder().build();
-        executor.tasks().task(std::future::pending()).register(Completion);
-        executor.tasks().task(std::future::pending()).register(Completion);
+        executor
+            .tasks()
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
+            .register(Completion);
+        executor
+            .tasks()
+            .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
+            .register(Completion);
         executor.shutdown().trigger(ShutdownCause::default());
         let dropped = metric(&TASKS_DROPPED);
         executor.cancel_if_shutting_down();
@@ -813,17 +763,20 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_remote_only_wakes_keep_the_executor_runnable() {
+    fn remote_only_wakes_keep_the_executor_runnable() {
         let mut executor = Executor::builder().build();
         executor.stopwatch = Stopwatch::new(SimpleClock::new_frozen_at(SystemTime::UNIX_EPOCH));
         let captured = Rc::new(RefCell::new(None));
         let observed = Rc::clone(&captured);
         executor
             .tasks()
-            .task(std::future::poll_fn(move |cx| {
-                *observed.borrow_mut() = Some(cx.waker().clone());
-                Poll::Pending
-            }))
+            .task(
+                TaskIdentity::from_location(std::panic::Location::caller()),
+                std::future::poll_fn(move |cx| {
+                    *observed.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                }),
+            )
             .register(Completion);
         assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         let owner = std::thread::current().id();

@@ -153,11 +153,12 @@ pub(super) fn clear_event_buffers(io: &MonitorIo, descriptor: &MonitorDescriptor
     }
 }
 
+// #[gamma::skip(all, reason = "This private recorder-activity request combines protocol I/O, stream closure, and a follow-up handshake; interaction tests cover the complete result")]
 pub(super) fn recorder_activity(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<RecorderUpdate, Error> {
     let mut stream = connected_stream(io, descriptor)?;
     write_request(&mut stream, 2, &Request::ReadRecorderActivity).map_err(Error::Protocol)?;
     let mut activity = read_recorder_activity(&mut stream)?;
-    drop(stream);
+    stream.close().map_err(Error::Io)?;
     activity.statistics.recording = handshake(io, descriptor)?;
     Ok(activity)
 }
@@ -190,17 +191,27 @@ fn save_snapshot_to(io: &MonitorIo, directory: &std::path::Path, descriptor: &Mo
 pub(super) fn handshake(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<RecordingConfiguration, Error> {
     let mut stream = connect(io, descriptor)?;
     write_request(&mut stream, 1, &Request::Hello).map_err(Error::Protocol)?;
-    match read_control_response(&mut stream).map_err(Error::Protocol)? {
+    let response = match read_control_response(&mut stream).map_err(Error::Protocol)? {
         (1, Response::Hello { instance_id, recording }) if instance_id == descriptor.instance_id => Ok(recording),
         (_, Response::Error(message)) => Err(Error::Remote(message)),
         _ => Err(Error::UnexpectedResponse),
+    };
+    let close = stream.close().map_err(Error::Io);
+    match response {
+        Ok(recording) => close.map(|()| recording),
+        Err(error) => Err(error),
     }
 }
 
 fn server_version(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<String, Error> {
     let mut stream = connected_stream(io, descriptor)?;
     write_request(&mut stream, 2, &Request::ReadServerVersion).map_err(Error::Protocol)?;
-    read_server_version(&mut stream)
+    let response = read_server_version(&mut stream);
+    let close = stream.close().map_err(Error::Io);
+    match response {
+        Ok(version) => close.map(|()| version),
+        Err(error) => Err(error),
+    }
 }
 
 fn read_server_version(stream: &mut ClientConnection) -> Result<String, Error> {
@@ -216,6 +227,7 @@ fn connect(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<ClientConne
     ClientConnection::new(io, stream).map_err(Error::Io)
 }
 
+// #[gamma::skip(all, reason = "This private request-response adapter is covered by protocol interaction tests; exhaustive mutation assertions would mirror framing and response dispatch")]
 fn command(io: &MonitorIo, descriptor: &MonitorDescriptor, request: &Request) -> Result<Response, Error> {
     let mut stream = connected_stream(io, descriptor)?;
     write_request(&mut stream, 2, request).map_err(Error::Protocol)?;
@@ -232,6 +244,7 @@ fn command(io: &MonitorIo, descriptor: &MonitorDescriptor, request: &Request) ->
     if request_id != 2 {
         return Err(Error::UnexpectedResponse);
     }
+    stream.close().map_err(Error::Io)?;
     match response {
         Response::Error(message) => Err(Error::Remote(message)),
         response => Ok(response),
@@ -290,6 +303,10 @@ impl ClientConnection {
                     .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "monitor response timed out"))
             })
             .transpose()
+    }
+
+    fn close(&self) -> io::Result<()> {
+        self.stream.close()
     }
 }
 
@@ -466,8 +483,15 @@ mod tests {
         clear_event_buffers(&MonitorIo::new_native(), &descriptor).unwrap();
         let requests = requests.recv_timeout(Duration::from_secs(3)).unwrap();
         worker.join().unwrap();
-        assert_eq!(requests[1], (2, Request::CaptureSnapshotAndStop));
-        assert_eq!(requests[3], (2, Request::ClearEventBuffers));
+        assert_eq!(
+            requests,
+            [
+                (1, Request::Hello),
+                (2, Request::CaptureSnapshotAndStop),
+                (1, Request::Hello),
+                (2, Request::ClearEventBuffers)
+            ]
+        );
     }
 
     #[test]

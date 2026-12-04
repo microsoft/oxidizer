@@ -1006,7 +1006,7 @@ mod io_tests;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov6_monitor_drop_joins_its_listener_once_before_removing_the_descriptor() {
+    fn monitor_drop_joins_its_listener_once_before_removing_the_descriptor() {
         thread_local! {
             static JOINS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         }
@@ -1049,7 +1049,7 @@ mod tests {
     }
 
     #[test]
-    fn november_listener_join_policy_consumes_each_owner_once_and_reports_only_an_actual_join_failure_without_threads() {
+    fn listener_join_policy_consumes_each_owner_once_and_reports_only_an_actual_join_failure_without_threads() {
         for failed in [false, true] {
             let events = std::cell::RefCell::new(Vec::new());
             finish_listener_thread(
@@ -1071,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn november_public_monitor_start_preserves_directory_failure_before_any_listener_or_thread_is_created() {
+    fn public_monitor_start_preserves_directory_failure_before_any_listener_or_thread_is_created() {
         let (io, control) = MonitorIo::new_mocked();
         control.fail_next(
             seismograph_protocol::io::IoOperation::CreateDirectory,
@@ -1191,7 +1191,7 @@ mod tests {
     #[test]
     fn stopped_runtime_recording_retains_session_policies_and_events() {
         use crate::recorder::event::{BacktraceCapture, EventClass, EventKind, EventTimestamp, Record};
-        use crate::recorder::runtime::{RuntimeEvent, RuntimeId};
+        use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
 
         let _test = crate::recorder::TEST_LOCK.lock().unwrap();
         let configuration = RecordingConfiguration {
@@ -1209,6 +1209,7 @@ mod tests {
                 RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(1).unwrap(),
                     worker_id: None,
+                    type_id: TypeDescriptorId::from_raw(1),
                     subject_id: 1,
                     related_id: 0,
                     value_0: 0,
@@ -1428,14 +1429,34 @@ mod tests {
         assert_eq!((idle_is_closed, readable_is_closed), (false, false));
     }
 
-    #[cfg_attr(miri, ignore)]
+    fn cache_recording_configuration(
+        stream: &mut Connection,
+        policy: seismograph_protocol::message::RecordingPolicy,
+    ) -> (crate::recorder::Configuration, crate::recorder::Configuration) {
+        let previous = crate::recorder::Configuration {
+            cache: crate::recorder::Policy::default(),
+            ..crate::recorder::configuration()
+        };
+        crate::recorder::configure(previous);
+        seismograph_protocol::write_request(stream, 2, &Request::SetCacheRecording(policy)).unwrap();
+        assert_eq!(seismograph_protocol::read_response(stream).unwrap(), (2, Response::Acknowledged));
+        (
+            crate::recorder::configuration(),
+            crate::recorder::Configuration {
+                cache: recorder_policy(policy),
+                ..previous
+            },
+        )
+    }
+
     #[test]
+    #[cfg_attr(miri, ignore = "uses native monitor IPC; recorder unit tests cover configuration under Miri")]
     #[expect(
         clippy::useless_let_if_seq,
         reason = "The end-to-end monitor scenario stays together; default initialization keeps impossible response-shape branches out of line coverage"
     )]
     fn monitor_configures_recording_and_returns_snapshot() {
-        let _test = crate::recorder::TEST_LOCK.lock().unwrap();
+        let test_lock = crate::recorder::TEST_LOCK.lock().unwrap();
         let monitor = Monitor::builder().isolated().name("monitor-test").instance("one").start().unwrap();
         let descriptor = monitor.descriptor().clone();
         assert!(monitor.descriptor_path.exists());
@@ -1458,11 +1479,7 @@ mod tests {
             sampling_one_in: 4,
             ..Default::default()
         };
-        seismograph_protocol::write_request(&mut stream, 2, &Request::SetCacheRecording(cache_policy)).unwrap();
-        assert_eq!(
-            seismograph_protocol::read_response(&mut stream).unwrap(),
-            (2, Response::Acknowledged)
-        );
+        let (actual_cache_configuration, expected_cache_configuration) = cache_recording_configuration(&mut stream, cache_policy);
 
         seismograph_protocol::write_request(
             &mut stream,
@@ -1541,6 +1558,8 @@ mod tests {
         drop(monitor);
         assert!(!path.exists());
         let _ = fs::remove_file(path);
+        drop(test_lock);
+        assert_eq!(actual_cache_configuration, expected_cache_configuration);
     }
 
     #[cfg_attr(miri, ignore)]

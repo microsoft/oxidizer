@@ -1188,7 +1188,7 @@ mod tests {
 
     #[cfg(feature = "seismograph")]
     #[test]
-    fn gamma_survivor_append_transfers_or_clears_identity_by_content() {
+    fn append_transfers_or_clears_identity_by_content() {
         let mut view = super::BytesView::from(vec![1, 2]);
         let original = view.identity.get_or_allocate();
         view.append(super::BytesView::new());
@@ -1204,7 +1204,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "assertion failed: !span.is_empty()")]
-    fn gamma_round2_view_constructor_rejects_an_empty_internal_span() {
+    fn view_constructor_rejects_an_empty_internal_span() {
         let view = BytesView::from(vec![41]);
         let empty = view.spans_reversed[0].slice_checked(0..0).unwrap();
         let _ = BytesView::from_spans_reversed(smallvec::smallvec![empty]);

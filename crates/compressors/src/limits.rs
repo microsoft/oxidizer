@@ -391,7 +391,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_ratio_and_stream_limit_diagnostics_keep_counts() {
+    fn ratio_and_stream_limit_diagnostics_keep_counts() {
         let output = RATIO_FLOOR_BYTES + 17;
         let input = output / 3;
         let ratio = FormatLimits::new(Some(2), None, None).check(input, output, 0).unwrap_err();

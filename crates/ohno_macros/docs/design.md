@@ -441,11 +441,14 @@ anchored at the struct's `ident`.
 
 ### Every rejection and its anchor
 
-The wording of each message lives in the source. Those with a fixture under
-`crates/ohno/tests/ui/` are pinned there by a `.stderr` snapshot that CI compares
-on every run. This table records what is rejected and where the diagnostic
-points, which is the part R4 constrains; it does not restate the text, which
-would be a second copy that nothing checks.
+The wording of each message lives in the source. Direct output tests under
+`crates/ohno_macros/tests/ohno_macros_diagnostic_output.rs` pin selected
+message and
+source-range contracts. Expansion snapshots under
+`crates/ohno_macros_impl/tests/public_api.rs` record complete emitted output.
+This table records what is rejected and
+where the diagnostic points, which is the part R4 constrains; it does not
+restate the text, which would be a second copy that nothing checks.
 
 | Req | Rejection | Anchor |
 | --- | --- | --- |
@@ -485,10 +488,9 @@ named, so a rejection under R1.5 or R1.6 offers them. The "takes no arguments"
 rejections for `#[error]`, `#[no_debug]` and `#[no_constructors]` come from one
 check over a bare marker attribute, so they cannot drift apart.
 
-Accumulation does not change the snapshots under `crates/ohno/tests/ui/`. Each
-fixture struct there breaks exactly one rule, and separate structs are separate
-macro invocations, so the errors were already reported together. A future
-fixture that breaks several rules in one struct will report all of them.
+The direct output tests separate macro invocations that each break one rule.
+The whole-expansion snapshot suite covers inputs that break several independent
+rules in one invocation.
 
 ## Testing
 
@@ -496,6 +498,8 @@ The regression boundary is the public API of `ohno_macros_impl`.
 `crates/ohno_macros_impl/tests/public_api.rs` calls `derive_error`, `enrich_err`
 and `error` — the same three functions the shim delegates to, taking the same
 arguments — and snapshots the pretty-printed expansion of each case with `insta`.
+`crates/ohno_macros/tests/ohno_macros_diagnostic_output.rs` has a narrower
+role: it checks selected diagnostic messages and source ranges directly.
 
 Those three functions take `proc_macro2::TokenStream`, so a test can call them;
 the `#[proc_macro]` entry points above them cannot be called at all. An input
@@ -532,7 +536,8 @@ pretty-printed output also keeps the expected value readable as Rust rather than
 as the space-separated token soup a `TokenStream` renders to.
 
 A rejection snapshot carries every diagnostic the input produces, not the first,
-so accumulation cannot regress silently.
+so accumulation cannot regress silently. The direct diagnostic suite checks only
+one selected diagnostic per controlled invocation.
 
 There are no phase-local tests. Nothing feeds an `Ast` to validation or a
 hand-built `Model` to generation, so a `Model` that no real input produces cannot
@@ -560,16 +565,9 @@ rule when it is not one.
 
 **The generated code is only ever compiled from `crates/ohno`.** Neither macro
 crate's own tree compiles an expansion. The expansion snapshots assert the shape
-of tokens; the integration tests, the compile-fail pairs under
-`crates/ohno/tests/ui/` and the crate's own rustdoc examples run `rustc` over
-what the macros produce, and only the `.stderr` snapshots pin where a diagnostic
-points. A change that keeps every snapshot green and breaks the tests under
+of tokens and preserve all diagnostics from an invocation. Direct diagnostic
+output tests assert selected messages and source ranges without asking a
+compiler process to format the error. The integration tests and the crate's
+rustdoc examples run `rustc` over successful expansions.
+A change that keeps every snapshot green and breaks the tests under
 `crates/ohno/tests/` is a broken change.
-
-The compile-fail tests are ordinary integration tests, so the Anvil test group
-runs them too. `just trybuild --package ohno --filter display_diagnostics`
-narrows to them while iterating on a diagnostic, and
-`just trybuild-overwrite --package ohno --filter display_diagnostics`
-rewrites the `.stderr` snapshots when a message or a span changes on purpose.
-Always read the resulting diff: a snapshot that changed for a reason you cannot
-name is a regression in a diagnostic, not a refresh.

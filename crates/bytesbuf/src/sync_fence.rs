@@ -91,12 +91,12 @@ mod tests {
     use crate::mem::GlobalPool;
 
     #[test]
-    fn gamma_nov6_relaxed_fence_is_rejected() {
+    fn relaxed_fence_is_rejected() {
         assert!(std::panic::catch_unwind(|| super::fence(Ordering::Relaxed)).is_err());
     }
 
     #[test]
-    fn gamma_nov4_vec_and_bytes_last_owners_acquire_only_after_the_nonfinal_release() {
+    fn vec_and_bytes_last_owners_acquire_only_after_the_nonfinal_release() {
         for view in [
             BytesView::from(std::vec![11, 23, 37]),
             BytesView::from(bytes::Bytes::from(std::vec![41, 53, 67])),
@@ -112,8 +112,10 @@ mod tests {
 
     #[cfg(feature = "std")]
     #[test]
-    fn gamma_nov4_pool_blocks_acquire_only_on_final_release() {
-        let pool = GlobalPool::new();
+    fn pool_blocks_acquire_only_on_final_release() {
+        static POOL: std::sync::OnceLock<GlobalPool> = std::sync::OnceLock::new();
+
+        let pool = POOL.get_or_init(GlobalPool::new);
         let view = BytesView::copied_from_slice(b"retained", &pool);
         let other = view.clone();
         let trace = Trace::start();
@@ -124,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_nov4_test_blocks_acquire_only_on_final_release() {
+    fn test_blocks_acquire_only_on_final_release() {
         let block = crate::mem::testing::std_alloc_block::allocate(core::num::NonZero::<BlockSize>::new(17).unwrap());
         let builder = block.into_span_builder();
         let other = builder.block().clone();

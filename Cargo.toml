@@ -2,7 +2,7 @@
 # Licensed under the MIT License.
 
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
@@ -127,6 +127,7 @@ derive_more = { version = "2.0.1", default-features = false }
 duct = { version = "1.1.1", default-features = false }
 dynosaur = { version = "0.3.0", default-features = false }
 either-or-both = { version = "0.3", default-features = false }
+enactor = { path = "crates/enactor", default-features = false, version = "0.1.0" }
 events_once = { version = "0.5.32", default-features = false }
 fakeable = { path = "crates/fakeable", default-features = false, version = "0.2.5" }
 fakeable_impl = { path = "crates/fakeable_impl", default-features = false, version = "=0.2.5" }
@@ -140,6 +141,7 @@ fetch_winhttp = { path = "crates/fetch_winhttp", default-features = false, versi
 fetch_winhttp_impl = { path = "crates/fetch_winhttp_impl", default-features = false, version = "=0.7.0" }
 flate2 = { version = "1.1.10", default-features = false }
 fluent-uri = { version = "0.1.4", default-features = false }
+flume = { version = "0.11.1", default-features = false, features = ["async"] }
 foldhash = { version = "0.2.0", default-features = false }
 fundle = { path = "crates/fundle", default-features = false, version = "0.4.2" }
 fundle_macros = { path = "crates/fundle_macros", default-features = false, version = "=0.4.2" }
@@ -158,6 +160,7 @@ h3-quinn = { version = "0.0.10", default-features = false }
 hashbrown = { version = "0.17.0", default-features = false }
 # Pinned exactly because the differential benchmarks use this release as their baseline.
 headers = { version = "=0.4.1", default-features = false }
+health_probe = { path = "crates/health_probe", default-features = false, version = "0.1.0" }
 heck = { version = "0.5.0", default-features = false }
 http = { version = "1.4.1", default-features = false, features = ["std"] }
 http-body = { version = "1.0.1", default-features = false }
@@ -212,12 +215,11 @@ observed_macros = { path = "crates/observed_macros", default-features = false, v
 observed_macros_impl = { path = "crates/observed_macros_impl", default-features = false, version = "=0.31.0" }
 observed_testing = { path = "crates/observed_testing", default-features = false }
 observed_utils = { path = "crates/observed_utils", default-features = false, version = "0.7.0" }
-ohno = { path = "crates/ohno", default-features = false, version = "0.5.5" }
-ohno_macros = { path = "crates/ohno_macros", default-features = false, version = "=0.5.5" }
-ohno_macros_impl = { path = "crates/ohno_macros_impl", default-features = false, version = "=0.5.5" }
+# Use published ohno intentionally so unreleased local changes stay isolated from workspace consumers.
+ohno = { default-features = false, version = "0.5.4" }
 once_cell = { version = "1.21.3", default-features = false }
+oneshot = { version = "0.1.13", default-features = false, features = ["std", "async"] }
 opentelemetry = { version = "0.33.0", default-features = false }
-opentelemetry-semantic-conventions = { version = "0.33.0", default-features = false }
 opentelemetry_sdk = { version = "0.33.0", default-features = false }
 opool = { version = "0.2.0", default-features = false }
 parking_lot = { version = "0.13.0", default-features = false }
@@ -228,11 +230,13 @@ pbjson-build = { version = "0.9.0", default-features = false }
 performables = { path = "crates/performables", default-features = false, version = "0.5.0" }
 pin-project = { version = "1.1.8", default-features = false }
 pin-project-lite = { version = "0.2.13", default-features = false }
-plurality = { path = "crates/plurality", default-features = false, version = "0.2.5" }
+# Like ohno, use the published version shared with an external consumer (events_once).
+plurality = { default-features = false, version = "0.2.4" }
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 prettyplease = { version = "0.3.0", default-features = false }
 proc-macro-crate = { version = "3.5.0", default-features = false }
 proc-macro2 = { version = "1.0.103", default-features = false }
+process_health = { path = "crates/process_health", default-features = false, version = "0.1.0" }
 prost = { version = "0.14.4", default-features = false }
 prost-build = { version = "0.14.4", default-features = false }
 prost-reflect = { version = "0.16.4", default-features = false }
@@ -263,6 +267,7 @@ seatbelt_http = { path = "crates/seatbelt_http", default-features = false, versi
 seismograph = { path = "crates/seismograph", default-features = false, version = "0.6.0" }
 seismograph_cli = { path = "crates/seismograph_cli", default-features = false, version = "0.6.0" }
 seismograph_io = { path = "crates/seismograph_io", default-features = false, version = "0.6.0" }
+seismograph_model = { path = "crates/seismograph_model", default-features = false, version = "0.1.0" }
 seismograph_protocol = { path = "crates/seismograph_protocol", default-features = false, version = "0.4.0" }
 seismograph_rallocator = { path = "crates/seismograph_rallocator", default-features = false, version = "0.6.0" }
 seismograph_runtime = { path = "crates/seismograph_runtime", default-features = false, version = "0.6.0" }
@@ -310,7 +315,6 @@ tracing = { version = "0.1.41", default-features = false }
 tracing-appender = { version = "0.2.5", default-features = false }
 tracing-subscriber = { version = "0.3.20", default-features = false }
 trait-variant = { version = "0.1.2", default-features = false }
-trybuild = { version = "1.0.114", default-features = false }
 typeid = { version = "1.0.3", default-features = false }
 unicode-ident = { version = "1.0.22", default-features = false }
 unicode-width = { version = "0.2.2", default-features = false }

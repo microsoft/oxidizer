@@ -8,12 +8,16 @@ use std::fmt::Write as _;
 use std::io::{self, Write as _};
 #[cfg(test)]
 use std::io::{Read as _, Seek as _};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use command_group::{CommandGroup, GroupChild};
+#[cfg(all(test, target_os = "linux"))]
+use nix::fcntl::{OFlag, open};
 #[cfg(target_os = "linux")]
 use nix::sys::stat::Mode as FileMode;
 #[cfg(target_os = "linux")]
@@ -106,7 +110,24 @@ struct TestChildSources {
     sleep: fn(Duration),
     discovery: fn(&str, &Path) -> io::Result<PathBuf>,
     create_directory: fn(&Path) -> io::Result<()>,
+    #[cfg(target_os = "linux")]
+    perf_fifos: PerfFifoOps,
 }
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct PerfFifoOps {
+    directory: fn() -> io::Result<tempfile::TempDir>,
+    create: fn(&Path, FileMode) -> io::Result<()>,
+    open: fn(&fs::OpenOptions, &Path) -> io::Result<fs::File>,
+}
+
+#[cfg(target_os = "linux")]
+const NATIVE_PERF_FIFOS: PerfFifoOps = PerfFifoOps {
+    directory: || tempfile::Builder::new().prefix("metabench-perf-").tempdir(),
+    create: |path, mode| mkfifo(path, mode).map_err(io::Error::from),
+    open: |options, path| options.open(path),
+};
 
 #[cfg(test)]
 thread_local! {
@@ -1257,21 +1278,22 @@ fn select_native_probe_targets(targets: Vec<ProbeTarget>, arguments: &[OsString]
 }
 
 fn run_perf(executable: &Path, arguments: &Arguments, artifacts: &ArtifactDirectory) -> Result<Vec<crate::report::NativeResult>, Error> {
-    require_perf_support(cfg!(target_os = "linux"))?;
-    collect_discovered_targets(
-        || discover_native_probe_targets(executable, artifacts, arguments),
-        |targets| {
-            run_counter_targets(
-                Mode::Perf,
-                executable,
-                arguments,
-                artifacts,
-                targets,
-                launch_counter_worker,
-                parse_counter_artifact,
-            )
-        },
-    )
+    require_perf_support(cfg!(target_os = "linux")).and_then(|()| {
+        collect_discovered_targets(
+            || discover_native_probe_targets(executable, artifacts, arguments),
+            |targets| {
+                run_counter_targets(
+                    Mode::Perf,
+                    executable,
+                    arguments,
+                    artifacts,
+                    targets,
+                    launch_counter_worker,
+                    parse_counter_artifact,
+                )
+            },
+        )
+    })
 }
 
 fn require_perf_support(supported: bool) -> Result<(), Error> {
@@ -1436,47 +1458,29 @@ fn launch_perf_worker_native(
     timeout: Option<Duration>,
 ) -> Result<ExitStatus, Error> {
     validate_perf_arguments(perf_arguments)?;
-    let fifo_directory = tempfile::Builder::new()
-        .prefix("metabench-perf-")
-        .tempdir()
-        .map_err(Error::PerfControl)?;
+    #[cfg(test)]
+    let fifo_ops = TEST_CHILD_SOURCES.get().map_or(NATIVE_PERF_FIFOS, |sources| sources.perf_fifos);
+    #[cfg(not(test))]
+    let fifo_ops = NATIVE_PERF_FIFOS;
+    let fifo_directory = (fifo_ops.directory)().map_err(Error::PerfControl)?;
     let control = fifo_directory.path().join("control");
     let acknowledgement = fifo_directory.path().join("ack");
-    let control_text = control
-        .to_str()
-        .ok_or_else(|| Error::PerfControl(io::Error::new(io::ErrorKind::InvalidInput, "perf control FIFO path is not UTF-8")))?;
-    let acknowledgement_text = acknowledgement.to_str().ok_or_else(|| {
-        Error::PerfControl(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "perf acknowledgement FIFO path is not UTF-8",
-        ))
-    })?;
-    if control_text.contains(',') || acknowledgement_text.contains(',') {
-        return Err(Error::PerfControl(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "perf control FIFO paths cannot contain commas",
-        )));
-    }
-    mkfifo(&control, FileMode::S_IRUSR | FileMode::S_IWUSR).map_err(|error| Error::PerfControl(error.into()))?;
-    mkfifo(&acknowledgement, FileMode::S_IRUSR | FileMode::S_IWUSR).map_err(|error| Error::PerfControl(error.into()))?;
-    let control_guard = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&control)
-        .map_err(Error::PerfControl)?;
-    let acknowledgement_guard = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&acknowledgement)
-        .map_err(Error::PerfControl)?;
+    let control_argument = perf_fifo_argument(&control, &acknowledgement)?;
+    (fifo_ops.create)(&control, FileMode::S_IRUSR | FileMode::S_IWUSR).map_err(Error::PerfControl)?;
+    (fifo_ops.create)(&acknowledgement, FileMode::S_IRUSR | FileMode::S_IWUSR).map_err(Error::PerfControl)?;
+    // Keep both ends open so the worker and perf can connect in either order.
+    // A nonblocking open cannot wait for a peer even if it opens only one end.
+    let mut guard_options = fs::OpenOptions::new();
+    guard_options.read(true).write(true).custom_flags(nix::libc::O_NONBLOCK);
+    let control_guard = (fifo_ops.open)(&guard_options, &control).map_err(Error::PerfControl)?;
+    let acknowledgement_guard = (fifo_ops.open)(&guard_options, &acknowledgement).map_err(Error::PerfControl)?;
     if let Some(parent) = artifact_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| Error::ArtifactIo {
+        worker_create_directory(parent).map_err(|source| Error::ArtifactIo {
             path: parent.to_owned(),
             source,
         })?;
     }
 
-    let control_argument = format!("fifo:{control_text},{acknowledgement_text}");
     let mut command = perf_command(
         executable,
         native_arguments,
@@ -1500,6 +1504,28 @@ fn launch_perf_worker_native(
         Err(error) => Err(Error::ConsumeWorkerToken(error)),
     };
     combine_results(status, cleanup)
+}
+
+#[cfg(target_os = "linux")]
+fn perf_fifo_argument(control: &Path, acknowledgement: &Path) -> Result<String, Error> {
+    let fifo_path = |path, role| {
+        let name = Path::to_str(path).ok_or_else(|| {
+            Error::PerfControl(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("perf {role} FIFO path is not UTF-8"),
+            ))
+        })?;
+        if name.contains(',') {
+            return Err(Error::PerfControl(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "perf control FIFO paths cannot contain commas",
+            )));
+        }
+        Ok(name)
+    };
+    let control = fifo_path(control, "control")?;
+    let acknowledgement = fifo_path(acknowledgement, "acknowledgement")?;
+    Ok(format!("fifo:{control},{acknowledgement}"))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -2251,22 +2277,6 @@ trait WorkerProcess {
     fn wait(&mut self) -> io::Result<ExitStatus>;
 }
 
-impl WorkerProcess for GroupChild {
-    // #[gamma::skip(fn_value.ok, reason = "this adapter polls a native process group; deterministic WorkerProcess tests cover pending, completed and failed polls without launching a process")]
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.try_wait()
-    }
-
-    // #[gamma::skip(fn_value.ok, reason = "native process-group termination cannot be observed without a prohibited live child process; deterministic actual wait policies separately assert one kill and exact reap/error order")]
-    fn kill(&mut self) -> io::Result<()> {
-        self.kill()
-    }
-
-    fn wait(&mut self) -> io::Result<ExitStatus> {
-        self.wait()
-    }
-}
-
 trait Clock {
     type Mark;
 
@@ -2747,6 +2757,8 @@ mod tests {
                     CHILD_TRACE.with_borrow_mut(|trace| trace.directories.push(path.to_owned()));
                     Ok(())
                 },
+                #[cfg(target_os = "linux")]
+                perf_fifos: TEST_PERF_FIFOS,
             }));
             Self(previous_sources, previous_trace)
         }
@@ -2757,6 +2769,28 @@ mod tests {
             TEST_CHILD_SOURCES.set(self.0);
             CHILD_TRACE.set(std::mem::take(&mut self.1));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    const TEST_PERF_FIFOS: PerfFifoOps = PerfFifoOps {
+        directory: || writable_perf_directory((NATIVE_PERF_FIFOS.directory)()?),
+        create: |path, mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            assert_eq!(mode.bits(), 0o600);
+            (NATIVE_PERF_FIFOS.create)(path, mode)?;
+            // The umask can narrow the requested mode before the guard opens the FIFO.
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        },
+        ..NATIVE_PERF_FIFOS
+    };
+
+    #[cfg(target_os = "linux")]
+    fn writable_perf_directory(directory: tempfile::TempDir) -> io::Result<tempfile::TempDir> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+        Ok(directory)
     }
 
     fn in_memory_probe_bytes(path: &Path) -> Vec<u8> {
@@ -2770,7 +2804,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_captured_worker_ownership_persists_exact_bytes_and_emits_only_failed_worker_diagnostics_without_native_resources() {
+    fn actual_captured_worker_ownership_persists_exact_bytes_and_emits_only_failed_worker_diagnostics_without_native_resources() {
         let _runner = RunnerTestScope::new(RunnerTrace::default());
         let path = Path::new("declared.log");
         for exit_code in [0, 3] {
@@ -2838,7 +2872,7 @@ mod tests {
                 owned_log: Some(b"authorized retained".to_vec()),
                 ..ChildTrace::default()
             });
-            let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+            let artifacts = ArtifactDirectory::in_memory_directory();
             launch_worker(
                 Mode::Criterion,
                 Path::new("unused"),
@@ -2858,7 +2892,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_captured_worker_preserves_spawn_and_timeout_failures_and_kill_reap_order_without_native_resources() {
+    fn actual_captured_worker_preserves_spawn_and_timeout_failures_and_kill_reap_order_without_native_resources() {
         for failure in [Some(ChildFailure::Spawn), None] {
             let _scope = ChildScope::new(ChildTrace {
                 failure,
@@ -2889,8 +2923,8 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_worker_launchers_preserve_every_command_environment_log_and_timeout_input_without_native_resources() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn actual_worker_launchers_preserve_every_command_environment_log_and_timeout_input_without_native_resources() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let executable = Path::new("declared-worker");
         let arguments = [OsString::from("--declared")];
         let timeout = Some(Duration::from_secs(3));
@@ -2945,7 +2979,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_wait_and_authorized_cleanup_propagate_spawn_deadline_and_token_failures_without_clocks_or_processes() {
+    fn actual_wait_and_authorized_cleanup_propagate_spawn_deadline_and_token_failures_without_clocks_or_processes() {
         {
             let _scope = ChildScope::new(ChildTrace {
                 failure: Some(ChildFailure::Spawn),
@@ -2986,8 +3020,8 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_discovery_and_probe_collectors_preserve_each_identity_and_native_error_without_files_or_processes() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn actual_discovery_and_probe_collectors_preserve_each_identity_and_native_error_without_files_or_processes() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let arguments = Arguments::parse_from(["--allocations", "--timeout=3s"].map(OsString::from), None).unwrap();
         let _scope = ChildScope::new(ChildTrace::default());
         artifact::with_in_memory_artifact_source(in_memory_probe_bytes, || {
@@ -3025,7 +3059,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_vtune_dispatch_forwards_output_deadline_and_both_log_paths_without_a_collector() {
+    fn actual_vtune_dispatch_forwards_output_deadline_and_both_log_paths_without_a_collector() {
         let _scope = ChildScope::new(ChildTrace::default());
         let artifact = Path::new("artifacts").join("17.csv");
         let result = Path::new("results").join("vtune");
@@ -3070,7 +3104,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_perf_dispatch_retains_both_output_choices_and_every_native_collector_input_without_linux_resources() {
+    fn actual_perf_dispatch_retains_both_output_choices_and_every_native_collector_input_without_linux_resources() {
         struct Reset(Option<TestPerfLaunch>);
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -3105,7 +3139,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_smoke_worker_output_choice_has_no_capture_or_command_effect_without_artifact_homes() {
+    fn actual_smoke_worker_output_choice_has_no_capture_or_command_effect_without_artifact_homes() {
         let mut commands = Vec::new();
         for show in [false, true] {
             let _scope = ChildScope::new(ChildTrace::default());
@@ -3130,7 +3164,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_parent_smoke_native_listing_and_probe_listing_preserve_routing_and_original_failures_without_native_observation() {
+    fn actual_parent_smoke_native_listing_and_probe_listing_preserve_routing_and_original_failures_without_native_observation() {
         let _runner = RunnerTestScope::new(RunnerTrace::default());
         for options in [
             &["--criterion", "--test", "--timeout=3s", "--no-output", "--no-baseline"][..],
@@ -3196,7 +3230,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_counter_artifact_dispatch_preserves_canonical_and_native_identities_without_file_io() {
+    fn actual_counter_artifact_dispatch_preserves_canonical_and_native_identities_without_file_io() {
         for (mode, bytes) in [
             (Mode::Perf, br#"{"counter-value":"17","event":"cycles"}"#.as_slice()),
             (
@@ -3224,10 +3258,10 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_report_build_preserves_probe_rows_and_returns_assembly_or_empty_report_errors_without_native_observation() {
+    fn actual_report_build_preserves_probe_rows_and_returns_assembly_or_empty_report_errors_without_native_observation() {
         let _scope = RunnerTestScope::new(RunnerTrace::default());
         crate::report::with_in_memory_metadata(|| {
-            let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+            let artifacts = ArtifactDirectory::in_memory_directory();
             let mut arguments = Arguments::parse_from(["--perf", "--no-output", "--no-baseline"].map(OsString::from), None).unwrap();
             arguments.automatic_baseline = false;
             let result = build_report(
@@ -3274,11 +3308,11 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_report_build_selects_explicit_and_automatic_baselines_and_publishes_only_the_exact_complete_or_partial_paths() {
+    fn actual_report_build_selects_explicit_and_automatic_baselines_and_publishes_only_the_exact_complete_or_partial_paths() {
         let _scope = RunnerTestScope::new(RunnerTrace::default());
         crate::arguments::with_in_memory_paths(|| {
             crate::report::with_in_memory_metadata(|| {
-                let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+                let artifacts = ArtifactDirectory::in_memory_directory();
                 let mut arguments = Arguments::parse_from(
                     ["--perf", "--export-json", "selected.json", "--export-md", "selected.md"].map(OsString::from),
                     None,
@@ -3343,11 +3377,11 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_report_build_propagates_selected_baseline_parse_and_warning_output_errors_without_publication() {
+    fn actual_report_build_propagates_selected_baseline_parse_and_warning_output_errors_without_publication() {
         let _scope = RunnerTestScope::new(RunnerTrace::default());
         crate::arguments::with_in_memory_paths(|| {
             crate::report::with_in_memory_metadata(|| {
-                let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+                let artifacts = ArtifactDirectory::in_memory_directory();
                 let mut arguments = Arguments::parse_from(
                     [
                         "--perf",
@@ -3408,7 +3442,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_parent_promotes_a_successful_measured_run_to_complete_reports_without_native_observation() {
+    fn actual_parent_promotes_a_successful_measured_run_to_complete_reports_without_native_observation() {
         let _runner = RunnerTestScope::new(RunnerTrace::default());
         let _child = ChildScope::new(ChildTrace::default());
         crate::arguments::with_in_memory_paths(|| {
@@ -3453,9 +3487,9 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_criterion_report_build_preserves_the_explicit_measurement_unit_through_native_artifact_parsing() {
+    fn actual_criterion_report_build_preserves_the_explicit_measurement_unit_through_native_artifact_parsing() {
         let _runner = RunnerTestScope::new(RunnerTrace::default());
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let arguments = Arguments::parse_from(["--criterion", "--no-output", "--no-baseline"].map(OsString::from), None).unwrap();
         artifact::with_in_memory_artifact_listing(
             |root| Ok(vec![root.join("group").join("new").join("benchmark.json")]),
@@ -3495,7 +3529,7 @@ mod tests {
     }
 
     #[test]
-    fn november_worker_token_request_preserves_exact_prefix_and_creation_error_without_allocating_a_directory() {
+    fn worker_token_request_preserves_exact_prefix_and_creation_error_without_allocating_a_directory() {
         assert_eq!(
             create_worker_token_with(|prefix| {
                 assert_eq!(prefix, "metabench-worker-");
@@ -3537,7 +3571,7 @@ mod tests {
     struct RunnerTestScope(Option<TestRunnerSources>, RunnerTrace);
 
     #[test]
-    fn november6_actual_runner_argument_preserves_the_first_nonprogram_argument() {
+    fn actual_runner_argument_preserves_the_first_nonprogram_argument() {
         for argument in [None, Some(OsString::from("--gungraun-run")), Some(OsString::from("--measure"))] {
             let _scope = RunnerTestScope::new(RunnerTrace {
                 argument: argument.clone(),
@@ -3651,7 +3685,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_runner_routes_arguments_tokens_and_native_engines_without_process_observations() {
+    fn actual_runner_routes_arguments_tokens_and_native_engines_without_process_observations() {
         {
             let _scope = RunnerTestScope::new(RunnerTrace {
                 argument: Some("--gungraun-run".into()),
@@ -3688,7 +3722,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_runner_probe_listing_and_measurement_forward_exact_finish_and_failure_order() {
+    fn actual_runner_probe_listing_and_measurement_forward_exact_finish_and_failure_order() {
         for mode in ["allocations", "perf", "vtune"] {
             for listing in [false, true] {
                 for failure in ["none", "probe", "finish"] {
@@ -3733,7 +3767,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_runner_parent_help_preserves_exact_output_and_parse_or_console_errors() {
+    fn actual_runner_parent_help_preserves_exact_output_and_parse_or_console_errors() {
         for failure in ["none", "parse", "output"] {
             let _scope = RunnerTestScope::new(RunnerTrace {
                 failure: match failure {
@@ -3757,7 +3791,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_runner_console_wrappers_preserve_exact_payloads_paths_flushes_and_write_failures() {
+    fn actual_runner_console_wrappers_preserve_exact_payloads_paths_flushes_and_write_failures() {
         for fail in [false, true] {
             let _scope = RunnerTestScope::new(RunnerTrace {
                 failure: fail.then_some(RunnerFailure::Output),
@@ -3798,7 +3832,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_report_paths_propagate_alias_rejection_using_only_injected_process_inputs() {
+    fn actual_report_paths_propagate_alias_rejection_using_only_injected_process_inputs() {
         let _scope = RunnerTestScope::new(RunnerTrace::default());
         let mut arguments = Arguments::parse_from(["--criterion"].map(OsString::from), None).unwrap();
         arguments.export_json = Some("same-path".into());
@@ -3811,8 +3845,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_allocation_requests_preserve_indexed_paths_payloads_and_launch_options() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn allocation_requests_preserve_indexed_paths_payloads_and_launch_options() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let executable = Path::new("worker.exe");
         for show in [false, true] {
             let mut arguments = Arguments::parse_from(["--allocations"].map(OsString::from), None).unwrap();
@@ -3876,8 +3910,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_counter_requests_preserve_collector_paths_arguments_identity_and_results() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn counter_requests_preserve_collector_paths_arguments_identity_and_results() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let executable = Path::new("worker.exe");
         for mode in [Mode::Perf, Mode::Vtune] {
             for show in [false, true] {
@@ -3971,8 +4005,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_collector_discovery_launch_status_and_parser_errors_stop_in_order() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn collector_discovery_launch_status_and_parser_errors_stop_in_order() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let arguments = Arguments::parse_from(["--allocations"].map(OsString::from), None).unwrap();
         assert!(
             matches!(collect_discovered_targets(|| Err(Error::Metadata("discovery refused".into())), |_| panic!("discovery failed")),
@@ -4031,7 +4065,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_report_environment_and_custom_profiles_preserve_roots_and_errors() {
+    fn report_environment_and_custom_profiles_preserve_roots_and_errors() {
         let arguments = Arguments::parse_from(["--criterion"].map(OsString::from), None).unwrap();
         let paths = report_paths_with_environment(
             &arguments,
@@ -4080,7 +4114,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_report_publication_propagates_path_baseline_and_write_errors() {
+    fn report_publication_propagates_path_baseline_and_write_errors() {
         let arguments = Arguments::parse_from(["--criterion"].map(OsString::from), None).unwrap();
         for complete in [false, true] {
             let events = std::cell::RefCell::new(Vec::new());
@@ -4127,8 +4161,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_native_worker_request_forwards_artifacts_output_timeout_and_platform_gate() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn native_worker_request_forwards_artifacts_output_timeout_and_platform_gate() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         for linux in [false, true] {
             for mode in [Mode::Criterion, Mode::Gungraun] {
                 for show in [false, true] {
@@ -4150,7 +4184,13 @@ mod tests {
                     );
                     if mode == Mode::Gungraun && !linux {
                         assert!(!called.get());
-                        assert!(matches!(result, Err(Error::UnsupportedMode { mode: "gungraun", .. })));
+                        assert!(matches!(
+                            result,
+                            Err(Error::UnsupportedMode {
+                                mode: "gungraun",
+                                reason: "Gungraun is supported only on Linux"
+                            })
+                        ));
                     } else {
                         assert!(result.unwrap().success());
                         assert!(called.get());
@@ -4166,7 +4206,39 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_authorized_command_execution_captures_then_tokens_and_forwards_timeout() {
+    fn perf_and_gungraun_use_the_platform_gate_before_starting_a_worker() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
+        let arguments = Arguments::parse_from(["--allocations"].map(OsString::from), None).unwrap();
+        let _scope = ChildScope::new(ChildTrace {
+            failure: Some(ChildFailure::Discovery),
+            ..ChildTrace::default()
+        });
+        let perf = run_perf(Path::new("worker"), &arguments, &artifacts);
+        let gungraun = launch_worker(Mode::Gungraun, Path::new("worker"), &[], None, true, None);
+        if cfg!(target_os = "linux") {
+            assert!(matches!(perf, Err(Error::ArtifactIo { source, .. }) if source.raw_os_error() == Some(8)));
+            assert!(gungraun.unwrap().success());
+        } else {
+            assert!(matches!(
+                perf,
+                Err(Error::UnsupportedMode {
+                    mode: "perf",
+                    reason: "Linux perf is supported only on Linux"
+                })
+            ));
+            assert!(matches!(
+                gungraun,
+                Err(Error::UnsupportedMode {
+                    mode: "gungraun",
+                    reason: "Gungraun is supported only on Linux"
+                })
+            ));
+            CHILD_TRACE.with_borrow(|trace| assert!(trace.commands.is_empty()));
+        }
+    }
+
+    #[test]
+    fn authorized_command_execution_captures_then_tokens_and_forwards_timeout() {
         for logged in [false, true] {
             for show in [false, true] {
                 let mut command = Command::new("worker.exe");
@@ -4225,7 +4297,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_vtune_collection_preserves_directory_order_and_both_command_flags() {
+    fn vtune_collection_preserves_directory_order_and_both_command_flags() {
         let result_dir = Path::new("results").join("case");
         let artifact = Path::new("artifacts").join("case.csv");
         for show in [false, true] {
@@ -4306,7 +4378,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_vtune_failed_collection_skips_report_and_capture_errors_propagate() {
+    fn vtune_failed_collection_skips_report_and_capture_errors_propagate() {
         let result_dir = Path::new("results").join("case");
         let artifact = Path::new("artifacts").join("case.csv");
         assert_ne!(
@@ -4355,8 +4427,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_discovery_capture_and_console_seams_preserve_requests_and_errors() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn discovery_capture_and_console_seams_preserve_requests_and_errors() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         assert_eq!(
             native_discovery_home(&artifacts, |prefix, parent| {
                 assert_eq!(prefix, "native-probe-discovery-");
@@ -4417,7 +4489,7 @@ mod tests {
     }
 
     #[test]
-    fn november_perf_command_explicitly_removes_unrelated_collector_environment() {
+    fn perf_command_explicitly_removes_unrelated_collector_environment() {
         let command = perf_command(
             Path::new("bench worker"),
             &["case".into(), "--exact".into()],
@@ -4449,7 +4521,7 @@ mod tests {
     }
 
     #[test]
-    fn november_parent_listing_returns_the_original_listing_error_without_running_probes() {
+    fn parent_listing_returns_the_original_listing_error_without_running_probes() {
         let result = finish_parent_modes(
             true,
             None,
@@ -4468,7 +4540,7 @@ mod tests {
     }
 
     #[test]
-    fn november_native_selection_separates_inline_values_from_filters() {
+    fn native_selection_separates_inline_values_from_filters() {
         for option in ["--sample-size", "--measurement-time", "--warm-up-time"] {
             for arguments in [
                 vec![format!("{option}=11"), "exact-case".into(), "--exact".into()],
@@ -4507,7 +4579,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_entry_routes_use_first_argument_and_authorize_before_parsing() {
+    fn entry_routes_use_first_argument_and_authorize_before_parsing() {
         let called = Cell::new(false);
         assert!(first_argument(["program"].map(OsString::from).into_iter()).is_none());
         assert!(matches!(
@@ -4562,7 +4634,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_worker_dispatch_primes_probes_lists_and_finishes_only_its_collector() {
+    fn worker_dispatch_primes_probes_lists_and_finishes_only_its_collector() {
         for mode in [Mode::Criterion, Mode::Gungraun, Mode::Allocations, Mode::Perf, Mode::Vtune] {
             for argument in [None, Some("ordinary"), Some(""), Some("xyzzy"), Some("--metabench-probe-list")] {
                 let events = std::cell::RefCell::new(Vec::new());
@@ -4615,7 +4687,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_worker_errors_propagate_without_finishing_failed_probes() {
+    fn worker_errors_propagate_without_finishing_failed_probes() {
         for mode in [Mode::Allocations, Mode::Perf, Mode::Vtune] {
             assert!(
                 matches!(run_worker_mode(mode, |_| {}, |_| panic!("probe worker"), || Err("probe refused".into()),
@@ -4631,7 +4703,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_parent_entry_help_and_errors_are_not_silently_discarded() {
+    fn parent_entry_help_and_errors_are_not_silently_discarded() {
         for help in [false, true] {
             let mut arguments = Arguments::parse_from(["--criterion"].map(OsString::from), None).unwrap();
             arguments.help = help;
@@ -4667,7 +4739,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_parent_preparation_and_mode_selection_preserve_order_and_fallback() {
+    fn parent_preparation_and_mode_selection_preserve_order_and_fallback() {
         let modes = [Mode::Vtune, Mode::Gungraun, Mode::Allocations, Mode::Criterion, Mode::Perf];
         assert_eq!(parent_native_modes(&modes), [Mode::Gungraun, Mode::Criterion]);
         assert!(has_probe_modes(&modes));
@@ -4723,7 +4795,7 @@ mod tests {
                     create_run_artifacts_with(root, listing, has_probes, |path| {
                         assert_eq!(path, Path::new("root"));
                         called.set(true);
-                        Ok(ArtifactDirectory::gamma_round2_in_memory_directory())
+                        Ok(ArtifactDirectory::in_memory_directory())
                     })
                 })
                 .unwrap();
@@ -4738,7 +4810,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_smoke_launch_forces_output_and_propagates_failure_policy() {
+    fn smoke_launch_forces_output_and_propagates_failure_policy() {
         let mut arguments = Arguments::parse_from(["--criterion", "--gungraun"].map(OsString::from), None).unwrap();
         arguments.timeout = Some(Duration::from_secs(31));
         let seen = std::cell::RefCell::new(Vec::new());
@@ -4763,8 +4835,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_native_parent_requests_apply_list_show_truth_table_and_publish_manifests() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn native_parent_requests_apply_list_show_truth_table_and_publish_manifests() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         for list in [false, true] {
             for show in [false, true] {
                 let mut arguments = Arguments::parse_from(["--criterion"].map(OsString::from), None).unwrap();
@@ -4851,8 +4923,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_parent_tail_routes_listing_probes_reports_and_complete_state() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn parent_tail_routes_listing_probes_reports_and_complete_state() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         for list in [false, true] {
             for has_artifacts in [false, true] {
                 for completed in [false, true] {
@@ -4926,8 +4998,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_probe_listing_preserves_discovery_and_output_errors() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn probe_listing_preserves_discovery_and_output_errors() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let mut failures = vec![];
         list_probe_cases(false, None, &mut failures, |_| panic!("no probes"), |_| panic!("no probes")).unwrap();
         list_probe_cases(
@@ -4959,7 +5031,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_probe_loop_appends_completed_results_and_stops_on_progress_error() {
+    fn probe_loop_appends_completed_results_and_stops_on_progress_error() {
         let modes = [Mode::Criterion, Mode::Allocations, Mode::Gungraun, Mode::Perf, Mode::Vtune];
         let mut summary = EngineRunSummary {
             completed: vec![Mode::Criterion],
@@ -5002,7 +5074,7 @@ mod tests {
         );
     }
     #[test]
-    fn gamma_round2_vtune_report_runs_only_after_successful_collection_and_cleanup() {
+    fn vtune_report_runs_only_after_successful_collection_and_cleanup() {
         let successful = ExitStatus::from_raw(0);
         let failed = ExitStatus::from_raw(1);
         let result = finish_vtune_collection(Ok(successful), Ok(()), || Ok(failed)).unwrap();
@@ -5024,7 +5096,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_console_report_preserves_table_newlines_paths_and_output_errors() {
+    fn console_report_preserves_table_newlines_paths_and_output_errors() {
         struct Refused;
         impl io::Write for Refused {
             fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -5066,7 +5138,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_worker_cleanup_preserves_primary_success_failure_and_failure_order() {
+    fn worker_cleanup_preserves_primary_success_failure_and_failure_order() {
         assert_eq!(combine_results(Ok(17), Ok(())).unwrap(), 17);
         for (primary, cleanup, expected) in [
             (Err(Error::Metadata("worker".into())), Ok(()), vec!["worker"]),
@@ -5086,13 +5158,13 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_probe_discovery_forwards_protocol_and_validates_selected_cases() {
+    fn probe_discovery_forwards_protocol_and_validates_selected_cases() {
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(windows)]
         use std::os::windows::process::ExitStatusExt as _;
         let home = Path::new("discovery home");
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let mut arguments = Arguments::parse_from(
             ["--criterion-arg", "--exact", "--criterion-arg", "chosen"].map(OsString::from),
             None,
@@ -5195,8 +5267,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_native_commands_preserve_arguments_and_collector_isolation() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn native_commands_preserve_arguments_and_collector_isolation() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let executable = Path::new("worker with spaces.exe");
         let arguments = ["--test", "case with spaces", "x=y"].map(OsString::from);
         for mode in [Mode::Criterion, Mode::Allocations, Mode::Gungraun] {
@@ -5235,8 +5307,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_native_command_optional_inputs_and_log_paths_are_independent() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn native_command_optional_inputs_and_log_paths_are_independent() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let mut command = native_worker_command(
             Mode::Allocations,
             Path::new("worker.exe"),
@@ -5276,7 +5348,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_vtune_commands_preserve_exact_argv_and_environment() {
+    fn vtune_commands_preserve_exact_argv_and_environment() {
         let arguments = ["--metabench-probe", "case with spaces"].map(OsString::from);
         let collect = vtune_collect_command(
             Path::new("worker.exe"),
@@ -5346,7 +5418,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_perf_command_is_inspectable_without_linux_or_fifos() {
+    fn perf_command_is_inspectable_without_linux_or_fifos() {
         let command = perf_command(
             Path::new("worker.exe"),
             &["case".into()],
@@ -5393,7 +5465,231 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_report_collection_loads_only_completed_backends_in_order() {
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore = "native FIFO creation and file permissions are exercised natively")]
+    fn native_perf_launcher_binds_private_fifo_paths_to_the_authorized_worker() {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        fn inspect_spawn(command: &Command) -> Box<dyn WorkerProcess> {
+            let env = command_env(command);
+            let control = Path::new(env[OsStr::new(perf::CONTROL_ENV)].as_ref().unwrap());
+            let acknowledgement = Path::new(env[OsStr::new(perf::ACK_ENV)].as_ref().unwrap());
+            assert_ne!(control, acknowledgement);
+            assert_eq!(control.file_name(), Some(OsStr::new("control")));
+            assert_eq!(acknowledgement.file_name(), Some(OsStr::new("ack")));
+            assert!(
+                control
+                    .parent()
+                    .and_then(Path::file_name)
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("metabench-perf-")
+            );
+            for path in [control, acknowledgement] {
+                let metadata = fs::symlink_metadata(path).unwrap();
+                assert!(metadata.file_type().is_fifo());
+                let reader = open(path, OFlag::O_RDONLY | OFlag::O_NONBLOCK, FileMode::empty()).unwrap();
+                assert_eq!(fs::File::from(reader).read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                let _writer = open(path, OFlag::O_WRONLY | OFlag::O_NONBLOCK, FileMode::empty()).unwrap();
+            }
+            assert_eq!(
+                env[OsStr::new(WORKER_TOKEN_ENV)].as_deref(),
+                Some(OsStr::new("in-memory-worker-token"))
+            );
+
+            let mut arguments = command.get_args();
+            let control_argument = arguments.find(|arg| *arg == "--control").and_then(|_| arguments.next()).unwrap();
+            assert_eq!(
+                control_argument,
+                OsStr::new(&format!("fifo:{},{}", control.display(), acknowledgement.display()))
+            );
+            Box::new(ObservedChild {
+                pending: 0,
+                terminated: false,
+                exit_code: 17,
+            })
+        }
+
+        let _scope = ChildScope::new(ChildTrace::default());
+        let mut sources = TEST_CHILD_SOURCES.get().unwrap();
+        sources.spawn = |command| Ok(inspect_spawn(command));
+        sources.create_directory = |path| fs::create_dir_all(path);
+        TEST_CHILD_SOURCES.set(Some(sources));
+        let root = writable_perf_directory(tempfile::tempdir().unwrap()).unwrap();
+        let artifact = root.path().join("nested").join("perf.json");
+        let status = launch_perf_worker_native(
+            Path::new("worker"),
+            &["case".into()],
+            &[],
+            &artifact,
+            root.path(),
+            true,
+            Some(Duration::from_secs(2)),
+        )
+        .unwrap();
+
+        assert_eq!(status.code(), Some(17));
+        assert!(artifact.parent().unwrap().is_dir());
+        CHILD_TRACE.with_borrow(|trace| {
+            assert_eq!(trace.captures, [(collector_log_path(&artifact, false), true)]);
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn perf_fifo_argument_rejects_unrepresentable_paths() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let valid = Path::new("valid");
+        let invalid = Path::new(OsStr::from_bytes(b"bad-\xff"));
+        let ambiguous = Path::new("comma,inside");
+        for (control, acknowledgement, expected) in [
+            (invalid, valid, "perf control FIFO path is not UTF-8"),
+            (valid, invalid, "perf acknowledgement FIFO path is not UTF-8"),
+            (ambiguous, valid, "perf control FIFO paths cannot contain commas"),
+            (valid, ambiguous, "perf control FIFO paths cannot contain commas"),
+        ] {
+            let Error::PerfControl(error) = perf_fifo_argument(control, acknowledgement).unwrap_err() else {
+                panic!("invalid FIFO paths must be reported as perf control errors");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore = "native FIFO creation is exercised natively")]
+    fn native_perf_launcher_preserves_invalid_arguments_artifact_errors_and_deadlines() {
+        let root = Path::new("perf-artifacts");
+        let artifact = root.join("perf.json");
+        let blocked = root.join("not-a-directory");
+        let _scope = ChildScope::new(ChildTrace {
+            pending: 1,
+            ..ChildTrace::default()
+        });
+        let mut sources = TEST_CHILD_SOURCES.get().unwrap();
+        sources.create_directory = |path| {
+            CHILD_TRACE.with_borrow_mut(|trace| trace.directories.push(path.to_owned()));
+            if path == Path::new("perf-artifacts/not-a-directory") {
+                Err(io::ErrorKind::AlreadyExists.into())
+            } else {
+                assert_eq!(path, Path::new("perf-artifacts"));
+                Ok(())
+            }
+        };
+        TEST_CHILD_SOURCES.set(Some(sources));
+        let launch = |arguments: &[OsString], path: &Path| {
+            launch_perf_worker_native(Path::new("worker"), &[], arguments, path, root, false, Some(Duration::ZERO))
+        };
+        assert!(matches!(
+            launch(&["--output".into()], &artifact),
+            Err(Error::UnsupportedPerfArgument(argument)) if argument == "--output"
+        ));
+        let invalid_output = blocked.join("perf.json");
+        assert!(matches!(
+            launch(&[], &invalid_output),
+            Err(Error::ArtifactIo { path, source }) if path == blocked && source.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert!(matches!(
+            launch(&[], &artifact),
+            Err(Error::WorkerTimedOut {
+                mode: "perf",
+                timeout: Duration::ZERO
+            })
+        ));
+        CHILD_TRACE.with_borrow(|trace| {
+            assert_eq!(trace.commands.len(), 1);
+            assert_eq!(trace.directories, [blocked, root.to_owned()]);
+            assert_eq!(trace.operations, ["try_wait", "kill", "try_wait", "exists"]);
+        });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore = "native FIFO creation is exercised natively")]
+    fn native_perf_launcher_preserves_preflight_failures_without_spawning() {
+        let root = tempfile::tempdir().unwrap();
+        let artifact = root.path().join("perf.json");
+        let launch = || launch_perf_worker_native(Path::new("worker"), &[], &[], &artifact, root.path(), true, None).unwrap_err();
+        let _scope = ChildScope::new(ChildTrace::default());
+        let native = TEST_CHILD_SOURCES.get().unwrap();
+
+        TEST_CHILD_SOURCES.set(Some(TestChildSources {
+            perf_fifos: PerfFifoOps {
+                directory: || Err(io::ErrorKind::StorageFull.into()),
+                ..native.perf_fifos
+            },
+            ..native
+        }));
+        assert!(matches!(launch(), Error::PerfControl(error) if error.kind() == io::ErrorKind::StorageFull));
+
+        TEST_CHILD_SOURCES.set(Some(TestChildSources {
+            perf_fifos: PerfFifoOps {
+                directory: || tempfile::Builder::new().prefix("perf,").tempdir(),
+                ..native.perf_fifos
+            },
+            ..native
+        }));
+        assert!(matches!(launch(), Error::PerfControl(error) if error.kind() == io::ErrorKind::InvalidInput));
+
+        for fail_at in ["control", "ack"] {
+            thread_local! {
+                static FAIL_AT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+            }
+            FAIL_AT.set(fail_at);
+            TEST_CHILD_SOURCES.set(Some(TestChildSources {
+                perf_fifos: PerfFifoOps {
+                    create: |path, mode| {
+                        if path.file_name() == Some(OsStr::new(FAIL_AT.get())) {
+                            return Err(io::ErrorKind::AlreadyExists.into());
+                        }
+                        (TEST_PERF_FIFOS.create)(path, mode)
+                    },
+                    ..native.perf_fifos
+                },
+                ..native
+            }));
+            assert!(matches!(launch(), Error::PerfControl(error) if error.kind() == io::ErrorKind::AlreadyExists));
+
+            TEST_CHILD_SOURCES.set(Some(TestChildSources {
+                perf_fifos: PerfFifoOps {
+                    open: |options, path| {
+                        if path.file_name() == Some(OsStr::new(FAIL_AT.get())) {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        (NATIVE_PERF_FIFOS.open)(options, path)
+                    },
+                    ..native.perf_fifos
+                },
+                ..native
+            }));
+            assert!(matches!(launch(), Error::PerfControl(error) if error.kind() == io::ErrorKind::PermissionDenied));
+        }
+
+        TEST_CHILD_SOURCES.set(Some(TestChildSources {
+            capture: |_, path, _| {
+                Err(Error::ArtifactIo {
+                    path: path.to_owned(),
+                    source: io::ErrorKind::AlreadyExists.into(),
+                })
+            },
+            ..native
+        }));
+        assert!(matches!(launch(), Error::ArtifactIo { path, source } if
+            path == collector_log_path(&artifact, false) && source.kind() == io::ErrorKind::AlreadyExists
+        ));
+
+        TEST_CHILD_SOURCES.set(Some(TestChildSources {
+            token: |_| Err(io::ErrorKind::StorageFull.into()),
+            ..native
+        }));
+        assert!(matches!(launch(), Error::CreateWorkerToken(error) if error.kind() == io::ErrorKind::StorageFull));
+        CHILD_TRACE.with_borrow(|trace| assert!(trace.commands.is_empty()));
+    }
+
+    #[test]
+    fn report_collection_loads_only_completed_backends_in_order() {
         let mut loaded = Vec::new();
         let results = collect_report_results(
             &[Mode::Gungraun, Mode::Criterion, Mode::Perf],
@@ -5423,7 +5719,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_report_backend_loading_preserves_errors_and_publication_order() {
+    fn report_backend_loading_preserves_errors_and_publication_order() {
         for mode in [Mode::Criterion, Mode::Gungraun] {
             let results = load_report_backend(
                 mode,
@@ -5472,7 +5768,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_baseline_result_handling_preserves_success_policy_and_write_errors() {
+    fn baseline_result_handling_preserves_success_policy_and_write_errors() {
         struct Refuse;
         impl io::Write for Refuse {
             fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -5509,7 +5805,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_report_nonempty_guard_and_partial_destinations() {
+    fn report_nonempty_guard_and_partial_destinations() {
         let mut report = report_fixture(17);
         require_report_entries(&report, Path::new("run")).unwrap();
         report.entries.clear();
@@ -5534,7 +5830,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_baseline_selection_respects_precedence_availability_and_policy() {
+    fn baseline_selection_respects_precedence_availability_and_policy() {
         let mut arguments = Arguments::parse_from([], None).unwrap();
         let json = Path::new("automatic.json");
         arguments.automatic_baseline = false;
@@ -5593,7 +5889,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_comparable_baselines_apply_changes_and_incompatible_ones_warn() {
+    fn comparable_baselines_apply_changes_and_incompatible_ones_warn() {
         struct Refuse;
         impl io::Write for Refuse {
             fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -5638,7 +5934,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_default_report_name_conflicts_are_detected_before_io() {
+    fn default_report_name_conflicts_are_detected_before_io() {
         let mut arguments = Arguments::parse_from([], None).unwrap();
         arguments.export_markdown = Some(PathBuf::from("report.json"));
         assert!(matches!(
@@ -5649,8 +5945,8 @@ mod tests {
 
     #[cfg(not(target_os = "linux"))]
     #[test]
-    fn gamma_round2_unsupported_collectors_return_errors_before_io() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn unsupported_collectors_return_errors_before_io() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         let arguments = Arguments::parse_from(["--perf".into()], None).unwrap();
         let error = run_perf(Path::new("unused"), &arguments, &artifacts).unwrap_err();
         assert!(matches!(
@@ -5680,8 +5976,8 @@ mod tests {
 
     #[cfg(not(target_os = "linux"))]
     #[test]
-    fn gamma_round2_probe_modes_skip_non_probes_and_preserve_failure_policy() {
-        let artifacts = ArtifactDirectory::gamma_round2_in_memory_directory();
+    fn probe_modes_skip_non_probes_and_preserve_failure_policy() {
+        let artifacts = ArtifactDirectory::in_memory_directory();
         for policy in [FailureMode::FailFast, FailureMode::KeepGoing] {
             let mut arguments = Arguments::parse_from(["--perf".into()], None).unwrap();
             arguments.failure_mode = policy;
@@ -5714,7 +6010,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_vtune_rejects_reserved_arguments_before_any_io() {
+    fn vtune_rejects_reserved_arguments_before_any_io() {
         let error = launch_vtune_worker(
             Path::new("unused"),
             &[],
@@ -5730,7 +6026,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_partial_path_without_extension_and_backend_presence() {
+    fn partial_path_without_extension_and_backend_presence() {
         assert_eq!(partial_report_path(Path::new("report")), PathBuf::from("report.partial"));
         let result = crate::report::NativeResult {
             identity: "case".into(),
@@ -5743,7 +6039,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_selection_accepts_inline_option_values() {
+    fn selection_accepts_inline_option_values() {
         let target = serde_json::from_value::<ProbeTarget>(serde_json::json!({
             "identity": "case", "native_identity": "native", "group": 0, "benchmark": 0, "case": 0, "iteration": null
         }))
@@ -5758,7 +6054,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_empty_executable_path_has_an_actionable_target_error() {
+    fn empty_executable_path_has_an_actionable_target_error() {
         let error = effective_target_directory(Path::new(""), |_| None).unwrap_err();
         match error {
             Error::ArtifactFormat { path, message } => {
@@ -5773,7 +6069,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_engine_dispatch() {
+    fn engine_dispatch() {
         thread_local! { static CALLED: Cell<u8> = const { Cell::new(0) }; }
         let engines = EngineSet::both_with_unit(|| CALLED.set(1), || CALLED.set(2), Some("ns"), || Ok(()));
         for mode in Mode::ALL {
@@ -5784,7 +6080,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_parent_rejects_unselected_native_arguments() {
+    fn parent_rejects_unselected_native_arguments() {
         let mut arguments = Arguments::parse_from(["--criterion".into(), "--vtune-arg".into(), "native".into()], None).unwrap();
         let engines = EngineSet::both_with_unit(|| {}, || {}, None, || Ok(()));
         assert!(matches!(
@@ -5794,7 +6090,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_failure_aggregation_preserves_order() {
+    fn failure_aggregation_preserves_order() {
         finish_failures(vec![]).unwrap();
         assert!(matches!(finish_failures(vec!["first".into(), "second".into()]),
             Err(Error::MultipleModeFailures(messages)) if messages == ["first", "second"]));
@@ -5815,7 +6111,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_probe_selection_mixed_options() {
+    fn probe_selection_mixed_options() {
         let targets = || {
             ["case", "case/child", "other"]
                 .into_iter()
@@ -5849,7 +6145,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_reserved_collector_arguments() {
+    fn reserved_collector_arguments() {
         for option in [
             "--",
             "-o",
@@ -5874,7 +6170,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_runner_writer_errors() {
+    fn runner_writer_errors() {
         struct BrokenWriter;
         impl io::Write for BrokenWriter {
             fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -5900,7 +6196,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_scripted_process_deadlines_and_errors() {
+    fn scripted_process_deadlines_and_errors() {
         let clock = FakeClock::new();
         let mut child = FakeProcess::new([Err(io::Error::new(io::ErrorKind::BrokenPipe, "poll"))]);
         assert!(
@@ -5927,7 +6223,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_captured_process_sleep_and_error_drain() {
+    fn captured_process_sleep_and_error_drain() {
         for had_output in [false, true] {
             let clock = FakeClock::new();
             let mut child = FakeProcess::new([Ok(None), Ok(Some(exit_status(0)))]);
@@ -5969,7 +6265,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_captured_drain_grace_starts_at_completion() {
+    fn captured_drain_grace_starts_at_completion() {
         for failed_poll in [false, true] {
             let statuses = if failed_poll {
                 vec![Err(io::Error::other("poll")), Ok(None), Ok(Some(exit_status(0)))]
@@ -5992,7 +6288,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_termination_reap_has_a_bounded_grace() {
+    fn termination_reap_has_a_bounded_grace() {
         struct BoundedClock(FakeClock);
         impl Clock for BoundedClock {
             type Mark = Duration;

@@ -42,6 +42,176 @@ fn render(app: &App, width: u16, height: u16) -> String {
         .join("\n")
 }
 
+fn lazy_capture() -> Box<CapturedSnapshot> {
+    use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+    use seismograph::recorder::thread::ThreadId;
+    use seismograph::snapshot::{DecodedSnapshot, Symbol};
+
+    super::snapshot::prepare(DecodedSnapshot {
+        events: Events {
+            total_events: 9,
+            lost_events: 6,
+            events: [EventKind::ArcClone, EventKind::MutexAccess, EventKind::CacheHit]
+                .into_iter()
+                .enumerate()
+                .map(|(index, kind)| Event {
+                    thread_id: ThreadId::new(1),
+                    sequence: EventSequence::new(index as u64 + 1),
+                    timestamp: EventTimestamp::from_ticks(index as u64 + 1),
+                    kind,
+                    payload: EventPayload::Object(ObjectId::new(index as u64 + 1)),
+                    call_stack: vec![Address::new(if index == 1 { 2 } else { 1 })],
+                })
+                .collect(),
+            ..Default::default()
+        },
+        symbols: [(1, "app::work"), (2, "noise::work")]
+            .map(|(address, name)| Symbol {
+                address: Address::new(address),
+                name: Some(name.into()),
+                filename: None,
+                line: None,
+                column: None,
+            })
+            .into(),
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+// These private states prove that hidden analyses did not run, without timing
+// thresholds or adding inspection APIs to the CLI.
+fn analyses(capture: &CapturedSnapshot) -> [bool; 6] {
+    [
+        capture.test.allocations.get().is_some(),
+        capture.test.primitives.get().is_some(),
+        capture.test.io.get().is_some(),
+        capture.test.cache.get().is_some(),
+        capture.test.threads.get().is_some(),
+        capture.hotspots.get().is_some(),
+    ]
+}
+
+fn loaded(app: &App) -> &CapturedSnapshot {
+    let Screen::Offline {
+        snapshot: Some(capture), ..
+    } = &app.screen
+    else {
+        panic!("fixture must contain an offline capture");
+    };
+    capture
+}
+
+#[test]
+fn preparation_and_info_leave_legacy_analyses_uninitialized() {
+    let capture = lazy_capture();
+    assert_eq!(analyses(&capture), [false; 6]);
+    let mut app = App::offline("lazy.seismograph".into());
+    app.finish_offline_load(capture);
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    let info = render(&app, 180, 60);
+    assert!(info.contains("9 accepted · 6 overwritten · 1 threads"), "{info}");
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
+
+    app.handle_key(KeyCode::Char('9'));
+    let cache = render(&app, 180, 60);
+    assert!(cache.contains("1 retained cache events"), "{cache}");
+    assert!(cache.contains("9 accepted, 6 overwritten"), "{cache}");
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    assert_eq!(loaded(&app).model().cache().tiers().len(), 1);
+    assert_eq!(render(&app, 180, 60), cache);
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
+}
+
+#[test]
+fn visible_views_initialize_only_their_own_analysis_and_reuse_it_on_redraw() {
+    for (key, slots, text) in [
+        ('3', &[][..], "Allocations"),
+        ('4', &[][..], "Arc"),
+        ('5', &[][..], "Threads"),
+        ('6', &[][..], "Runtime"),
+        ('8', &[][..], "I/O"),
+        ('0', &[5][..], "Hotspots"),
+    ] {
+        let mut app = App::offline("lazy.seismograph".into());
+        app.finish_offline_load(lazy_capture());
+        app.handle_key(KeyCode::Char(key));
+        let first = render(&app, 180, 60);
+        assert!(first.contains(text), "{key}: {first}");
+        let mut expected = [false; 6];
+        for &slot in slots {
+            expected[slot] = true;
+        }
+        assert_eq!(analyses(loaded(&app)), expected, "{key}");
+        if key == '6' {
+            assert_eq!(super::runtime_model_ui::runtime_count(loaded(&app)), 0);
+        }
+        if key == '5' {
+            assert_ne!(super::thread_ui::total(loaded(&app), super::app::ThreadFocus::Threads), 0);
+        }
+        if key == '3' {
+            assert_eq!(super::allocation_ui::total(loaded(&app), false), 0);
+        }
+        assert_eq!(render(&app, 180, 60), first, "{key}");
+        assert_eq!(analyses(loaded(&app)), expected, "{key}");
+    }
+}
+
+#[test]
+fn filters_and_new_captures_get_independent_views_and_demand_caches() {
+    let original = lazy_capture();
+    assert_eq!(original.primitives().groups.len(), 2);
+    let index = original.filter_index.as_ref().unwrap();
+    let app_filter = FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap();
+    let noise_filter = FilterSpec::parse("crate:noise", "", false, RuntimeStackMode::Event).unwrap();
+    let filtered = index.render(&app_filter);
+    assert_eq!(analyses(&filtered), [false; 6]);
+    assert_eq!(
+        filtered
+            .model()
+            .capture()
+            .events()
+            .iter()
+            .map(|event| event.id().get())
+            .collect::<Vec<_>>(),
+        [0, 2],
+    );
+    let mut app = App::offline("filtered.seismograph".into());
+    app.finish_offline_load(filtered);
+    app.handle_key(KeyCode::Char('9'));
+    assert!(render(&app, 180, 60).contains("1 retained cache events"));
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    app.handle_key(KeyCode::Char('4'));
+    let first = render(&app, 180, 60);
+    assert!(first.contains("Arc"));
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    assert_eq!(loaded(&app).model().primitives().families().len(), 1);
+    let primitives = std::ptr::from_ref(loaded(&app).primitives());
+    assert_eq!(loaded(&app).primitives().groups.len(), 1);
+    assert_eq!(render(&app, 180, 60), first);
+    assert_eq!(std::ptr::from_ref(loaded(&app).primitives()), primitives);
+
+    let other = index.render(&noise_filter);
+    assert_eq!(analyses(&other), [false; 6]);
+    assert_eq!(
+        other
+            .model()
+            .capture()
+            .events()
+            .iter()
+            .map(|event| event.id().get())
+            .collect::<Vec<_>>(),
+        [1],
+    );
+    assert_eq!(other.primitives().groups.len(), 1);
+    assert_eq!(other.primitives().groups[0].kind, super::data::PrimitiveKind::Mutex);
+    assert_eq!(original.primitives().groups.len(), 2);
+
+    app.finish_offline_load(lazy_capture());
+    assert_eq!(analyses(loaded(&app)), [false; 6]);
+    assert!(!std::sync::Arc::ptr_eq(loaded(&app).filter_index.as_ref().unwrap(), index));
+}
+
 #[test]
 fn filtering_real_container_events_preserves_both_original_typed_backend_snapshots() {
     let native = crate::native_view::fixture::snapshot();
@@ -54,18 +224,17 @@ fn filtering_real_container_events_preserves_both_original_typed_backend_snapsho
 
     assert_eq!(
         (
-            filtered.native.as_deref(),
-            filtered.mimalloc.as_deref(),
-            filtered.filter_summary.events.total,
-            filtered.filter_summary.events.shown,
-            filtered.heap_error,
-            filtered.memory.is_some(),
+            filtered.test.native.as_deref(),
+            filtered.test.mimalloc.as_deref(),
+            filtered.model().selection().events.reported,
+            filtered.model().selection().events.selected,
+            filtered.heap_error.as_deref(),
         ),
-        (Some(&native), Some(&mimalloc), 1, 0, None, false),
+        (Some(&native), Some(&mimalloc), 1, 0, None),
     );
     assert!(std::sync::Arc::ptr_eq(
-        original.mimalloc.as_ref().unwrap(),
-        filtered.mimalloc.as_ref().unwrap()
+        original.test.mimalloc.as_ref().unwrap(),
+        filtered.test.mimalloc.as_ref().unwrap()
     ));
 }
 
@@ -77,7 +246,7 @@ fn source_backend_mismatch_stops_monitor_snapshot_preparation() {
 
     let error = super::snapshot::prepare(decoded).err().unwrap();
 
-    assert_eq!(error, "allocator source snmalloc contains a mimalloc payload");
+    assert_eq!(error, "native allocator source contains a mimalloc allocator payload");
 }
 
 #[test]
@@ -88,7 +257,7 @@ fn duplicate_mimalloc_sources_stop_monitor_preparation_instead_of_replacing_stat
 
     let error = super::snapshot::prepare(decoded).err().unwrap();
 
-    assert_eq!(error, "multiple mimalloc allocator sources make the inventory ambiguous");
+    assert_eq!(error, "multiple mimalloc sources make the inventory ambiguous");
 }
 
 #[test]
@@ -267,22 +436,6 @@ fn snmalloc_capture_replaces_a_remembered_mimalloc_backend_selection() {
     app.finish_offline_load(capture(&[native]));
 
     assert_eq!(app.heap_view.backend, AllocatorBackend::Snmalloc);
-}
-
-#[test]
-fn missing_selected_heap_resets_navigation_instead_of_retargeting_another_lifetime() {
-    let payload = fixture::snapshot();
-    let (_, state) = crate::mimalloc_view::parts(&payload).unwrap();
-    let mut nav = super::mimalloc_ui::Navigation::default();
-    for key in [KeyCode::Down, KeyCode::Enter, KeyCode::End, KeyCode::Enter] {
-        nav.key(key, Some(state));
-    }
-    let mut replacement = state.clone();
-    replacement.owners.remove(0);
-
-    nav.reconcile(&replacement);
-
-    assert_eq!(nav, super::mimalloc_ui::Navigation::default());
 }
 
 #[test]

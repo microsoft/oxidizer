@@ -31,7 +31,8 @@ async fn main() -> Result<(), ohno::AppError> {
             .build()
     });
 
-    let client = HttpClient::builder_fake(fake_handler, FakeDeps::default())
+    // The sink prints the request events.
+    let client = HttpClient::builder_fake(fake_handler, FakeDeps::with_clock(&tick::Clock::new_frozen(), utils::print_sink()))
         .standard_pipeline(|pipeline, _context| {
             pipeline
                 // Increase the total timeout.

@@ -137,7 +137,7 @@ fn report_duplicate_markers(fields: &[AstField], errors: &mut Errors) {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod core_selection_tests {
     use syn::parse_quote;
 
     use super::select_core;
@@ -145,7 +145,7 @@ mod gamma_survivor_tests {
     use crate::diagnostics::Errors;
 
     #[test]
-    fn gamma_survivor_generated_core_occupies_the_marker_slot() {
+    fn generated_core_occupies_the_marker_slot() {
         let marker = crate::marker::generated_marker();
         let input = syn::parse2(quote::quote!(struct Example {
             #[error] original: Alias,
@@ -159,7 +159,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_core_selection_returns_exact_index_or_none() {
+    fn core_selection_returns_exact_index_or_none() {
         for (input, expected) in [
             (
                 parse_quote!(

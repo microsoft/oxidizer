@@ -178,6 +178,20 @@ pub enum ObservationSource {
     Unavailable,
 }
 
+impl ObservationSource {
+    /// Short display label for the observation source.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Unobserved => "Unobserved",
+            Self::Published => "Published",
+            Self::IdleInspection => "Idle inspection",
+            Self::Busy => "Busy",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
 /// A persistent native endpoint, including endpoints that never recorded events.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Owner {

@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use bytesbuf::mem::OpaqueMemory;
@@ -35,7 +36,7 @@ pub(crate) struct WinHttpTransport {
 
 impl WinHttpTransport {
     pub(crate) fn new(inputs: TransportInputs, bindings: BindingsFacade) -> Self {
-        let telemetry = Telemetry::new(inputs.sink);
+        let telemetry = Telemetry::new(inputs.sink, inputs.runtime, inputs.transport, inputs.client_name);
         let state = match WinHttpSession::new(bindings, &inputs.options) {
             Ok(session) => TransportState::Ready(Box::new(ReadyTransport {
                 session: Arc::new(session),
@@ -155,6 +156,9 @@ pub(crate) struct TransportInputs {
     pub(crate) clock: Clock,
     pub(crate) memory: OpaqueMemory,
     pub(crate) sink: Sink,
+    pub(crate) runtime: Cow<'static, str>,
+    pub(crate) transport: Cow<'static, str>,
+    pub(crate) client_name: Cow<'static, str>,
     pub(crate) options: TransportOptions,
     pub(crate) tls: WinHttpTlsConfig,
 }
@@ -169,7 +173,7 @@ mod tests {
     use std::time::Duration;
 
     use bytesbuf::BytesView;
-    use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+    use bytesbuf::mem::OpaqueMemory;
     use fetch::options::TransportOptions;
     use fetch::{HttpBodyBuilder, HttpError, HttpRequest, HttpRequestBuilder, Recovery, RecoveryInfo};
     use layered::Service;
@@ -333,7 +337,7 @@ mod tests {
         let closes = Arc::new(AtomicUsize::new(0));
         let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Body, 0);
         let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
-        let body_builder = HttpBodyBuilder::new(OpaqueMemory::new(GlobalPool::new()), &clock());
+        let body_builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock());
         let body_error = HttpError::unavailable("upload stream failed").with_request(request("https://unrelated.example/attached-by-body"));
         let body = body_builder.stream(futures::stream::iter([Err::<BytesView, _>(body_error)]));
         let mut input = http::Request::builder()
@@ -370,7 +374,7 @@ mod tests {
         let closes = Arc::new(AtomicUsize::new(0));
         let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Send, 0);
         let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
-        let memory = OpaqueMemory::new(GlobalPool::new());
+        let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
         let body_builder = HttpBodyBuilder::new(memory.clone(), &clock());
         let body = body_builder.stream(futures::stream::iter([Ok(BytesView::copied_from_slice(b"streaming", &memory))]));
         let mut input = http::Request::builder()
@@ -416,7 +420,7 @@ mod tests {
         let closes = Arc::new(AtomicUsize::new(0));
         let bindings = upload_failure_bindings(&context, Arc::clone(&closes), UploadFailure::Write, 10);
         let transport = WinHttpTransport::new(inputs(sink), BindingsFacade::mock(Arc::new(bindings)));
-        let body_builder = HttpBodyBuilder::new(OpaqueMemory::new(GlobalPool::new()), &clock());
+        let body_builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock());
         let mut input = http::Request::builder()
             .method(http::Method::POST)
             .uri("https://example.com/upload")
@@ -472,11 +476,18 @@ mod tests {
         assert_eq!(
             processor.events(),
             [
-                ExpectedEvent::without_severity("fetch.winhttp.request.accepted").metric(),
+                ExpectedEvent::without_severity("fetch.winhttp.request.accepted")
+                    .dimension("fetch.runtime", "my-runtime")
+                    .dimension("fetch.transport", "my-transport")
+                    .dimension("http.client.name", "books")
+                    .metric(),
                 ExpectedEvent::new("fetch.winhttp.request.error", Severity::Error)
                     .body("WinHTTP transport request failed")
                     .dimension("winhttp.connect.duration", 0.25_f64)
                     .dimension("winhttp.connection.fresh", true)
+                    .dimension("fetch.runtime", "my-runtime")
+                    .dimension("fetch.transport", "my-transport")
+                    .dimension("http.client.name", "books")
                     .metric(),
             ]
         );
@@ -566,20 +577,22 @@ mod tests {
     }
 
     fn inputs_with_clock(sink: Sink, clock: Clock) -> TransportInputs {
-        let memory = OpaqueMemory::new(GlobalPool::new());
-
+        let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
         TransportInputs {
             body_builder: HttpBodyBuilder::new(memory.clone(), &clock),
             clock,
             memory,
             sink,
+            runtime: "my-runtime".into(),
+            transport: "my-transport".into(),
+            client_name: "books".into(),
             options: TransportOptions::default(),
             tls: WinHttpTlsConfig::default(),
         }
     }
 
     fn request(uri: &str) -> HttpRequest {
-        let body_builder = HttpBodyBuilder::new(OpaqueMemory::new(GlobalPool::new()), &clock());
+        let body_builder = HttpBodyBuilder::new(crate::testing::MEMORY.clone(), &clock());
         HttpRequestBuilder::new(&body_builder).get(uri).build().unwrap()
     }
 

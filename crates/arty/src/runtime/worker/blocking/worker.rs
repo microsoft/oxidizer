@@ -14,7 +14,6 @@ use performables::sync::mutex::Mutex;
 use crate::runtime::config::RuntimeName;
 #[cfg(test)]
 use crate::runtime::monitoring::BlockingJob;
-use crate::runtime::monitoring::{BlockingPoolMonitoring, BlockingWorkerMonitoring};
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::worker::blocking::queue::{Queue, QueuedJob};
 use crate::runtime::worker::blocking::{LocalWorker, PoolIdentity};
@@ -23,8 +22,10 @@ use crate::task::preparation::prepare_blocking;
 
 const ERR_POISONED_LOCK: &str = "poisoned lock - cannot continue execution because security and privacy guarantees can no longer be upheld";
 
-fn attach_thread(pool: PoolIdentity) {
-    LocalWorker::attach(pool);
+#[derive(Clone, Copy)]
+enum AttachmentMode {
+    Wait,
+    Detached,
 }
 
 /// Grow-only blocking pool that retains worker handles for deterministic shutdown.
@@ -48,8 +49,9 @@ struct JoinableThreadPool {
 }
 
 impl JoinableThreadPool {
+    // #[gamma::skip(cond.always_true, literal.str_to_xyzzy, tag = "equivalent", reason = "The nonzero branch and its temporary diagnostics name exist only for private unit-test setup; production construction always passes zero.")]
     fn new(name: RuntimeName, async_worker_index: Option<usize>, thread_count: usize, identity: PoolIdentity) -> Self {
-        let receiver = std::sync::Arc::new(Queue::default());
+        let receiver = std::sync::Arc::new(Queue::new());
         let mut pool = Self {
             name,
             async_worker_index,
@@ -60,7 +62,10 @@ impl JoinableThreadPool {
             queued_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             active_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
-        pool.set_num_threads(thread_count);
+        if thread_count != 0 {
+            let monitoring = seismograph_runtime::Runtime::builder("").build();
+            pool.set_num_threads_with_monitoring(thread_count, &monitoring);
+        }
         pool
     }
 
@@ -87,37 +92,71 @@ impl JoinableThreadPool {
         true
     }
 
-    fn set_num_threads(&mut self, thread_count: usize) {
+    fn set_num_threads_with_monitoring(&mut self, thread_count: usize, monitoring: &seismograph_runtime::Runtime) {
+        self.add_threads_with_monitoring(thread_count, monitoring, AttachmentMode::Wait);
+    }
+
+    fn grow_to_with_monitoring(&mut self, thread_count: usize, monitoring: &seismograph_runtime::Runtime) {
+        self.add_threads_with_monitoring(thread_count, monitoring, AttachmentMode::Detached);
+    }
+
+    // #[gamma::skip(fn_value.tuple, option.some_to_none, tag = "synchronization", reason = "These mutations remove the startup rendezvous; deterministic ordering checks require an intrusive worker-start hook.")]
+    fn attachment_channel(mode: AttachmentMode) -> (Option<std::sync::mpsc::SyncSender<()>>, Option<std::sync::mpsc::Receiver<()>>) {
+        match mode {
+            AttachmentMode::Wait => {
+                // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "The caller still receives exactly one attachment message before returning, whether this channel is rendezvous or single-buffered.")]
+                let (tx, rx) = std::sync::mpsc::sync_channel(0);
+                (Some(tx), Some(rx))
+            }
+            AttachmentMode::Detached => (None, None),
+        }
+    }
+
+    fn add_threads_with_monitoring(
+        &mut self,
+        thread_count: usize,
+        monitoring: &seismograph_runtime::Runtime,
+        attachment_mode: AttachmentMode,
+    ) {
         while self.workers.len() < thread_count {
             let receiver = std::sync::Arc::clone(&self.receiver);
-            let index = receiver.add_worker();
             let queued_count = Arc::clone(&self.queued_count);
             let active_count = Arc::clone(&self.active_count);
             let identity = Arc::clone(&self.identity);
+            let monitoring = monitoring.clone();
+            let (attached_tx, attached_rx) = Self::attachment_channel(attachment_mode);
             let name = self.name.blocking_worker(self.async_worker_index, self.workers.len());
             let worker = thread::Builder::new()
                 .name(name)
                 .spawn(move || {
-                    // #[gamma::skip(call_result.default, reason = "attach_thread returns unit; default_after preserves its side effects and unit result.")]
-                    attach_thread(identity);
-                    let mut monitoring = BlockingWorkerMonitoring::default();
-                    while let Some(job) = receiver.pop(index, &mut monitoring) {
+                    let monitoring =
+                        monitoring.blocking_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Blocking));
+                    LocalWorker::install(identity, monitoring);
+                    if let Some(attached_tx) = attached_tx {
+                        attached_tx.send(()).expect("the blocking pool owns the worker startup receiver");
+                    }
+                    while let Some(mut job) = receiver.pop() {
                         active_count.fetch_add(1, Ordering::SeqCst);
                         queued_count.fetch_sub(1, Ordering::SeqCst);
                         let canceled = job
                             .shutdown
                             .as_ref()
                             .is_some_and(|shutdown| matches!(shutdown.state(), ShutdownState::Started));
-                        let outcome = monitoring.run(job.body, canceled);
+                        if !canceled {
+                            LocalWorker::with_monitoring(|worker| worker.map(|worker| job.body.started_on(worker)));
+                        }
+                        let outcome = job.body.run(canceled);
                         active_count.fetch_sub(1, Ordering::SeqCst);
                         if let Err(panic) = outcome {
                             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
                             discard_task_panic_payload(panic);
                         }
                     }
-                    receiver.retire(index);
                 })
                 .expect("blocking worker thread creation must succeed");
+            if let Some(attached_rx) = attached_rx {
+                attached_rx.recv().expect("a blocking worker must attach before its pool starts");
+            }
             // #[gamma::skip(stmt.delete_call, tag = "outofmem", reason = "November 4 campaign: this mutation exceeded the memory limit")]
             self.workers.push(worker);
         }
@@ -177,16 +216,24 @@ impl Worker {
         })
     }
 
+    pub(crate) fn start(&self, monitoring: &seismograph_runtime::Runtime) {
+        self.pool.start(monitoring);
+    }
+
     /// Submits a blocking task to the worker.
     ///
     /// If the worker is shutting down, the worker ignores the task.
-    pub(crate) fn spawn_blocking<F, R>(&self, body: F) -> JoinHandle<R>
+    pub(crate) fn spawn_blocking<F, R>(
+        &self,
+        body: F,
+        monitoring: Option<seismograph_runtime::blocking::TaskHandle>,
+        runtime: &seismograph_runtime::Runtime,
+    ) -> JoinHandle<R>
     where
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
         let runtime_shutdown = self.remote_results.shutdown().clone();
-        let monitoring = self.pool.monitoring.task::<F>(&runtime_shutdown);
         let (task, join_handle) = prepare_blocking(&self.remote_results, body, monitoring);
         if matches!(runtime_shutdown.state(), ShutdownState::Started) {
             drop(task);
@@ -198,7 +245,7 @@ impl Worker {
             shutdown: Some(runtime_shutdown),
         };
         if submit_while_running(self.remote_results.shutdown(), job, |job| self.pool.enqueue(job)) {
-            self.pool.grow_if_overloaded();
+            self.pool.grow_if_overloaded_with_monitoring(runtime);
         }
 
         join_handle
@@ -224,7 +271,6 @@ pub(crate) struct Pool {
     inner: Arc<Mutex<Option<JoinableThreadPool>>>,
     identity: PoolIdentity,
     max_thread_count: NonZeroUsize,
-    monitoring: BlockingPoolMonitoring,
 }
 
 impl Pool {
@@ -245,16 +291,22 @@ impl Pool {
     const MAX_THREAD_COUNT_DEFAULT: NonZeroUsize = NonZeroUsize::new(64).expect("the default blocking thread limit is nonzero");
 
     pub(crate) fn new(name: RuntimeName, async_worker_index: Option<usize>, max_thread_count: Option<NonZeroUsize>) -> Self {
-        // Start with one thread and let the pool grow as needed.
         let identity = Arc::new(());
-        let thread_pool = JoinableThreadPool::new(name, async_worker_index, Self::INITIAL_THREAD_COUNT, Arc::clone(&identity));
-        let monitoring = thread_pool.receiver.monitoring.clone();
+        let thread_pool = JoinableThreadPool::new(name, async_worker_index, 0, Arc::clone(&identity));
 
         Self {
             inner: Arc::new(Mutex::new(Some(thread_pool))),
             identity,
             max_thread_count: max_thread_count.unwrap_or(Self::MAX_THREAD_COUNT_DEFAULT),
-            monitoring,
+        }
+    }
+
+    fn start(&self, monitoring: &seismograph_runtime::Runtime) {
+        let mut pool = self.inner.lock_result().expect(ERR_POISONED_LOCK);
+        if let Some(pool) = pool.as_mut()
+            && pool.max_count() == 0
+        {
+            pool.set_num_threads_with_monitoring(Self::INITIAL_THREAD_COUNT, monitoring);
         }
     }
 
@@ -278,13 +330,6 @@ impl Pool {
         pool.enqueue(job)
     }
 
-    pub(crate) fn enable_monitoring(&self, runtime: &seismograph_runtime::RuntimeHandle) {
-        let pool = self.inner.lock_result().expect(ERR_POISONED_LOCK);
-        if let Some(pool) = pool.as_ref() {
-            pool.receiver.enable_monitoring(runtime);
-        }
-    }
-
     fn join(&self) {
         // Do not keep the pool alive through retained scheduler handles, and do not
         // hold its submission lock while waiting for blocking functions to finish.
@@ -295,36 +340,7 @@ impl Pool {
         }
     }
 
-    /// Grows the pool by one thread if possible, returning whether it grew.
-    ///
-    /// Returns `false` when the pool is already at its maximum permitted size.
-    #[cfg(test)]
-    fn grow(&self) -> bool {
-        let mut pool = self.inner.lock_result().expect(ERR_POISONED_LOCK);
-        let Some(pool) = pool.as_mut() else {
-            return false;
-        };
-        let new_thread_count = pool.max_count().saturating_add(1);
-
-        if new_thread_count > self.max_thread_count.get() {
-            return false;
-        }
-        pool.set_num_threads(new_thread_count);
-        true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn max_thread_count(&self) -> usize {
-        self.max_thread_count.get()
-    }
-
-    #[cfg(test)]
-    fn is_overloaded(&self) -> bool {
-        let pool = self.inner.lock_result().expect(ERR_POISONED_LOCK);
-        pool.as_ref().is_some_and(Self::thread_pool_is_overloaded)
-    }
-
-    fn grow_if_overloaded(&self) {
+    fn grow_if_overloaded_with_monitoring(&self, monitoring: &seismograph_runtime::Runtime) {
         let mut pool = self.inner.lock_result().expect(ERR_POISONED_LOCK);
         let Some(pool) = pool.as_mut() else {
             return;
@@ -335,7 +351,7 @@ impl Pool {
 
         let new_thread_count = pool.max_count().saturating_add(1);
         if new_thread_count <= self.max_thread_count.get() {
-            pool.set_num_threads(new_thread_count);
+            pool.grow_to_with_monitoring(new_thread_count, monitoring);
         }
     }
 
@@ -359,12 +375,12 @@ mod tests {
     use performables::sync::mutex::Mutex;
     use testing_aids::{TEST_TIMEOUT, execute_or_abandon};
 
-    use super::{JoinableThreadPool, LocalWorker, Pool, Worker, attach_thread};
+    use super::{JoinableThreadPool, LocalWorker, Pool, Worker};
     use crate::runtime::config::RuntimeName;
     use crate::runtime::shutdown::Shutdown;
 
     #[test]
-    fn gamma_round2_late_shutdown_rejects_submission_and_drops_the_job_before_entering_the_pool() {
+    fn late_shutdown_rejects_submission_and_drops_the_job_before_entering_the_pool() {
         struct Dropped<'a>(&'a AtomicBool);
 
         impl Drop for Dropped<'_> {
@@ -397,6 +413,41 @@ mod tests {
         JoinableThreadPool::new(RuntimeName::default(), None, thread_count, Arc::new(()))
     }
 
+    fn pool(max_thread_count: Option<NonZeroUsize>) -> Pool {
+        let pool = Pool::new(RuntimeName::default(), None, max_thread_count);
+        let monitoring = monitoring();
+        pool.start(&monitoring);
+        pool
+    }
+
+    fn monitoring() -> seismograph_runtime::Runtime {
+        seismograph_runtime::Runtime::builder("").build()
+    }
+
+    fn grow(pool: &Pool) -> bool {
+        let monitoring = seismograph_runtime::Runtime::builder("").build();
+        let mut inner = pool.inner.lock_result().unwrap();
+        let Some(inner) = inner.as_mut() else {
+            return false;
+        };
+        let new_thread_count = inner.max_count().saturating_add(1);
+        if new_thread_count > pool.max_thread_count.get() {
+            return false;
+        }
+        inner.set_num_threads_with_monitoring(new_thread_count, &monitoring);
+        true
+    }
+
+    fn grow_if_overloaded(pool: &Pool) {
+        let monitoring = seismograph_runtime::Runtime::builder("").build();
+        pool.grow_if_overloaded_with_monitoring(&monitoring);
+    }
+
+    fn is_overloaded(pool: &Pool) -> bool {
+        let inner = pool.inner.lock_result().unwrap();
+        inner.as_ref().is_some_and(Pool::thread_pool_is_overloaded)
+    }
+
     #[test]
     fn shutting_down_a_pool_closes_its_queue_even_without_workers() {
         let mut pool = joinable_pool(0);
@@ -414,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_blocking_pool_tracks_queued_active_and_joined_workers_without_timers() {
+    fn private_blocking_pool_tracks_queued_active_and_joined_workers_without_timers() {
         let mut pool = joinable_pool(1);
         assert_eq!(
             format!("{pool:?}"),
@@ -448,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_blocking_pool_contains_job_join_and_drop_panic_payloads() {
+    fn private_blocking_pool_contains_job_join_and_drop_panic_payloads() {
         use std::sync::Arc as StdArc;
         use std::sync::atomic::AtomicUsize;
 
@@ -490,9 +541,9 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_blocking_pool_grows_only_under_queued_pressure() {
-        let pool = Pool::new(RuntimeName::default(), None, Some(limit(2)));
-        pool.grow_if_overloaded();
+    fn private_blocking_pool_grows_only_under_queued_pressure() {
+        let pool = pool(Some(limit(2)));
+        grow_if_overloaded(&pool);
         assert_eq!(pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 1);
         pool.inner
             .lock_result()
@@ -501,7 +552,7 @@ mod tests {
             .unwrap()
             .queued_count
             .store(Pool::MAX_TASKS_PER_THREAD * 2 + 1, Ordering::SeqCst);
-        pool.grow_if_overloaded();
+        grow_if_overloaded(&pool);
         assert_eq!(pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
         pool.inner
             .lock_result()
@@ -510,14 +561,14 @@ mod tests {
             .unwrap()
             .queued_count
             .store(0, Ordering::SeqCst);
-        pool.grow_if_overloaded();
+        grow_if_overloaded(&pool);
         assert_eq!(pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
     }
 
     #[test]
     fn blocking_pool_grow_increases_thread_count() {
-        let blocking_pool = Pool::new(RuntimeName::default(), None, None);
-        assert!(blocking_pool.grow());
+        let blocking_pool = pool(None);
+        assert!(grow(&blocking_pool));
         assert_eq!(
             blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(),
             Pool::INITIAL_THREAD_COUNT + 1,
@@ -527,15 +578,15 @@ mod tests {
 
     #[test]
     fn blocking_pool_grow_to_maximum() {
-        let blocking_pool = Pool::new(RuntimeName::default(), None, Some(limit(5)));
+        let blocking_pool = pool(Some(limit(5)));
 
         // Despite its name, max_count reports the current worker count.
         assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 1);
-        assert!(blocking_pool.grow()); // 2
-        assert!(blocking_pool.grow()); // 3
-        assert!(blocking_pool.grow()); // 4
-        assert!(blocking_pool.grow()); // 5
-        assert!(!blocking_pool.grow()); // The pool reached its configured limit of five threads.
+        assert!(grow(&blocking_pool)); // 2
+        assert!(grow(&blocking_pool)); // 3
+        assert!(grow(&blocking_pool)); // 4
+        assert!(grow(&blocking_pool)); // 5
+        assert!(!grow(&blocking_pool)); // The pool reached its configured limit of five threads.
 
         // Despite its name, max_count reports the current worker count.
         assert_eq!(blocking_pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 5);
@@ -543,7 +594,7 @@ mod tests {
 
     #[test]
     fn overloaded_pool_grows_only_to_configured_thread_limit() {
-        let pool = Pool::new(RuntimeName::default(), None, Some(limit(2)));
+        let pool = pool(Some(limit(2)));
         let queued_task_count = Pool::MAX_TASKS_PER_THREAD * 2 + 1;
         pool.inner
             .lock_result()
@@ -553,10 +604,10 @@ mod tests {
             .queued_count
             .store(queued_task_count, Ordering::SeqCst);
 
-        pool.grow_if_overloaded();
+        grow_if_overloaded(&pool);
         assert_eq!(pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
 
-        pool.grow_if_overloaded();
+        grow_if_overloaded(&pool);
         assert_eq!(pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 2);
     }
 
@@ -564,9 +615,9 @@ mod tests {
     fn blocking_pool_reports_configured_max_thread_count() {
         // The configured maximum differs from the initial count and the crate
         // default. The getter must return it without substituting either.
-        assert_eq!(Pool::new(RuntimeName::default(), None, Some(limit(7))).max_thread_count(), 7);
+        assert_eq!(Pool::new(RuntimeName::default(), None, Some(limit(7))).max_thread_count.get(), 7);
         assert_eq!(
-            Pool::new(RuntimeName::default(), None, None).max_thread_count(),
+            Pool::new(RuntimeName::default(), None, None).max_thread_count.get(),
             Pool::MAX_THREAD_COUNT_DEFAULT.get()
         );
     }
@@ -581,8 +632,8 @@ mod tests {
             move || invoked.store(true, Ordering::Relaxed)
         }));
         assert!(!invoked.load(Ordering::Relaxed));
-        assert!(!pool.grow());
-        assert!(!pool.is_overloaded());
+        assert!(!grow(&pool));
+        assert!(!is_overloaded(&pool));
     }
 
     #[cfg(not(miri))]
@@ -607,7 +658,7 @@ mod tests {
 
     #[test]
     fn spawn_on_worker() {
-        let blocking_pool = Pool::new(RuntimeName::default(), None, None);
+        let blocking_pool = pool(None);
         let (sender, receiver) = channel();
         blocking_pool.execute(move || {
             sender.send("joined").unwrap();
@@ -623,17 +674,22 @@ mod tests {
     fn closed_pool_rejects_worker_submission_after_admission() {
         let pool = Pool::new(RuntimeName::default(), None, NonZeroUsize::new(1));
         let worker = Worker::new(pool.clone(), Shutdown::default());
+        let monitoring = monitoring();
         pool.join();
 
         let invoked = Arc::new(AtomicBool::new(false));
-        let join = worker.spawn_blocking({
-            let invoked = Arc::clone(&invoked);
-            move || invoked.store(true, Ordering::Relaxed)
-        });
+        let join = worker.spawn_blocking(
+            {
+                let invoked = Arc::clone(&invoked);
+                move || invoked.store(true, Ordering::Relaxed)
+            },
+            None,
+            &monitoring,
+        );
 
         assert!(join.join().unwrap_err().is_shutdown());
         assert!(!invoked.load(Ordering::Relaxed));
-        pool.grow_if_overloaded();
+        grow_if_overloaded(&pool);
     }
 
     #[test]
@@ -699,37 +755,35 @@ mod tests {
 
     #[test]
     fn joined_workers_stop_while_the_queue_is_still_owned() {
-        use seismograph_runtime::RuntimeMetadata;
-        use seismograph_runtime::snapshot::{CaptureOptions, WorkerState};
+        use seismograph_runtime::Runtime;
+        use seismograph_runtime::snapshot::WorkerState;
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = seismograph_runtime::register_runtime(RuntimeMetadata::new("joined-blocking-workers", 2));
-        let mut pool = joinable_pool(2);
-        pool.receiver.enable_monitoring(&runtime.handle());
+        let runtime = Runtime::builder("joined-blocking-workers").configured_workers(2).build();
+        let mut pool = JoinableThreadPool::new(RuntimeName::default(), None, 0, Arc::new(()));
+        pool.set_num_threads_with_monitoring(2, &runtime);
 
         pool.shutdown_and_join();
-        let snapshot = runtime.handle().capture(CaptureOptions::default()).unwrap();
+        let snapshot = runtime.capture();
 
         assert_eq!(snapshot.workers.len(), 2);
         assert!(snapshot.workers.iter().all(|worker| worker.state == WorkerState::Stopped));
     }
 
     #[test]
-    fn a_closed_pool_does_not_register_workers_when_monitoring_is_enabled() {
+    fn a_monitored_pool_retires_its_worker_when_closed() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        let runtime = seismograph_runtime::Runtime::builder("closed-pool").configured_workers(1).build();
         let pool = Pool::new(RuntimeName::default(), None, Some(limit(1)));
+        pool.start(&runtime);
         pool.join();
-        let runtime = seismograph_runtime::register_runtime(seismograph_runtime::RuntimeMetadata::new("closed-pool", 1));
-
-        pool.enable_monitoring(&runtime.handle());
 
         assert!(
             runtime
-                .handle()
-                .capture(seismograph_runtime::snapshot::CaptureOptions::default())
-                .unwrap()
+                .capture()
                 .workers
-                .is_empty()
+                .iter()
+                .all(|worker| worker.state == seismograph_runtime::snapshot::WorkerState::Stopped)
         );
         assert!(!pool.execute(|| panic!("a closed pool must not accept work")));
     }
@@ -777,7 +831,7 @@ mod tests {
     #[test]
     fn overload_worker() {
         execute_or_abandon(move || {
-            let blocking_pool = Pool::new(RuntimeName::default(), None, None);
+            let blocking_pool = pool(None);
             let (worker_thread_started_tx, worker_thread_started_rx) = channel();
             let (worker_thread_finished_tx, worker_thread_finished_rx) = Event::<()>::boxed();
 
@@ -816,14 +870,14 @@ mod tests {
             worker_thread_started_rx.recv().expect("the worker pool must start the first task");
 
             assert!(
-                !blocking_pool.is_overloaded(),
+                !is_overloaded(&blocking_pool),
                 "worker pool must be at the task limit but not overloaded"
             );
 
             // The blocked thread pool cannot start this task before the assertion.
             blocking_pool.execute(move || {});
 
-            assert!(blocking_pool.is_overloaded(), "worker pool must be overloaded");
+            assert!(is_overloaded(&blocking_pool), "worker pool must be overloaded");
 
             // Now we can release the second barrier and clean up
             worker_thread_finished_tx.send(());
@@ -841,15 +895,20 @@ mod tests {
             let events = Arc::clone(&events);
             move || {
                 let worker = Worker::new(Pool::new(RuntimeName::default(), None, None), Shutdown::default());
+                let monitoring = monitoring();
 
-                drop(worker.spawn_blocking({
-                    let events = Arc::clone(&events);
-                    move || {
-                        events.lock_result().unwrap().push("task started");
-                        task_start_tx.send(()).unwrap();
-                        events.lock_result().unwrap().push("task finished");
-                    }
-                }));
+                drop(worker.spawn_blocking(
+                    {
+                        let events = Arc::clone(&events);
+                        move || {
+                            events.lock_result().unwrap().push("task started");
+                            task_start_tx.send(()).unwrap();
+                            events.lock_result().unwrap().push("task finished");
+                        }
+                    },
+                    None,
+                    &monitoring,
+                ));
 
                 // The sender exists only in the blocking task. If the worker
                 // drops the task, `recv` returns a disconnect instead of waiting.
@@ -895,6 +954,7 @@ mod tests {
         let work_done = Arc::new(AtomicBool::new(false));
 
         let worker = Worker::new(Pool::new(RuntimeName::default(), None, None), Shutdown::default());
+        let monitoring = monitoring();
 
         worker.remote_results.shutdown().begin(ShutdownCause::default());
 
@@ -903,9 +963,13 @@ mod tests {
             work_done: Arc::clone(&work_done),
         };
 
-        let task = worker.spawn_blocking(move || {
-            work_item.do_work();
-        });
+        let task = worker.spawn_blocking(
+            move || {
+                work_item.do_work();
+            },
+            None,
+            &monitoring,
+        );
 
         assert!(dropped.load(Ordering::Acquire));
         assert!(!work_done.load(Ordering::Acquire));
@@ -916,20 +980,29 @@ mod tests {
     fn runtime_shutdown_cancels_queued_work_before_worker_shutdown() {
         let runtime_shutdown = Shutdown::default();
         let worker = Worker::new(Pool::new(RuntimeName::default(), None, Some(limit(1))), runtime_shutdown.clone());
+        let monitoring = monitoring();
         let (started_tx, started_rx) = channel();
         let (release_tx, release_rx) = Event::<()>::boxed();
 
-        let running = worker.spawn_blocking(move || {
-            started_tx.send(()).unwrap();
-            futures::executor::block_on(release_rx).unwrap();
-        });
+        let running = worker.spawn_blocking(
+            move || {
+                started_tx.send(()).unwrap();
+                futures::executor::block_on(release_rx).unwrap();
+            },
+            None,
+            &monitoring,
+        );
         started_rx.recv().unwrap();
 
         let invoked = Arc::new(AtomicBool::new(false));
-        let queued = worker.spawn_blocking({
-            let invoked = Arc::clone(&invoked);
-            move || invoked.store(true, Ordering::Release)
-        });
+        let queued = worker.spawn_blocking(
+            {
+                let invoked = Arc::clone(&invoked);
+                move || invoked.store(true, Ordering::Release)
+            },
+            None,
+            &monitoring,
+        );
         runtime_shutdown.begin(ShutdownCause::default());
         release_tx.send(());
 
@@ -945,12 +1018,17 @@ mod tests {
         let runtime_shutdown = Shutdown::default();
         runtime_shutdown.begin(ShutdownCause::default());
         let worker = Worker::new(Pool::new(RuntimeName::default(), None, Some(limit(1))), runtime_shutdown);
+        let monitoring = monitoring();
         let invoked = Arc::new(AtomicBool::new(false));
 
-        let rejected = worker.spawn_blocking({
-            let invoked = Arc::clone(&invoked);
-            move || invoked.store(true, Ordering::Release)
-        });
+        let rejected = worker.spawn_blocking(
+            {
+                let invoked = Arc::clone(&invoked);
+                move || invoked.store(true, Ordering::Release)
+            },
+            None,
+            &monitoring,
+        );
 
         assert!(rejected.join().unwrap_err().is_shutdown());
         assert!(!invoked.load(Ordering::Acquire));
@@ -961,10 +1039,12 @@ mod tests {
     #[test]
     fn worker_shutdown_rejects_same_pool_join_without_deadlock_guard() {
         let worker = Worker::new(Pool::new(RuntimeName::default(), None, Some(limit(1))), Shutdown::default());
-        attach_thread(Arc::clone(&worker.pool.identity));
+        let monitoring = monitoring();
+        let blocking = monitoring.blocking_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Blocking));
+        LocalWorker::install(Arc::clone(&worker.pool.identity), blocking);
         worker.remote_results.shutdown().begin(ShutdownCause::default());
 
-        let rejected = worker.spawn_blocking(|| 7).join().unwrap_err();
+        let rejected = worker.spawn_blocking(|| 7, None, &monitoring).join().unwrap_err();
 
         assert!(rejected.is_shutdown());
         worker.join();

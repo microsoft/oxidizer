@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover certificate parsing and platform TLS FFI")]
-    fn november4_native_roots_are_applied_to_the_materialized_connector() {
+    fn native_roots_are_applied_to_the_materialized_connector() {
         let certificate = native_tls::Certificate::from_pem(TEST_CERT_PEM).unwrap();
         let expected = certificate.to_der().unwrap();
         let options = NativeTlsOptions {
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover connector construction and platform TLS FFI")]
-    fn november4_native_connector_build_failure_is_returned_without_panicking() {
+    fn native_connector_build_failure_is_returned_without_panicking() {
         let (result, observed) = calls::record(true, || {
             NativeTlsOptions::new().build(&TlsBackendBuilder::new(), &SharedOptions::default())
         });
@@ -318,7 +318,7 @@ BqPhJRu3mmiSimquZzZdlYs=\n\
 
     #[test]
     #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn november4_native_identity_reencodes_each_certificate_with_its_required_label() {
+    fn native_identity_reencodes_each_certificate_with_its_required_label() {
         let mut certificates = TEST_CERT_PEM.to_vec();
         certificates.extend_from_slice(TEST_CERT_PEM);
         let identity = ClientIdentity::from_pem(&certificates, TEST_KEY_PEM).unwrap();
@@ -330,33 +330,29 @@ BqPhJRu3mmiSimquZzZdlYs=\n\
 
     #[test]
     #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn gamma_round2_native_identity_accepts_the_existing_certificate_and_key_fixture() {
+    fn native_identity_accepts_the_existing_certificate_and_key_fixture() {
         let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).unwrap();
         identity.build_native_identity().unwrap();
     }
 
     #[test]
-    #[cfg(windows)]
     #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn gamma_round2_windows_connector_retains_protocol_alpn_and_identity() {
+    fn connector_builder_receives_protocol_alpn_and_identity() {
         let identity = ClientIdentity::from_pem(TEST_CERT_PEM, TEST_KEY_PEM).unwrap();
         let tls = TlsOptions::builder_native_tls()
             .client_identity(identity)
             .supported_http_versions(&[http::Version::HTTP_11])
             .build();
-        let backend = crate::TlsBackendBuilder::new().build_backend(tls).unwrap();
-        let crate::TlsBackend::NativeTls(backend) = backend else {
-            panic!("explicit native options must produce a native connector");
-        };
-        let state = format!("{:?}", backend.connector());
-        assert!(state.contains("min_protocol: Some(Tlsv12)"), "{state}");
-        assert!(state.contains("cert: Some("), "{state}");
-        assert!(state.contains("alpn: [\"http/1.1\"]"), "{state}");
+        let (backend, observed) = calls::record(false, || crate::TlsBackendBuilder::new().build_backend(tls));
+        assert!(matches!(backend.unwrap(), crate::TlsBackend::NativeTls(_)));
+        assert!(matches!(observed.min_protocol, Some(native_tls::Protocol::Tlsv12)));
+        assert_eq!(observed.identity_calls, 1);
+        assert_eq!(observed.alpns, ["http/1.1"]);
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // native-tls uses platform TLS FFI
-    fn gamma_round2_root_certificate_setter_retains_the_exact_certificate() {
+    fn root_certificate_setter_retains_the_exact_certificate() {
         let certificate = native_tls::Certificate::from_pem(TEST_CERT_PEM).unwrap();
         let expected = certificate.to_der().unwrap();
         let builder = TlsOptions::builder_native_tls().root_certificate(certificate);

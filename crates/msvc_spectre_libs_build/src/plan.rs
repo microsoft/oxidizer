@@ -520,14 +520,14 @@ fn toolchain_root(cl_exe: &Path) -> Option<&Path> {
 }
 
 #[cfg(test)]
-mod gamma_round2 {
+mod environment_tests {
     use std::env::VarError;
     use std::ffi::OsString;
 
     use super::{BuildEnvironment, EnvValue, required_cargo_var};
 
     #[test]
-    fn gamma_round2_environment_capture_uses_exact_cargo_and_override_keys() {
+    fn environment_capture_uses_exact_cargo_and_override_keys() {
         let values = [
             ("TARGET", "aarch64-pc-windows-msvc"),
             ("CARGO_CFG_TARGET_OS", "windows"),
@@ -578,7 +578,7 @@ mod gamma_round2 {
     }
 
     #[test]
-    fn gamma_round2_required_environment_errors_propagate_without_panicking() {
+    fn required_environment_errors_propagate_without_panicking() {
         for missing in ["TARGET", "CARGO_CFG_TARGET_OS", "CARGO_CFG_TARGET_ENV", "CARGO_CFG_TARGET_ARCH"] {
             let error = BuildEnvironment::from_reader(|name| {
                 if name == missing {
@@ -602,7 +602,7 @@ mod gamma_round2 {
     }
 
     #[test]
-    fn gamma_round2_environment_value_classification_preserves_all_three_states() {
+    fn environment_value_classification_preserves_all_three_states() {
         assert_eq!(
             EnvValue::from_result(Ok("chosen".to_owned())),
             EnvValue::Present("chosen".to_owned())
@@ -615,8 +615,10 @@ mod gamma_round2 {
     }
 
     #[test]
-    fn gamma_round2_toolchain_root_accepts_absent_parent() {
-        assert!(super::toolchain_root(std::path::Path::new("")).is_none());
+    fn toolchain_root_rejects_paths_with_too_few_ancestors() {
+        for path in ["", "cl.exe", "x64/cl.exe", "Hostx64/x64/cl.exe"] {
+            assert!(super::toolchain_root(std::path::Path::new(path)).is_none());
+        }
     }
 }
 

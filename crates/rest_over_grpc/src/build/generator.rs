@@ -66,6 +66,7 @@ impl Generator {
     /// `tonic` bridge emitted, and no OpenAPI document. Use
     /// [`builder`](Self::builder) to change either of those.
     #[must_use]
+    // #[gamma::skip(fn_value.default, reason = "Both the original and the mutation call Generator::default()")]
     pub fn new() -> Self {
         Self::default()
     }
@@ -74,8 +75,7 @@ impl Generator {
     /// bridge and OpenAPI output) can be configured before
     /// [`GeneratorBuilder::build`] produces the [`Generator`].
     #[must_use]
-    // `GeneratorBuilder::default()` and `Default::default()` are the same value
-    // here (the return type is `GeneratorBuilder`), so that mutant is equivalent.
+    // #[gamma::skip(fn_value.default, reason = "Both the original and the mutation call GeneratorBuilder::default()")]
     pub fn builder() -> GeneratorBuilder {
         GeneratorBuilder::default()
     }
@@ -223,7 +223,7 @@ fn render_files(transcoder: &TokenStream, outputs: Vec<GeneratedOutput>) -> std:
 }
 
 #[test]
-fn gamma_round2_rendered_module_keeps_each_bridge_and_service_separator() {
+fn rendered_module_keeps_each_bridge_and_service_separator() {
     let first = quote::quote!(
         trait First {}
     );
@@ -388,7 +388,7 @@ mod tests {
 
     #[cfg(feature = "build-openapi")]
     #[test]
-    fn gamma_round2_render_failure_returns_before_invoking_any_output_writer() {
+    fn render_failure_returns_before_invoking_any_output_writer() {
         use prost_types::{DescriptorProto, FileDescriptorProto, FileDescriptorSet};
 
         use crate::build::openapi::Builder;
@@ -397,7 +397,7 @@ mod tests {
 
         let pool = prost_reflect::DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
             file: vec![FileDescriptorProto {
-                name: Some("round2_empty.proto".to_owned()),
+                name: Some("empty.proto".to_owned()),
                 message_type: vec![DescriptorProto {
                     name: Some("Empty".to_owned()),
                     ..Default::default()

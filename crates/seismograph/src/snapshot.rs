@@ -3,7 +3,7 @@
 
 //! Process snapshot capture, source registration, and encoding.
 //!
-//! Format version 10 stores typed events and symbols for captured backtraces.
+//! Format version 11 stores typed events and symbols for captured backtraces.
 //! The decoder accepts only this format. Other versions are rejected.
 
 mod symbols;
@@ -25,13 +25,13 @@ use crate::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use crate::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use crate::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
 use crate::recorder::thread::{ThreadId, ThreadLog};
 use crate::recorder::{self, EventSampling, MAX_EVENT_SAMPLING_ONE_IN, MAX_STACK_FRAMES, Policies, Policy, SuppressionGuard};
 use crate::system::SystemSlice;
 
 const MAGIC: [u8; 8] = *b"SEISMOG\0";
-const FORMAT_VERSION: u16 = 10;
+const FORMAT_VERSION: u16 = 11;
 const HEADER_LEN: usize = 92;
 const SOURCE_HEADER_LEN: usize = 24;
 const EVENT_FIXED_LEN: usize = 92;
@@ -418,16 +418,13 @@ fn decode_reader(reader: &mut Reader<'_>) -> Result<DecodedSnapshot, Error> {
         }
         let schema_version = reader.u16()?;
         let name_len = reader.u16()? as usize;
-        let data_len = reader.u64()?;
-        // #[gamma::skip(expr.decrement, literal.int_decrement, literal.int_to_one, literal.int_to_zero, reason = "reducing the reserved name/header extent only weakens this admission check; the following checked reserved-field, name, and data reads reject the same truncated source with the same invalid-format error")]
-        let data_len = snapshot_usize(data_len, reader.remaining().len().saturating_sub(4 + name_len))?;
+        let data_len = snapshot_usize(reader.u64()?, reader.remaining().len())?;
         if reader.u32()? != 0 {
             return Err(Error::invalid_format());
         }
         let name = std::str::from_utf8(reader.read(name_len)?)
             .map_err(|_error| Error::invalid_format())?
             .to_owned();
-        // #[gamma::skip(try.propagate_to_unwrap, reason = "snapshot_usize bounded data_len by the remainder after the reserved field and name; those preceding reads succeeded, so the data extent is available")]
         let data = reader.read(data_len)?.to_vec();
         sources.push(SourceSnapshot {
             id,
@@ -556,7 +553,7 @@ fn decode_payload(tag: u8, fields: [u64; 8]) -> Result<EventPayload, Error> {
             alignment: fields[6],
             heap_kind: decode_heap_kind(u8::try_from(fields[7]).map_err(|_error| Error::invalid_format())?)?,
         })),
-        4 if fields[6] == 0 && fields[7] == 0 => {
+        4 if fields[7] == 0 => {
             let runtime_id = RuntimeId::from_raw(fields[0]).ok_or_else(Error::invalid_format)?;
             let worker_id = if fields[1] == 0 {
                 None
@@ -567,6 +564,7 @@ fn decode_payload(tag: u8, fields: [u64; 8]) -> Result<EventPayload, Error> {
             Ok(EventPayload::Runtime(RuntimeEvent {
                 runtime_id,
                 worker_id,
+                type_id: TypeDescriptorId::from_raw(fields[6]),
                 subject_id: fields[2],
                 related_id: fields[3],
                 value_0: fields[4],
@@ -905,7 +903,10 @@ const fn encode_payload(payload: EventPayload) -> [u64; 8] {
             runtime.related_id,
             runtime.value_0,
             runtime.value_1,
-            0,
+            match runtime.type_id {
+                Some(type_id) => type_id.get(),
+                None => 0,
+            },
             0,
         ],
         EventPayload::Io(io) => [
@@ -1073,7 +1074,7 @@ mod tests {
     use crate::recorder::{Policies as RecordingPolicies, Policy as RecordingPolicy};
 
     #[test]
-    fn nov6_encoder_returns_each_header_count_error_before_writing_later_fields() {
+    fn encoder_returns_each_header_count_error_before_writing_later_fields() {
         for rejected in 0..3 {
             let mut calls = 0;
             let error = encode_snapshot_with_counts(
@@ -1098,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn nov6_sampling_admission_accepts_its_exact_limit_and_returns_errors_above_it() {
+    fn sampling_admission_accepts_its_exact_limit_and_returns_errors_above_it() {
         assert_eq!(
             validated_sampling(MAX_EVENT_SAMPLING_ONE_IN as u64).unwrap(),
             u32::try_from(MAX_EVENT_SAMPLING_ONE_IN).unwrap()
@@ -1112,7 +1113,7 @@ mod tests {
     }
 
     #[test]
-    fn november_snapshot_preparation_preserves_injected_duration_and_source_context_without_clock_or_global_state() {
+    fn snapshot_preparation_preserves_injected_duration_and_source_context_without_clock_or_global_state() {
         for (duration, expected) in [(Duration::ZERO, 0), (Duration::from_nanos(37), 37), (Duration::MAX, u64::MAX)] {
             let calls = std::cell::RefCell::new(Vec::new());
             let decoded = prepare_snapshot_with(
@@ -1147,7 +1148,7 @@ mod tests {
     }
 
     #[test]
-    fn november_snapshot_preparation_propagates_recording_and_source_errors_before_duration_observation() {
+    fn snapshot_preparation_propagates_recording_and_source_errors_before_duration_observation() {
         for fail_recording in [false, true] {
             let error = prepare_snapshot_with(
                 SnapshotOptions {
@@ -1175,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn november_snapshot_count_writes_preserve_admission_and_destination_errors_without_large_vectors() {
+    fn snapshot_count_writes_preserve_admission_and_destination_errors_without_large_vectors() {
         for count in [0_u32, 1, 0x1234_5678, u32::MAX] {
             let mut observed = None;
             write_snapshot_count(count as usize, |value| {
@@ -1197,7 +1198,7 @@ mod tests {
     }
 
     #[test]
-    fn november_snapshot_encoding_preserves_sizing_and_allocator_errors_before_writing() {
+    fn snapshot_encoding_preserves_sizing_and_allocator_errors_before_writing() {
         let snapshot = DecodedSnapshot::default();
         let error = encode_snapshot_with(
             &snapshot,
@@ -1222,7 +1223,7 @@ mod tests {
     }
 
     #[test]
-    fn november_snapshot_platform_lengths_model_32_bit_admission_without_allocating_or_truncating() {
+    fn snapshot_platform_lengths_model_32_bit_admission_without_allocating_or_truncating() {
         for value in [0, 1, u64::from(u32::MAX)] {
             assert_eq!(snapshot_usize(value, u32::MAX as usize).unwrap() as u64, value);
         }
@@ -1238,7 +1239,7 @@ mod tests {
     }
 
     #[test]
-    fn november_system_byte_copy_propagates_allocation_failure_and_copies_exact_payload_after_success() {
+    fn system_byte_copy_propagates_allocation_failure_and_copies_exact_payload_after_success() {
         assert!(
             SystemBytes::copy_from_with(b"ABC", |length| {
                 assert_eq!(length, 3);
@@ -1294,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_policy_writer_returns_short_buffer_errors_at_each_field() {
+    fn policy_writer_returns_short_buffer_errors_at_each_field() {
         for length in 0..8 {
             let mut output = vec![0xa5; length];
             assert!(matches!(
@@ -1306,7 +1307,7 @@ mod tests {
         }
     }
 
-    fn gamma_payloads() -> [(EventKind, EventPayload, u8, [u64; 8]); 5] {
+    fn wire_payloads() -> [(EventKind, EventPayload, u8, [u64; 8]); 5] {
         [
             (
                 EventKind::MutexAccess,
@@ -1343,13 +1344,14 @@ mod tests {
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(13).unwrap(),
                     worker_id: Some(WorkerId::from_raw(17).unwrap()),
+                    type_id: TypeDescriptorId::from_raw(37),
                     subject_id: 19,
                     related_id: 23,
                     value_0: 29,
                     value_1: 31,
                 }),
                 4,
-                [13, 17, 19, 23, 29, 31, 0, 0],
+                [13, 17, 19, 23, 29, 31, 37, 0],
             ),
             (
                 EventKind::IoWriteFinished,
@@ -1371,7 +1373,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_source_registry_keeps_links_and_registration_is_idempotent() {
+    fn source_registry_keeps_links_and_registration_is_idempotent() {
         fn capture(_: SnapshotContext<'_>) -> Result<SourceData, Error> {
             SourceData::copy_from(b"data")
         }
@@ -1400,7 +1402,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_source_panic_preserves_exact_failure_context() {
+    fn source_panic_preserves_exact_failure_context() {
         fn capture(_: SnapshotContext<'_>) -> Result<SourceData, Error> {
             panic!("scripted capture failure");
         }
@@ -1414,7 +1416,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_encoder_rejects_representable_invalid_models() {
+    fn encoder_rejects_representable_invalid_models() {
         let model = DecodedSnapshot {
             events: Events {
                 clock: EventClock::CURRENT,
@@ -1460,7 +1462,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_encoder_matches_independent_full_wire_image() {
+    fn encoder_matches_independent_full_wire_image() {
         let policies = std::array::from_fn::<_, 6, _>(|index| RecordingPolicy {
             enabled: index % 2 == 0,
             capture_backtraces: index % 2 != 0,
@@ -1486,7 +1488,7 @@ mod tests {
                     lost_events: 11,
                     name: "λab".into(),
                 }],
-                events: gamma_payloads()
+                events: wire_payloads()
                     .into_iter()
                     .map(|(kind, payload, _, _)| Event {
                         thread_id: ThreadId::new(0x102),
@@ -1507,7 +1509,7 @@ mod tests {
             symbols: Vec::new(),
         };
         let mut expected = b"SEISMOG\0".to_vec();
-        expected.extend_from_slice(&[10, 0, 0, 0]);
+        expected.extend_from_slice(&[11, 0, 0, 0]);
         expected.extend_from_slice(&0x0807_0605_0403_0201_u64.to_le_bytes());
         for count in [1_u32, 5, 1] {
             expected.extend_from_slice(&count.to_le_bytes());
@@ -1523,7 +1525,7 @@ mod tests {
         }
         expected.extend_from_slice(&[4, 0]);
         expected.extend_from_slice("λab".as_bytes());
-        for (kind, _, tag, fields) in gamma_payloads() {
+        for (kind, _, tag, fields) in wire_payloads() {
             for value in [0x102_u64, 0x304, 0x506] {
                 expected.extend_from_slice(&value.to_le_bytes());
             }
@@ -1665,6 +1667,7 @@ mod tests {
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
                 worker_id: None,
+                type_id: TypeDescriptorId::from_raw(7),
                 subject_id: 3,
                 related_id: 4,
                 value_0: 5,
@@ -1678,6 +1681,7 @@ mod tests {
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
                 worker_id: None,
+                type_id: TypeDescriptorId::from_raw(7),
                 subject_id: 3,
                 related_id: 0,
                 value_0: 0,
@@ -1857,6 +1861,7 @@ mod tests {
         let runtime = EventPayload::Runtime(RuntimeEvent {
             runtime_id: RuntimeId::from_raw(1).unwrap(),
             worker_id: Some(WorkerId::from_raw(2).unwrap()),
+            type_id: TypeDescriptorId::from_raw(9),
             subject_id: 3,
             related_id: 4,
             value_0: 5,
@@ -1953,6 +1958,16 @@ mod tests {
         .unwrap();
         assert!(decode(duplicate_sources.as_bytes()).is_err());
 
+        let mut truncated_source = duplicate_sources.as_bytes().to_vec();
+        let second_source = HEADER_LEN + SOURCE_HEADER_LEN + "first".len() + 1;
+        truncated_source[second_source..second_source + 8].copy_from_slice(&2_u64.to_le_bytes());
+        // Both minimum headers fit in total, but the second source length is cut short.
+        truncated_source.truncate(HEADER_LEN + 2 * SOURCE_HEADER_LEN);
+        assert!(matches!(
+            decode(&truncated_source).unwrap_err().kind,
+            crate::ErrorKind::InvalidFormat
+        ));
+
         let mut invalid_source = valid.as_bytes().to_vec();
         invalid_source[28..32].copy_from_slice(&1_u32.to_le_bytes());
         invalid_source.splice(HEADER_LEN..HEADER_LEN, [0; SOURCE_HEADER_LEN]);
@@ -1960,6 +1975,10 @@ mod tests {
         invalid_source[HEADER_LEN..HEADER_LEN + 8].copy_from_slice(&1_u64.to_le_bytes());
         invalid_source[HEADER_LEN + 20] = 1;
         assert!(decode(&invalid_source).is_err());
+        invalid_source[HEADER_LEN + 20] = 0;
+        // The source header fits, but the advertised data extends past the input.
+        invalid_source[HEADER_LEN + 12..HEADER_LEN + 20].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(matches!(decode(&invalid_source).unwrap_err().kind, crate::ErrorKind::InvalidFormat));
 
         for (total_events, lost_events) in [(u64::MAX, 0), (0, u64::MAX)] {
             let overflowing = encode_snapshot(&DecodedSnapshot {
@@ -1995,7 +2014,7 @@ mod tests {
             (3, [0, 0, 0, 0, 0, 0, 0, 1]),
             (3, [0, 0, 0, 0, 0, 0, 9, 0]),
             (4, [0; 8]),
-            (4, [1, 0, 0, 0, 0, 0, 1, 0]),
+            (4, [1, 0, 0, 0, 0, 0, 0, 1]),
             (9, [0; 8]),
         ] {
             assert!(decode_payload(tag, fields).is_err());
@@ -2112,8 +2131,7 @@ mod tests {
 
         let mut runtime = [1, 0, 2, 3, 4, 5, 0, 0];
         runtime[6] = 1;
-        assert!(decode_payload(4, runtime).is_err());
-        runtime[6] = 0;
+        assert!(decode_payload(4, runtime).is_ok());
         runtime[7] = 1;
         assert!(decode_payload(4, runtime).is_err());
 
@@ -2351,7 +2369,7 @@ mod tests {
         );
     }
     #[test]
-    fn gamma_round2_snapshot_lengths_preserve_all_scripted_overflow_errors() {
+    fn snapshot_lengths_preserve_all_scripted_overflow_errors() {
         assert_eq!(snapshot_encoded_len([], [], [], 4).unwrap(), HEADER_LEN + 4);
         for result in [
             snapshot_encoded_len([usize::MAX], [], [], 4),
@@ -2374,7 +2392,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_snapshot_duration_is_exact_and_recorder_failure_is_propagated() {
+    fn snapshot_duration_is_exact_and_recorder_failure_is_propagated() {
         assert_eq!(snapshot_duration(|| Duration::from_nanos(37)), 37);
         assert_eq!(snapshot_duration(|| Duration::MAX), u64::MAX);
         let error = snapshot_with_recording(

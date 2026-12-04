@@ -196,7 +196,7 @@ mod tests {
     use http::HeaderValue;
 
     #[test]
-    fn gamma_round2_trailing_whitespace_does_not_remove_the_last_value_byte() {
+    fn trailing_whitespace_does_not_remove_the_last_value_byte() {
         for raw in [b"x:a \r\n\r\n".as_slice(), b"x:a\t\r\n\r\n", b"x: a \t\r\n\r\n"] {
             let headers = super::parse_response_trailers(raw).unwrap();
             assert_eq!(headers["x"].as_bytes(), b"a");
@@ -211,7 +211,7 @@ mod tests {
     };
 
     #[test]
-    fn gamma_survivor_whitespace_empty_and_unpadded_values_are_exact() {
+    fn whitespace_empty_and_unpadded_values_are_exact() {
         let headers = parse_response_trailers(b"x-one:a\r\nx-two: \t\r\nx-three: \t abc \t\r\n\r\n").unwrap();
         assert_eq!(headers["x-one"].as_bytes(), b"a");
         assert_eq!(headers["x-two"].as_bytes(), b"");

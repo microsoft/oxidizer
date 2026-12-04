@@ -307,9 +307,15 @@ impl<M: Mode> Notify<M> {
     // #[gamma::skip(parameter.default_shadow, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
     #[cold]
     fn wait_contended(&self, deadline: Option<Timeout>) -> bool {
-        self.wait_contended_with(deadline, Timeout::elapsed, |remaining| match remaining {
-            Some(remaining) => park_timeout(remaining),
-            None => park(),
+        self.wait_contended_with(deadline, Timeout::elapsed, |remaining| {
+            #[cfg(test)]
+            if crate::sync::effects::injected_park() {
+                return;
+            }
+            match remaining {
+                Some(remaining) => park_timeout(remaining),
+                None => park(),
+            }
         })
     }
 
@@ -486,7 +492,7 @@ impl Drop for Registration<'_> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov4_injected_native_wait_distinguishes_delivery_from_expiry() {
+    fn injected_native_wait_distinguishes_delivery_from_expiry() {
         let notify = Notify::<Sync>::new();
         let parks = Cell::new(0);
         assert!(notify.wait_contended_with(
@@ -510,7 +516,35 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_notification_retries_waiter_delivery_instead_of_overwriting_a_new_waiting_registration() {
+    fn blocking_wait_parks_only_when_no_notification_is_stored() {
+        let notify = Arc::new(Notify::<Sync>::new());
+        let parks = Rc::new(Cell::new(0));
+
+        with_park(
+            {
+                let parks = Rc::clone(&parks);
+                let notify = Arc::clone(&notify);
+                move || {
+                    parks.set(parks.get() + 1);
+                    assert_eq!(parks.get(), 1);
+                    notify.notify_one();
+                }
+            },
+            || {
+                notify.notify_one();
+                notify.wait();
+                assert_eq!(parks.get(), 0);
+                assert!(!notify.is_notified());
+
+                notify.wait();
+                assert_eq!(parks.get(), 1);
+                assert!(!notify.is_notified());
+            },
+        );
+    }
+
+    #[test]
+    fn notification_retries_waiter_delivery_instead_of_overwriting_a_new_waiting_registration() {
         let state = super::State::new();
         state.state.store(super::WAITING, Ordering::Relaxed);
         let mut deliveries = 0;
@@ -530,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_timeout_dispatch_only_skips_waiting_for_an_empty_zero_budget() {
+    fn timeout_dispatch_only_skips_waiting_for_an_empty_zero_budget() {
         for budget in [Duration::ZERO, Duration::from_millis(7)] {
             let notify = Notify::<Sync>::new();
             let mut calls = 0;
@@ -548,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_injected_parking_preserves_success_after_a_spurious_return() {
+    fn injected_parking_preserves_success_after_a_spurious_return() {
         let notify = super::Notify::<super::Async>::new();
         let mut parks = 0;
         let received = notify.wait_contended_with(
@@ -569,12 +603,14 @@ mod tests {
     }
 
     use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::Instant;
 
     use super::*;
+    use crate::sync::effects::with_park;
 
     #[test]
-    fn gamma_survivor_notify_stale_cached_states_reload_after_cancel_and_failed_compare_exchange() {
+    fn notify_stale_cached_states_reload_after_cancel_and_failed_compare_exchange() {
         for retained in [false, true] {
             let notify = Notify::<Async>::new();
             let mut wait = notify.wait_async();
@@ -594,11 +630,11 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_native_notification_uses_injected_park_and_disarms_consumed_registration() {
+    fn native_notification_uses_injected_park_and_disarms_consumed_registration() {
         #[cfg(feature = "seismograph")]
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         #[cfg(feature = "seismograph")]
-        let count = crate::gamma_round2_telemetry::recorded_test_events;
+        let count = crate::telemetry_test_util::recorded_test_events;
         #[cfg(feature = "seismograph")]
         let before = (
             count(seismograph::recorder::event::EventKind::NotifyContention),
@@ -634,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_notify_queue_metadata_resets_after_selection_and_last_cancellation() {
+    fn notify_queue_metadata_resets_after_selection_and_last_cancellation() {
         let state = State::new();
         let waiter = || {
             Arc::new(Waiter {
@@ -668,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_notify_racing_permit_registration_keeps_unqueued_position_sentinel() {
+    fn notify_racing_permit_registration_keeps_unqueued_position_sentinel() {
         let notify = Notify::<Async>::new();
         notify.notify_one();
         let mut future = notify.wait_async();

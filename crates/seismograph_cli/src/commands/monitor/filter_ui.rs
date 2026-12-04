@@ -16,6 +16,7 @@ use super::app::{App, Screen};
 use super::data::CapturedSnapshot;
 use super::filter::{FilterSpec, RuntimeStackMode};
 use super::filter_index::FilterIndex;
+use super::table_ui;
 
 #[derive(Default)]
 pub(super) struct Filters {
@@ -51,7 +52,7 @@ impl FilterPopup {
             includes: spec.includes().to_owned(),
             excludes: spec.excludes().to_owned(),
             show_unknown: spec.show_unknown(),
-            runtime_stack: spec.runtime_stack,
+            runtime_stack: spec.runtime_stack().clone(),
             selected: 0,
             error: None,
         }
@@ -65,7 +66,7 @@ impl FilterPopup {
                 if self.selected == 2 {
                     self.show_unknown = !self.show_unknown;
                 } else {
-                    self.runtime_stack = match self.runtime_stack {
+                    self.runtime_stack = match &self.runtime_stack {
                         RuntimeStackMode::Event => RuntimeStackMode::Spawn,
                         RuntimeStackMode::Spawn => RuntimeStackMode::Event,
                     };
@@ -92,11 +93,20 @@ impl FilterPopup {
     }
 
     fn parse(&self) -> Result<FilterSpec, super::filter::FilterParseError> {
-        FilterSpec::parse(&self.includes, &self.excludes, self.show_unknown, self.runtime_stack)
+        FilterSpec::parse(&self.includes, &self.excludes, self.show_unknown, self.runtime_stack.clone())
     }
 }
 
 impl Filters {
+    pub(super) const fn is_running(&self) -> bool {
+        self.started_at.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_running(&mut self, started_at: Instant) {
+        self.started_at = Some(started_at);
+    }
+
     /// Cancel publication, but retain the worker slot until its CPU work finishes.
     pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -234,9 +244,9 @@ impl App {
         }
     }
 
-    pub(super) fn poll_filter(&mut self) {
+    pub(super) fn poll_filter(&mut self) -> bool {
         let Some(result) = self.filters.poll() else {
-            return;
+            return false;
         };
         let pending = self.filters.pending.take();
         let queued = std::mem::take(&mut self.filters.queued);
@@ -250,6 +260,7 @@ impl App {
         {
             self.status = error;
         }
+        true
     }
 
     fn finish_filter(&mut self, completion: FilterCompletion) {
@@ -301,22 +312,22 @@ impl App {
                 " {state}... {:.1}s - current view remains available",
                 self.io.instant().saturating_duration_since(start).as_secs_f64()
             )));
-        } else if self.filter_capture().is_some_and(|capture| capture.filter_summary.active) {
+        } else if self.filter_capture().is_some_and(|capture| capture.model().selection().active) {
             lines.push(Line::from(" Stack filters active (F to edit)"));
         } else {
             lines.push(Line::from(" Stack filter rules retained - current view is unfiltered (F to retry)"));
         }
         if let Some(capture) = self.filter_capture() {
-            let summary = capture.filter_summary;
-            let count = |name, counts: super::filter_index::FilterCounts| {
-                format!("{name} {}/{} (unknown {})", counts.shown, counts.total, counts.unknown)
+            let summary = capture.model().selection();
+            let count = |name, counts: &seismograph_model::filter::SelectionCounts| {
+                format!("{name} {}/{} (unknown {})", counts.selected, counts.reported, counts.unknown)
             };
             lines.push(Line::from(format!(
                 " {} | {}",
-                count("Events", summary.events),
-                count("Allocations", summary.allocations)
+                count("Events", &summary.events),
+                count("Allocations", &summary.allocations)
             )));
-            lines.push(Line::from(format!(" {}", count("Tasks", summary.tasks))));
+            lines.push(Line::from(format!(" {}", count("Tasks", &summary.tasks))));
         } else {
             lines.push(Line::from(" Waiting for an indexed snapshot."));
             lines.push(Line::default());
@@ -327,6 +338,7 @@ impl App {
         frame.render_widget(Paragraph::new(lines).style(Style::default().fg(Color::Yellow)), area);
     }
 
+    // #[gamma::skip(all, reason = "This private popup renderer controls field layout, truncation, validation text, focus, and cursor placement")]
     pub(super) fn draw_filter_popup(&self, frame: &mut ratatui::Frame<'_>) {
         let Some(popup) = &self.filters.popup else {
             return;
@@ -363,14 +375,7 @@ impl App {
             ("Include", popup.includes.clone()),
             ("Exclude", popup.excludes.clone()),
             ("Unknown stacks", if popup.show_unknown { "show" } else { "hide" }.into()),
-            (
-                "Runtime stack",
-                match popup.runtime_stack {
-                    RuntimeStackMode::Event => "event stack (left/right to change)",
-                    RuntimeStackMode::Spawn => "spawn provenance (left/right to change)",
-                }
-                .into(),
-            ),
+            ("Runtime stack", format!("{} (left/right to change)", popup.runtime_stack.label())),
         ];
         for (index, (label, value)) in rows.into_iter().enumerate() {
             let y = fields.y.saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
@@ -383,7 +388,7 @@ impl App {
             let prefix_width = Line::from(prefix.as_str()).width();
             let value = visible_tail(&value, usize::from(fields.width).saturating_sub(prefix_width));
             let style = if selected {
-                Style::default().fg(Color::Black).bg(Color::Cyan)
+                table_ui::selection_style(true)
             } else {
                 Style::default()
             };
@@ -422,7 +427,7 @@ fn visible_tail(value: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_survivor_filter_popup_width_is_exactly_one_hundred_columns() {
+    fn filter_popup_width_is_exactly_one_hundred_columns() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
@@ -438,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_popup_editing_respects_field_boundaries_and_clears_errors() {
+    fn popup_editing_respects_field_boundaries_and_clears_errors() {
         use super::{FilterPopup, FilterSpec, KeyCode, RuntimeStackMode};
         let mut popup = FilterPopup::new(&FilterSpec::default());
         popup.error = Some("bad rule".into());
@@ -451,6 +456,8 @@ mod tests {
         assert_eq!(popup.includes, "a ");
         assert!(!popup.show_unknown);
         popup.edit(KeyCode::Down);
+        popup.edit(KeyCode::Right);
+        assert_eq!(popup.runtime_stack, RuntimeStackMode::Event);
         popup.edit(KeyCode::Char('b'));
         popup.error = Some("bad rule".into());
         popup.edit(KeyCode::Backspace);
@@ -546,11 +553,13 @@ mod tests {
 
     fn wait_for_filter(app: &mut App) {
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut completion_reported = false;
         while app.filters.receiver.is_some() {
             assert!(Instant::now() < deadline, "filter worker did not complete");
-            app.poll_filter();
+            completion_reported |= app.poll_filter();
             thread::yield_now();
         }
+        assert!(completion_reported);
     }
 
     fn include_app() -> FilterSpec {
@@ -611,19 +620,17 @@ mod tests {
     #[test]
     fn applying_filter_resets_panel_positions_but_preserves_display_options() {
         use super::super::app::{
-            CacheFocus, HeapFocus, IoFocus, PrimitiveFocus, RuntimeFocus, TaskEventsFocus, TaskHistogram, ThreadFocus,
+            CacheFocus, GroupHistogram, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus, ThreadFocus,
         };
         use super::super::data::AllocationStackFilter;
 
         let mut app = offline();
-        app.heap_view.stack_filter = AllocationStackFilter::All;
         app.allocation_view.descending = false;
         app.allocation_view.stack_filter = AllocationStackFilter::All;
         app.primitive_view.descending = false;
         app.primitive_view.stack_filter = AllocationStackFilter::All;
         app.thread_view.stack_filter = AllocationStackFilter::All;
-        app.runtime_view.task_sort_descending = false;
-        app.runtime_view.task_histogram = TaskHistogram::Ready;
+        app.runtime_view.group_histogram = GroupHistogram::Secondary;
         app.runtime_view.events.stack_filter = AllocationStackFilter::All;
         let expected = (
             app.heap_view,
@@ -634,10 +641,6 @@ mod tests {
             app.io_view,
             app.cache_view,
         );
-        app.heap_view.focus = HeapFocus::Hotspots;
-        app.heap_view.bucket_selected = 4;
-        app.heap_view.hotspot_selected = 3;
-        app.heap_view.stack_scroll = 2;
         app.allocation_view.selected = 4;
         app.allocation_view.stack_scroll = 2;
         app.primitive_view.focus = PrimitiveFocus::Hotspots;
@@ -651,12 +654,15 @@ mod tests {
         app.thread_view.participant_selected = 2;
         app.thread_view.object_selected = 1;
         app.thread_view.stack_scroll = 2;
-        app.runtime_view.focus = RuntimeFocus::Events;
-        app.runtime_view.worker_selected = 4;
+        app.runtime_view.focus = RuntimeWorkersFocus::Blocking;
+        app.runtime_view.section = RuntimeSectionFocus::GroupTasks;
+        app.runtime_view.detail_mode = RuntimeDetailMode::Events;
+        app.runtime_view.runtime_selected = 4;
+        app.runtime_view.blocking_selected = 4;
+        app.runtime_view.blocking_task_selected = 3;
         app.runtime_view.task_selected = 3;
+        app.runtime_view.task_selected_explicitly = true;
         app.runtime_view.activity_scroll = 2;
-        app.runtime_view.events.focus = TaskEventsFocus::Occurrences;
-        app.runtime_view.events.operation_selected = 4;
         app.runtime_view.events.event_selected = 3;
         app.runtime_view.events.stack_scroll = 2;
         app.runtime_view.events.stack_horizontal_scroll = 1;
@@ -707,6 +713,14 @@ mod tests {
     fn visible_input_tail_keeps_the_end_cursor() {
         assert_eq!(visible_tail("crate:long_name|", 5), "name|");
         assert_eq!(visible_tail("anything|", 0), "");
+    }
+
+    #[test]
+    fn animated_status_tracks_filter_workers_without_a_capture() {
+        let mut app = App::new();
+        app.filters.started_at = Some(app.io.instant());
+
+        assert!(app.has_animated_status());
     }
 
     #[test]
@@ -812,7 +826,7 @@ mod tests {
         assert!(app.filters.popup.is_none());
         wait_for_filter(&mut app);
         let filtered = app.filter_capture().unwrap();
-        assert_eq!(filtered.filter_summary.events.shown, 1);
+        assert_eq!(filtered.model().selection().events.selected, 1);
         assert_eq!((filtered.captured_at, filtered.captured_instant), times);
         app.handle_key(KeyCode::Char('F'));
         assert_eq!(app.filters.popup.as_ref().unwrap().includes, "crate:app");
@@ -821,7 +835,7 @@ mod tests {
         }
         app.handle_key(KeyCode::Enter);
         wait_for_filter(&mut app);
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
         assert!(!app.filters.applied.is_active());
     }
 
@@ -842,7 +856,7 @@ mod tests {
                 index,
                 spec: include_app(),
             });
-            assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+            assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
         }
         assert!(Arc::ptr_eq(
             app.filter_capture().unwrap().filter_index.as_ref().unwrap(),
@@ -877,7 +891,7 @@ mod tests {
             index,
             spec: include_app(),
         });
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
     }
 
     #[test]
@@ -891,7 +905,7 @@ mod tests {
             app.filter_capture().unwrap().filter_index.as_ref().unwrap(),
             &replacement
         ));
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 1);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
         app.screen = Screen::Connected {
             descriptor: MonitorDescriptor {
                 name: "test".into(),
@@ -915,7 +929,7 @@ mod tests {
         app.filter_snapshot_arrived();
         wait_for_filter(&mut app);
         assert_eq!(app.filters.applied, include_app());
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 1);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
     }
 
     #[test]
@@ -927,7 +941,7 @@ mod tests {
         app.finish_offline_load(capture());
         assert!(!app.filters.applied.is_active());
         wait_for_filter(&mut app);
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
     }
 
     #[test]
@@ -958,7 +972,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("queuing requests must retain the active worker receiver"));
         wait_for_filter(&mut app);
         assert_eq!(app.filters.applied, latest);
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 1);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
     }
 
     #[test]
@@ -1041,28 +1055,41 @@ mod tests {
         app.start_filter(include_app()).unwrap();
         wait_for_filter(&mut app);
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let mut rendered = String::new();
+        let read_terminal = |terminal: &Terminal<TestBackend>, text: &mut String| {
+            text.clear();
+            text.extend(terminal.backend().buffer().content().iter().map(ratatui::buffer::Cell::symbol));
+        };
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        let rendered = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
+        read_terminal(&terminal, &mut rendered);
+        assert!(rendered.contains("Stack filters active (F to edit)"));
         assert!(rendered.contains("Events 1/2 (unknown 0)"));
+        assert!(rendered.contains("Tasks 0/0 (unknown 0)"));
         assert!(rendered.contains("Unfiltered: source accepted/overwritten counters, whole-process counters and heap topology."));
+
+        let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
+        *offline_snapshot_mut(&mut app) = Some(index.render(&FilterSpec::default()));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        read_terminal(&terminal, &mut rendered);
+        assert!(rendered.contains("Stack filter rules retained - current view is unfiltered (F to retry)"));
+
         app.handle_key(KeyCode::Char('F'));
         app.filters.popup.as_mut().unwrap().runtime_stack = RuntimeStackMode::Spawn;
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        let rendered = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
+        read_terminal(&terminal, &mut rendered);
         assert!(rendered.contains("Include: crate:app|"));
+        assert!(rendered.contains("Stack filters - whole records"));
+        assert!(rendered.contains("Enter apply | Esc cancel"));
+        assert!(rendered.contains("Comma/space-separated: crate:name"));
+        assert!(rendered.contains("Edit text at end."));
+        assert!(rendered.contains("Exclude:"));
+        assert!(rendered.contains("Unknown stacks: hide"));
         assert!(rendered.contains("spawn provenance"));
+
+        app.filters.popup.as_mut().unwrap().show_unknown = true;
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        read_terminal(&terminal, &mut rendered);
+        assert!(rendered.contains("Unknown stacks: show"));
 
         let mut no_capture = offline();
         *offline_snapshot_mut(&mut no_capture) = None;
@@ -1071,13 +1098,7 @@ mod tests {
         terminal
             .draw(|frame| no_capture.draw_filter_banner(frame, Rect::new(0, 0, 100, 4)))
             .unwrap();
-        let rendered = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
+        read_terminal(&terminal, &mut rendered);
         assert!(rendered.contains("Latest filter queued"));
         assert!(rendered.contains("Waiting for an indexed snapshot."));
     }

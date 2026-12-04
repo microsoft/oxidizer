@@ -11,20 +11,20 @@ use syn::{Data, DeriveInput, Error, Fields, Path, Type};
 use crate::attrs::{ContainerAttrs, DefaultValue, FieldAttrs};
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod type_validation_tests {
     use syn::parse_quote;
 
     use super::{is_phantom_data, validate_transparent_container};
     use crate::attrs::ContainerAttrs;
 
     #[test]
-    fn gamma_survivor_phantom_data_requires_an_unqualified_type_path() {
+    fn phantom_data_requires_an_unqualified_type_path() {
         assert!(is_phantom_data(&parse_quote!(::core::marker::PhantomData<u32>)));
         assert!(!is_phantom_data(&parse_quote!(<T as Trait>::PhantomData)));
     }
 
     #[test]
-    fn gamma_survivor_transparent_validation_rejects_non_structs() {
+    fn transparent_validation_rejects_non_structs() {
         let container = ContainerAttrs {
             transparent: true,
             ..ContainerAttrs::default()
