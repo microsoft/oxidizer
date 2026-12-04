@@ -94,7 +94,6 @@ history.
 - [S19](#s19) — Add an inline hint to TryTellError::into_message
 - [S20](#s20) — Add inline hints to trivial public actor accessors
 - [S21](#s21) — Add inline hints to thin public Enactor wrappers
-- [S22](#s22) — Give the wrapped Performables channel endpoints distinct names
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## Testing
@@ -1301,18 +1300,6 @@ contracts unchanged. Do not apply forced inlining or annotate unrelated logic.
 - `crates/enactor/src/error.rs:28`
 - `crates/enactor/src/reply.rs:81`
 - `crates/enactor/src/timer.rs:55`
-
-<a id="s22"></a>
-### S22 — Give the wrapped Performables channel endpoints distinct names
-
-**Area:** `enactor/src/inbox/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784634968)
-
-Alias the external endpoint imports as `PerformablesSender` and
-`PerformablesReceiver`, and use those aliases in the `Sender` and `Receiver`
-wrapper fields. Keep the Enactor wrapper names and their behavior unchanged.
-
-- `crates/enactor/src/inbox/channel.rs:53-57`
 
 <a id="s23"></a>
 ### S23 — Derive actor spawn debug labels from their types

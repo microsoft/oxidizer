@@ -17,6 +17,7 @@ use std::task::{Context as TaskContext, Poll};
 
 use futures::FutureExt;
 use performables::sync::channel;
+use performables::sync::channel::{Receiver as PerformablesReceiver, Sender as PerformablesSender};
 
 /// A message rejected because the channel is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,11 +52,11 @@ impl TryRecvKind {
 
 /// Sends values through a channel.
 #[derive(Debug)]
-pub(crate) struct Sender<T>(channel::Sender<T>);
+pub(crate) struct Sender<T>(PerformablesSender<T>);
 
 /// Receives values from a channel.
 #[derive(Debug)]
-pub(crate) struct Receiver<T>(channel::Receiver<T>);
+pub(crate) struct Receiver<T>(PerformablesReceiver<T>);
 
 impl<T> Clone for Sender<T> {
     fn clone(&self) -> Self {
