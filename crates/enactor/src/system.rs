@@ -224,8 +224,10 @@ impl ActorSystem {
         ActorBuilder::new(self)
     }
 
-    /// Spawns an actor with the selected thread, inbox capacity, and an
-    /// optional stream merged into its inbox.
+    /// Spawns an actor with its configured inbox.
+    ///
+    /// The inbox also delivers the items of `stream`, if there is one.
+    /// Mailbox messages that are ready go first.
     #[track_caller]
     pub(crate) fn dispatch<A>(
         &self,

@@ -16,8 +16,6 @@ history.
 - [D1](#d1) — Explain Enactor's lifecycle guarantees in an implementation guide
 - [D9](#d9) — Limit the self-tell warning to a full mailbox
 - [D19](#d19) — Cancel the existing deadline before replacing a job timer
-- [D22](#d22) — Separate the receive-loop case in the `ActorExit::Stopped` summary
-- [D23](#d23) — Summarize `ActorSystem::dispatch` before explaining its inbox stream
 - [D25](#d25) — Explain why benchmark failures must panic
 
 ### Examples
@@ -117,29 +115,6 @@ dropping the handle does not stop the timer.
 
 - `crates/enactor/src/actor/context.rs:201-211`
 - `crates/enactor/src/timer.rs:34-39`
-
-<a id="d22"></a>
-### D22 — Separate the receive-loop case in the `ActorExit::Stopped` summary
-
-**Area:** `enactor/src/exit.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784630185)
-
-Keep the first sentence as the opening summary. Move the sentence about a
-receive-loop body returning while no drain is in progress into a separate
-paragraph, with no change to either documented case.
-
-- `crates/enactor/src/exit.rs:28-30`
-
-<a id="d23"></a>
-### D23 — Summarize `ActorSystem::dispatch` before explaining its inbox stream
-
-**Area:** `enactor/src/system.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784630436)
-
-Start with “Spawns an actor with its configured inbox.” Put the stream-merge
-behavior in a separate paragraph and leave thread and capacity to the signature.
-
-- `crates/enactor/src/system.rs:208-209`
 
 <a id="d25"></a>
 ### D25 — Explain why benchmark failures must panic

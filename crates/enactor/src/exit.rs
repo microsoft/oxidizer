@@ -26,8 +26,10 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActorExit {
     /// The actor stopped after [`ActorRef::stop`](crate::ActorRef::stop) or
-    /// [`Context::stop`](crate::Context::stop). A receive-loop body that
-    /// returns while no drain is in progress also ends with this exit.
+    /// [`Context::stop`](crate::Context::stop).
+    ///
+    /// A receive-loop body that returns while no drain is in progress also
+    /// ends with this exit.
     Stopped,
     /// A drain finished. The actor handled every message in its mailbox, then
     /// stopped.
