@@ -93,6 +93,14 @@ fn load_reader_with_progress(
 mod tests {
     use super::*;
 
+    struct UnexpectedRead;
+
+    impl Read for UnexpectedRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("the loader must reject this input before reading");
+        }
+    }
+
     fn path(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
@@ -154,17 +162,10 @@ mod tests {
 
     #[test]
     fn a_metadata_failure_names_the_file_without_reading_it() {
-        struct Unreadable;
-        impl Read for Unreadable {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                panic!("metadata failure must stop loading before a read");
-            }
-        }
-
         let mut phases = Vec::new();
         let error = load_sized_reader(
             Path::new("cannot-measure.seismograph"),
-            Unreadable,
+            UnexpectedRead,
             |_| Err(io::Error::other("metadata unavailable")),
             &mut |phase| phases.push(phase),
         )
@@ -180,9 +181,8 @@ mod tests {
 
     #[test]
     fn an_unrepresentable_file_length_is_reported_before_reading() {
-        let reader = std::io::Cursor::new(b"not read");
         let path = Path::new("oversized.seismograph");
-        let error = load_reader_with_progress(path, reader, u64::MAX, &mut |_| {
+        let error = load_reader_with_progress(path, UnexpectedRead, u64::MAX, &mut |_| {
             panic!("an unrepresentable capacity must not start decoding");
         })
         .err()

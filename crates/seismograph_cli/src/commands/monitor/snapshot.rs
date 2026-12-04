@@ -115,9 +115,10 @@ mod tests {
     fn a_capture_without_heap_sources_explains_which_allocation_data_is_available() {
         let capture = prepare(DecodedSnapshot::default()).unwrap();
 
-        let warning = capture.heap_error.as_deref().unwrap();
-        assert!(warning.contains("Native allocator source unavailable"), "{warning}");
-        assert!(warning.contains("container allocation events remain available"), "{warning}");
+        assert_eq!(
+            capture.heap_error.as_deref(),
+            Some("Native allocator source unavailable; container allocation events remain available.")
+        );
     }
 
     #[test]

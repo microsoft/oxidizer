@@ -1025,7 +1025,7 @@ mod tests {
 
         let error = app.start_filter(include_app()).unwrap_err();
 
-        assert!(error.contains("capture a snapshot or open a native file"), "{error}");
+        assert_eq!(error, "No snapshot to filter; capture a snapshot or open a native file first.");
         assert!(!app.filters.is_running());
     }
 
