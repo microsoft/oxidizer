@@ -4,6 +4,7 @@
 //! Tests for actors written as a receive loop.
 
 use std::cell::RefCell;
+use std::pin::pin;
 use std::rc::Rc;
 
 use arty::task::Context as TaskContext;
@@ -177,7 +178,7 @@ async fn early_return_cancels_a_buffered_ask(cx: TaskContext) {
     let (gate, entered, release) = Gate::new();
     spawned.actor().tell(Step::Hello(gate)).await.unwrap();
     entered.await.unwrap();
-    let mut ask = Box::pin(spawned.actor().ask_with(1, Step::Data));
+    let mut ask = pin!(spawned.actor().ask_with(1, Step::Data));
     assert!(poll!(&mut ask).is_pending());
 
     release.send(()).unwrap();

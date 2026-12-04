@@ -20,7 +20,6 @@ history.
 - [T18](#t18) — Give each producer send a distinct test value
 - [T20](#t20) — Keep channel endpoint clones next to their closures
 - [T21](#t21) — Name the Enactor integration test target for its package
-- [T23](#t23) — Pin local test futures with `pin!`
 - [T30](#t30) — Skip the wake deletion mutant at the cooperative yield
 - [T31](#t31) — Skip the lifecycle-application deletion mutant
 
@@ -269,28 +268,6 @@ Keep `path = "tests/main.rs"` and the test modules unchanged. Update any named
 target selector only if one refers to the old logical name.
 
 - `crates/enactor/Cargo.toml:53-55`
-
-<a id="t23"></a>
-### T23 — Pin local test futures with `pin!`
-
-**Area:** `enactor/tests/lifecycle.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784636780)
-
-Replace the listed local-only `Box::pin` expressions with `std::pin::pin!` while
-keeping the existing polling or awaiting sequence unchanged. Preserve the owning
-boxed waiter at `crates/enactor/tests/lifecycle.rs:209`, or move its use into a
-nested scope that drops the future itself before the second waiter starts. This
-change is limited to test cleanup; it does not claim or require a production
-performance improvement. **References**: -
-[crates/enactor/tests/support.rs:34-37](https://github.com/microsoft/oxidizer/blob/dbc811d388287a4be79ddf788b88651b94405317/crates/enactor/tests/support.rs#L34-L37)
-
-- `crates/enactor/tests/lifecycle.rs:184-190`
-- `crates/enactor/tests/lifecycle.rs:214`
-- `crates/enactor/tests/lifecycle.rs:241`
-- `crates/enactor/tests/lifecycle.rs:294`
-- `crates/enactor/tests/lifecycle.rs:380-383`
-- `crates/enactor/tests/lifecycle.rs:419`
-- `crates/enactor/tests/receive_loop.rs:179`
 
 <a id="t30"></a>
 ### T30 — Skip the wake deletion mutant at the cooperative yield

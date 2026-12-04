@@ -6,6 +6,7 @@
 mod shutdown;
 
 use std::num::NonZeroUsize;
+use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -182,7 +183,7 @@ async fn explicit_capacity_applies_backpressure(cx: TaskContext) {
     let release_tx = block_lifecycle_actor(&actor).await;
     let buffered = buffer_lifecycle_messages(&actor, CAPACITY).await;
     let (backpressured_tx, backpressured_rx) = oneshot_channel();
-    let mut backpressured = Box::pin(actor.tell(LifecycleMessage::Ack(Ack { ack: backpressured_tx })));
+    let mut backpressured = pin!(actor.tell(LifecycleMessage::Ack(Ack { ack: backpressured_tx })));
 
     assert!(matches!(poll!(&mut backpressured), Poll::Pending));
 
@@ -207,15 +208,20 @@ async fn completion_waits_for_handler_exit_after_stop(cx: TaskContext) {
     let mut buffered = buffer_lifecycle_messages(spawned.actor(), 1).await;
 
     spawned.actor().stop().await.expect("stop is admitted");
-    let mut completion = Box::pin(spawned.wait_for_completion(cx.clock(), completion_timeout()));
-    assert!(matches!(poll!(&mut completion), Poll::Pending));
-    drop(completion);
+    // The scope drops this waiter before the next one starts.
+    {
+        let mut completion = pin!(spawned.wait_for_completion(cx.clock(), completion_timeout()));
+        assert!(matches!(poll!(&mut completion), Poll::Pending));
+    }
 
     let observer = spawned.clone();
-    let mut another_wait = Box::pin(observer.wait_for_completion(cx.clock(), completion_timeout()));
-    assert!(matches!(poll!(&mut another_wait), Poll::Pending));
-    release.send(()).expect("handler is still running");
-    another_wait.await.expect("observer sees completion");
+    // This waiter borrows `observer`, so the scope ends it before the drop below.
+    {
+        let mut another_wait = pin!(observer.wait_for_completion(cx.clock(), completion_timeout()));
+        assert!(matches!(poll!(&mut another_wait), Poll::Pending));
+        release.send(()).expect("handler is still running");
+        another_wait.await.expect("observer sees completion");
+    }
     spawned
         .wait_for_completion(cx.clock(), Duration::ZERO)
         .await
@@ -239,7 +245,7 @@ async fn completion_waits_for_buffered_messages_after_drain(cx: TaskContext) {
     let mut buffered = buffer_lifecycle_messages(spawned.actor(), 2).await;
 
     spawned.actor().drain().await.expect("drain is admitted");
-    let mut completion = Box::pin(spawned.wait_for_completion(cx.clock(), completion_timeout()));
+    let mut completion = pin!(spawned.wait_for_completion(cx.clock(), completion_timeout()));
     assert!(matches!(poll!(&mut completion), Poll::Pending));
     release.send(()).expect("handler is still running");
     completion.await.expect("drain completes");
@@ -292,7 +298,7 @@ async fn completion_timeout_preserves_task_and_independent_waiter(cx: TaskContex
     let spawned = system.builder().spawn(LifecycleActor { dropped: Some(dropped) });
     let release = block_lifecycle_actor(spawned.actor()).await;
     let observer = spawned.clone();
-    let mut longer_wait = Box::pin(observer.wait_for_completion(cx.clock(), completion_timeout()));
+    let mut longer_wait = pin!(observer.wait_for_completion(cx.clock(), completion_timeout()));
     assert!(poll!(longer_wait.as_mut()).is_pending());
 
     let error = spawned
@@ -378,10 +384,10 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
     let (original, received) = oneshot_channel();
     let full = spawned.try_tell(LifecycleMessage::Ack(Ack { ack: original })).unwrap_err();
     assert!(full.is_full(), "a full inbox reports that it is full");
-    let mut pending = Box::pin(spawned.tell_owned(full.into_message()));
+    let mut pending = pin!(spawned.tell_owned(full.into_message()));
     assert!(poll!(&mut pending).is_pending());
     let (waiting, delivered) = oneshot_channel();
-    let mut pending_tell = Box::pin(spawned.tell(LifecycleMessage::Ack(Ack { ack: waiting })));
+    let mut pending_tell = pin!(spawned.tell(LifecycleMessage::Ack(Ack { ack: waiting })));
     assert!(poll!(&mut pending_tell).is_pending());
     release.send(()).unwrap();
     assert!(pending.await.is_ok());
@@ -411,7 +417,7 @@ async fn stop_returns_a_waiting_tell_owned_message_while_the_handler_runs(cx: Ta
     let (queued, _queued_rx) = oneshot_channel();
     spawned.try_tell(LifecycleMessage::Ack(Ack { ack: queued })).unwrap();
     let (waiting, waiting_rx) = oneshot_channel();
-    let mut pending = Box::pin(spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: waiting })));
+    let mut pending = pin!(spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: waiting })));
     assert!(poll!(&mut pending).is_pending());
 
     spawned.stop().await.unwrap();
