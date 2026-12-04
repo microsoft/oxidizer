@@ -219,17 +219,20 @@ impl<M: Message> Inbox<M> {
     /// # Examples
     ///
     /// ```
-    /// # use enactor::{Inbox, TryRecvError};
-    /// // Wait for one message, then take every other message that is ready.
-    /// async fn next_batch(inbox: &mut Inbox<u32>) -> Vec<u32> {
+    /// # use enactor::Inbox;
+    /// // Wait for one message, then take up to 63 more that are ready. The cap
+    /// // stops busy senders from keeping the actor in one batch.
+    /// async fn next_batch(inbox: &mut Inbox<u32>, batch: &mut Vec<u32>) {
+    ///     batch.clear();
     ///     let Ok(first) = inbox.recv().await else {
-    ///         return Vec::new();
+    ///         return;
     ///     };
-    ///     let mut batch = vec![first];
-    ///     while let Ok(value) = inbox.try_recv() {
+    ///     batch.push(first);
+    ///     while batch.len() < 64
+    ///         && let Ok(value) = inbox.try_recv()
+    ///     {
     ///         batch.push(value);
     ///     }
-    ///     batch
     /// }
     /// ```
     pub fn try_recv(&self) -> Result<M, TryRecvError> {

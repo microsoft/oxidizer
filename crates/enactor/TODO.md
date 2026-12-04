@@ -8,7 +8,6 @@ history.
 
 ### Bugs
 
-- [BUG4](#bug4) — Bound each synchronous `try_recv` batch
 - [BUG5](#bug5) — Preserve the nonzero mailbox capacity in the Enactor wrapper
 - [BUG6](#bug6) — Restore recorder state and release the lock before resuming test panics
 
@@ -88,7 +87,6 @@ history.
 - [D23](#d23) — Summarize `ActorSystem::dispatch` before explaining its inbox stream
 - [D24](#d24) — State the inherited mailbox capacity in the spawner constructor summary
 - [D25](#d25) — Explain why benchmark failures must panic
-- [D26](#d26) — Reuse the batch buffer in the `try_recv` example
 - [D27](#d27) — Describe the timeout accessor as a duration, not a deadline
 - [D28](#d28) — Separate both poll_recv summaries from their wake-up conditions
 
@@ -132,17 +130,6 @@ history.
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## Bugs
-
-<a id="bug4"></a>
-### BUG4 — Bound each synchronous `try_recv` batch
-
-**Area:** `enactor/src/inbox/mod.rs` · **Priority:** High · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784628817)
-
-The `try_recv` batch example has no limit, so busy senders can keep it running.
-Cap the batch at 64 messages.
-
-- `crates/enactor/src/inbox/mod.rs:216-228`
 
 <a id="bug5"></a>
 ### BUG5 — Preserve the nonzero mailbox capacity in the Enactor wrapper
@@ -1186,21 +1173,6 @@ benchmark run.
 - `crates/enactor/benches/enactor_overhead.rs:23`
 - `crates/enactor/benches/enactor_overhead.rs:62-67`
 - `crates/enactor/benches/enactor_overhead.rs:122-123`
-
-<a id="d26"></a>
-### D26 — Reuse the batch buffer in the `try_recv` example
-
-**Area:** `enactor/src/inbox/mod.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784636273)
-
-Change the example helper to accept a caller-held `&mut Vec<u32>`. Clear that
-buffer before waiting for the first message so a closed inbox leaves the result
-empty. Then push the first message and all subsequently drained messages into
-the caller's buffer. Leave direct allocations in place where the caller needs to
-retain independently owned batches; the vector may still grow when its existing
-capacity is insufficient.
-
-- `crates/enactor/src/inbox/mod.rs:219-227`
 
 <a id="d27"></a>
 ### D27 — Describe the timeout accessor as a duration, not a deadline
