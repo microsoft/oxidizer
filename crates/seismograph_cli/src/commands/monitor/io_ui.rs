@@ -522,45 +522,50 @@ mod tests {
     }
 
     fn io_snapshot() -> Box<CapturedSnapshot> {
-        let event = |sequence, timestamp, kind, operation_id, resource_id, outcome| Event {
-            thread_id: ThreadId::new(7),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Io(IoEvent {
-                operation_id: IoOperationId::from_raw(operation_id).unwrap(),
-                resource_id: IoResourceId::from_raw(resource_id).unwrap(),
-                buffer_id: BufferId::from_raw(3),
-                requested_bytes: 4_096,
-                completed_bytes: if matches!(kind, EventKind::IoReadFinished | EventKind::IoWriteFinished) {
-                    2_048
-                } else {
-                    0
-                },
-                buffer_len: 8_192,
-                buffer_span_count: 2,
-                resource_kind: if resource_id == 1 {
-                    IoResourceKind::File
-                } else {
-                    IoResourceKind::TcpStream
-                },
-                outcome,
-            }),
-            call_stack: Vec::new(),
+        let event = |sequence, timestamp, kind, operation_id, resource_id, outcome| {
+            Event::new(
+                ThreadId::new(7),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Io(
+                    IoEvent::new(
+                        IoOperationId::from_raw(operation_id).unwrap(),
+                        IoResourceId::from_raw(resource_id).unwrap(),
+                        if resource_id == 1 {
+                            IoResourceKind::File
+                        } else {
+                            IoResourceKind::TcpStream
+                        },
+                        outcome,
+                    )
+                    .buffer_id(BufferId::from_raw(3).unwrap())
+                    .requested_bytes(4_096)
+                    .completed_bytes(if matches!(kind, EventKind::IoReadFinished | EventKind::IoWriteFinished) {
+                        2_048
+                    } else {
+                        0
+                    })
+                    .buffer_len(8_192)
+                    .buffer_span_count(2),
+                ),
+            )
+            .timestamp(EventTimestamp::from_ticks(timestamp))
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 5,
-                lost_events: 1,
-                events: vec![
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 5;
+                value.lost_events = 1;
+                value.events = vec![
                     event(1, 10, EventKind::IoReadStarted, 1, 1, IoOutcome::Pending),
                     event(2, 30, EventKind::IoReadFinished, 1, 1, IoOutcome::Success),
                     event(3, 20, EventKind::IoWriteStarted, 2, 2, IoOutcome::Pending),
                     event(4, 40, EventKind::IoWriteFinished, 2, 2, IoOutcome::Error),
-                ],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+                ];
+                value
+            };
+            value
         })
         .unwrap()
     }

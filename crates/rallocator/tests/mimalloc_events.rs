@@ -12,10 +12,7 @@ rallocator::rallocator!(backend = mimalloc);
 
 #[test]
 fn moves_retained_resizes_and_failed_resizes_record_matching_lifetimes() {
-    seismograph::recorder(Configuration {
-        allocations: Policy::all(false),
-        ..Default::default()
-    });
+    seismograph::recorder(Configuration::default().allocations(Policy::enabled()));
     let layout = Layout::from_size_align(17, 8).unwrap();
     let too_large = Layout::from_size_align(1_usize << 62, layout.align()).unwrap();
     // SAFETY: The valid nonzero layout exceeds every supported address space.

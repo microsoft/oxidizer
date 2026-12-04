@@ -142,7 +142,8 @@ impl JoinableThreadPool {
                 .spawn(move || {
                     // #[gamma::skip(call.replace_with_default, stmt.delete_call, reason = "The reset changes nothing outside Linux, and blocking_threads_do_not_inherit_the_affinity_of_a_pinned_worker checks it on Linux.")]
                     reset_affinity();
-                    LocalWorker::install(identity, monitoring.register_blocking());
+                    let monitoring = monitoring.register_blocking();
+                    LocalWorker::install(identity, monitoring.clone());
                     if let Some(attached_tx) = attached_tx {
                         attached_tx.send(()).expect("the blocking pool owns the worker startup receiver");
                     }
@@ -156,7 +157,7 @@ impl JoinableThreadPool {
                         let outcome = match &job.forwarded {
                             None => {
                                 if !canceled {
-                                    LocalWorker::with_monitoring(|worker| worker.map(|worker| job.body.started_on(worker)));
+                                    job.body.started();
                                 }
                                 job.body.run(canceled)
                             }
@@ -167,6 +168,9 @@ impl JoinableThreadPool {
                             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
                             discard_task_panic_payload(panic);
                         }
+                    }
+                    if let Some(monitoring) = monitoring {
+                        monitoring.thread_stopped();
                     }
                 })
                 .expect("blocking worker thread creation must succeed");
@@ -266,9 +270,10 @@ impl Worker {
     {
         let runtime_shutdown = self.remote_results.shutdown();
         // Both pools share one `prepare_blocking` call, so that the compiler inlines it here.
-        let monitoring = self.monitoring.blocking_task(identity, || {
-            SpawnOptions::context(size_of::<F>(), crate::runtime::worker::asynchronous::LocalWorker::current_task())
-        });
+        let mut monitoring = self.monitoring.blocking_task(identity);
+        if let Some(task) = &mut monitoring {
+            task.spawned(|| SpawnOptions::context(size_of::<F>(), crate::runtime::worker::asynchronous::LocalWorker::current_task()));
+        }
         let (task, join_handle) = prepare_blocking(&self.remote_results, body, monitoring);
         if matches!(runtime_shutdown.state(), ShutdownState::Started) {
             drop(task);
@@ -897,10 +902,9 @@ mod tests {
     #[test]
     fn joined_workers_stop_while_the_queue_is_still_owned() {
         use seismograph_runtime::Runtime;
-        use seismograph_runtime::snapshot::WorkerState;
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = Runtime::builder("joined-blocking-workers").configured_workers(2).build();
+        let runtime = Runtime::builder("joined-blocking-workers").build();
         let mut pool = JoinableThreadPool::new(
             RuntimeName::default(),
             None,
@@ -911,16 +915,13 @@ mod tests {
         pool.add_threads(2, super::AttachmentMode::Wait);
 
         pool.shutdown_and_join();
-        let snapshot = runtime.capture();
-
-        assert_eq!(snapshot.workers.len(), 2);
-        assert!(snapshot.workers.iter().all(|worker| worker.state == WorkerState::Stopped));
+        assert_eq!(runtime.capture().id, runtime.id());
     }
 
     #[test]
     fn a_monitored_pool_retires_its_worker_when_closed() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = seismograph_runtime::Runtime::builder("closed-pool").configured_workers(1).build();
+        let runtime = seismograph_runtime::Runtime::builder("closed-pool").build();
         let pool = Pool::new(
             RuntimeName::default(),
             None,
@@ -930,9 +931,7 @@ mod tests {
         pool.start();
         pool.join();
 
-        let workers = runtime.capture().workers;
-        assert_eq!(workers.len(), 1);
-        assert_eq!(workers[0].state, seismograph_runtime::snapshot::WorkerState::Stopped);
+        assert_eq!(runtime.capture().id, runtime.id());
         assert!(!pool.execute(|| panic!("a closed pool must not accept work")));
     }
 

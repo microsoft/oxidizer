@@ -396,20 +396,8 @@ impl Index {
     }
 
     pub(crate) fn selected_runtime_source(&self, storage: &Storage, events: &[usize]) -> Option<seismograph_runtime::snapshot::Snapshot> {
-        let mut source = self.runtime_source.clone()?;
-        let visible_workers = events
-            .iter()
-            .filter_map(|&index| {
-                let EventPayload::Runtime(payload) = storage.events[index].payload else {
-                    return None;
-                };
-                Some((payload.runtime_id, payload.worker_id?))
-            })
-            .collect::<HashSet<_>>();
-        for runtime in &mut source.runtimes {
-            runtime.workers.retain(|worker| visible_workers.contains(&(runtime.id, worker.id)));
-        }
-        Some(source)
+        let _ = (storage, events);
+        self.runtime_source.clone()
     }
 }
 

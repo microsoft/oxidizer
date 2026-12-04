@@ -47,34 +47,36 @@ fn lazy_capture() -> Box<CapturedSnapshot> {
     use seismograph::recorder::thread::ThreadId;
     use seismograph::snapshot::{DecodedSnapshot, Symbol};
 
-    super::snapshot::prepare(DecodedSnapshot {
-        events: Events {
-            total_events: 9,
-            lost_events: 6,
-            events: [EventKind::ArcClone, EventKind::MutexAccess, EventKind::CacheHit]
+    super::snapshot::prepare({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = 9;
+            value.lost_events = 6;
+            value.events = [EventKind::ArcClone, EventKind::MutexAccess, EventKind::CacheHit]
                 .into_iter()
                 .enumerate()
-                .map(|(index, kind)| Event {
-                    thread_id: ThreadId::new(1),
-                    sequence: EventSequence::new(index as u64 + 1),
-                    timestamp: EventTimestamp::from_ticks(index as u64 + 1),
-                    kind,
-                    payload: EventPayload::Object(ObjectId::new(index as u64 + 1)),
-                    call_stack: vec![Address::new(if index == 1 { 2 } else { 1 })],
+                .map(|(index, kind)| {
+                    Event::new(
+                        ThreadId::new(1),
+                        EventSequence::new(index as u64 + 1),
+                        kind,
+                        EventPayload::Object(ObjectId::new(index as u64 + 1)),
+                    )
+                    .timestamp(EventTimestamp::from_ticks(index as u64 + 1))
+                    .call_stack(vec![Address::new(if index == 1 { 2 } else { 1 })])
                 })
-                .collect(),
-            ..Default::default()
-        },
-        symbols: [(1, "app::work"), (2, "noise::work")]
-            .map(|(address, name)| Symbol {
-                address: Address::new(address),
-                name: Some(name.into()),
-                filename: None,
-                line: None,
-                column: None,
+                .collect();
+            value
+        };
+        value.symbols = [(1, "app::work"), (2, "noise::work")]
+            .map(|(address, name)| {
+                let mut value = Symbol::new(Address::new(address));
+                value.name = Some(name.into());
+                value
             })
-            .into(),
-        ..Default::default()
+            .into();
+        value
     })
     .unwrap()
 }

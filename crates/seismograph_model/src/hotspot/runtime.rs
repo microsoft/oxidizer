@@ -21,14 +21,12 @@ impl Analysis for RuntimeAnalysis {
         // A task can run on multiple workers. The runtime owns one copy of each task's samples.
         for task in model.runtime().runtimes().iter().flat_map(crate::runtime::Runtime::tasks) {
             match task.kind() {
-                // #[gamma::skip(match_guard.always_true, tag = "equivalent", reason = "A task with neither an initial queue wait nor a completed poll only creates an empty site entry; it records no sample and produces no finding.")]
-                TaskKind::Asynchronous if task.initial_queue_wait().is_some() || !task.polls().is_empty() => {
-                    let site = sites.entry(Site::of(task)).or_default();
+                TaskKind::Asynchronous => {
                     if let Some(wait) = task.initial_queue_wait() {
-                        site.initial_waits.observe(wait.duration, task);
+                        sites.entry(Site::of(task)).or_default().initial_waits.observe(wait.duration, task);
                     }
                     if !task.polls().is_empty() {
-                        site.observe(task, config);
+                        sites.entry(Site::of(task)).or_default().observe(task, config);
                     }
                 }
                 TaskKind::Blocking => {
@@ -38,7 +36,7 @@ impl Analysis for RuntimeAnalysis {
                         site.max_execution = site.max_execution.max(execution.duration());
                     }
                 }
-                _ => {}
+                TaskKind::Unknown => {}
             }
         }
         let mut findings = Vec::new();

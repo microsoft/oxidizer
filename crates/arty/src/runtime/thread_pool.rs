@@ -122,6 +122,7 @@ impl ThreadPool {
         self
     }
 
+    #[cfg(test)]
     pub(crate) const fn async_worker_count(&self) -> AsyncWorkers {
         self.async_workers
     }

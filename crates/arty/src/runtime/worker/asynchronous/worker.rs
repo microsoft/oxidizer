@@ -136,7 +136,7 @@ impl Worker {
         io: Io,
         clock: InactiveClock,
         signal: WorkerSignal,
-        monitoring: seismograph_runtime::asynchronous::Worker,
+        monitoring: seismograph_runtime::Runtime,
         driver_host: RuntimeDriverHost,
         hook_registrations: Vec<HookRegistration>,
     ) -> Self {
@@ -263,7 +263,7 @@ impl Worker {
         };
 
         if !matches!(action, CycleAction::Poll) {
-            LocalWorker::with_monitoring(|worker| worker.map(seismograph_runtime::asynchronous::Worker::parked));
+            LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_parked));
         }
 
         if RuntimeDriverHost::execute_cycle_current(max_wait).is_err() {
@@ -280,7 +280,7 @@ impl Worker {
 
         // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Calling unparked while an already-running worker polls leaves its monitoring state unchanged.")]
         if !matches!(action, CycleAction::Poll) {
-            LocalWorker::with_monitoring(|worker| worker.map(seismograph_runtime::asynchronous::Worker::unparked));
+            LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_unparked));
         }
 
         Cycle::Continue
@@ -702,15 +702,15 @@ mod tests {
         use thread_aware::ThreadAware as _;
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        seismograph::recorder(seismograph::recorder::Configuration {
-            general_events: seismograph::recorder::Policy::all(false),
-            event_capacity_per_thread: if cfg!(miri) {
-                EventBufferCapacity::new(64)
-            } else {
-                EventBufferCapacity::default()
-            },
-            ..Default::default()
-        });
+        seismograph::recorder(
+            seismograph::recorder::Configuration::default()
+                .general_events(seismograph::recorder::Policy::enabled())
+                .event_capacity_per_thread(if cfg!(miri) {
+                    EventBufferCapacity::new(64)
+                } else {
+                    EventBufferCapacity::default()
+                }),
+        );
         let (commands, receiver) = command_channel();
         let worker = test_worker(
             (commands, receiver),
@@ -1163,7 +1163,7 @@ mod tests {
         ));
         let io_runtime = arty_io_host::IoRuntime::new(observed::Sink::noop());
         let io = crate::io::Io::new(io_runtime.clone(), dispatcher.clone(), thread.clone());
-        let monitoring_worker = monitoring.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+        let monitoring_worker = monitoring.clone();
         let (driver_host, driver_waker) =
             crate::io::RuntimeDriverHost::new(&io_runtime, dispatcher.clone(), &thread, Signal::waker(&signal));
         signal.set_driver_waker(driver_waker);
@@ -1653,11 +1653,15 @@ mod tests {
     #[cfg(all(feature = "test-util", not(miri)))]
     #[test]
     fn monitoring_cycles_only_park_when_waiting() {
+        use seismograph::recorder::event::EventKind;
+        use seismograph::recorder::{Configuration, Policy};
         use seismograph_runtime::Runtime;
-        use seismograph_runtime::snapshot::WorkerState;
 
         #[derive(Clone)]
-        struct ProbeContext(Runtime, Arc<std::sync::Mutex<Vec<WorkerState>>>);
+        struct ProbeContext {
+            runtime_id: seismograph::recorder::runtime::RuntimeId,
+            observed: Arc<std::sync::Mutex<Vec<Vec<EventKind>>>>,
+        }
 
         impl ThreadAware for ProbeContext {
             fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
@@ -1682,8 +1686,19 @@ mod tests {
             }
 
             fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
-                let snapshot = self.0.capture();
-                self.1.lock().unwrap().push(snapshot.workers[0].state);
+                let bytes = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
+                let events = seismograph::snapshot::decode(bytes.as_bytes())
+                    .unwrap()
+                    .events
+                    .events
+                    .into_iter()
+                    .filter(|event| {
+                        matches!(event.kind, EventKind::WorkerParked | EventKind::WorkerUnparked)
+                            && event.runtime().is_some_and(|payload| payload.runtime_id == self.runtime_id)
+                    })
+                    .map(|event| event.kind)
+                    .collect();
+                self.observed.lock().unwrap().push(events);
                 Ok(())
             }
 
@@ -1693,7 +1708,8 @@ mod tests {
         }
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = Runtime::builder("cycle-observation").configured_workers(1).build();
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+        let runtime = Runtime::builder("cycle-observation").build();
         let (commands, command_rx) = command_channel();
         let mut worker = test_worker_with_monitoring(
             (commands.clone(), command_rx),
@@ -1723,20 +1739,27 @@ mod tests {
         });
         assert!(polled.get());
 
-        let states = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let _io = worker_context(&worker)
-            .io()
-            .context::<ProbeContext>(&ProbeContext(runtime.clone(), Arc::clone(&states)));
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let _io = worker_context(&worker).io().context::<ProbeContext>(&ProbeContext {
+            runtime_id: runtime.id(),
+            observed: Arc::clone(&observed),
+        });
         assert!(worker.execute_step().is_continue());
-        assert_eq!(runtime.capture().workers[0].state, WorkerState::Running);
         for _ in 0..COMMANDS_PER_CYCLE {
             commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
         }
         assert!(worker.execute_step().is_continue());
 
-        assert_eq!(*states.lock().unwrap(), vec![WorkerState::Parked, WorkerState::Running]);
+        assert_eq!(
+            *observed.lock().unwrap(),
+            [
+                vec![EventKind::WorkerParked],
+                vec![EventKind::WorkerParked, EventKind::WorkerUnparked],
+            ]
+        );
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
         worker.run();
+        seismograph::recorder(Configuration::default());
     }
 
     #[cfg(not(miri))]

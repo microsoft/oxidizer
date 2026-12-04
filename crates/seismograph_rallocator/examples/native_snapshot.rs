@@ -8,7 +8,7 @@
 //! `cargo +1.95.0 run -p seismograph_rallocator --example native_snapshot`
 //! `cargo +1.95.0 run -p seismograph_cli -- view native-demo.seismograph`
 
-use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
+use seismograph::recorder::alloc::{Allocation, AllocationId};
 use seismograph::recorder::event::{Address, EventClass, Record};
 use seismograph_rallocator::native::{self, ClassState, Observation, ObservationSource, Owner, Snapshot};
 
@@ -24,14 +24,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .map_or_else(|| std::path::PathBuf::from("native-demo.seismograph"), std::path::PathBuf::from);
     seismograph::snapshot::register_source(&SOURCE);
-    seismograph::recorder(seismograph::recorder::Configuration {
-        allocations: seismograph::recorder::Policy {
-            enabled: true,
-            capture_backtraces: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
+    seismograph::recorder(
+        seismograph::recorder::Configuration::default().allocations(seismograph::recorder::Policy::enabled().capture_backtraces(true)),
+    );
     operation(0x4000, false);
     std::thread::Builder::new()
         .name("demo-returner".into())
@@ -52,16 +47,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn operation(key: u64, free: bool) {
     seismograph::record(EventClass::Allocation, || {
-        let allocation = Allocation {
-            allocation_id: AllocationId::new(key),
-            event_thread_id: EventThreadId::new(0),
-            heap_id: HeapId::new(0),
-            heap_kind: HeapKind::General,
-            freed_after_heap_release: false,
-            address: Address::new(key),
-            size: 32,
-            alignment: 8,
-        };
+        let allocation = Allocation::new(
+            AllocationId::new(key),
+            seismograph::recorder::alloc::EventThreadId::new(0),
+            seismograph::recorder::alloc::HeapId::new(0),
+            seismograph::recorder::alloc::HeapKind::General,
+            Address::new(key),
+        )
+        .size(32)
+        .alignment(8);
         Some(if free {
             Record::deallocation(allocation)
         } else {

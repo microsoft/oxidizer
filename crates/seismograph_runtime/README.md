@@ -15,106 +15,78 @@
 
 Runtime diagnostics and task lifecycle reporting for [`seismograph`][__link0].
 
-[`RuntimeBuilder`][__link1] creates a [`Runtime`][__link2]. The runtime owns worker
-registrations and creates dedicated [`asynchronous::Worker`][__link3] and
-[`blocking::Worker`][__link4] handles.
+[`RuntimeBuilder`][__link1] creates a [`Runtime`][__link2]. Asynchronous tasks use the `Task*`
+event kinds. Blocking tasks use the `BlockingTask*` event kinds. Each task
+uses one handle for its complete lifecycle. Observation methods mutably borrow the
+handle. [`asynchronous::Task::complete`][__link3] and [`blocking::Task::complete`][__link4]
+consume it. Dropping a spawned or enqueued task records cancellation.
 
-Asynchronous tasks use the `Task*` event kinds. Blocking tasks use the
-`BlockingTask*` event kinds. Task methods return lightweight handles when
-runtime task recording is enabled. The caller records queue insertion and
-moves each token through execution, poll, and outcome transitions. Dropping
-an unfinished queued token records cancellation.
+The recorder thread that emits materialization, poll, or blocking execution
+events identifies the logical worker. The producer does not assign a second
+worker identity.
 
-[`TaskIdentity`][__link5] lets the runtime assign an identity before it records the
+## Contract
+
+Call a lifecycle method when its named action occurs. The method records
+that observation on the current recorder thread. You do not register or
+pass a worker identity.
+
+Lifecycle methods do not validate event order. They do not return errors.
+They do not panic because an earlier event is missing, repeated, or out of
+order. Each method records only its named observation. For example,
+[`asynchronous::Task::complete`][__link5] does not record a poll finish.
+
+[`TaskIdentity`][__link6] lets the runtime assign an identity before it records the
 task. Event recording retains only events emitted after recording starts.
 Runtime lifecycle reconstruction belongs to the `seismograph_model` crate.
-This partial late lifecycle is intentional. A task created while recording
-is off has no `TaskSpawned`, `TaskEnqueued`, or `TaskMaterialized` event. If
-recording starts later, its polls can emit `TaskReady`, `TaskPollStarted`,
-and `TaskPollFinished`. The first recorded poll registers the task identity.
-A terminal recorded poll then emits `TaskCompleted`, `TaskCanceled`, or
-`TaskPanicked`. Cancellation outside a poll emits `TaskCanceled` only after
-at least one poll was recorded. A task that ends before its first recorded
-poll emits no lifecycle events. Integrations must not invent the missing
-creation events.
+This partial late lifecycle is intentional.
 
 ## Runtime integration
 
-Create one [`Runtime`][__link6] during runtime startup. Keep it until all runtime
-workers stop. Create it even when the application does not start a
-Seismograph monitor connection.
+Create one [`Runtime`][__link7] during runtime startup. Keep it until runtime shutdown
+completes. Create it even when the application does not start a Seismograph
+monitor connection.
 
-Create one [`asynchronous::Worker`][__link7] on each asynchronous worker thread.
-Create one [`blocking::Worker`][__link8] on each blocking worker thread. Store each
-worker in thread-local runtime state and borrow it for lifecycle callbacks.
-Do not clone a worker for each callback.
+When an asynchronous task is spawned, call [`Runtime::async_task`][__link8]. Call
+[`asynchronous::Task::enqueued`][__link9] when the task enters the executor queue.
+Call [`asynchronous::Task::materialized`][__link10] when the executor materializes
+the task future for registration. Call
+[`asynchronous::Task::poll_started`][__link11] before each poll. Call
+[`asynchronous::Task::poll_finished`][__link12] after a pending poll. Call
+[`asynchronous::Task::complete`][__link13] after a terminal poll.
 
-The runtime integration must pair each executor task identity with its
-lifecycle token and pass that token only to workers from the same
-[`Runtime`][__link9]. This crate intentionally does not check these invariants during
-attachment, activation, polling, or blocking execution. A mismatch is an
-integration defect and can attribute events to the wrong task or runtime.
-Do not add runtime checks to these transitions. The checks add hot-path work
-and cannot repair an invalid integration.
+Task creation returns `None` when runtime-task recording is off. If
+recording starts for an existing executor task, create a handle before its
+next recorded observation. The model accepts missing earlier events.
 
-When an asynchronous task is spawned, call [`Runtime::async_task`][__link10] with its
-identity and a closure that returns [`TaskProperties`][__link11]. The properties
-record the body size, origin worker, and parent in the spawn event. The
-runtime calls the closure only when it records the task. The method returns `None` when
-runtime-task recording is disabled. Move the handle with the task and call
-[`asynchronous::TaskHandle::enqueued`][__link12] when the task enters the executor
-queue.
+For blocking work, call [`Runtime::blocking_task`][__link14] at submission. Call
+[`blocking::Task::enqueued`][__link15] while the queue lock supplies the queue length.
+Call [`blocking::Task::started`][__link16] when execution starts. Call
+[`blocking::Task::complete`][__link17] after the function returns or panics.
 
-Pass the resulting optional [`asynchronous::QueuedTask`][__link13] into the executor.
-On the first poll, call [`asynchronous::QueuedTask::activated`][__link14] and then
-[`asynchronous::Task::poll_started`][__link15]. After every poll, call
-[`asynchronous::Poll::finished`][__link16] with `None` for a pending poll or with the
-terminal outcome.
-
-If a task has no queued handle, keep a dormant executor state. When a later
-poll starts, create an active token with [`asynchronous::Task::unrecorded`][__link17].
-This records the new poll without inventing queue or activation events.
-Read [`asynchronous::Worker::is_recording`][__link18] once at the start of an executor
-cycle. Select a recorded or silent poll loop for the full cycle. The silent
-loop must transform task state without recorder checks or clock reads.
-
-For blocking work, call [`Runtime::blocking_task`][__link19] at submission. Pass a
-closure that returns [`TaskProperties`][__link20] with the origin worker and parent.
-Then call [`blocking::TaskHandle::enqueued`][__link21] while the queue lock supplies
-the queue length. Call
-[`blocking::QueuedTask::started`][__link22] when a worker removes the job, and call
-[`blocking::Execution::finished`][__link23] after the function returns or panics.
-
-Call [`asynchronous::Worker::parked`][__link24] before an asynchronous worker waits,
-and call [`asynchronous::Worker::unparked`][__link25] after it wakes. Apply the same
-rule to blocking workers. Call [`Runtime::stopping`][__link26] when shutdown starts,
-and call [`Runtime::stop`][__link27] after all workers stop.
-
-Keep the disabled path short. Runtime and worker handles are always present,
-but task handles are optional. Do not add a task registry, provider callback,
+Keep the disabled path short. Do not add a task registry, provider callback,
 mutex, clock read, or shared-reference clone to the disabled task path.
 
 ## Example
 
 ```rust
-use seismograph_runtime::{
-    Runtime, TaskIdentity, TaskOutcome, TaskProperties, WorkerMetadata, WorkerRole,
-};
+use seismograph_runtime::{Runtime, TaskIdentity, TaskOutcome, TaskProperties};
 
-seismograph::recorder(seismograph::recorder::Configuration {
-    runtime_tasks: seismograph::recorder::Policy::all(false),
-    ..seismograph::recorder::Configuration::default()
-});
-let runtime = Runtime::builder("primary").configured_workers(1).build();
-let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
+seismograph::recorder(
+    seismograph::recorder::Configuration::new()
+        .runtime_tasks(seismograph::recorder::Policy::enabled()),
+);
+let runtime = Runtime::builder("primary").build();
 let identity = TaskIdentity::from_location(std::panic::Location::caller());
-let queued = runtime
-    .async_task(identity, TaskProperties::default)
-    .unwrap()
-    .enqueued(0);
-let task = queued.activated(&worker);
-let poll = task.poll_started(&worker);
-assert!(poll.finished(Some(TaskOutcome::Completed)).is_none());
+let mut task = runtime
+    .async_task(identity)
+    .expect("runtime task recording is enabled");
+task.spawned(TaskProperties::default);
+task.enqueued(0);
+task.materialized();
+task.poll_started();
+task.poll_finished();
+task.complete(TaskOutcome::Completed);
 ```
 
 
@@ -123,32 +95,22 @@ assert!(poll.finished(Some(TaskOutcome::Completed)).is_none());
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_runtime">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbm2N8TwkMg9Ybr5UySs3pu68bA59tEeI3aV4b_g6vplfKHqNhZIKCa3NlaXNtb2dyYXBoZTAuNi4wgnNzZWlzbW9ncmFwaF9ydW50aW1lZTAuNi4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbX66rWsKYCAYbhjYg0LhJLFYbP0xElN5x26wb2ZkdNng3m65hZIKCa3NlaXNtb2dyYXBoZTAuNi4wgnNzZWlzbW9ncmFwaF9ydW50aW1lZTAuNi4w
  [__link0]: https://crates.io/crates/seismograph/0.6.0
  [__link1]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=RuntimeBuilder
- [__link10]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime::async_task
- [__link11]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=TaskProperties
- [__link12]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::TaskHandle::enqueued
- [__link13]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::QueuedTask
- [__link14]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::QueuedTask::activated
- [__link15]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::poll_started
- [__link16]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Poll::finished
- [__link17]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::unrecorded
- [__link18]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Worker::is_recording
- [__link19]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime::blocking_task
+ [__link10]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::materialized
+ [__link11]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::poll_started
+ [__link12]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::poll_finished
+ [__link13]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::complete
+ [__link14]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime::blocking_task
+ [__link15]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Task::enqueued
+ [__link16]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Task::started
+ [__link17]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Task::complete
  [__link2]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime
- [__link20]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=TaskProperties
- [__link21]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::TaskHandle::enqueued
- [__link22]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::QueuedTask::started
- [__link23]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Execution::finished
- [__link24]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Worker::parked
- [__link25]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Worker::unparked
- [__link26]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime::stopping
- [__link27]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime::stop
- [__link3]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Worker
- [__link4]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Worker
- [__link5]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=TaskIdentity
- [__link6]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime
- [__link7]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Worker
- [__link8]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Worker
- [__link9]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime
+ [__link3]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::complete
+ [__link4]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=blocking::Task::complete
+ [__link5]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::complete
+ [__link6]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=TaskIdentity
+ [__link7]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime
+ [__link8]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime::async_task
+ [__link9]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::enqueued

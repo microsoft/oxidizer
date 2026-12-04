@@ -4,8 +4,7 @@
 use seismograph::recorder::alloc::HeapKind;
 use seismograph::recorder::event::{EventClass, EventClock, EventKind};
 use seismograph::recorder::io::{IoOutcome, IoResourceKind};
-use seismograph_runtime::WorkerRole;
-use seismograph_runtime::snapshot::{RuntimeState, WorkerState};
+use seismograph_runtime::snapshot::RuntimeState;
 
 use crate::runtime::TaskState;
 
@@ -154,18 +153,6 @@ labels!(EventKind,
     BlockingTaskCompleted => "blocking task completed",
     BlockingTaskCanceled => "blocking task canceled",
     BlockingTaskPanicked => "blocking task panicked",
-);
-
-labels!(WorkerRole,
-    Core => "Core",
-    Blocking => "Blocking",
-    Io => "Io",
-);
-
-labels!(WorkerState,
-    Running => "Running",
-    Parked => "Parked",
-    Stopped => "Stopped",
 );
 
 labels!(RuntimeState,
@@ -322,7 +309,6 @@ impl crate::runtime::DiagnosticKind {
             Self::ConflictingPoll => "Conflicting poll",
             Self::DiscontinuousPoll => "Discontinuous poll",
             Self::ReversedPollTimestamp => "Reversed poll timestamp",
-            Self::PollDurationMismatch => "Poll duration mismatch",
             Self::RuntimeEventsDisabled => "Runtime events disabled",
             Self::RuntimeEventsSampled => "Runtime events sampled",
             Self::ConcurrentPoll => "Concurrent poll",

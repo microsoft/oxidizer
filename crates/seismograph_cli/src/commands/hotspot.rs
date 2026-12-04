@@ -153,21 +153,25 @@ mod tests {
 
     #[test]
     fn partial_configuration_changes_findings_and_preserves_other_defaults() {
-        let model = Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                total_events: 2,
-                lost_events: 1,
-                events: vec![Event {
-                    thread_id: ThreadId::new(1),
-                    sequence: EventSequence::new(1),
-                    timestamp: EventTimestamp::from_ticks(1),
-                    kind: EventKind::MutexContention,
-                    payload: EventPayload::Object(ObjectId::new(1)),
-                    call_stack: vec![Address::new(1)],
-                }],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+        let model = Model::from_snapshot({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 2;
+                value.lost_events = 1;
+                value.events = vec![
+                    Event::new(
+                        ThreadId::new(1),
+                        EventSequence::new(1),
+                        EventKind::MutexContention,
+                        EventPayload::Object(ObjectId::new(1)),
+                    )
+                    .timestamp(EventTimestamp::from_ticks(1))
+                    .call_stack(vec![Address::new(1)]),
+                ];
+                value
+            };
+            value
         })
         .unwrap();
         let default_report = Analyzer::default().analyze(&model);
@@ -398,19 +402,22 @@ mod tests {
     #[test]
     fn model_and_report_errors_keep_snapshot_context_and_propagate() {
         let snapshot = Path::new("capture.seismograph");
-        let invalid = DecodedSnapshot {
-            events: Events {
-                events: vec![Event {
-                    thread_id: ThreadId::new(1),
-                    sequence: EventSequence::new(1),
-                    timestamp: EventTimestamp::from_ticks(1),
-                    kind: EventKind::IoReadFinished,
-                    payload: EventPayload::Object(ObjectId::new(1)),
-                    call_stack: Vec::new(),
-                }],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+        let invalid = {
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = vec![
+                    Event::new(
+                        ThreadId::new(1),
+                        EventSequence::new(1),
+                        EventKind::IoReadFinished,
+                        EventPayload::Object(ObjectId::new(1)),
+                    )
+                    .timestamp(EventTimestamp::from_ticks(1)),
+                ];
+                value
+            };
+            value
         };
         let error = analyze_snapshot(Config::default(), snapshot, invalid, &mut Vec::new())
             .unwrap_err()

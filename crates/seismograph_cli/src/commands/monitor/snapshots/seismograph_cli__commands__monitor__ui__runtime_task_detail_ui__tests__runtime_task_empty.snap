@@ -1,0 +1,22 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_task_detail_ui.rs
+expression: "area_lines(&terminal, Rect::new(0, 0, 72, 18)).join(\"\\n\")"
+---
+┌ Task Details ────────────────────────────────────────────────────────┐
+│Select a task.                                                        │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘

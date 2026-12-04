@@ -148,12 +148,7 @@ pub(crate) fn source(snapshot: &Snapshot) -> SourceSnapshot {
     };
     let mut data = vec![0; snapshot::encoded_len(snapshot).unwrap()];
     snapshot::encode(snapshot, &mut data).unwrap();
-    SourceSnapshot {
-        id,
-        name: name.into(),
-        schema_version: snapshot::SCHEMA_VERSION,
-        data,
-    }
+    SourceSnapshot::new(id, name, snapshot::SCHEMA_VERSION).data(data)
 }
 
 pub(crate) fn container(sources: &[SourceSnapshot]) -> Vec<u8> {

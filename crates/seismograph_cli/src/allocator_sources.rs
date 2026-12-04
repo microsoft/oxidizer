@@ -146,12 +146,7 @@ mod tests {
         let mut data = vec![0; seismograph_rallocator::encoded_len(&native).unwrap()];
         seismograph_rallocator::encode(&native, &mut data).unwrap();
         data[8..10].copy_from_slice(&3_u16.to_le_bytes());
-        let encoded = SourceSnapshot {
-            id: source::ID,
-            name: "snmalloc".into(),
-            schema_version: snapshot::SCHEMA_VERSION,
-            data,
-        };
+        let encoded = SourceSnapshot::new(source::ID, "snmalloc", snapshot::SCHEMA_VERSION).data(data);
 
         let error = decode_container(&[encoded]).unwrap_err();
 

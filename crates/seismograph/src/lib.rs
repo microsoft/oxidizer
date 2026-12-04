@@ -28,10 +28,8 @@
 //! use seismograph::recorder::event::{EventClass, EventKind, ObjectId, Record};
 //! use seismograph::recorder::{Configuration, Policy};
 //!
-//! seismograph::recorder(Configuration {
-//!     general_events: Policy::all(false),
-//!     ..Default::default()
-//! });
+//! let configuration = Configuration::new().general_events(Policy::enabled());
+//! seismograph::recorder(configuration);
 //!
 //! // Run application code that uses instrumented libraries.
 //! // To emit an event directly:
@@ -55,10 +53,33 @@
 //! # Features
 //!
 //! - **`monitor`**: Enables the OS-authorized local monitor server.
+//! - **`serde`**: Enables configuration serialization and deserialization.
 //! - **`test-util`**: Enables `monitor`, the protocol's mock I/O controls,
 //!   `monitor::Builder::isolated` for native tests using a temporary registry,
 //!   and `recorder::current_thread_events` for thread-local event assertions.
 //!   It also provides controlled snapshot construction and symbol resolution.
+//!
+//! # Configuration files
+//!
+//! With `serde`, omitted fields use their defaults. Serialized output includes
+//! default values. Backtrace capture uses a Boolean. Sampling deterministically
+//! selects approximately one in every X distinct object identities, with a
+//! denominator from 1 through 1,048,576. Repeated events for one identity get
+//! the same sampling decision. Buffer capacity defaults to 65,536 events per
+//! participating thread and must be a power of two from 64 through 1,048,576.
+//!
+//! For example, this JSON records approximately one percent of distinct object identities
+//! for general events:
+//!
+//! ```json
+//! {
+//!   "general_events": {
+//!     "enabled": true,
+//!     "capture_backtraces": true,
+//!     "event_sampling": 100
+//!   }
+//! }
+//! ```
 
 use std::fmt;
 use std::path::PathBuf;
@@ -75,6 +96,7 @@ mod system;
 /// Opaque error reported by Seismograph operations.
 ///
 /// [`std::error::Error::source`] exposes the underlying cause when available.
+#[non_exhaustive]
 pub struct Error {
     kind: ErrorKind,
 }

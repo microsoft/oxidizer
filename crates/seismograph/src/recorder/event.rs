@@ -29,11 +29,30 @@ pub enum EventClass {
     Cache,
 }
 
+impl EventPayload {
+    pub(crate) fn is_valid_for(self, kind: EventKind) -> bool {
+        if kind == EventKind::Reallocation {
+            matches!(self, Self::Reallocation(_))
+        } else if matches!(kind, EventKind::Allocation | EventKind::Deallocation) {
+            matches!(self, Self::Allocation(_))
+        } else if kind == EventKind::ChannelHighWatermark || kind.class() == EventClass::Cache {
+            matches!(self, Self::Numeric(_))
+        } else if kind.is_runtime() {
+            matches!(self, Self::Runtime(_))
+        } else if kind.is_io() {
+            matches!(self, Self::Io(_))
+        } else {
+            matches!(self, Self::Object(_))
+        }
+    }
+}
+
 macro_rules! identifier {
     ($name:ident, $description:literal) => {
         #[doc = $description]
-        #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         #[repr(transparent)]
+        #[non_exhaustive]
         pub struct $name(u64);
 
         impl $name {
@@ -65,6 +84,7 @@ impl ObjectId {
 /// Historical process address retained for offline analysis.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(transparent)]
+#[non_exhaustive]
 pub struct Address(u64);
 
 impl Address {
@@ -90,9 +110,18 @@ impl Address {
 /// Timestamp from the process-wide seismograph monotonic clock.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(transparent)]
+#[non_exhaustive]
 pub struct EventTimestamp(u64);
 
 impl EventTimestamp {
+    /// Creates a timestamp with zero ticks.
+    ///
+    /// Use [`Self::now`] to read the current event clock.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(0)
+    }
+
     /// Reconstructs a timestamp from its fixed-width tick representation.
     #[must_use]
     pub const fn from_ticks(ticks: u64) -> Self {
@@ -207,6 +236,7 @@ impl EventClock {
 
 /// Backtrace behavior requested by an event producer.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum BacktraceCapture {
     /// Follows the process-wide recorder configuration.
     #[default]
@@ -285,20 +315,18 @@ pub enum EventKind {
     RuntimeStopping,
     /// A logical runtime stopped.
     RuntimeStopped,
-    /// A runtime worker started.
+    /// A runtime worker thread started.
     WorkerStarted,
-    /// A runtime worker stopped.
+    /// A runtime worker thread stopped.
     WorkerStopped,
-    /// A runtime worker parked.
+    /// A runtime worker thread entered a parked state.
     WorkerParked,
-    /// A runtime worker unparked.
+    /// A parked runtime worker thread resumed.
     WorkerUnparked,
     /// An asynchronous task was assigned its process identity.
     ///
     /// Values:
     ///
-    /// - `worker_id`: Origin worker, when the runtime creates the task on a
-    ///   worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Parent task identity, or zero.
@@ -310,18 +338,16 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Origin worker, when one exists.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
     /// - `value_0`: Queue length before the runtime adds the task.
     /// - `value_1`: Zero.
     TaskEnqueued,
-    /// An asynchronous task began its first execution.
+    /// An executor materialized an asynchronous task future for registration.
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -332,7 +358,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -344,18 +369,16 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
-    /// - `value_0`: Poll duration in nanoseconds.
+    /// - `value_0`: Zero. Consumers derive poll duration from event timestamps.
     /// - `value_1`: Zero.
     TaskPollFinished,
     /// An asynchronous task completed successfully.
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -366,7 +389,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Last execution worker, when one exists.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -377,7 +399,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -458,7 +479,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: No worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -479,8 +499,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Origin worker, when the runtime creates the task on a
-    ///   worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Parent task identity, or zero.
@@ -491,7 +509,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Origin worker, when one exists.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -502,7 +519,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -513,7 +529,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -524,7 +539,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker, when execution started.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -536,7 +550,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -782,11 +795,29 @@ impl EventKind {
 
 /// Numeric measurement associated with an instrumented object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct NumericEvent {
     /// Identity of the measured object.
     pub object_id: ObjectId,
     /// Numeric value observed for the object.
     pub value: u64,
+}
+
+impl NumericEvent {
+    /// Creates a zero-valued numeric measurement for an object.
+    #[inline]
+    #[must_use]
+    pub const fn new(object_id: ObjectId) -> Self {
+        Self { object_id, value: 0 }
+    }
+
+    /// Sets the numeric measurement value.
+    #[inline]
+    #[must_use]
+    pub const fn value(mut self, value: u64) -> Self {
+        self.value = value;
+        self
+    }
 }
 
 /// Fixed-shape payload carried by one event.
@@ -801,14 +832,51 @@ pub enum EventPayload {
     Allocation(Allocation),
     /// Old and new storage for one successful allocation resize.
     Reallocation(Reallocation),
-    /// Runtime, worker, task, transfer, or I/O context.
+    /// Runtime, worker, task, or transfer context.
     Runtime(RuntimeEvent),
     /// I/O resource, operation, and buffer context.
     Io(IoEvent),
 }
 
+impl From<ObjectId> for EventPayload {
+    fn from(value: ObjectId) -> Self {
+        Self::Object(value)
+    }
+}
+
+impl From<NumericEvent> for EventPayload {
+    fn from(value: NumericEvent) -> Self {
+        Self::Numeric(value)
+    }
+}
+
+impl From<Allocation> for EventPayload {
+    fn from(value: Allocation) -> Self {
+        Self::Allocation(value)
+    }
+}
+
+impl From<Reallocation> for EventPayload {
+    fn from(value: Reallocation) -> Self {
+        Self::Reallocation(value)
+    }
+}
+
+impl From<RuntimeEvent> for EventPayload {
+    fn from(value: RuntimeEvent) -> Self {
+        Self::Runtime(value)
+    }
+}
+
+impl From<IoEvent> for EventPayload {
+    fn from(value: IoEvent) -> Self {
+        Self::Io(value)
+    }
+}
+
 /// One retained runtime event.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Event {
     /// Identifier assigned to the thread-local event recorder.
     pub thread_id: ThreadId,
@@ -825,6 +893,36 @@ pub struct Event {
 }
 
 impl Event {
+    /// Creates a retained event without captured stack frames.
+    ///
+    /// The caller must supply a payload that matches `kind`. Snapshot encoding
+    /// rejects mismatched event kinds and payloads.
+    #[must_use]
+    pub fn new(thread_id: ThreadId, sequence: EventSequence, kind: EventKind, payload: impl Into<EventPayload>) -> Self {
+        Self {
+            thread_id,
+            sequence,
+            timestamp: EventTimestamp::new(),
+            kind,
+            payload: payload.into(),
+            call_stack: Vec::new(),
+        }
+    }
+
+    /// Sets the process-monotonic timestamp.
+    #[must_use]
+    pub fn timestamp(mut self, timestamp: EventTimestamp) -> Self {
+        self.timestamp = timestamp;
+        self
+    }
+
+    /// Sets captured instruction-pointer frames.
+    #[must_use]
+    pub fn call_stack(mut self, call_stack: Vec<Address>) -> Self {
+        self.call_stack = call_stack;
+        self
+    }
+
     /// Returns an object identity for object and numeric events.
     #[must_use]
     pub const fn object_id(&self) -> Option<ObjectId> {
@@ -951,6 +1049,7 @@ impl EventKind {
 /// Exited-thread buffers are retained within a bounded process-wide memory
 /// budget until a snapshot consumes them.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Events {
     /// Clock shared by all timestamps in this collection.
     pub clock: EventClock,
@@ -966,21 +1065,74 @@ pub struct Events {
     pub events: Vec<Event>,
 }
 
-impl Default for Events {
-    fn default() -> Self {
+impl Events {
+    /// Creates an empty event collection with an unspecified clock.
+    ///
+    /// Set [`Self::clock`] to [`EventClock::CURRENT`] before snapshot encoding.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             clock: EventClock::Unspecified,
             total_events: 0,
             lost_events: 0,
-            recording: super::Policies::default(),
+            recording: super::Policies::new(),
             threads: Vec::new(),
             events: Vec::new(),
         }
+    }
+
+    /// Sets the clock shared by all timestamps in this collection.
+    #[must_use]
+    pub const fn clock(mut self, clock: EventClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Sets the total emitted event count across all thread logs.
+    #[must_use]
+    pub const fn total_events(mut self, total_events: u64) -> Self {
+        self.total_events = total_events;
+        self
+    }
+
+    /// Sets the lost event count across all thread logs.
+    #[must_use]
+    pub const fn lost_events(mut self, lost_events: u64) -> Self {
+        self.lost_events = lost_events;
+        self
+    }
+
+    /// Sets the per-class recording policies used for these events.
+    #[must_use]
+    pub const fn recording(mut self, recording: super::Policies) -> Self {
+        self.recording = recording;
+        self
+    }
+
+    /// Sets the per-thread bounded-log summaries.
+    #[must_use]
+    pub fn threads(mut self, threads: Vec<ThreadLog>) -> Self {
+        self.threads = threads;
+        self
+    }
+
+    /// Sets the retained events.
+    #[must_use]
+    pub fn events(mut self, events: Vec<Event>) -> Self {
+        self.events = events;
+        self
+    }
+}
+
+impl Default for Events {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 /// Event data constructed only when runtime telemetry is enabled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Record {
     pub(super) timestamp: EventTimestamp,
     pub(super) kind: EventKind,
@@ -990,6 +1142,7 @@ pub struct Record {
 
 impl Record {
     /// Creates a general-purpose object event.
+    #[inline]
     #[must_use]
     pub fn object(kind: EventKind, object_id: ObjectId) -> Self {
         Self {
@@ -1001,6 +1154,7 @@ impl Record {
     }
 
     /// Creates a general-purpose object event with a numeric measurement.
+    #[inline]
     #[must_use]
     pub fn object_measurement(kind: EventKind, object_id: ObjectId, measurement: u64) -> Self {
         Self {
@@ -1015,18 +1169,21 @@ impl Record {
     }
 
     /// Creates an allocation event.
+    #[inline]
     #[must_use]
     pub fn allocation(allocation: Allocation) -> Self {
         Self::allocation_lifecycle(EventKind::Allocation, allocation)
     }
 
     /// Creates a deallocation event.
+    #[inline]
     #[must_use]
     pub fn deallocation(allocation: Allocation) -> Self {
         Self::allocation_lifecycle(EventKind::Deallocation, allocation)
     }
 
     /// Creates a successful resize event before the old storage is retired.
+    #[inline]
     #[must_use]
     pub fn reallocation(resize: Reallocation) -> Self {
         Self {
@@ -1041,6 +1198,7 @@ impl Record {
     ///
     /// Use a runtime event `kind` and a timestamp from [`EventTimestamp`].
     /// `backtrace` controls stack capture when the recorder accepts this event.
+    #[inline]
     #[must_use]
     pub const fn runtime(timestamp: EventTimestamp, kind: EventKind, runtime: RuntimeEvent, backtrace: BacktraceCapture) -> Self {
         Self {
@@ -1052,6 +1210,7 @@ impl Record {
     }
 
     /// Creates an I/O event.
+    #[inline]
     #[must_use]
     pub fn io(kind: EventKind, io: IoEvent) -> Self {
         debug_assert!(kind.is_io());
@@ -1189,7 +1348,6 @@ mod tests {
         let allocation = allocation();
         let runtime = RuntimeEvent {
             runtime_id: RuntimeId::from_raw(1).unwrap(),
-            worker_id: None,
             type_id: None,
             subject_id: 2,
             related_id: 3,
@@ -1287,7 +1445,6 @@ mod tests {
             EventKind::RuntimeCreated,
             RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
                 type_id: None,
                 subject_id: 7,
                 related_id: 0,
