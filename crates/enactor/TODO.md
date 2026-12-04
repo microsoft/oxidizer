@@ -14,16 +14,11 @@ history.
 ### Documentation
 
 - [D1](#d1) — Explain Enactor's lifecycle guarantees in an implementation guide
-- [D8](#d8) — Remove the real-time wait from the SpawnedActor doctest
 - [D9](#d9) — Limit the self-tell warning to a full mailbox
-- [D12](#d12) — Avoid duplicating the size of the SpawnedActor method list
-- [D16](#d16) — Keep messaging equivalence without promising wrapper-free futures
 - [D19](#d19) — Cancel the existing deadline before replacing a job timer
 - [D22](#d22) — Separate the receive-loop case in the `ActorExit::Stopped` summary
 - [D23](#d23) — Summarize `ActorSystem::dispatch` before explaining its inbox stream
-- [D24](#d24) — State the inherited mailbox capacity in the spawner constructor summary
 - [D25](#d25) — Explain why benchmark failures must panic
-- [D27](#d27) — Describe the timeout accessor as a duration, not a deadline
 
 ### Examples
 
@@ -92,18 +87,6 @@ guarantees.
 - `crates/enactor/src/spawn.rs:24-42`
 - `Cargo.toml:130`
 
-<a id="d8"></a>
-### D8 — Remove the real-time wait from the SpawnedActor doctest
-
-**Area:** `enactor/src/spawn.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784620197)
-
-Use `assert_eq!(job.exit().await, ActorExit::Drained);` after the drain request
-and drop the unused `Duration` import. Leave the separate deadline example in
-place.
-
-- `crates/enactor/src/spawn.rs:73-92`
-
 <a id="d9"></a>
 ### D9 — Limit the self-tell warning to a full mailbox
 
@@ -118,29 +101,6 @@ crates/enactor/src/lib.rs:177-188 -
 crates/performables/src/sync/channel.rs:157-165,254-255
 
 - `crates/enactor/src/actor/context.rs:86-88`
-
-<a id="d12"></a>
-### D12 — Avoid duplicating the size of the SpawnedActor method list
-
-**Area:** `enactor/src/spawn.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784621310)
-
-Use a count-free introduction such as “It adds these methods:”. Keep the
-existing bullets.
-
-- `crates/enactor/src/spawn.rs:62-66`
-
-<a id="d16"></a>
-### D16 — Keep messaging equivalence without promising wrapper-free futures
-
-**Area:** `enactor/src/spawn.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784623910)
-
-Keep the statement that `SpawnedActor` provides the same messaging behavior as
-`ActorRef`. Remove the promise that each method returns the same future without
-a wrapper. No code change is needed.
-
-- `crates/enactor/src/spawn.rs:60-62`
 
 <a id="d19"></a>
 ### D19 — Cancel the existing deadline before replacing a job timer
@@ -181,18 +141,6 @@ behavior in a separate paragraph and leave thread and capacity to the signature.
 
 - `crates/enactor/src/system.rs:208-209`
 
-<a id="d24"></a>
-### D24 — State the inherited mailbox capacity in the spawner constructor summary
-
-**Area:** `enactor/src/spawn.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784630743)
-
-Replace the summary with wording such as “Creates a spawner that inherits the
-runtime's mailbox capacity.” Keep the summary focused on this caller-visible
-default rather than private implementation details.
-
-- `crates/enactor/src/spawn.rs:426`
-
 <a id="d25"></a>
 ### D25 — Explain why benchmark failures must panic
 
@@ -208,18 +156,6 @@ benchmark run.
 - `crates/enactor/benches/enactor_overhead.rs:23`
 - `crates/enactor/benches/enactor_overhead.rs:62-67`
 - `crates/enactor/benches/enactor_overhead.rs:122-123`
-
-<a id="d27"></a>
-### D27 — Describe the timeout accessor as a duration, not a deadline
-
-**Area:** `enactor/src/error.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784640625)
-
-Use: “Returns the timeout that the caller set for the wait.” No behavior change
-is needed.
-
-- `crates/enactor/src/error.rs:23-29`
-- `crates/enactor/src/spawn.rs:313-321`
 
 ## Examples
 

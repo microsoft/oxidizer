@@ -88,7 +88,7 @@ impl<S: fmt::Debug> fmt::Debug for ActorBuilder<'_, S> {
 }
 
 impl<'sys> ActorBuilder<'sys, NoStream> {
-    /// Initializes the builder.
+    /// Creates a builder that uses the mailbox capacity of `system`.
     pub(crate) const fn new(system: &'sys ActorSystem) -> Self {
         Self {
             system,
@@ -317,9 +317,9 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 
 /// An actor handle that also knows the worker and can wait for the end.
 ///
-/// Every spawn from [`ActorBuilder`] returns this handle. It has the same
-/// messaging methods as [`ActorRef`], and each returns the same future as the
-/// [`ActorRef`] method, with no extra wrapper. It adds three things:
+/// Every spawn from [`ActorBuilder`] returns this handle. Its messaging
+/// methods work like the methods with the same names on [`ActorRef`]. It adds
+/// these methods:
 ///
 /// - [`thread`](Self::thread) returns the worker of the actor.
 /// - [`exit`](Self::exit) waits for the actor to end and tells how it ended.
@@ -330,8 +330,6 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 /// # Examples
 ///
 /// ```
-/// use std::time::Duration;
-///
 /// use enactor::{Actor, ActorExit, ActorSystem, Context};
 ///
 /// struct Job;
@@ -348,10 +346,7 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 ///
 ///     job.tell(1).await?;
 ///     job.drain().await?;
-///     let exit = job
-///         .wait_for_completion(cx.clock(), Duration::from_secs(5))
-///         .await?;
-///     assert_eq!(exit, ActorExit::Drained);
+///     assert_eq!(job.exit().await, ActorExit::Drained);
 ///     Ok(())
 /// }
 /// ```

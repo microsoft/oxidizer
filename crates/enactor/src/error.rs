@@ -19,10 +19,9 @@ pub struct CompletionTimeoutError {
 }
 
 impl CompletionTimeoutError {
-    /// Returns the deadline of the wait that failed.
+    /// Returns the timeout that the caller set for the wait.
     ///
-    /// This is the time that the caller allowed for the wait, not the time
-    /// that the actor ran.
+    /// It is not the time that the actor ran.
     #[must_use]
     pub const fn timeout(&self) -> Duration {
         self.timeout
