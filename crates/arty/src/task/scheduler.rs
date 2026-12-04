@@ -36,6 +36,9 @@ use crate::task::handle::JoinHandle;
 /// Await required results before shutdown.
 /// Dropping a [`JoinHandle`] does not cancel its task.
 ///
+/// To preserve the caller's source location in a spawn wrapper, see
+/// [Task source locations](crate::task#task-source-locations).
+///
 /// # Examples
 ///
 /// ```
