@@ -8,7 +8,6 @@ history.
 
 ### API and packaging
 
-- [API3](#api3) — Store the concrete mapped completion future in shared state
 - [API4](#api4) — Use Signal directly for inbox control requests
 - [API5](#api5) — Exclude Enactor integration tests from the published crate
 - [API6](#api6) — Declare each new Enactor dependency feature in one place
@@ -114,17 +113,6 @@ history.
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## API and packaging
-
-<a id="api3"></a>
-### API3 — Store the concrete mapped completion future in shared state
-
-**Area:** `enactor/src/spawn.rs` · **Priority:** Medium · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784636518)
-
-Store `Shared<Map<JoinHandle, fn>>` instead of a boxed future, to save one
-allocation for each builder spawn.
-
-- `crates/enactor/src/spawn.rs:25-29`
 
 <a id="api4"></a>
 ### API4 — Use Signal directly for inbox control requests

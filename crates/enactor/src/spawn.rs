@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use arty::core::Thread;
 use arty::task::{JoinError, JoinHandle};
-use futures::future::{BoxFuture, Either, Shared, select};
+use futures::future::{Either, Map, Shared, select};
 use futures::{FutureExt, Stream};
 use thread_aware::Unaware;
 use tick::Clock;
@@ -21,12 +21,17 @@ use crate::{
     Actor, ActorExit, ActorId, ActorRef, AskError, CompletionTimeoutError, Context, Inbox, Message, Reply, TellError, TryTellError,
 };
 
+/// Tells how an actor task ended from its join result.
+type ExitOf = fn(Result<Unaware<LoopExit>, JoinError>) -> ActorExit;
+
 /// Completion of an actor task, shared by every clone of its handle.
-type Completion = Shared<BoxFuture<'static, ActorExit>>;
+///
+/// The type names the mapped join handle, so a spawn does not box it.
+type Completion = Shared<Map<JoinHandle<Unaware<LoopExit>>, ExitOf>>;
 
 /// Converts an Arty join handle into a completion that every waiter can observe.
 fn completion(task: JoinHandle<Unaware<LoopExit>>) -> Completion {
-    task.map(exit_of).boxed().shared()
+    task.map(exit_of as ExitOf).shared()
 }
 
 /// Tells how an actor task ended from its join result.
