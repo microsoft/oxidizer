@@ -149,11 +149,31 @@ mod tests {
             (
                 median_nanos(&mut []),
                 median_nanos(&mut [0]),
+                median_nanos(&mut [0, 0]),
                 median_nanos(&mut [1, 2, 900]),
+                median_nanos(&mut [100, 1, 2]),
                 median_nanos(&mut [9, 1, 4, 2]),
+                median_nanos(&mut [100, 4, 1, 3]),
+                median_nanos(&mut [u64::MAX]),
+                median_nanos(&mut [u64::MAX, u64::MAX]),
+                median_nanos(&mut [u64::MAX, u64::MAX - 1]),
+                median_nanos(&mut [u64::MAX, 0]),
                 median_nanos(&mut [u64::MAX, u64::MAX - 2]),
             ),
-            (None, Some(0), Some(2), Some(3), Some(u64::MAX - 1))
+            (
+                None,
+                Some(0),
+                Some(0),
+                Some(2),
+                Some(2),
+                Some(3),
+                Some(3),
+                Some(u64::MAX),
+                Some(u64::MAX),
+                Some(u64::MAX - 1),
+                Some(u64::MAX / 2),
+                Some(u64::MAX - 1),
+            )
         );
     }
 

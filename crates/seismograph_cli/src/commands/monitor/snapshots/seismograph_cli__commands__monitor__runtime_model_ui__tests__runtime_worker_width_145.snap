@@ -1,0 +1,15 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
+expression: buffer_text(&terminal)
+---
+145x10
+Runtime: runtime #1 (#1) [1/2] · [/] select | Async workers | Blocking workers
+┌ Async Workers · 1-2 of 2 · 3 live tasks ──────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Worker ID▲ State     Types  Tasks    Polls   Parks   Unparks  Median poll     Max poll    Avg sched    Max sched                               │
+│#1         Running       2      3        3       0         0          1ns          2ns            -            -                               │
+│#2         Running       1      1        1       0         0          5ns          5ns            -            -                               │
+│                                                                                                                                               │
+│                                                                                                                                               │
+│                                                                                                                                               │
+│                                                                                                                                               │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

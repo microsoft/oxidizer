@@ -256,6 +256,12 @@ mod tests {
 
     use super::*;
 
+    const DEFAULT_VIEW: HotspotViewState = HotspotViewState {
+        selected: 0,
+        sort: HotspotSort::Severity,
+        descending: true,
+    };
+
     fn finding(severity: Severity, kind: FindingKind, title: &str) -> Finding {
         Finding {
             severity,
@@ -271,22 +277,7 @@ mod tests {
     }
 
     fn output(terminal: &Terminal<TestBackend>) -> String {
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
-    }
-
-    fn rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
-        let buffer = terminal.backend().buffer();
-        buffer
-            .content()
-            .chunks(usize::from(buffer.area.width))
-            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
-            .collect()
+        super::super::super::test_ui::buffer_text(terminal)
     }
 
     fn capture_with_hotspots(result: Result<Report, String>) -> Box<CapturedSnapshot> {
@@ -295,60 +286,38 @@ mod tests {
         capture
     }
 
-    fn fingerprint(text: &str) -> u64 {
-        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-        })
-    }
-
-    #[test]
-    fn sorting_keeps_high_severity_findings_first_by_default() {
-        let report = Report {
-            findings: vec![
-                finding(Severity::Medium, FindingKind::CacheMisses, "cache"),
-                finding(Severity::High, FindingKind::Allocation, "allocation"),
-            ],
-            ..Report::default()
-        };
-
-        let sorted = sorted_findings(
-            &report,
-            HotspotViewState {
-                selected: 0,
-                sort: HotspotSort::Severity,
-                descending: true,
-            },
-        );
-
-        assert_eq!(sorted[0].title, "allocation");
-    }
-
     #[test]
     fn category_sort_uses_visible_labels_and_keeps_severity_as_the_secondary_key() {
-        let report = Report {
+        let capture = capture_with_hotspots(Ok(Report {
             findings: vec![
                 finding(Severity::Medium, FindingKind::Contention, "contended"),
                 finding(Severity::Medium, FindingKind::LongAsyncPoll, "async medium"),
                 finding(Severity::High, FindingKind::LongAsyncPoll, "async high"),
             ],
             ..Report::default()
-        };
-        let view = HotspotViewState {
-            selected: 0,
+        }));
+        let by_category = HotspotViewState {
             sort: HotspotSort::Category,
             descending: false,
+            ..DEFAULT_VIEW
         };
-        let titles = |view| {
-            sorted_findings(&report, view)
-                .into_iter()
-                .map(|finding| finding.title.as_str())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(titles(view), ["async high", "async medium", "contended"]);
-        assert_eq!(
-            titles(HotspotViewState { descending: true, ..view }),
-            ["contended", "async high", "async medium"]
-        );
+        let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
+        for (name, view) in [
+            ("hotspots_sorted_by_severity", DEFAULT_VIEW),
+            ("hotspots_sorted_by_category", by_category),
+            (
+                "hotspots_sorted_by_category_descending",
+                HotspotViewState {
+                    descending: true,
+                    ..by_category
+                },
+            ),
+        ] {
+            terminal
+                .draw(|frame| draw(frame, &MouseRows::default(), [frame.area(), Rect::ZERO], Some(&capture), None, view))
+                .unwrap();
+            insta::assert_snapshot!(name, output(&terminal));
+        }
     }
 
     #[test]
@@ -356,29 +325,16 @@ mod tests {
         let capture = crate::commands::monitor::snapshot::prepare(seismograph::snapshot::DecodedSnapshot::default()).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
         terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(); 2],
-                    Some(&capture),
-                    None,
-                    HotspotViewState {
-                        selected: 0,
-                        sort: HotspotSort::Severity,
-                        descending: true,
-                    },
-                );
-            })
+            .draw(|frame| draw(frame, &MouseRows::default(), [Rect::ZERO; 2], Some(&capture), None, DEFAULT_VIEW))
             .unwrap();
         assert!(capture.hotspots.get().is_none());
     }
 
     #[test]
     fn either_visible_pane_still_renders_when_the_other_is_hidden() {
-        for (areas, title) in [
-            ([Rect::new(0, 0, 80, 12), Rect::default()], "Hotspots"),
-            ([Rect::default(), Rect::new(0, 0, 80, 12)], "Finding Details"),
+        for (areas, name) in [
+            ([Rect::new(0, 0, 80, 12), Rect::ZERO], "hotspots_unavailable_findings_only"),
+            ([Rect::ZERO, Rect::new(0, 0, 80, 12)], "hotspots_unavailable_details_only"),
         ] {
             let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
             terminal
@@ -389,47 +345,26 @@ mod tests {
                         areas,
                         None,
                         Some("snapshot unavailable"),
-                        HotspotViewState {
-                            selected: 0,
-                            sort: HotspotSort::Severity,
-                            descending: true,
-                        },
+                        DEFAULT_VIEW,
                     );
                 })
                 .unwrap();
-            let rendered = output(&terminal);
-            assert!(rendered.contains(title), "{title} pane was not rendered: {rendered}");
-            assert_eq!(rendered.matches("snapshot unavailable").count(), 1);
+            insta::assert_snapshot!(name, output(&terminal));
         }
     }
 
     #[test]
     fn hotspot_analysis_errors_render_in_both_panes() {
         let capture = capture_with_hotspots(Err("hotspot analysis failed".into()));
-        let mouse = MouseRows::default();
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
         terminal
             .draw(|frame| {
                 let [left, right] =
                     ratatui::layout::Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(frame.area());
-                draw(
-                    frame,
-                    &mouse,
-                    [left, right],
-                    Some(&capture),
-                    None,
-                    HotspotViewState {
-                        selected: 0,
-                        sort: HotspotSort::Severity,
-                        descending: true,
-                    },
-                );
+                draw(frame, &MouseRows::default(), [left, right], Some(&capture), None, DEFAULT_VIEW);
             })
             .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("Hotspots"), "{rendered}");
-        assert!(rendered.contains("Finding Details"), "{rendered}");
-        assert_eq!(rendered.matches("hotspot analysis failed").count(), 2);
+        insta::assert_snapshot!("hotspot_analysis_error", output(&terminal));
     }
 
     #[test]
@@ -454,19 +389,12 @@ mod tests {
                     None,
                     HotspotViewState {
                         selected: usize::MAX,
-                        sort: HotspotSort::Severity,
-                        descending: true,
+                        ..DEFAULT_VIEW
                     },
                 );
             })
             .unwrap();
-        let rendered = output(&terminal);
-        let allocation = rendered.find("allocation").unwrap();
-        let cache = rendered.find("cache").unwrap();
-        let contention = rendered.find("contention").unwrap();
-        assert!(allocation < cache && cache < contention, "{rendered}");
-        assert!(rendered.contains("contention instruction"), "{rendered}");
-        assert!(!rendered.contains("No actionable hotspot"), "{rendered}");
+        insta::assert_snapshot!("hotspots_sorted_and_clamped", output(&terminal));
     }
 
     #[test]
@@ -476,12 +404,7 @@ mod tests {
             capture_warning: Some("10.0% overwritten".into()),
             omitted: 0,
         };
-        let view = HotspotViewState {
-            selected: 0,
-            sort: HotspotSort::Severity,
-            descending: true,
-        };
-        let findings = sorted_findings(&report, view);
+        let findings = sorted_findings(&report, DEFAULT_VIEW);
         let mouse = MouseRows::default();
         let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
         terminal
@@ -489,14 +412,12 @@ mod tests {
                 mouse.begin(frame.area());
                 let [left, right] =
                     ratatui::layout::Layout::horizontal([Constraint::Percentage(45), Constraint::Min(1)]).areas(frame.area());
-                draw_findings(frame, &mouse, left, &report, &findings, view);
+                draw_findings(frame, &mouse, left, &report, &findings, DEFAULT_VIEW);
                 draw_details(frame, right, findings.first().copied(), &report);
             })
             .unwrap();
-        let output = output(&terminal);
 
-        assert!(output.contains("Next step"));
-        assert!(output.contains("10.0% overwritten"));
+        insta::assert_snapshot!("hotspot_finding_and_next_step", output(&terminal));
         assert!(matches!(
             mouse.at(terminal.backend().buffer().area, 1, 1),
             Some((ListTarget::HotspotHeader(HotspotSort::Severity), 0))
@@ -519,11 +440,7 @@ mod tests {
                 );
             })
             .unwrap();
-        let output = output(&terminal);
-
-        assert!(output.contains("No actionable hotspot"));
-        assert!(output.contains("Evidence limit"));
-        assert!(output.contains("25.0% overwritten"));
+        insta::assert_snapshot!("hotspot_empty_details_with_warning", output(&terminal));
     }
 
     #[test]
@@ -538,87 +455,14 @@ mod tests {
             descending: false,
         };
         let findings = sorted_findings(&report, view);
-        for (width, expected, absent) in [
-            (
-                100,
-                vec![
-                    "Severity",
-                    "Category",
-                    "Finding",
-                    "Location",
-                    "High",
-                    "Allocation",
-                    "allocation",
-                    "src/allocation.rs:1:1",
-                ],
-                vec![],
-            ),
-            (
-                76,
-                vec![
-                    "Severity",
-                    "Category",
-                    "Finding",
-                    "Location",
-                    "High",
-                    "Allocation",
-                    "allocation",
-                    "src/allocation.rs:",
-                ],
-                vec![],
-            ),
-            (
-                75,
-                vec!["Severity", "Category", "Finding", "High", "Allocation", "allocation"],
-                vec!["Location", "src/allocation.rs:1:1"],
-            ),
-            (
-                60,
-                vec!["Severity", "Category", "Finding", "High", "Allocation", "allocation"],
-                vec!["Location", "src/allocation.rs:1:1"],
-            ),
-            (
-                52,
-                vec!["Severity", "Category", "Finding", "High", "Allocation", "allocation"],
-                vec!["Location", "src/allocation.rs:1:1"],
-            ),
-            (
-                51,
-                vec!["Severity", "Finding", "High", "allocation"],
-                vec!["Category", "Location", "Allocation", "src/allocation.rs:1:1"],
-            ),
-            (
-                45,
-                vec!["Severity", "Finding", "High", "allocation"],
-                vec!["Category", "Location", "Allocation", "src/allocation.rs:1:1"],
-            ),
-        ] {
+        for width in [100, 76, 75, 60, 52, 51, 45] {
             let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
             terminal
                 .draw(|frame| {
                     draw_findings(frame, &MouseRows::default(), frame.area(), &report, &findings, view);
                 })
                 .unwrap();
-            let rendered = output(&terminal);
-            if let Some(expected_fingerprint) = match width {
-                100 => Some(2_169_857_546_676_228_795),
-                60 => Some(17_505_124_583_559_742_176),
-                45 => Some(13_431_825_627_986_897_240),
-                _ => None,
-            } {
-                assert_eq!(fingerprint(&rendered), expected_fingerprint, "width {width}");
-            }
-            let mut previous = 0;
-            for value in expected {
-                let position = rendered
-                    .find(value)
-                    .unwrap_or_else(|| panic!("{value} missing at width {width}: {rendered}"));
-                assert!(position >= previous, "{value} rendered out of order at width {width}");
-                previous = position;
-            }
-            for value in absent {
-                assert!(!rendered.contains(value), "{value} should be hidden at width {width}");
-            }
+            insta::assert_snapshot!(format!("responsive_findings_{width}"), output(&terminal));
         }
     }
 
@@ -645,13 +489,7 @@ mod tests {
                 draw_findings(frame, &mouse, frame.area(), &report, &findings, view);
             })
             .unwrap();
-        let rendered = output(&terminal);
-        for title in ["src/d.rs", "src/e.rs", "src/f.rs"] {
-            assert!(rendered.contains(title), "{title} missing: {rendered}");
-        }
-        for title in ["src/a.rs", "src/b.rs", "src/c.rs"] {
-            assert!(!rendered.contains(title), "{title} should be above the viewport: {rendered}");
-        }
+        insta::assert_snapshot!("hotspot_findings_scrolled", output(&terminal));
         let area = terminal.backend().buffer().area;
         assert_eq!(mouse.at(area, 1, 2), Some((ListTarget::HotspotFindings, 3)));
         assert_eq!(mouse.at(area, 1, 3), Some((ListTarget::HotspotFindings, 4)));
@@ -672,6 +510,7 @@ mod tests {
                 draw_findings(frame, &mouse, frame.area(), &short_report, &short_findings, view);
             })
             .unwrap();
+        insta::assert_snapshot!("hotspot_findings_short_after_scroll", output(&terminal));
         assert_eq!(mouse.at(area, 1, 2), Some((ListTarget::HotspotFindings, 0)));
         assert_eq!(mouse.at(area, 1, 3), Some((ListTarget::HotspotFindings, 1)));
         assert_eq!(mouse.at(area, 1, 4), None);
@@ -717,27 +556,7 @@ mod tests {
         terminal
             .draw(|frame| draw_details(frame, frame.area(), Some(&finding), &report))
             .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(fingerprint(&rendered), 7_502_924_593_282_068_675);
-        let expected = [
-            "Medium",
-            "Contention",
-            "mutex",
-            "src/mutex.rs:1:1",
-            "mutex evidence",
-            "Why it matters",
-            "mutex explanation",
-            "Next step",
-            "mutex instruction",
-            "Evidence limit",
-            "warning text",
-        ];
-        let mut previous = 0;
-        for value in expected {
-            let position = rendered.find(value).unwrap_or_else(|| panic!("{value} missing: {rendered}"));
-            assert!(position >= previous, "{value} rendered out of order");
-            previous = position;
-        }
+        insta::assert_snapshot!("hotspot_finding_details", output(&terminal));
         assert_eq!(severity_style(&Severity::High).fg, Some(Color::LightRed));
         assert_eq!(severity_style(&Severity::Medium).fg, Some(Color::Yellow));
     }
@@ -754,11 +573,7 @@ mod tests {
         terminal
             .draw(|frame| draw_details(frame, frame.area(), Some(&finding), &report))
             .unwrap();
-        let rendered_rows = rows(&terminal);
-        assert!(
-            rendered_rows.iter().any(|row| row.starts_with("│  indented explanation")),
-            "{rendered_rows:#?}"
-        );
+        insta::assert_snapshot!("hotspot_finding_details_indented", output(&terminal));
         assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::Reset));
 
         terminal
@@ -777,26 +592,11 @@ mod tests {
         terminal
             .draw(|frame| {
                 let [top, bottom] = ratatui::layout::Layout::vertical([Constraint::Length(8), Constraint::Length(8)]).areas(frame.area());
-                draw_findings(
-                    frame,
-                    &MouseRows::default(),
-                    top,
-                    &report,
-                    &[],
-                    HotspotViewState {
-                        selected: 0,
-                        sort: HotspotSort::Severity,
-                        descending: true,
-                    },
-                );
+                draw_findings(frame, &MouseRows::default(), top, &report, &[], DEFAULT_VIEW);
                 draw_details(frame, bottom, None, &report);
             })
             .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(fingerprint(&rendered), 14_406_502_671_242_246_636);
-        assert!(rendered.contains("3 hidden by limits"));
-        assert!(rendered.contains("Report li"));
-        assert!(rendered.contains("Increase the report limits"));
+        insta::assert_snapshot!("hotspots_omitted_by_limits", output(&terminal));
 
         let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
         terminal
@@ -809,16 +609,10 @@ mod tests {
                     [left, right],
                     None,
                     Some("snapshot unavailable"),
-                    HotspotViewState {
-                        selected: 0,
-                        sort: HotspotSort::Severity,
-                        descending: true,
-                    },
+                    DEFAULT_VIEW,
                 );
             })
             .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(fingerprint(&rendered), 12_742_385_617_433_332_102);
-        assert_eq!(rendered.matches("snapshot unavailable").count(), 2);
+        insta::assert_snapshot!("hotspots_unavailable", output(&terminal));
     }
 }

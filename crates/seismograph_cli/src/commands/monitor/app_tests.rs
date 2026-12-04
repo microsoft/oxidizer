@@ -58,6 +58,12 @@ fn animated_status_tracks_capture_and_filter_workers_independently() {
 
 #[test]
 fn allocation_address_search_accepts_decimal_and_prefixed_hexadecimal_only() {
+    fn render(app: &App) -> String {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 28)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        super::super::test_ui::buffer_text(&terminal)
+    }
+
     let (mut source, _) = populated_navigation_fixture();
     source.callers.as_mut().unwrap().events[1].address = 0x1a;
     let capture = recorded_navigation_capture(&source);
@@ -69,14 +75,15 @@ fn allocation_address_search_accepts_decimal_and_prefixed_hexadecimal_only() {
         snapshot: Some(capture),
     };
     app.allocation_view.stack_scroll = 9;
-    app.open_task_search();
+    app.handle_key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
     assert!(app.task_search_popup.as_ref().unwrap().allocation_address);
 
     for character in "0x1ag".chars() {
-        app.handle_task_search_key(KeyCode::Char(character));
+        app.handle_key(KeyCode::Char(character));
     }
     assert_eq!(app.task_search_popup.as_ref().unwrap().task_id, "0x1a");
-    app.handle_task_search_key(KeyCode::Enter);
+    insta::assert_snapshot!("allocation_address_search_input", render(&app));
+    app.handle_key(KeyCode::Enter);
 
     assert_eq!(
         (
@@ -87,22 +94,24 @@ fn allocation_address_search_accepts_decimal_and_prefixed_hexadecimal_only() {
         ),
         (true, expected, 0, true)
     );
+    insta::assert_snapshot!("allocation_address_search_result", render(&app));
 
-    app.open_task_search();
+    app.handle_key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
     for character in "0X1A".chars() {
-        app.handle_task_search_key(KeyCode::Char(character));
+        app.handle_key(KeyCode::Char(character));
     }
-    app.handle_task_search_key(KeyCode::Enter);
+    app.handle_key(KeyCode::Enter);
     assert_eq!(app.allocation_view.selected, expected);
     assert!(app.task_search_popup.is_none());
 
-    app.open_task_search();
+    app.handle_key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
     for character in "0x".chars() {
-        app.handle_task_search_key(KeyCode::Char(character));
+        app.handle_key(KeyCode::Char(character));
     }
-    app.handle_task_search_key(KeyCode::Enter);
+    app.handle_key(KeyCode::Enter);
     let error = app.task_search_popup.as_ref().unwrap().error.as_deref().unwrap();
     assert!(error.starts_with("Enter a decimal address or a hexadecimal address with 0x:"));
+    insta::assert_snapshot!("allocation_address_search_invalid", render(&app));
 
     app.task_search_popup = Some(TaskSearchPopup::default());
     for character in "1aXx".chars() {
@@ -565,6 +574,19 @@ fn io_and_cache_operation_navigation_preserves_nonzero_rows() {
     assert_eq!(super::super::io_ui::total(&io_capture, IoFocus::Operations), 2);
     assert!(handle_io_key(KeyCode::Down, &mut io_view, Some(&io_capture)));
     assert_eq!(io_view.operation_selected, 1);
+    terminal
+        .draw(|frame| {
+            super::super::io_ui::draw(
+                frame,
+                &super::super::mouse::MouseRows::default(),
+                [Rect::new(0, 0, 120, 6), Rect::new(0, 6, 120, 6)],
+                Some(&io_capture),
+                None,
+                io_view,
+            );
+        })
+        .unwrap();
+    insta::assert_snapshot!("io_operation_navigation", super::super::test_ui::buffer_text(&terminal));
 
     let cache_event = |sequence, kind| Event {
         thread_id: ThreadId::new(1),
@@ -609,6 +631,19 @@ fn io_and_cache_operation_navigation_preserves_nonzero_rows() {
     assert_eq!(super::super::cache_ui::total(&cache_capture, CacheFocus::Operations), 3);
     assert!(handle_cache_key(KeyCode::Down, &mut cache_view, Some(&cache_capture)));
     assert_eq!(cache_view.operation_selected, 1);
+    terminal
+        .draw(|frame| {
+            super::super::cache_ui::draw(
+                frame,
+                &super::super::mouse::MouseRows::default(),
+                [Rect::new(0, 0, 120, 6), Rect::new(0, 6, 120, 6)],
+                Some(&cache_capture),
+                None,
+                cache_view,
+            );
+        })
+        .unwrap();
+    insta::assert_snapshot!("cache_operation_navigation", super::super::test_ui::buffer_text(&terminal));
 }
 
 #[test]
@@ -1222,15 +1257,20 @@ fn sampling_percentage_uses_precision_for_each_scale() {
         (3, "33.3%"),
         (9, "11.1%"),
         (11, "9.09%"),
+        (20, "5%"),
         (99, "1.01%"),
+        (100, "1%"),
         (101, "0.99%"),
         (123, "0.813%"),
         (143, "0.699%"),
         (999, "0.1%"),
+        (1_000, "0.1%"),
         (1001, "0.0999%"),
         (1234, "0.081%"),
         (9999, "0.01%"),
+        (10_000, "0.01%"),
         (10001, "0.009999%"),
+        (65_536, "0.001526%"),
         (1_000_000, "0.0001%"),
     ] {
         assert_eq!(format_sampling_percentage(sampling), expected, "{sampling}");
@@ -1251,6 +1291,11 @@ fn runtime_keys_switch_worker_category_and_section() {
     assert!(handle_runtime_key(KeyCode::Backspace, &mut view, None));
     assert_eq!(view.section, RuntimeSectionFocus::TaskTypes);
     assert!(!handle_runtime_key(KeyCode::Char('x'), &mut view, None));
+
+    let original = RuntimeViewState::new();
+    let mut unchanged = original;
+    assert!(!handle_runtime_key(KeyCode::Tab, &mut unchanged, None));
+    assert_eq!(unchanged, original);
 }
 
 #[test]
@@ -2108,16 +2153,6 @@ fn tabs_cover_every_variant() {
 }
 
 #[test]
-fn next_tab_wraps_to_info() {
-    assert_eq!(MonitorTab::Cache.next(), MonitorTab::Info);
-}
-
-#[test]
-fn previous_tab_wraps_to_cache() {
-    assert_eq!(MonitorTab::Info.previous(), MonitorTab::Cache);
-}
-
-#[test]
 fn recording_mode_changes_preserve_custom_values_until_apply() {
     let mut configuration = RecordingConfiguration::default();
     configuration.allocations.enabled = true;
@@ -2129,11 +2164,13 @@ fn recording_mode_changes_preserve_custom_values_until_apply() {
     assert_eq!(
         (
             popup.mode(RecorderKind::Allocations),
+            RecordingConfigurationField::AllocationRecording.value(popup),
             popup.draft.allocations.capture_backtraces,
             popup.configuration().allocations,
         ),
         (
             RecordingMode::On,
+            "on".to_owned(),
             true,
             seismograph_protocol::message::RecordingPolicy {
                 enabled: true,
@@ -2274,28 +2311,6 @@ fn configuration_popup_opens_with_current_configuration() {
     app.handle_key(KeyCode::Char('c'));
 
     assert_eq!(app.recording_configuration_popup, Some(RecordingConfigurationPopup::new(recording)));
-}
-
-#[test]
-fn sampling_percentages_remain_readable_across_the_picker_range() {
-    assert_eq!(
-        (
-            format_sampling_percentage(1),
-            format_sampling_percentage(20),
-            format_sampling_percentage(100),
-            format_sampling_percentage(1_000),
-            format_sampling_percentage(10_000),
-            format_sampling_percentage(65_536),
-        ),
-        (
-            "100%".into(),
-            "5%".into(),
-            "1%".into(),
-            "0.1%".into(),
-            "0.01%".into(),
-            "0.001526%".into()
-        )
-    );
 }
 
 #[test]
@@ -2730,10 +2745,9 @@ fn capture_replaces_pending_activity_and_only_stop_marks_recording_unknown() {
 }
 
 #[test]
-fn allocation_sort_key_moves_to_next_column() {
+fn allocation_keys_cover_navigation_sorting_and_scroll() {
     let mut view = AllocationViewState::new();
-    handle_allocation_key(KeyCode::Char(']'), &mut view, None);
-
+    assert!(handle_allocation_key(KeyCode::Char(']'), &mut view, None));
     assert_eq!(
         view,
         AllocationViewState {
@@ -2745,19 +2759,9 @@ fn allocation_sort_key_moves_to_next_column() {
             stack_filter: AllocationStackFilter::Application,
         }
     );
-}
-
-#[test]
-fn allocation_filter_key_shows_all_frames() {
-    let mut view = AllocationViewState::new();
-    handle_allocation_key(KeyCode::Char('f'), &mut view, None);
-
+    assert!(handle_allocation_key(KeyCode::Char('f'), &mut view, None));
     assert_eq!(view.stack_filter, AllocationStackFilter::All);
-}
 
-#[test]
-fn allocation_keys_cover_navigation_sorting_and_scroll() {
-    let mut view = AllocationViewState::new();
     let (source, _) = populated_navigation_fixture();
     let capture = recorded_navigation_capture(&source);
     let total = super::super::allocation_ui::total(&capture, view.events);
@@ -2803,34 +2807,24 @@ fn allocation_keys_reset_the_selected_record_or_stack_as_needed() {
 }
 
 #[test]
-fn activity_rate_uses_event_delta_over_elapsed_time() {
-    assert_eq!(activity_rate(1_000, 2_500, Duration::from_millis(500)), 3_000);
-}
-
-#[test]
 fn activity_rate_handles_zero_time_counter_reset_and_overflow() {
     assert_eq!(
         (
+            activity_rate(1_000, 2_500, Duration::from_millis(500)),
             activity_rate(10, 20, Duration::from_nanos(1)),
             activity_rate(20, 10, Duration::from_secs(1)),
             activity_rate(0, u64::MAX, Duration::from_millis(1)),
         ),
-        (0, 0, u64::MAX)
+        (3_000, 0, 0, u64::MAX)
     );
-}
-
-#[test]
-fn first_activity_observation_only_establishes_the_baseline() {
-    let mut app = App::new();
-    app.record_activity(recorder_statistics_with_total(10));
-
-    assert_eq!(app.activity_samples, VecDeque::new());
 }
 
 #[test]
 fn zero_activity_after_the_baseline_is_retained() {
     let mut app = App::new();
     app.record_activity(recorder_statistics_with_total(10));
+    assert_eq!(app.activity_samples, VecDeque::new());
+
     app.record_activity(recorder_statistics_with_total(10));
 
     assert_eq!(
@@ -3906,31 +3900,6 @@ fn recording_worker_uses_readback_instead_of_requested_configuration() {
 }
 
 #[test]
-fn on_preset_enables_backtraces_without_sampling() {
-    let mut configuration = RecordingConfiguration::default();
-    configuration.allocations.enabled = true;
-    configuration.allocations.capture_backtraces = true;
-    configuration.allocations.sampling_one_in = 8;
-    let mut popup = RecordingConfigurationPopup::new(configuration);
-    RecordingConfigurationField::AllocationRecording.adjust(&mut popup, -1);
-
-    assert_eq!(
-        (
-            RecordingConfigurationField::AllocationRecording.value(popup),
-            popup.configuration().allocations,
-        ),
-        (
-            "on".to_owned(),
-            seismograph_protocol::message::RecordingPolicy {
-                enabled: true,
-                capture_backtraces: true,
-                sampling_one_in: 1,
-            },
-        )
-    );
-}
-
-#[test]
 fn every_on_preset_records_all_events_with_backtraces_and_reads_back_as_on() {
     let actual = [
         (RecordingConfigurationField::AllocationRecording, RecorderKind::Allocations),
@@ -4025,16 +3994,6 @@ fn snapshot_capture_does_not_block_tab_navigation() {
 }
 
 #[test]
-fn primitive_enter_and_backspace_move_between_levels() {
-    let mut view = PrimitiveViewState::new();
-    handle_primitive_key(KeyCode::Enter, &mut view, None);
-    handle_primitive_key(KeyCode::Enter, &mut view, None);
-    handle_primitive_key(KeyCode::Backspace, &mut view, None);
-
-    assert_eq!(view.focus, PrimitiveFocus::Operations);
-}
-
-#[test]
 fn primitive_keys_cover_navigation_sorting_filtering_and_scroll() {
     let mut view = PrimitiveViewState::new();
     view.primitive_selected = 2;
@@ -4056,10 +4015,11 @@ fn primitive_keys_cover_navigation_sorting_filtering_and_scroll() {
         KeyCode::Char(']'),
         KeyCode::Char('r'),
         KeyCode::Backspace,
-        KeyCode::Backspace,
     ] {
         assert!(handle_primitive_key(key, &mut view, None));
     }
+    assert_eq!(view.focus, PrimitiveFocus::Operations);
+    assert!(handle_primitive_key(KeyCode::Backspace, &mut view, None));
     assert!(!handle_primitive_key(KeyCode::Backspace, &mut view, None));
     assert!(!handle_primitive_key(KeyCode::Char('x'), &mut view, None));
     assert!(!view.hotspot_descending);
@@ -4104,25 +4064,6 @@ fn runtime_and_runtime_task_tabs_preserve_runtime_selection() {
         (app.runtime_view.focus, app.runtime_view.runtime_selected),
         (RuntimeWorkersFocus::Blocking, 2)
     );
-}
-
-#[test]
-fn runtime_keys_cover_stable_panel_navigation() {
-    let mut view = RuntimeViewState::new();
-    assert!(handle_runtime_key(KeyCode::Char('b'), &mut view, None));
-    assert_eq!(view.focus, RuntimeWorkersFocus::Blocking);
-    assert!(handle_runtime_key(KeyCode::Enter, &mut view, None));
-    assert_eq!(view.section, RuntimeSectionFocus::TaskTypes);
-    assert!(handle_runtime_key(KeyCode::Enter, &mut view, None));
-    assert_eq!(view.section, RuntimeSectionFocus::GroupTasks);
-    assert!(handle_runtime_key(KeyCode::Backspace, &mut view, None));
-    assert_eq!(view.section, RuntimeSectionFocus::TaskTypes);
-    assert!(!handle_runtime_key(KeyCode::Char('x'), &mut view, None));
-
-    let original = RuntimeViewState::new();
-    let mut unchanged = original;
-    assert!(!handle_runtime_key(KeyCode::Tab, &mut unchanged, None));
-    assert_eq!(unchanged, original);
 }
 
 #[test]
@@ -4224,17 +4165,6 @@ fn recorder_statistics_with_total(total_events: u64) -> RecorderStatistics {
 }
 
 #[test]
-fn thread_enter_and_backspace_move_between_levels() {
-    let mut view = ThreadViewState::new();
-    handle_thread_key(KeyCode::Enter, &mut view, None);
-    handle_thread_key(KeyCode::Enter, &mut view, None);
-    handle_thread_key(KeyCode::Enter, &mut view, None);
-    handle_thread_key(KeyCode::Backspace, &mut view, None);
-
-    assert_eq!(view.focus, ThreadFocus::Participants);
-}
-
-#[test]
 fn thread_keys_cover_navigation_filtering_and_scroll() {
     let mut view = ThreadViewState::new();
     view.thread_selected = 2;
@@ -4258,11 +4188,12 @@ fn thread_keys_cover_navigation_filtering_and_scroll() {
         KeyCode::PageDown,
         KeyCode::Char('f'),
         KeyCode::Backspace,
-        KeyCode::Backspace,
-        KeyCode::Backspace,
     ] {
         assert!(handle_thread_key(key, &mut view, None));
     }
+    assert_eq!(view.focus, ThreadFocus::Participants);
+    assert!(handle_thread_key(KeyCode::Backspace, &mut view, None));
+    assert!(handle_thread_key(KeyCode::Backspace, &mut view, None));
     assert!(!handle_thread_key(KeyCode::Backspace, &mut view, None));
     assert!(!handle_thread_key(KeyCode::Char('x'), &mut view, None));
 }

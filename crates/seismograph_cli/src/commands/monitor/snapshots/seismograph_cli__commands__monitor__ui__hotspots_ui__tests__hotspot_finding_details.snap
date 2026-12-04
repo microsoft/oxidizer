@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/hotspots_ui.rs
+expression: rendered
+---
+100x20
+┌ Finding Details ─────────────────────────────────────────────────────────────────────────────────┐
+│Medium · Contention                                                                               │
+│mutex                                                                                             │
+│Location: src/mutex.rs:1:1                                                                        │
+│Evidence: mutex evidence                                                                          │
+│                                                                                                  │
+│Why it matters                                                                                    │
+│mutex explanation                                                                                 │
+│                                                                                                  │
+│Next step                                                                                         │
+│mutex instruction                                                                                 │
+│                                                                                                  │
+│Evidence limit                                                                                    │
+│warning text                                                                                      │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
