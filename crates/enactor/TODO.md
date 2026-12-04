@@ -82,7 +82,6 @@ history.
 
 ### Style and structure
 
-- [S2](#s2) — Move supporting module declarations after the parent module's direct members
 - [S3](#s3) — Place TryTellError after the ActorRef API it supports
 - [S4](#s4) — Lead spawn.rs with the public spawn configuration API
 - [S5](#s5) — Share the send-and-reply sequence across untimed ask methods
@@ -1129,21 +1128,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s2"></a>
-### S2 — Move supporting module declarations after the parent module's direct members
-
-**Area:** `enactor/src/actor/mod.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784617126)
-
-Move the declaration blocks in `actor/mod.rs` and `inbox/mod.rs` below the
-parent module's direct members. Keep `use` imports and `pub use` reexports near
-the top where their current placement helps readers navigate the public and
-internal types. This is a layout-only change and requires no runtime or test
-behavior changes.
-
-- `crates/enactor/src/actor/mod.rs:12-56`
-- `crates/enactor/src/inbox/mod.rs:9-12`
 
 <a id="s3"></a>
 ### S3 — Place TryTellError after the ActorRef API it supports

@@ -7,15 +7,10 @@
 //! access to that state. Implement [`Actor`] for behavior, then spawn the value
 //! with [`ActorSystem`](crate::ActorSystem).
 
-use crate::Message;
-
-mod actor_id;
-mod actor_ref;
-mod context;
-
 pub use self::actor_id::ActorId;
 pub use self::actor_ref::{ActorRef, TryTellError};
 pub use self::context::Context;
+use crate::Message;
 
 /// Defines the messages that an actor accepts and how it handles each one.
 ///
@@ -112,3 +107,7 @@ pub trait Actor: Send + 'static {
         async {}
     }
 }
+
+mod actor_id;
+mod actor_ref;
+mod context;
