@@ -398,6 +398,7 @@ where
 
     while let Ok(message) = inbox.recv().await {
         actor.handle(message, &mut ctx).await;
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "A stop from ctx.stop() then never reaches the inbox, so context_stop_reports_stopped waits forever for the exit of the actor.")]
         ctx.apply(&inbox);
     }
 

@@ -17,7 +17,6 @@ history.
 - [T16](#t16) — Make the drop-count test fail without waiting for a blocked receiver
 - [T18](#t18) — Give each producer send a distinct test value
 - [T20](#t20) — Keep channel endpoint clones next to their closures
-- [T31](#t31) — Skip the lifecycle-application deletion mutant
 
 ### Documentation
 
@@ -215,23 +214,6 @@ all test behavior unchanged.
 
 - `crates/performables/tests/channel.rs:413-415`
 - `crates/performables/tests/channel.rs:1042-1047`
-
-<a id="t31"></a>
-### T31 — Skip the lifecycle-application deletion mutant
-
-**Area:** `enactor/src/system.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784621813)
-
-Add a narrow Gamma skip for `stmt.delete_call` at `ctx.apply(&inbox)`, with a
-reason naming the unapplied stop and the waiting test. Keep other operators and
-the test in scope; do not solve the hang with a timeout or test ordering.
-
-- `crates/enactor/src/system.rs`
-- `crates/enactor/src/actor/context.rs:278-280`
-- `crates/enactor/src/actor/context.rs:296-299`
-- `crates/enactor/tests/exit.rs:44`
-- `crates/enactor/tests/exit.rs:112-118`
-- `crates/enactor/src/system.rs:375-377`
 
 ## Documentation
 
