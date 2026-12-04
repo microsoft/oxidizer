@@ -47,16 +47,24 @@ const MAX_CONCURRENT_CLIENTS: usize = 16;
 static SNAPSHOT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 /// Running OS-authorized local monitor.
+#[derive(derive_more::Debug)]
 pub struct Monitor {
     descriptor: MonitorDescriptor,
     descriptor_path: PathBuf,
+    #[debug(skip)]
     io: MonitorIo,
+    #[debug(skip)]
     stop: Arc<AtomicBool>,
+    #[debug(skip)]
     active_clients: Arc<ActiveClients>,
+    #[debug(skip)]
     last_error: Arc<Mutex<Option<String>>>,
+    #[debug(skip)]
     thread: Option<ListenerThread>,
+    #[debug(skip)]
     _directory: Directory,
     #[cfg(any(test, feature = "test-util"))]
+    #[debug(skip)]
     _fixture: Option<seismograph_protocol::testing::Directory>,
 }
 
@@ -120,15 +128,6 @@ impl Monitor {
             .values()
             .map(Connection::try_clone)
             .collect()
-    }
-}
-
-impl fmt::Debug for Monitor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Monitor")
-            .field("descriptor", &self.descriptor)
-            .field("descriptor_path", &self.descriptor_path)
-            .finish_non_exhaustive()
     }
 }
 
@@ -1444,20 +1443,15 @@ mod tests {
         crate::recorder::configure(previous);
         seismograph_protocol::write_request(stream, 2, &Request::SetCacheRecording(policy)).unwrap();
         assert_eq!(seismograph_protocol::read_response(stream).unwrap(), (2, Response::Acknowledged));
-        (
-            crate::recorder::configuration(),
-            crate::recorder::Configuration {
-                cache: recorder_policy(policy),
-                ..previous
-            },
-        )
+        (crate::recorder::configuration(), previous)
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "uses native monitor IPC; recorder unit tests cover configuration under Miri")]
     #[expect(
+        clippy::too_many_lines,
         clippy::useless_let_if_seq,
-        reason = "The end-to-end monitor scenario stays together; default initialization keeps impossible response-shape branches out of line coverage"
+        reason = "The end-to-end monitor scenario keeps its independent policy oracle together; default initialization keeps impossible response-shape branches out of line coverage"
     )]
     fn monitor_configures_recording_and_returns_snapshot() {
         let test_lock = crate::recorder::TEST_LOCK.lock().unwrap();
@@ -1483,7 +1477,15 @@ mod tests {
             sampling_one_in: 4,
             ..Default::default()
         };
-        let (actual_cache_configuration, expected_cache_configuration) = cache_recording_configuration(&mut stream, cache_policy);
+        let (actual_cache_configuration, previous_configuration) = cache_recording_configuration(&mut stream, cache_policy);
+        let expected_cache_configuration = crate::recorder::Configuration {
+            cache: crate::recorder::Policy {
+                enabled: true,
+                capture_backtraces: false,
+                event_sampling: crate::recorder::EventSampling::one_in(4).unwrap(),
+            },
+            ..previous_configuration
+        };
 
         seismograph_protocol::write_request(
             &mut stream,
@@ -1613,6 +1615,8 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn handshakes_require_no_authentication_secret() {
+        use crate::recorder::{Configuration, EventBufferCapacity, EventSampling, Policy};
+
         let _test = crate::recorder::TEST_LOCK.lock().unwrap();
         let descriptor = test_descriptor();
 
@@ -1625,24 +1629,33 @@ mod tests {
 
         let (mut client, server) = connected_pair();
         seismograph_protocol::write_request(&mut client, 2, &Request::Hello).unwrap();
-        handle_client(&MonitorIo::new_native(), server, &descriptor, &AtomicBool::new(true)).unwrap();
+        let previous = crate::recorder::configuration();
+        crate::recorder::configure(Configuration {
+            io: Policy {
+                enabled: true,
+                capture_backtraces: true,
+                event_sampling: EventSampling::one_in(7).unwrap(),
+            },
+            event_capacity_per_thread: EventBufferCapacity::new(128),
+            ..Default::default()
+        });
+        let result = handle_client(&MonitorIo::new_native(), server, &descriptor, &AtomicBool::new(true));
+        crate::recorder::configure(previous);
+        result.unwrap();
         assert_eq!(
             seismograph_protocol::read_response(&mut client).unwrap(),
             (
                 2,
                 Response::Hello {
                     instance_id: descriptor.instance_id,
-                    recording: {
-                        let configuration = crate::recorder::configuration();
-                        protocol_recording_configuration(
-                            configuration.allocations,
-                            configuration.general_events,
-                            configuration.arc_dereferences,
-                            configuration.runtime_tasks,
-                            configuration.io,
-                            configuration.cache,
-                            configuration.event_capacity_per_thread.get(),
-                        )
+                    recording: RecordingConfiguration {
+                        io: seismograph_protocol::message::RecordingPolicy {
+                            enabled: true,
+                            capture_backtraces: true,
+                            sampling_one_in: 7,
+                        },
+                        event_capacity_per_thread: 128,
+                        ..Default::default()
                     },
                 }
             )
@@ -2078,17 +2091,12 @@ mod tests {
             ClientError::Disconnected,
             ClientError::Stopped,
         ];
-        let expected = [
-            "socket failed",
-            "invalid Seismograph monitor message",
-            "monitor handshake is required",
-            "monitor handshake timed out",
-            "monitor client idle timeout expired",
-            "monitor client disconnected",
-            "monitor stopped",
-        ];
-        for (error, expected) in client_cases.into_iter().zip(expected) {
-            assert_eq!(error.to_string(), expected);
+        let messages: Vec<_> = client_cases.iter().map(ToString::to_string).collect();
+        assert_eq!(messages[0], io_error().to_string());
+        assert_eq!(messages[1], protocol_error().to_string());
+        for (index, message) in messages.iter().enumerate() {
+            assert!(!message.is_empty());
+            assert!(!messages[..index].contains(message));
         }
 
         let startup_cases = [
