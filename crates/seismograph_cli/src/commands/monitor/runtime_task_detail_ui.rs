@@ -469,7 +469,6 @@ mod tests {
         view.activity_scroll = 2;
         let mut terminal = Terminal::new(TestBackend::new(160, 10)).unwrap();
         draw_panels(&mut terminal, &MouseRows::default(), &asynchronous, view);
-        let rendered = buffer_text(&terminal);
-        assert!(rendered.contains("line 3/"), "{rendered}");
+        insta::assert_snapshot!("overflowing_spawn_stack_wrapped_line_indicator", buffer_text(&terminal));
     }
 }
