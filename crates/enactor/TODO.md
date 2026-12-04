@@ -17,7 +17,6 @@ history.
 - [T16](#t16) — Make the drop-count test fail without waiting for a blocked receiver
 - [T18](#t18) — Give each producer send a distinct test value
 - [T20](#t20) — Keep channel endpoint clones next to their closures
-- [T30](#t30) — Skip the wake deletion mutant at the cooperative yield
 - [T31](#t31) — Skip the lifecycle-application deletion mutant
 
 ### Documentation
@@ -216,20 +215,6 @@ all test behavior unchanged.
 
 - `crates/performables/tests/channel.rs:413-415`
 - `crates/performables/tests/channel.rs:1042-1047`
-
-<a id="t30"></a>
-### T30 — Skip the wake deletion mutant at the cooperative yield
-
-**Area:** `enactor/src/inbox/mod.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784621552)
-
-Apply a narrow Gamma skip for `stmt.delete_call` at the self-wake in
-`yield_now`. Name `drain_spam_preserves_buffered_messages` and its stranded
-acknowledgments in the skip reason. Keep the other operators in scope.
-
-- `crates/enactor/src/inbox/mod.rs:54-64`
-- `crates/enactor/src/system.rs`
-- `crates/enactor/tests/lifecycle.rs:465-508`
 
 <a id="t31"></a>
 ### T31 — Skip the lifecycle-application deletion mutant

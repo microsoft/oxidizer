@@ -48,6 +48,7 @@ async fn yield_now() {
         } else {
             // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "The yield never completes, so every actor stops at its 65th receive and each test that waits for it hangs.")]
             yielded = true;
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the wake, nothing polls the actor after it yields, so drain_spam_preserves_buffered_messages waits forever for the acknowledgments of its buffered messages.")]
             cx.waker().wake_by_ref();
             Poll::Pending
         }
