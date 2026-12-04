@@ -82,7 +82,6 @@ history.
 
 ### Style and structure
 
-- [S4](#s4) — Lead spawn.rs with the public spawn configuration API
 - [S6](#s6) — Share the receive-wait cancellation rule
 - [S7](#s7) — Use the minimum memory ordering needed by the wake test helper
 - [S8](#s8) — Use direct result discard syntax for ignored reply sends
@@ -1126,20 +1125,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s4"></a>
-### S4 — Lead spawn.rs with the public spawn configuration API
-
-**Area:** `enactor/src/spawn.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784617604)
-
-Move `ActorBuilder` and its impls near the start of the module with its
-builder-state types. Keep `SpawnedActor` and its impls together after the
-builder, and place the private completion helpers above the tests.
-
-- `crates/enactor/src/spawn.rs:24-42`
-- `crates/enactor/src/spawn.rs:96`
-- `crates/enactor/src/spawn.rs:408-409`
 
 <a id="s6"></a>
 ### S6 — Share the receive-wait cancellation rule

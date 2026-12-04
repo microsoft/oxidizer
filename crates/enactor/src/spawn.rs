@@ -21,29 +21,270 @@ use crate::{
     Actor, ActorExit, ActorId, ActorRef, AskError, CompletionTimeoutError, Context, Inbox, Message, Reply, TellError, TryTellError,
 };
 
-/// Tells how an actor task ended from its join result.
-type ExitOf = fn(Result<Unaware<LoopExit>, JoinError>) -> ActorExit;
-
-/// Completion of an actor task, shared by every clone of its handle.
+/// Sets spawn options for one actor.
 ///
-/// The type names the mapped join handle, so a spawn does not box it.
-type Completion = Shared<Map<JoinHandle<Unaware<LoopExit>>, ExitOf>>;
-
-/// Converts an Arty join handle into a completion that every waiter can observe.
-fn completion(task: JoinHandle<Unaware<LoopExit>>) -> Completion {
-    task.map(exit_of as ExitOf).shared()
+/// Get a builder from [`ActorSystem::builder`]. Set the options you need,
+/// then call `spawn` for an [`Actor`] or `spawn_with` for a receive loop.
+/// Each spawn returns a [`SpawnedActor`].
+///
+/// | Option | Default |
+/// | --- | --- |
+/// | [`thread`](Self::thread) | The worker that the system is bound to |
+/// | [`capacity`](Self::capacity) | [`ActorSystem::capacity`] |
+/// | [`stream`](Self::stream) | No stream |
+///
+/// # Examples
+///
+/// ```
+/// use std::num::NonZeroUsize;
+///
+/// use enactor::{Actor, ActorSystem, Context};
+///
+/// struct Indexer;
+///
+/// impl Actor for Indexer {
+///     type Message = String;
+///
+///     async fn handle(&mut self, _document: String, _ctx: &mut Context<String>) {}
+/// }
+///
+/// # #[arty::main]
+/// # async fn main(cx: arty::task::Context) {
+/// // Run the indexer on the last worker of the Arty runtime.
+/// let worker = cx
+///     .control()
+///     .workers()
+///     .last()
+///     .expect("an Arty runtime has at least one worker");
+/// let indexer = ActorSystem::new(&cx)
+///     .builder()
+///     .thread(worker)
+///     .capacity(NonZeroUsize::new(1024).expect("1024 is not zero"))
+///     .spawn(Indexer);
+/// # let _ = indexer;
+/// # }
+/// ```
+// The `S` type parameter tracks whether a stream has been attached, so
+// [`stream`](Self::stream) is available only before one is set.
+pub struct ActorBuilder<'sys, S = NoStream> {
+    system: &'sys ActorSystem,
+    thread: Option<Thread>,
+    capacity: NonZeroUsize,
+    stream: S,
 }
 
-/// Tells how an actor task ended from its join result.
-///
-/// The panic payload is dropped here. Arty already gave it to the
-/// `TaskPanic` hook of the Arty runtime.
-fn exit_of(result: Result<Unaware<LoopExit>, JoinError>) -> ActorExit {
-    match result {
-        Ok(exit) => exit.into_inner().into(),
-        Err(error) if error.is_panic() => ActorExit::Panicked,
-        // Arty reports a task that shutdown canceled, or that it rejected, without a panic.
-        Err(_) => ActorExit::Aborted,
+impl<S: fmt::Debug> fmt::Debug for ActorBuilder<'_, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ActorBuilder")
+            .field("thread", &self.thread)
+            .field("capacity", &self.capacity)
+            .field("stream", &self.stream)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'sys> ActorBuilder<'sys, NoStream> {
+    /// Initializes the builder.
+    pub(crate) const fn new(system: &'sys ActorSystem) -> Self {
+        Self {
+            system,
+            thread: None,
+            capacity: system.capacity(),
+            stream: NoStream,
+        }
+    }
+
+    /// Adds `stream` as a second source of messages.
+    ///
+    /// The actor handles each stream item like a message from the mailbox.
+    /// When both have a message ready, the mailbox goes first, so a busy
+    /// stream cannot starve messages that senders addressed to the actor.
+    /// When the stream ends, the actor keeps reading its mailbox. A stop or a
+    /// drain ends delivery from the stream, and a drain handles only the
+    /// messages that are already in the mailbox.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use enactor::{Actor, ActorSystem, Context};
+    /// # struct Summer(u32);
+    /// # impl Actor for Summer {
+    /// #     type Message = u32;
+    /// #     async fn handle(&mut self, value: u32, _ctx: &mut Context<u32>) { self.0 += value; }
+    /// # }
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    /// let summer = ActorSystem::new(&cx)
+    ///     .builder()
+    ///     .stream(futures::stream::iter([1_u32, 2, 3]))
+    ///     .spawn(Summer(0));
+    ///
+    /// // Senders can still use the mailbox.
+    /// summer.tell(10).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn stream<M, St>(self, stream: St) -> ActorBuilder<'sys, WithStream<M>>
+    where
+        M: Message,
+        St: Stream<Item = M> + Send + 'static,
+    {
+        ActorBuilder {
+            system: self.system,
+            thread: self.thread,
+            capacity: self.capacity,
+            stream: WithStream(Box::pin(stream)),
+        }
+    }
+
+    /// Spawns `actor` with the options of this builder.
+    ///
+    /// Arty records the source location of this call for the actor task,
+    /// not the location where the builder was created.
+    ///
+    /// See the [`ActorBuilder`] example.
+    #[track_caller]
+    pub fn spawn<A>(self, actor: A) -> SpawnedActor<A::Message>
+    where
+        A: Actor,
+    {
+        SpawnedActor::new(self.system.dispatch(self.thread, self.capacity, actor, None))
+    }
+
+    /// Spawns an actor written as a receive loop.
+    ///
+    /// The actor runs `body` once. The body gets the [`Inbox`] and the
+    /// [`Context`] of the actor, calls [`Inbox::recv`] for each message, and
+    /// ends the actor when it returns. A stop or a drain from an [`ActorRef`]
+    /// still works: `recv` returns an error after a stop, and after a drain
+    /// delivers the last message in the mailbox.
+    ///
+    /// The body gets `&Context`, not `&mut Context`. [`Context::stop`] and
+    /// [`Context::drain`] take effect only between two calls of
+    /// [`Actor::handle`](crate::Actor::handle), and a receive loop has no such
+    /// point, so the body cannot call them. To end the actor, return from the
+    /// body.
+    ///
+    /// Arty creates the future of the body on the worker of the actor, so the
+    /// future need not be [`Send`]. It can keep an `Rc` or a `RefCell` across an
+    /// `.await`. The body itself, with everything it captures, must be `Send`.
+    ///
+    /// Arty records the source location of this call for the actor task,
+    /// not the location where the builder was created.
+    ///
+    /// When the body returns, the inbox drops the messages that it still holds,
+    /// so their asks fail with
+    /// [`AskError::is_canceled`](crate::AskError::is_canceled). The exit is
+    /// [`ActorExit::Drained`] if a drain was in progress and the body read
+    /// every message. Otherwise the exit is [`ActorExit::Stopped`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    ///
+    /// use enactor::{ActorSystem, Context, Inbox};
+    ///
+    /// enum Step {
+    ///     Open(String),
+    ///     Write(Vec<u8>),
+    ///     Close,
+    /// }
+    ///
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    /// let session = ActorSystem::new(&cx).builder().spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
+    ///     // The first message must open the session.
+    ///     let Ok(Step::Open(name)) = inbox.recv().await else { return };
+    ///     // An `Rc` can live across `.await` in a receive loop.
+    ///     let name = Rc::new(name);
+    ///     let mut written = 0;
+    ///     while let Ok(step) = inbox.recv().await {
+    ///         match step {
+    ///             Step::Write(bytes) => written += bytes.len(),
+    ///             Step::Close | Step::Open(_) => break,
+    ///         }
+    ///     }
+    ///     println!("{name}: {written} bytes");
+    /// });
+    ///
+    /// session.tell(Step::Open("log".to_owned())).await?;
+    /// session.tell(Step::Write(vec![1, 2, 3])).await?;
+    /// session.tell(Step::Close).await?;
+    /// // A tell returns when the mailbox takes the message, not when the loop
+    /// // handles it. Wait for the loop to end before `main` stops the runtime.
+    /// session.exit().await;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[track_caller]
+    pub fn spawn_with<M, F>(self, body: F) -> SpawnedActor<M>
+    where
+        M: Message,
+        F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
+    {
+        SpawnedActor::new(self.system.dispatch_with(self.thread, self.capacity, body, None))
+    }
+}
+
+impl<M: Message> ActorBuilder<'_, WithStream<M>> {
+    /// Spawns `actor` with the options of this builder, including the stream.
+    ///
+    /// Arty records the source location of this call for the actor task,
+    /// not the location where the builder was created.
+    ///
+    /// See [`stream`](ActorBuilder::stream) for how stream items arrive.
+    #[track_caller]
+    pub fn spawn<A>(self, actor: A) -> SpawnedActor<M>
+    where
+        A: Actor<Message = M>,
+    {
+        SpawnedActor::new(self.system.dispatch(self.thread, self.capacity, actor, Some(self.stream.0)))
+    }
+
+    /// Spawns a receive loop with the options of this builder, including the stream.
+    ///
+    /// [`Inbox::recv`] returns stream items like mailbox messages. The body
+    /// runs as described in [`ActorBuilder::spawn_with`].
+    /// Arty records the source location of this call for the actor task,
+    /// not the location where the builder was created.
+    #[track_caller]
+    pub fn spawn_with<F>(self, body: F) -> SpawnedActor<M>
+    where
+        F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
+    {
+        SpawnedActor::new(self.system.dispatch_with(self.thread, self.capacity, body, Some(self.stream.0)))
+    }
+}
+
+impl<S> ActorBuilder<'_, S> {
+    /// Sets the mailbox capacity for this spawn.
+    ///
+    /// The value replaces [`ActorSystem::capacity`] for this actor only.
+    /// A larger mailbox lets senders run further ahead of the actor. A smaller
+    /// one makes [`ActorRef::tell`] wait sooner.
+    #[must_use]
+    pub const fn capacity(mut self, capacity: NonZeroUsize) -> Self {
+        self.capacity = capacity;
+        self
+    }
+
+    /// Sets the worker thread for this spawn.
+    ///
+    /// Without this setting, the actor runs on the worker that the system is
+    /// bound to. The thread must be a worker of the same Arty runtime, for example from
+    /// [`SpawnedActor::thread`] of another actor, or from
+    /// [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers).
+    /// Otherwise Arty rejects the task, and messages to the actor fail.
+    ///
+    /// The actor value moves to that worker as it is. Enactor relocates only
+    /// its own context. For an actor with state that belongs to a worker, such
+    /// as Arty I/O, see [Worker threads](crate#worker-threads).
+    #[must_use]
+    pub fn thread(mut self, thread: Thread) -> Self {
+        self.thread = Some(thread);
+        self
     }
 }
 
@@ -365,270 +606,29 @@ impl<M: Message> AsRef<ActorRef<M>> for SpawnedActor<M> {
     }
 }
 
-/// Sets spawn options for one actor.
+/// Tells how an actor task ended from its join result.
+type ExitOf = fn(Result<Unaware<LoopExit>, JoinError>) -> ActorExit;
+
+/// Completion of an actor task, shared by every clone of its handle.
 ///
-/// Get a builder from [`ActorSystem::builder`]. Set the options you need,
-/// then call `spawn` for an [`Actor`] or `spawn_with` for a receive loop.
-/// Each spawn returns a [`SpawnedActor`].
-///
-/// | Option | Default |
-/// | --- | --- |
-/// | [`thread`](Self::thread) | The worker that the system is bound to |
-/// | [`capacity`](Self::capacity) | [`ActorSystem::capacity`] |
-/// | [`stream`](Self::stream) | No stream |
-///
-/// # Examples
-///
-/// ```
-/// use std::num::NonZeroUsize;
-///
-/// use enactor::{Actor, ActorSystem, Context};
-///
-/// struct Indexer;
-///
-/// impl Actor for Indexer {
-///     type Message = String;
-///
-///     async fn handle(&mut self, _document: String, _ctx: &mut Context<String>) {}
-/// }
-///
-/// # #[arty::main]
-/// # async fn main(cx: arty::task::Context) {
-/// // Run the indexer on the last worker of the Arty runtime.
-/// let worker = cx
-///     .control()
-///     .workers()
-///     .last()
-///     .expect("an Arty runtime has at least one worker");
-/// let indexer = ActorSystem::new(&cx)
-///     .builder()
-///     .thread(worker)
-///     .capacity(NonZeroUsize::new(1024).expect("1024 is not zero"))
-///     .spawn(Indexer);
-/// # let _ = indexer;
-/// # }
-/// ```
-// The `S` type parameter tracks whether a stream has been attached, so
-// [`stream`](Self::stream) is available only before one is set.
-pub struct ActorBuilder<'sys, S = NoStream> {
-    system: &'sys ActorSystem,
-    thread: Option<Thread>,
-    capacity: NonZeroUsize,
-    stream: S,
+/// The type names the mapped join handle, so a spawn does not box it.
+type Completion = Shared<Map<JoinHandle<Unaware<LoopExit>>, ExitOf>>;
+
+/// Converts an Arty join handle into a completion that every waiter can observe.
+fn completion(task: JoinHandle<Unaware<LoopExit>>) -> Completion {
+    task.map(exit_of as ExitOf).shared()
 }
 
-impl<S: fmt::Debug> fmt::Debug for ActorBuilder<'_, S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ActorBuilder")
-            .field("thread", &self.thread)
-            .field("capacity", &self.capacity)
-            .field("stream", &self.stream)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<'sys> ActorBuilder<'sys, NoStream> {
-    /// Initializes the builder.
-    pub(crate) const fn new(system: &'sys ActorSystem) -> Self {
-        Self {
-            system,
-            thread: None,
-            capacity: system.capacity(),
-            stream: NoStream,
-        }
-    }
-
-    /// Adds `stream` as a second source of messages.
-    ///
-    /// The actor handles each stream item like a message from the mailbox.
-    /// When both have a message ready, the mailbox goes first, so a busy
-    /// stream cannot starve messages that senders addressed to the actor.
-    /// When the stream ends, the actor keeps reading its mailbox. A stop or a
-    /// drain ends delivery from the stream, and a drain handles only the
-    /// messages that are already in the mailbox.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use enactor::{Actor, ActorSystem, Context};
-    /// # struct Summer(u32);
-    /// # impl Actor for Summer {
-    /// #     type Message = u32;
-    /// #     async fn handle(&mut self, value: u32, _ctx: &mut Context<u32>) { self.0 += value; }
-    /// # }
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    /// let summer = ActorSystem::new(&cx)
-    ///     .builder()
-    ///     .stream(futures::stream::iter([1_u32, 2, 3]))
-    ///     .spawn(Summer(0));
-    ///
-    /// // Senders can still use the mailbox.
-    /// summer.tell(10).await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn stream<M, St>(self, stream: St) -> ActorBuilder<'sys, WithStream<M>>
-    where
-        M: Message,
-        St: Stream<Item = M> + Send + 'static,
-    {
-        ActorBuilder {
-            system: self.system,
-            thread: self.thread,
-            capacity: self.capacity,
-            stream: WithStream(Box::pin(stream)),
-        }
-    }
-
-    /// Spawns `actor` with the options of this builder.
-    ///
-    /// Arty records the source location of this call for the actor task,
-    /// not the location where the builder was created.
-    ///
-    /// See the [`ActorBuilder`] example.
-    #[track_caller]
-    pub fn spawn<A>(self, actor: A) -> SpawnedActor<A::Message>
-    where
-        A: Actor,
-    {
-        SpawnedActor::new(self.system.dispatch(self.thread, self.capacity, actor, None))
-    }
-
-    /// Spawns an actor written as a receive loop.
-    ///
-    /// The actor runs `body` once. The body gets the [`Inbox`] and the
-    /// [`Context`] of the actor, calls [`Inbox::recv`] for each message, and
-    /// ends the actor when it returns. A stop or a drain from an [`ActorRef`]
-    /// still works: `recv` returns an error after a stop, and after a drain
-    /// delivers the last message in the mailbox.
-    ///
-    /// The body gets `&Context`, not `&mut Context`. [`Context::stop`] and
-    /// [`Context::drain`] take effect only between two calls of
-    /// [`Actor::handle`](crate::Actor::handle), and a receive loop has no such
-    /// point, so the body cannot call them. To end the actor, return from the
-    /// body.
-    ///
-    /// Arty creates the future of the body on the worker of the actor, so the
-    /// future need not be [`Send`]. It can keep an `Rc` or a `RefCell` across an
-    /// `.await`. The body itself, with everything it captures, must be `Send`.
-    ///
-    /// Arty records the source location of this call for the actor task,
-    /// not the location where the builder was created.
-    ///
-    /// When the body returns, the inbox drops the messages that it still holds,
-    /// so their asks fail with
-    /// [`AskError::is_canceled`](crate::AskError::is_canceled). The exit is
-    /// [`ActorExit::Drained`] if a drain was in progress and the body read
-    /// every message. Otherwise the exit is [`ActorExit::Stopped`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::rc::Rc;
-    ///
-    /// use enactor::{ActorSystem, Context, Inbox};
-    ///
-    /// enum Step {
-    ///     Open(String),
-    ///     Write(Vec<u8>),
-    ///     Close,
-    /// }
-    ///
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    /// let session = ActorSystem::new(&cx).builder().spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
-    ///     // The first message must open the session.
-    ///     let Ok(Step::Open(name)) = inbox.recv().await else { return };
-    ///     // An `Rc` can live across `.await` in a receive loop.
-    ///     let name = Rc::new(name);
-    ///     let mut written = 0;
-    ///     while let Ok(step) = inbox.recv().await {
-    ///         match step {
-    ///             Step::Write(bytes) => written += bytes.len(),
-    ///             Step::Close | Step::Open(_) => break,
-    ///         }
-    ///     }
-    ///     println!("{name}: {written} bytes");
-    /// });
-    ///
-    /// session.tell(Step::Open("log".to_owned())).await?;
-    /// session.tell(Step::Write(vec![1, 2, 3])).await?;
-    /// session.tell(Step::Close).await?;
-    /// // A tell returns when the mailbox takes the message, not when the loop
-    /// // handles it. Wait for the loop to end before `main` stops the runtime.
-    /// session.exit().await;
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[track_caller]
-    pub fn spawn_with<M, F>(self, body: F) -> SpawnedActor<M>
-    where
-        M: Message,
-        F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
-    {
-        SpawnedActor::new(self.system.dispatch_with(self.thread, self.capacity, body, None))
-    }
-}
-
-impl<M: Message> ActorBuilder<'_, WithStream<M>> {
-    /// Spawns `actor` with the options of this builder, including the stream.
-    ///
-    /// Arty records the source location of this call for the actor task,
-    /// not the location where the builder was created.
-    ///
-    /// See [`stream`](ActorBuilder::stream) for how stream items arrive.
-    #[track_caller]
-    pub fn spawn<A>(self, actor: A) -> SpawnedActor<M>
-    where
-        A: Actor<Message = M>,
-    {
-        SpawnedActor::new(self.system.dispatch(self.thread, self.capacity, actor, Some(self.stream.0)))
-    }
-
-    /// Spawns a receive loop with the options of this builder, including the stream.
-    ///
-    /// [`Inbox::recv`] returns stream items like mailbox messages. The body
-    /// runs as described in [`ActorBuilder::spawn_with`].
-    /// Arty records the source location of this call for the actor task,
-    /// not the location where the builder was created.
-    #[track_caller]
-    pub fn spawn_with<F>(self, body: F) -> SpawnedActor<M>
-    where
-        F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
-    {
-        SpawnedActor::new(self.system.dispatch_with(self.thread, self.capacity, body, Some(self.stream.0)))
-    }
-}
-
-impl<S> ActorBuilder<'_, S> {
-    /// Sets the mailbox capacity for this spawn.
-    ///
-    /// The value replaces [`ActorSystem::capacity`] for this actor only.
-    /// A larger mailbox lets senders run further ahead of the actor. A smaller
-    /// one makes [`ActorRef::tell`] wait sooner.
-    #[must_use]
-    pub const fn capacity(mut self, capacity: NonZeroUsize) -> Self {
-        self.capacity = capacity;
-        self
-    }
-
-    /// Sets the worker thread for this spawn.
-    ///
-    /// Without this setting, the actor runs on the worker that the system is
-    /// bound to. The thread must be a worker of the same Arty runtime, for example from
-    /// [`SpawnedActor::thread`] of another actor, or from
-    /// [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers).
-    /// Otherwise Arty rejects the task, and messages to the actor fail.
-    ///
-    /// The actor value moves to that worker as it is. Enactor relocates only
-    /// its own context. For an actor with state that belongs to a worker, such
-    /// as Arty I/O, see [Worker threads](crate#worker-threads).
-    #[must_use]
-    pub fn thread(mut self, thread: Thread) -> Self {
-        self.thread = Some(thread);
-        self
+/// Tells how an actor task ended from its join result.
+///
+/// The panic payload is dropped here. Arty already gave it to the
+/// `TaskPanic` hook of the Arty runtime.
+fn exit_of(result: Result<Unaware<LoopExit>, JoinError>) -> ActorExit {
+    match result {
+        Ok(exit) => exit.into_inner().into(),
+        Err(error) if error.is_panic() => ActorExit::Panicked,
+        // Arty reports a task that shutdown canceled, or that it rejected, without a panic.
+        Err(_) => ActorExit::Aborted,
     }
 }
 
