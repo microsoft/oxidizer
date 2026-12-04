@@ -161,6 +161,24 @@ impl Waiter {
     }
 
     /// Returns whether the waiter is in a queue, so that a wake-up will reach it.
+    ///
+    /// The queue sets `queued` when it inserts the waiter, with the
+    /// `swap(true, AcqRel)` in `enqueue_if_needed_marked`. It clears the flag
+    /// when it removes the waiter: a wake-up or a cancel stores `false` with
+    /// `Release`, and a retry swaps it to `false` with `AcqRel`. Each change
+    /// happens under the queue mutex. A wake-up clears the flag before it
+    /// takes the waker.
+    ///
+    /// A caller such as `Receiver::poll_recv` registers its waker first and
+    /// calls this method second. The waker mutex orders that registration
+    /// against the `take_waker` call of a wake-up. If the wake-up takes the
+    /// waker later, it takes the new waker, so the caller can rely on the
+    /// queued wake-up. If the wake-up took the waker earlier, this load sees
+    /// the cleared flag, and the caller takes the enqueue and retry path.
+    ///
+    /// This load orders only the observation of `queued`. The waker mutex
+    /// protects waker replacement, and the queue mutex protects queue
+    /// membership. Neither result proves that a wake-up ran.
     pub(super) fn is_queued(&self) -> bool {
         self.queued.load(Ordering::Acquire)
     }

@@ -14,7 +14,6 @@ history.
 ### Documentation
 
 - [D1](#d1) — Explain Enactor's lifecycle guarantees in an implementation guide
-- [D5](#d5) — Explain the ordering contract of the queued-state check
 - [D6](#d6) — Clarify that slow interval handlers delay the next period
 - [D8](#d8) — Remove the real-time wait from the SpawnedActor doctest
 - [D9](#d9) — Limit the self-tell warning to a full mailbox
@@ -102,25 +101,6 @@ guarantees.
 - `crates/enactor/src/inbox/mod.rs:134-185`
 - `crates/enactor/src/spawn.rs:24-42`
 - `Cargo.toml:130`
-
-<a id="d5"></a>
-### D5 — Explain the ordering contract of the queued-state check
-
-**Area:** `performables/src/sync/wait_queue.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784619449)
-
-Add a short comment at `is_queued` or the `poll_recv` call site that identifies
-the insertion and removal transitions the load is intended to observe. Explain
-that the register-before-check sequence, the waker mutex, and the queue mutex
-let the caller rely on the queued wake-up path or take the enqueue/retry path.
-State explicitly that the atomic load orders observation of `queued`; the
-mutexes protect waker replacement and queue membership, respectively. Do not
-imply that `Acquire` is incorrect, that a weaker ordering is known to be
-sufficient, or that observing `queued` proves that `wake` has run.
-
-- `crates/performables/src/sync/wait_queue.rs:152-169`
-- `crates/performables/src/sync/wait_queue.rs:334-409`
-- `crates/performables/src/sync/channel.rs:495-509`
 
 <a id="d6"></a>
 ### D6 — Clarify that slow interval handlers delay the next period
