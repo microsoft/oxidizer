@@ -15,7 +15,6 @@ history.
 - [T13](#t13) — Make poll_recv tests independent of wait-queue selection order
 - [T14](#t14) — Add cross-thread coverage for waker replacement during send
 - [T16](#t16) — Make the drop-count test fail without waiting for a blocked receiver
-- [T17](#t17) — Make the closed-supervisor test observe the generated notice
 - [T18](#t18) — Give each producer send a distinct test value
 - [T20](#t20) — Keep channel endpoint clones next to their closures
 - [T21](#t21) — Name the Enactor integration test target for its package
@@ -187,26 +186,6 @@ specifically cover multiple threads.
 - `crates/performables/tests/channel.rs:80-88`
 - `crates/performables/src/sync/channel.rs:169`
 - `justfiles/anvil/checks/mutants-full.just:19`
-
-<a id="t17"></a>
-### T17 — Make the closed-supervisor test observe the generated notice
-
-**Area:** `enactor/tests/supervision.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784624675)
-
-Make the test observe an event that can occur only after the notice exists. For
-example, give `Tracked` an optional oneshot sender and implement `Drop` to send
-an explicit value through that sender. Have the notification closure create that
-sender's `Tracked` value, then assert that the receiver receives the explicit
-drop event. Dropping an uncalled closure would leave the observer without an
-explicit value, so that path would fail the test. Keep this change focused on
-the closed-supervisor case; the finding concerns test coverage, not a claim that
-the current monitor implementation violates the contract. **References**: -
-[ActorRuntime::monitor documents that a notice is dropped when the supervisor
-mailbox is closed](crates/enactor/src/runtime.rs)
-
-- `crates/enactor/tests/supervision.rs:177-182`
-- `crates/enactor/src/system.rs`
 
 <a id="t18"></a>
 ### T18 — Give each producer send a distinct test value

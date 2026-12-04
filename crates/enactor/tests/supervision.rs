@@ -52,9 +52,17 @@ impl Actor for Worker {
     }
 }
 
-/// A supervisor message that reports when it is dropped.
+/// A supervisor message that sends a value when it is dropped.
 struct Tracked {
-    _dropped: oneshot::Sender<()>,
+    dropped: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        if let Some(dropped) = self.dropped.take() {
+            let _ = dropped.send(());
+        }
+    }
 }
 
 struct Sink;
@@ -176,9 +184,11 @@ async fn closed_supervisor_drops_the_notice(cx: TaskContext) {
     assert_eq!(supervisor.exit().await, ActorExit::Stopped);
     let worker = system.builder().spawn(Worker);
     let (dropped, notice_dropped) = oneshot::channel();
-    system.monitor(&worker, supervisor.actor(), move |_exit| Tracked { _dropped: dropped });
+    system.monitor(&worker, supervisor.actor(), move |_exit| Tracked { dropped: Some(dropped) });
 
     worker.actor().stop().await.unwrap();
 
-    notice_dropped.await.unwrap_err();
+    // Only a notice that the monitor made sends this value. A closure that
+    // is dropped without a call drops the sender, and the receive fails.
+    within_turns(notice_dropped).await.unwrap();
 }
