@@ -1,21 +1,18 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Tell-driven counter updates.
+//! Tell-driven counter updates, then an ask for the total.
 
-use enactor::{Actor, ActorRef, ActorSystem, Context};
+use arty::task::Context as TaskContext;
+use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
 
 struct Increment {
     by: u64,
 }
 
-struct Snapshot {
-    reply: oneshot::Sender<u64>,
-}
-
 enum CounterMessage {
     Increment(Increment),
-    Snapshot(Snapshot),
+    Snapshot(Reply<u64>),
 }
 
 struct CounterActor {
@@ -30,7 +27,7 @@ impl Actor for CounterActor {
             CounterMessage::Increment(Increment { by }) => {
                 self.total += by;
             }
-            CounterMessage::Snapshot(Snapshot { reply }) => {
+            CounterMessage::Snapshot(reply) => {
                 _ = reply.send(self.total);
             }
         }
@@ -38,7 +35,7 @@ impl Actor for CounterActor {
 }
 
 #[arty::main]
-async fn main(cx: arty::task::Context) {
+async fn main(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let counter: ActorRef<CounterMessage> = system.spawn(CounterActor { total: 0 });
 
@@ -50,13 +47,7 @@ async fn main(cx: arty::task::Context) {
         .await
         .expect("second tell failed");
 
-    let (snapshot_tx, snapshot_rx) = oneshot::channel();
-    counter
-        .tell(CounterMessage::Snapshot(Snapshot { reply: snapshot_tx }))
-        .await
-        .expect("snapshot tell failed");
-
-    let total = snapshot_rx.await.expect("snapshot should be received");
+    let total = counter.ask(CounterMessage::Snapshot).await.expect("snapshot ask failed");
     assert_eq!(total, 5);
 
     counter.stop().await.expect("stop failed");

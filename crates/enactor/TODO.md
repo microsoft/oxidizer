@@ -17,7 +17,6 @@ history.
 - [EX2](#ex2) — Move the focal actors before the supporting workers in the examples
 - [EX3](#ex3) — Show whether worker-pool actors run on distinct Arty workers
 - [EX4](#ex4) — Place the worker pool actors on distinct runtime workers
-- [EX5](#ex5) — Use `ask` for the counter snapshot reply
 - [EX6](#ex6) — Import channel types and constructors in the Enactor examples
 - [EX7](#ex7) — Alias the Arty task context in the Enactor examples
 - [EX9](#ex9) — Use a two-element array for the example router's workers
@@ -127,22 +126,6 @@ intentional, describe the two values as actor instances on one worker.
 
 - `crates/enactor/examples/enactor_worker_pool.rs:4`
 - `crates/enactor/examples/enactor_worker_pool.rs:60-62`
-
-<a id="ex5"></a>
-### EX5 — Use `ask` for the counter snapshot reply
-
-**Area:** `enactor/examples/enactor_counter.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784627567)
-
-Keep both increment messages as `tell` calls. Change `Snapshot` to carry
-`Reply<u64>` (for example, `CounterMessage::Snapshot(Reply<u64>)`), adapt the
-actor branch to send the total through that reply, and obtain the result with
-`counter.ask(CounterMessage::Snapshot)`. This keeps the example focused on
-tell-driven updates while showing Enactor's request/reply API for the one
-operation that needs an answer.
-
-- `crates/enactor/examples/enactor_counter.rs:12-18`
-- `crates/enactor/examples/enactor_counter.rs:53-59`
 
 <a id="ex6"></a>
 ### EX6 — Import channel types and constructors in the Enactor examples
