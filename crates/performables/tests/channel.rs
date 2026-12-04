@@ -8,6 +8,7 @@
 #[path = "support/waker.rs"]
 mod waker_support;
 
+use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -484,6 +485,10 @@ fn dropping_a_receiver_passes_on_only_a_wake_up_that_it_did_not_use() {
 /// A waker that panics when its last handle drops.
 struct PanicOnDrop;
 
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the waker exists to panic when its last handle drops, which `Waker::noop` cannot do"
+)]
 impl Wake for PanicOnDrop {
     fn wake(self: Arc<Self>) {}
 }
@@ -938,9 +943,14 @@ fn channel_operations_share_runtime_telemetry_identity() {
 /// Creates a bounded queue with the given capacity.
 type BoundedConstructor<T> = fn(usize) -> (Sender<T>, Receiver<T>);
 
+/// Creates a lazy bounded queue from a plain capacity, like [`bounded`] takes.
+fn bounded_lazy_usize<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    bounded_lazy(NonZeroUsize::new(capacity).expect("the bounded queue tests use nonzero capacities"))
+}
+
 /// Returns each bounded constructor with its name, for assertion messages.
 fn bounded_constructors<T>() -> [(&'static str, BoundedConstructor<T>); 2] {
-    [("bounded", bounded::<T>), ("bounded_lazy", bounded_lazy::<T>)]
+    [("bounded", bounded::<T>), ("bounded_lazy", bounded_lazy_usize::<T>)]
 }
 
 #[test]

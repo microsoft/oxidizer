@@ -8,13 +8,11 @@ history.
 
 ### Bugs
 
-- [BUG5](#bug5) — Preserve the nonzero mailbox capacity in the Enactor wrapper
 - [BUG6](#bug6) — Restore recorder state and release the lock before resuming test panics
 
 ### Decisions
 
 - [DEC1](#dec1) — Preserve stop priority across the control-request budget
-- [DEC2](#dec2) — Validate lazy channel capacity without panicking
 - [DEC3](#dec3) — Use one opaque error type for inbox receives
 - [DEC4](#dec4) — Keep one spelling for sending a constructed message
 
@@ -131,20 +129,6 @@ history.
 
 ## Bugs
 
-<a id="bug5"></a>
-### BUG5 — Preserve the nonzero mailbox capacity in the Enactor wrapper
-
-**Area:** `enactor/src/inbox/channel.rs` · **Priority:** High · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784639386)
-
-The capacity loses its `NonZeroUsize` type before the internal channel wrapper.
-Take `NonZeroUsize` in `channel::bounded`.
-
-- `crates/enactor/src/inbox/channel.rs:141-145`
-- `crates/enactor/src/system.rs:241-252`
-- `crates/performables/src/sync/channel.rs:57-77`
-- `crates/enactor/src/system.rs:238-254`
-
 <a id="bug6"></a>
 ### BUG6 — Restore recorder state and release the lock before resuming test panics
 
@@ -177,19 +161,6 @@ drain requests lets one more buffered message through. Either document this on
 - `crates/enactor/src/inbox/mod.rs:349-369`
 - `crates/enactor/src/inbox/mod.rs:389-406`
 - `crates/enactor/src/actor/actor_ref.rs:503-513`
-
-<a id="dec2"></a>
-### DEC2 — Validate lazy channel capacity without panicking
-
-**Area:** `performables/src/sync/channel.rs` · **Priority:** Medium · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784626989)
-
-`bounded_lazy(0)` panics, as `bounded(0)` does. Either keep `usize` to match
-`bounded`, or take `NonZeroUsize` in the new constructor only.
-
-- `crates/performables/src/sync/channel.rs:76-78`
-- `crates/enactor/src/system.rs:241`
-- `crates/enactor/src/system.rs:251-252`
 
 <a id="dec3"></a>
 ### DEC3 — Use one opaque error type for inbox receives

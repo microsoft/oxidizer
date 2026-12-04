@@ -12,6 +12,7 @@
 //! A bounded channel allocates room for messages only as they queue up. An
 //! actor that gets few messages then keeps a small mailbox.
 
+use std::num::NonZeroUsize;
 use std::task::{Context as TaskContext, Poll};
 
 use futures::FutureExt;
@@ -139,7 +140,7 @@ impl<T> Receiver<T> {
 }
 
 /// Creates a bounded channel that allocates room for messages as they queue up.
-pub(crate) fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+pub(crate) fn bounded<T>(capacity: NonZeroUsize) -> (Sender<T>, Receiver<T>) {
     let (tx, rx) = channel::bounded_lazy(capacity);
     (Sender(tx), Receiver(rx))
 }
@@ -152,6 +153,7 @@ pub(crate) fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
     use std::pin::pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -171,7 +173,7 @@ mod tests {
 
     #[test]
     fn close_wakes_a_waiting_send_and_returns_its_value() {
-        let (tx, _rx) = bounded::<u32>(1);
+        let (tx, _rx) = bounded::<u32>(NonZeroUsize::MIN);
         tx.try_send(1).unwrap();
         let flag = Arc::new(WakeFlag::default());
         let waker = Waker::from(Arc::clone(&flag));
@@ -187,7 +189,7 @@ mod tests {
 
     #[test]
     fn receive_wakes_a_waiting_send() {
-        let (tx, mut rx) = bounded::<u32>(1);
+        let (tx, mut rx) = bounded::<u32>(NonZeroUsize::MIN);
         tx.try_send(1).unwrap();
         let flag = Arc::new(WakeFlag::default());
         let waker = Waker::from(Arc::clone(&flag));
@@ -204,7 +206,7 @@ mod tests {
 
     #[test]
     fn try_send_tells_a_full_channel_from_a_closed_one() {
-        let (tx, rx) = bounded::<u32>(1);
+        let (tx, rx) = bounded::<u32>(NonZeroUsize::MIN);
         tx.try_send(1).unwrap();
 
         assert_eq!(tx.try_send(2), Err(TrySendError::Full(2)));
@@ -214,7 +216,7 @@ mod tests {
 
     #[test]
     fn close_marks_the_sender_closed_and_keeps_buffered_values() {
-        let (tx, rx) = bounded::<u32>(2);
+        let (tx, rx) = bounded::<u32>(NonZeroUsize::new(2).unwrap());
         tx.try_send(1).unwrap();
         assert!(!tx.is_closed());
 
@@ -226,7 +228,7 @@ mod tests {
 
     #[test]
     fn try_recv_tells_an_empty_channel_from_a_closed_one() {
-        let (tx, rx) = bounded::<u32>(1);
+        let (tx, rx) = bounded::<u32>(NonZeroUsize::MIN);
 
         assert_eq!(rx.try_recv(), Err(TryRecvKind::Empty));
         tx.close();

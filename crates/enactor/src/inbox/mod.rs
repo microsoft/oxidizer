@@ -324,6 +324,7 @@ impl<M: Message> Inbox<M> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
     use std::pin::pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -343,7 +344,7 @@ mod tests {
 
     #[test]
     fn recv_reads_64_requests_then_delivers_a_message() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded();
         let mut inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
@@ -362,7 +363,7 @@ mod tests {
 
     #[test]
     fn recv_reads_a_stop_behind_the_cap_on_a_later_receive() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(2);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::new(2).unwrap());
         let (control_tx, control_rx) = channel::unbounded();
         let mut inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
@@ -388,7 +389,7 @@ mod tests {
 
     #[test]
     fn recv_reads_a_stop_that_is_the_64th_request() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded();
         let mut inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
@@ -403,7 +404,7 @@ mod tests {
 
     #[test]
     fn try_recv_applies_at_most_64_requests_per_call() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded();
         let inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
@@ -423,7 +424,7 @@ mod tests {
 
     #[test]
     fn try_recv_reads_a_stop_that_is_the_64th_request() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded();
         let inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
@@ -437,7 +438,7 @@ mod tests {
 
     #[test]
     fn recv_observes_stop_while_waiting() {
-        let (_message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (_message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded();
         let mut inbox = Inbox::new(message_rx, control_rx, None);
 
@@ -456,7 +457,7 @@ mod tests {
 
     #[test]
     fn recv_prioritizes_stop_over_ready_message() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded();
         let mut inbox = Inbox::new(message_rx, control_rx, None);
 
@@ -476,7 +477,7 @@ mod tests {
 
     #[test]
     fn recv_returns_a_queued_message_on_the_first_poll() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (_control_tx, control_rx) = channel::unbounded();
         let mut inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
@@ -487,7 +488,7 @@ mod tests {
 
     #[test]
     fn recv_applies_every_queued_request_before_a_message() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded();
         let mut inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
@@ -502,7 +503,7 @@ mod tests {
 
     #[test]
     fn recv_uses_latest_pending_lifecycle() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded();
         let inbox = Inbox::new(message_rx, control_rx, None);
 
@@ -518,7 +519,7 @@ mod tests {
 
     #[test]
     fn spammy_drain_requests_still_process_buffered_messages() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(2);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::new(2).unwrap());
         let (control_tx, control_rx) = channel::unbounded();
         let inbox = Inbox::new(message_rx, control_rx, None);
 
@@ -538,7 +539,7 @@ mod tests {
 
     #[test]
     fn recv_reads_the_request_that_closed_the_mailbox() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded();
         // This stream acts like `ActorRef::drain` on another thread. It queues the
         // request and closes the mailbox after `recv` found no request, and
@@ -557,7 +558,7 @@ mod tests {
 
     #[test]
     fn reading_a_drain_request_closes_the_mailbox() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(2);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::new(2).unwrap());
         let (control_tx, control_rx) = channel::unbounded();
         let inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
@@ -571,7 +572,7 @@ mod tests {
 
     #[test]
     fn finish_reads_the_drain_that_closed_the_mailbox_after_try_recv() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded();
         let inbox = Inbox::new(message_rx, control_rx, None);
         // `try_recv` found no request. Then `ActorRef::drain` on another thread
@@ -584,7 +585,7 @@ mod tests {
 
     #[test]
     fn finish_closes_the_mailbox_before_it_drops_unread_messages() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(2);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::new(2).unwrap());
         let (_control_tx, control_rx) = channel::unbounded();
         let inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
@@ -595,7 +596,7 @@ mod tests {
 
     #[test]
     fn recv_ends_when_the_mailbox_closes_without_a_request() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
         let (_control_tx, control_rx) = channel::unbounded();
         let mut inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.close();

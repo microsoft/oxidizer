@@ -92,6 +92,7 @@ macro_rules! tell {
 #[cfg(test)]
 mod tests {
     use std::future::poll_fn;
+    use std::num::NonZeroUsize;
 
     use futures::executor::block_on;
 
@@ -105,7 +106,7 @@ mod tests {
 
     #[test]
     fn ask_macro_accepts_constructor_syntax() {
-        let (message_tx, mut message_rx) = channel::bounded::<Message>(1);
+        let (message_tx, mut message_rx) = channel::bounded::<Message>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 

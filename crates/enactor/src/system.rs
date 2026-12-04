@@ -259,7 +259,7 @@ impl ActorSystem {
         B: Send + 'static,
         Fut: Future<Output = Unaware<LoopExit>> + 'static,
     {
-        let (message_tx, message_rx) = channel::bounded(capacity.get());
+        let (message_tx, message_rx) = channel::bounded(capacity);
         let (control_tx, control_rx) = channel::unbounded();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         let inbox = Inbox::new(message_rx, control_rx, stream);

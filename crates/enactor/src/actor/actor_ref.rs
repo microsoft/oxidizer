@@ -574,6 +574,7 @@ where
 mod tests {
     use std::error::Error;
     use std::future::poll_fn;
+    use std::num::NonZeroUsize;
     use std::pin::pin;
     use std::task::{Context as TaskContext, Poll, Waker};
     use std::time::Duration;
@@ -620,7 +621,7 @@ mod tests {
     }
 
     fn assert_waiting_send_race(action: CloseAction) {
-        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(1);
+        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
@@ -665,7 +666,7 @@ mod tests {
     fn tell_futures_add_no_message_copy_to_the_inbox_send() {
         type LargeMessage = [u8; 1024];
 
-        let (message_tx, _message_rx) = channel::bounded::<LargeMessage>(1);
+        let (message_tx, _message_rx) = channel::bounded::<LargeMessage>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
@@ -686,7 +687,7 @@ mod tests {
 
     #[test]
     fn tell_owned_waits_for_capacity_without_requiring_clone() {
-        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(1);
+        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         actor_ref
@@ -709,7 +710,7 @@ mod tests {
 
     #[test]
     fn tell_owned_returns_exact_message_when_closed_while_waiting() {
-        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(1);
+        let (message_tx, message_rx) = channel::bounded::<NonCloneMessage>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         actor_ref
@@ -732,7 +733,7 @@ mod tests {
 
     #[test]
     fn try_tell_returns_exact_message_when_full() {
-        let (message_tx, _message_rx) = channel::bounded::<NonCloneMessage>(1);
+        let (message_tx, _message_rx) = channel::bounded::<NonCloneMessage>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         actor_ref
@@ -749,7 +750,7 @@ mod tests {
 
     #[test]
     fn try_tell_returns_exact_message_when_closed() {
-        let (message_tx, _message_rx) = channel::bounded::<NonCloneMessage>(1);
+        let (message_tx, _message_rx) = channel::bounded::<NonCloneMessage>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         block_on(actor_ref.stop()).expect("stop should close the inbox");
@@ -791,7 +792,7 @@ mod tests {
 
     #[test]
     fn spammy_lifecycle_requests_all_queue() {
-        let (message_tx, _message_rx) = channel::bounded::<ControlOnlyMessage>(1);
+        let (message_tx, _message_rx) = channel::bounded::<ControlOnlyMessage>(NonZeroUsize::MIN);
         let (control_tx, control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
@@ -816,7 +817,7 @@ mod tests {
 
     #[test]
     fn test_ask_returns_tell_error_when_actor_is_closed() {
-        let (message_tx, message_rx) = channel::bounded::<TestMessage>(1);
+        let (message_tx, message_rx) = channel::bounded::<TestMessage>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         drop(message_rx);
@@ -828,7 +829,7 @@ mod tests {
 
     #[test]
     fn test_ask_returns_canceled_when_actor_drops_reply() {
-        let (message_tx, mut message_rx) = channel::bounded::<TestMessage>(1);
+        let (message_tx, mut message_rx) = channel::bounded::<TestMessage>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
@@ -856,7 +857,7 @@ mod tests {
 
     #[test]
     fn test_ask_with_sends_payload_and_receives_reply() {
-        let (message_tx, mut message_rx) = channel::bounded::<TestMessage>(1);
+        let (message_tx, mut message_rx) = channel::bounded::<TestMessage>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
 
@@ -880,7 +881,7 @@ mod tests {
 
     #[test]
     fn ask_timeout_does_not_queue_a_request_after_its_deadline() {
-        let (message_tx, message_rx) = channel::bounded::<TestMessage>(1);
+        let (message_tx, message_rx) = channel::bounded::<TestMessage>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         let (filler, _filler_answer) = Reply::channel();
@@ -901,7 +902,7 @@ mod tests {
 
     #[test]
     fn ask_timeout_does_not_send_when_the_clock_reaches_the_deadline_as_it_starts() {
-        let (message_tx, message_rx) = channel::bounded::<TestMessage>(1);
+        let (message_tx, message_rx) = channel::bounded::<TestMessage>(NonZeroUsize::MIN);
         let (control_tx, _control_rx) = channel::unbounded::<Control>();
         let actor_ref = ActorRef::new(ActorId::next(), message_tx, control_tx);
         // This clock moves to the deadline of each delay when the delay starts.
