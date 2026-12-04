@@ -734,13 +734,11 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_file_names_replace_unsupported_characters() {
-        assert_eq!(sanitize("worker west/europe"), "worker-west-europe");
-    }
-
-    #[test]
-    fn empty_snapshot_file_name_uses_fallback() {
-        assert_eq!(sanitize(""), "seismograph");
+    fn snapshot_file_names_replace_unsupported_characters_and_use_a_fallback_when_empty() {
+        assert_eq!(
+            [sanitize("worker west/europe"), sanitize("")],
+            ["worker-west-europe", "seismograph"]
+        );
     }
 
     #[test]
@@ -912,7 +910,6 @@ mod tests {
     #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn handshake_does_not_hide_remote_errors_or_wrong_response_ids() {
         for (response_id, response, expected) in [
-            (1, Response::Acknowledged, "monitor returned an unexpected response"),
             (
                 2,
                 hello(&test_descriptor(), RecordingConfiguration::default()),

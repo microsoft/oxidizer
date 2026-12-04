@@ -67,7 +67,7 @@ fn attach(view: &mut Snapshot, payload: snapshot::Snapshot) {
 #[cfg(test)]
 mod tests {
     use seismograph::snapshot::SourceSnapshot;
-    use seismograph_rallocator::{ErrorKind, snapshot, source};
+    use seismograph_rallocator::{snapshot, source};
 
     use super::decode;
     use crate::mimalloc_view::fixture;
@@ -78,206 +78,122 @@ mod tests {
         decode(&container.sources)
     }
 
-    #[test]
-    fn an_event_only_container_does_not_invent_backend_evidence() {
-        let decoded = decode_container(&[]).unwrap();
+    fn native_source() -> SourceSnapshot {
+        fixture::source(&snapshot::Snapshot::from(crate::native_view::fixture::snapshot()))
+    }
 
+    fn mimalloc_source() -> SourceSnapshot {
+        fixture::source(&fixture::snapshot())
+    }
+
+    fn edited(mut source: SourceSnapshot, edit: impl FnOnce(&mut SourceSnapshot)) -> SourceSnapshot {
+        edit(&mut source);
+        source
+    }
+
+    #[test]
+    fn each_backend_source_decodes_into_its_own_view_without_inventing_evidence() {
+        let native = crate::native_view::fixture::snapshot();
+        let mimalloc = fixture::snapshot();
+
+        let decoded = decode_container(&[]).unwrap();
         assert_eq!(
             (decoded.native, decoded.mimalloc, decoded.allocator_state_available),
             (None, None, false)
         );
+
+        let decoded = decode_container(&[native_source()]).unwrap();
+        assert_eq!((decoded.native.as_deref(), decoded.mimalloc.as_deref()), (Some(&native), None));
+
+        let decoded = decode_container(&[mimalloc_source()]).unwrap();
+        assert_eq!((decoded.native.as_deref(), decoded.mimalloc.as_deref()), (None, Some(&mimalloc)));
+
+        // Each payload keeps its own recording session whether or not the sessions match.
+        for session_id in [native.session_id, native.session_id + 1] {
+            let mut payload = fixture::snapshot();
+            payload.header.session_id = session_id;
+
+            let decoded = decode_container(&[native_source(), fixture::source(&payload)]).unwrap();
+
+            assert_eq!(
+                (decoded.native.as_deref(), decoded.mimalloc.as_deref()),
+                (Some(&native), Some(&payload))
+            );
+        }
     }
 
     #[test]
-    fn current_snmalloc_payload_is_not_coerced_into_mimalloc_state() {
-        let native = crate::native_view::fixture::snapshot();
-        let encoded = fixture::source(&snapshot::Snapshot::from(native.clone()));
-
-        let decoded = decode_container(&[encoded]).unwrap();
-
-        assert_eq!((decoded.native.as_deref(), decoded.mimalloc), (Some(&native), None));
-    }
-
-    #[test]
-    fn mimalloc_tag_under_snmalloc_source_is_rejected() {
-        let mut encoded = fixture::source(&fixture::snapshot());
-        encoded.id = source::ID;
-
-        let error = decode_container(&[encoded]).unwrap_err();
-
-        assert!(matches!(
-            error,
-            Error::SourceBackendMismatch {
-                source: "snmalloc",
-                backend: "mimalloc"
-            }
-        ));
-    }
-
-    #[test]
-    fn snmalloc_tag_under_mimalloc_source_is_rejected() {
-        let mut encoded = fixture::source(&snapshot::Snapshot::from(crate::native_view::fixture::snapshot()));
-        encoded.id = source::MIMALLOC_ID;
-
-        let error = decode_container(&[encoded]).unwrap_err();
-
-        assert!(matches!(
-            error,
-            Error::SourceBackendMismatch {
-                source: "mimalloc",
-                backend: "snmalloc"
-            }
-        ));
-    }
-
-    #[test]
-    fn previous_outer_schema_is_rejected() {
-        let mut encoded = fixture::source(&snapshot::Snapshot::from(crate::native_view::fixture::snapshot()));
-        encoded.schema_version = 3;
-
-        let error = decode_container(&[encoded]).unwrap_err();
-
-        assert!(matches!(error, Error::UnsupportedSchema(3)));
-    }
-
-    #[test]
-    fn current_outer_header_cannot_describe_a_previous_payload() {
-        let native = crate::native_view::fixture::snapshot();
-        let mut data = vec![0; seismograph_rallocator::encoded_len(&native).unwrap()];
-        seismograph_rallocator::encode(&native, &mut data).unwrap();
-        data[8..10].copy_from_slice(&3_u16.to_le_bytes());
-        let encoded = SourceSnapshot {
-            id: source::ID,
-            name: "snmalloc".into(),
-            schema_version: snapshot::SCHEMA_VERSION,
-            data,
+    fn invalid_allocator_sources_are_rejected_without_being_coerced_into_another_backend() {
+        // The native codec writes a previous-schema payload that a current outer header must not describe.
+        let previous_payload = {
+            let native = crate::native_view::fixture::snapshot();
+            let mut data = vec![0; seismograph_rallocator::encoded_len(&native).unwrap()];
+            seismograph_rallocator::encode(&native, &mut data).unwrap();
+            data[8..10].copy_from_slice(&3_u16.to_le_bytes());
+            edited(native_source(), |source| source.data = data)
         };
-
-        let error = decode_container(&[encoded]).unwrap_err();
-
-        assert!(matches!(error, Error::DecodeAllocator(error) if error.kind() == ErrorKind::UnsupportedSchema(3)));
-    }
-
-    #[test]
-    fn mimalloc_requires_the_backend_aware_outer_schema() {
-        let mut encoded = fixture::source(&fixture::snapshot());
-        encoded.schema_version = 3;
-
-        let error = decode_container(&[encoded]).unwrap_err();
-
-        assert!(matches!(error, Error::UnsupportedSchema(3)));
-    }
-
-    #[test]
-    fn unknown_outer_schema_is_reported_before_decoding_payload_bytes() {
-        let mut encoded = fixture::source(&fixture::snapshot());
-        encoded.schema_version = 99;
-        encoded.data.clear();
-
-        let error = decode_container(&[encoded]).unwrap_err();
-
-        assert_eq!(error.to_string(), "unsupported allocator source schema 99");
-    }
-
-    #[test]
-    fn malformed_mimalloc_payload_keeps_the_shared_codec_error() {
-        let mut encoded = fixture::source(&fixture::snapshot());
-        encoded.data.pop();
-
-        let error = decode_container(&[encoded]).unwrap_err();
-
-        assert!(matches!(error, Error::DecodeAllocator(_)));
-    }
-
-    #[test]
-    fn unknown_backend_tag_is_not_treated_as_snmalloc_or_mimalloc() {
-        let mut encoded = fixture::source(&fixture::snapshot());
-        encoded.data[10] = u8::MAX;
-
-        let error = decode_container(&[encoded]).unwrap_err();
-
-        assert!(matches!(error, Error::DecodeAllocator(error) if error.kind() == ErrorKind::UnsupportedBackend(u8::MAX)));
-    }
-
-    #[test]
-    fn duplicate_mimalloc_ids_are_rejected_at_both_container_and_preparation_boundaries() {
-        let mut sources = [
-            fixture::source(&fixture::snapshot()),
-            fixture::source(&snapshot::Snapshot::from(crate::native_view::fixture::snapshot())),
-        ];
-        let valid = seismograph::snapshot::decode(&fixture::container(&sources)).unwrap();
-        assert_eq!(valid.sources, sources);
-        sources[1].id = sources[0].id;
-
-        let container = seismograph::snapshot::decode(&fixture::container(&sources)).unwrap_err();
-        let preparation = decode(&sources).unwrap_err();
-
-        assert_eq!(container.to_string(), "the seismograph snapshot is malformed or unsupported");
-        assert!(matches!(preparation, Error::DuplicateMimallocSource));
-    }
-
-    #[test]
-    fn duplicate_snmalloc_ids_are_rejected_at_both_container_and_preparation_boundaries() {
-        let mut sources = [
-            fixture::source(&snapshot::Snapshot::from(crate::native_view::fixture::snapshot())),
-            fixture::source(&fixture::snapshot()),
-        ];
-        let valid = seismograph::snapshot::decode(&fixture::container(&sources)).unwrap();
-        assert_eq!(valid.sources, sources);
-        sources[1].id = sources[0].id;
-
-        let container = seismograph::snapshot::decode(&fixture::container(&sources)).unwrap_err();
-        let preparation = decode(&sources).unwrap_err();
-
-        assert_eq!(container.to_string(), "the seismograph snapshot is malformed or unsupported");
-        assert!(matches!(preparation, Error::DuplicateAllocatorSource));
-    }
-
-    #[test]
-    fn mimalloc_only_capture_preserves_its_recording_session() {
-        let payload = fixture::snapshot();
-        let source = fixture::source(&payload);
-
-        let decoded = decode_container(&[source]).unwrap();
-
-        assert_eq!(decoded.mimalloc.as_deref(), Some(&payload));
-    }
-
-    #[test]
-    fn matching_backend_sessions_remain_in_both_source_payloads() {
-        let native = crate::native_view::fixture::snapshot();
-        let mut mimalloc = fixture::snapshot();
-        mimalloc.header.session_id = native.session_id;
-        let sources = [
-            fixture::source(&snapshot::Snapshot::from(native.clone())),
-            fixture::source(&mimalloc),
-        ];
-
-        let decoded = decode_container(&sources).unwrap();
-
-        assert_eq!(
-            (decoded.native.as_deref(), decoded.mimalloc.as_deref()),
-            (Some(&native), Some(&mimalloc))
-        );
-    }
-
-    #[test]
-    fn independent_backend_sessions_remain_in_their_own_source_payloads() {
-        let mut mimalloc = fixture::snapshot();
-        mimalloc.header.session_id = 8;
-        let sources = [
-            fixture::source(&snapshot::Snapshot::from(crate::native_view::fixture::snapshot())),
-            fixture::source(&mimalloc),
-        ];
-
-        let decoded = decode_container(&sources).unwrap();
-
-        assert_eq!(
+        let cases = [
             (
-                decoded.native.as_deref().unwrap().session_id,
-                decoded.mimalloc.as_deref().unwrap().header.session_id
+                "mimalloc payload under the snmalloc id",
+                edited(mimalloc_source(), |source| source.id = source::ID),
             ),
-            (7, 8)
-        );
+            (
+                "snmalloc payload under the mimalloc id",
+                edited(native_source(), |source| source.id = source::MIMALLOC_ID),
+            ),
+            (
+                "snmalloc source with the previous outer schema",
+                edited(native_source(), |source| source.schema_version = 3),
+            ),
+            (
+                "mimalloc source with the previous outer schema",
+                edited(mimalloc_source(), |source| source.schema_version = 3),
+            ),
+            (
+                "unknown outer schema without payload bytes",
+                edited(mimalloc_source(), |source| {
+                    source.schema_version = 99;
+                    source.data.clear();
+                }),
+            ),
+            ("previous payload under the current outer schema", previous_payload),
+            (
+                "truncated mimalloc payload",
+                edited(mimalloc_source(), |source| {
+                    source.data.pop();
+                }),
+            ),
+            ("unknown backend tag", edited(mimalloc_source(), |source| source.data[10] = u8::MAX)),
+        ];
+
+        let transcript = cases
+            .iter()
+            .map(|(case, source)| format!("{case}: {}", decode_container(std::slice::from_ref(source)).unwrap_err()))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        insta::assert_snapshot!("allocator_source_rejections", transcript);
+    }
+
+    #[test]
+    fn duplicate_backend_ids_are_rejected_at_both_container_and_preparation_boundaries() {
+        let mut transcript = Vec::new();
+        for (backend, mut sources) in [
+            ("mimalloc", [mimalloc_source(), native_source()]),
+            ("snmalloc", [native_source(), mimalloc_source()]),
+        ] {
+            let valid = seismograph::snapshot::decode(&fixture::container(&sources)).unwrap();
+            assert_eq!(valid.sources, sources);
+            sources[1].id = sources[0].id;
+
+            let container = seismograph::snapshot::decode(&fixture::container(&sources)).unwrap_err();
+            let preparation = decode(&sources).unwrap_err();
+
+            transcript.push(format!(
+                "duplicate {backend} ids: container: {container}; preparation: {preparation}"
+            ));
+        }
+
+        insta::assert_snapshot!("allocator_source_duplicates", transcript.join("\n"));
     }
 }

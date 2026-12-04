@@ -32,6 +32,8 @@ mod snapshot;
 mod table_ui;
 mod task_events;
 mod task_events_model_ui;
+#[cfg(test)]
+mod test_ui;
 mod thread_ui;
 mod ui;
 
@@ -835,14 +837,7 @@ mod tests {
         terminal
             .draw(|frame| <app::App as TerminalApplication>::draw(&mut app, frame))
             .unwrap();
-        let rendered = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(rendered.contains("Seismograph applications"));
+        insta::assert_snapshot!("terminal_adapter_browser", super::test_ui::buffer_text(&terminal));
 
         assert!(!<app::App as TerminalApplication>::should_exit(
             &mut app,
@@ -857,7 +852,7 @@ mod tests {
         terminal
             .draw(|frame| <app::App as TerminalApplication>::draw(&mut app, frame))
             .unwrap();
-        let before = terminal.backend().buffer().clone();
+        insta::assert_snapshot!("terminal_adapter_help", super::test_ui::buffer_text(&terminal));
         <app::App as TerminalApplication>::handle_mouse(
             &mut app,
             MouseEvent {
@@ -871,7 +866,7 @@ mod tests {
         terminal
             .draw(|frame| <app::App as TerminalApplication>::draw(&mut app, frame))
             .unwrap();
-        assert_ne!(&before, terminal.backend().buffer());
+        insta::assert_snapshot!("terminal_adapter_help_scrolled", super::test_ui::buffer_text(&terminal));
     }
 
     #[test]

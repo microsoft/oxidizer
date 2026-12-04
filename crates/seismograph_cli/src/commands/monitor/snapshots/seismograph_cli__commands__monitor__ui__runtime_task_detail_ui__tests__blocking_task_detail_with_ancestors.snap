@@ -1,0 +1,23 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_task_detail_ui.rs
+expression: buffer_text(&terminal)
+---
+72x18
+┌ Task Details · #3 ───────────────────────────────────────────────────┐
+│Spawn hierarchy                                                       │
+│  0  #1  descriptor #9; location not retained                         │
+│  1  #2  parent::spawn                                                │
+│  2  #3  child.rs:3:7  [selected]                                     │
+│Lifecycle                                                             │
+│Started           : yes                                               │
+│Timing                                                                │
+│Queue wait        : 2.00ms                                            │
+│Execution duration: 4.00ms                                            │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘

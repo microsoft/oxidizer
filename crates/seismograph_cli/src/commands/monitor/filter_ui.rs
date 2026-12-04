@@ -426,25 +426,34 @@ fn visible_tail(value: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::time::{Duration, SystemTime};
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+    use seismograph::recorder::thread::ThreadId;
+    use seismograph::snapshot::DecodedSnapshot;
+    use seismograph_protocol::message::RecordingConfiguration;
+    use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor};
+    use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
+
+    use super::super::app::MonitorTab;
+    use super::super::test_ui::buffer_text;
+    use super::*;
+
     #[test]
     fn filter_popup_width_is_exactly_one_hundred_columns() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
-        let mut app = super::App::with_io(io);
-        app.filters.popup = Some(super::FilterPopup::new(&super::FilterSpec::default()));
+        let mut app = App::with_io(io);
+        app.filters.popup = Some(FilterPopup::new(&FilterSpec::default()));
         let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
         terminal.draw(|frame| app.draw_filter_popup(frame)).unwrap();
-        let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(10, 4)].symbol(), "┌");
-        assert_eq!(buffer[(109, 4)].symbol(), "┐");
-        assert_eq!(buffer[(9, 4)].symbol(), " ");
-        assert_eq!(buffer[(110, 4)].symbol(), " ");
+        insta::assert_snapshot!("filter_popup_default", buffer_text(&terminal));
     }
 
     #[test]
     fn popup_editing_respects_field_boundaries_and_clears_errors() {
-        use super::{FilterPopup, FilterSpec, KeyCode, RuntimeStackMode};
         let mut popup = FilterPopup::new(&FilterSpec::default());
         popup.error = Some("bad rule".into());
         popup.edit(KeyCode::Char('a'));
@@ -488,19 +497,6 @@ mod tests {
         popup.edit(KeyCode::BackTab);
         assert_eq!(popup.selected, 3);
     }
-
-    use std::collections::HashSet;
-    use std::time::{Duration, SystemTime};
-
-    use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
-    use seismograph::recorder::thread::ThreadId;
-    use seismograph::snapshot::DecodedSnapshot;
-    use seismograph_protocol::message::RecordingConfiguration;
-    use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor};
-    use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
-
-    use super::super::app::MonitorTab;
-    use super::*;
 
     fn capture() -> Box<CapturedSnapshot> {
         let events = (1..=2)
@@ -800,9 +796,11 @@ mod tests {
         let original_index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
         assert!(!app.handle_key(KeyCode::Char('F')));
         assert!(!app.handle_key(KeyCode::Char('q')));
-        assert_eq!(app.filters.popup.as_ref().unwrap().includes, "q");
         assert!(!app.handle_key(KeyCode::Enter));
-        assert!(app.filters.popup.as_ref().unwrap().error.is_some());
+        let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
+        terminal.draw(|frame| app.draw_filter_popup(frame)).unwrap();
+        insta::assert_snapshot!("filter_popup_invalid_rule_error", buffer_text(&terminal));
+        assert_eq!(terminal.backend().buffer()[(11, 14)].style().fg, Some(Color::Red));
         assert!(!app.handle_key(KeyCode::Esc));
         assert!(app.filters.popup.is_none());
         assert_eq!(app.filters.applied, FilterSpec::default());
@@ -1048,82 +1046,50 @@ mod tests {
 
     #[test]
     fn filter_popup_and_summary_are_visible_in_the_terminal() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-
         let mut app = offline();
+        *offline_tab_mut(&mut app) = MonitorTab::Primitives;
         app.start_filter(include_app()).unwrap();
         wait_for_filter(&mut app);
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
-        let mut rendered = String::new();
-        let read_terminal = |terminal: &Terminal<TestBackend>, text: &mut String| {
-            text.clear();
-            text.extend(terminal.backend().buffer().content().iter().map(ratatui::buffer::Cell::symbol));
-        };
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        read_terminal(&terminal, &mut rendered);
-        assert!(rendered.contains("Stack filters active (F to edit)"));
-        assert!(rendered.contains("Events 1/2 (unknown 0)"));
-        assert!(rendered.contains("Tasks 0/0 (unknown 0)"));
-        assert!(rendered.contains("Unfiltered: source accepted/overwritten counters, whole-process counters and heap topology."));
+        insta::assert_snapshot!("filter_banner_active", buffer_text(&terminal));
 
         let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
         *offline_snapshot_mut(&mut app) = Some(index.render(&FilterSpec::default()));
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        read_terminal(&terminal, &mut rendered);
-        assert!(rendered.contains("Stack filter rules retained - current view is unfiltered (F to retry)"));
+        insta::assert_snapshot!("filter_banner_retained_unfiltered", buffer_text(&terminal));
 
         app.handle_key(KeyCode::Char('F'));
         app.filters.popup.as_mut().unwrap().runtime_stack = RuntimeStackMode::Spawn;
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        read_terminal(&terminal, &mut rendered);
-        assert!(rendered.contains("Include: crate:app|"));
-        assert!(rendered.contains("Stack filters - whole records"));
-        assert!(rendered.contains("Enter apply | Esc cancel"));
-        assert!(rendered.contains("Comma/space-separated: crate:name"));
-        assert!(rendered.contains("Edit text at end."));
-        assert!(rendered.contains("Exclude:"));
-        assert!(rendered.contains("Unknown stacks: hide"));
-        assert!(rendered.contains("spawn provenance"));
+        insta::assert_snapshot!("filter_popup_spawn_hide_unknown", buffer_text(&terminal));
 
         app.filters.popup.as_mut().unwrap().show_unknown = true;
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        read_terminal(&terminal, &mut rendered);
-        assert!(rendered.contains("Unknown stacks: show"));
+        insta::assert_snapshot!("filter_popup_spawn_show_unknown", buffer_text(&terminal));
 
+        let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         let mut no_capture = offline();
+        no_capture.io = io.clone();
         *offline_snapshot_mut(&mut no_capture) = None;
-        no_capture.filters.started_at = Some(Instant::now());
+        no_capture.filters.started_at = Some(io.instant());
         no_capture.filters.queued = true;
-        terminal
-            .draw(|frame| no_capture.draw_filter_banner(frame, Rect::new(0, 0, 100, 4)))
-            .unwrap();
-        read_terminal(&terminal, &mut rendered);
-        assert!(rendered.contains("Latest filter queued"));
-        assert!(rendered.contains("Waiting for an indexed snapshot."));
+        let mut banner = Terminal::new(TestBackend::new(100, 4)).unwrap();
+        banner.draw(|frame| no_capture.draw_filter_banner(frame, frame.area())).unwrap();
+        insta::assert_snapshot!("filter_banner_queued_waiting", buffer_text(&banner));
     }
 
     #[test]
     fn filter_progress_uses_the_selected_clock() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-
         let (io, control) = seismograph_protocol::io::MonitorIo::new_mocked();
         let mut app = offline();
         app.io = io.clone();
         app.start_filter(include_app()).unwrap();
         assert_eq!(app.filters.started_at, Some(io.instant()));
-        control.advance_time(std::time::Duration::from_secs(5));
+        control.advance_time(Duration::from_secs(5));
         let mut terminal = Terminal::new(TestBackend::new(120, 4)).unwrap();
         terminal.draw(|frame| app.draw_filter_banner(frame, frame.area())).unwrap();
-        let rendered = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(rendered.contains("Filtering... 5.0s"));
+        insta::assert_snapshot!("filter_banner_progress_5s", buffer_text(&terminal));
         wait_for_filter(&mut app);
     }
 

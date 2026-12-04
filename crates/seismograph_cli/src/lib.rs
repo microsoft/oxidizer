@@ -151,27 +151,26 @@ mod tests {
     }
 
     #[test]
-    fn help_version_and_unknown_commands_use_standard_parser_results() {
-        for (argument, expected) in [
-            ("--help", clap::error::ErrorKind::DisplayHelp),
-            ("--version", clap::error::ErrorKind::DisplayVersion),
-            ("unknown", clap::error::ErrorKind::InvalidSubcommand),
+    fn invalid_invocations_use_standard_parser_results() {
+        use clap::error::ErrorKind;
+
+        for (command_line, expected) in [
+            ("--help", ErrorKind::DisplayHelp),
+            ("--version", ErrorKind::DisplayVersion),
+            ("unknown", ErrorKind::InvalidSubcommand),
+            ("view", ErrorKind::MissingRequiredArgument),
+            ("hotspot", ErrorKind::MissingRequiredArgument),
+            ("hotspot capture.seismograph --config", ErrorKind::InvalidValue),
         ] {
-            let error = Cli::try_parse_from(["seismograph", argument]).err().unwrap();
-            assert_eq!(error.kind(), expected);
+            let error = Cli::try_parse_from(format!("seismograph {command_line}").split_whitespace())
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), expected, "{command_line}");
         }
     }
 
     #[test]
-    fn view_requires_a_snapshot_path() {
-        let error = Cli::try_parse_from(["seismograph", "view"]).err().unwrap();
-        assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-    }
-
-    #[test]
-    fn hotspot_requires_a_snapshot_and_accepts_an_optional_configuration_path() {
-        let error = Cli::try_parse_from(["seismograph", "hotspot"]).err().unwrap();
-        insta::assert_debug_snapshot!(error.kind(), @"MissingRequiredArgument");
+    fn hotspot_accepts_a_snapshot_path_and_an_optional_configuration_path() {
         let cli = Cli::try_parse_from([
             "seismograph",
             "hotspot",
@@ -183,17 +182,8 @@ mod tests {
         let super::Command::Hotspot(args) = cli.command else {
             panic!("expected hotspot command");
         };
-        insta::assert_debug_snapshot!((args.snapshot_file, args.config), @r#"
-        (
-            "capture with spaces.seismograph",
-            Some(
-                "analyzer.json",
-            ),
-        )
-        "#);
-        let error = Cli::try_parse_from(["seismograph", "hotspot", "capture.seismograph", "--config"])
-            .err()
-            .unwrap();
-        insta::assert_debug_snapshot!(error.kind(), @"InvalidValue");
+
+        assert_eq!(args.snapshot_file, std::path::Path::new("capture with spaces.seismograph"));
+        assert_eq!(args.config.as_deref(), Some(std::path::Path::new("analyzer.json")));
     }
 }

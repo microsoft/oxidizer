@@ -1,0 +1,23 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_task_detail_ui.rs
+expression: buffer_text(&terminal)
+---
+72x18
+┌ Task Details · #11 ──────────────────────────────────────────────────┐
+│Spawn hierarchy                                                       │
+│  0  #2  cycle detected                                               │
+│  1  #1  location not retained                                        │
+│  2  #2  location not retained                                        │
+│  3  #11  async.rs:10:2  [selected]                                   │
+└──────────────────────────────────────────────────────────────────────┘
+┌ Poll duration ───────────────────┐┌ Scheduling delay ────────────────┐
+│█████ █████                       ││█████ █████                       │
+│█████ █████                       ││█████ █████                       │
+│█████ █████                       ││█████ █████                       │
+│█████ █████                       ││█████ █████                       │
+│█████ █████                       ││█████ █████                       │
+│█████ █████                       ││█████ █████                       │
+│█████ █████                       ││█████ █████                       │
+│██1██ ██1██                       ││██1██ ██1██                       │
+│ 1ms   2ms                        ││ 2ms   3ms                        │
+└ n2 1.00ms/2.00ms/3.00ms ─────────┘└ n2 2.00ms/3.00ms/4.00ms ─────────┘

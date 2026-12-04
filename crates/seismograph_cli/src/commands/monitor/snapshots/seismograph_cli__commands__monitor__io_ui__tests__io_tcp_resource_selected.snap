@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/io_ui.rs
+expression: "render(AREAS, Some(&snapshot), None, state)"
+---
+120x12
+┌ I/O Resources · 1-2 of 2 · 4 retained I/O events · capture: 5 accepted, 1 overwritten (20.0%) ───────────────────────┐
+│Resource▲             Kind             Reads    Writes            Requested            Completed    Errors            │
+│#1                    File                 1         0             4.00 KiB             2.00 KiB         0            │
+│#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Operations · 1-1 of 1 ───────────────────────────────────────────────────────────────────────────────────────────────┐
+│Operation▲    Type   Outcome       Thread                          Requested            Completed             Interval│
+│#2            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
+│                                                                                                                      │
+│                                                                                                                      │
+└ buffer #3 · 8.00 KiB across 2 span(s) · resource TCP stream ─────────────────────────────────────────────────────────┘

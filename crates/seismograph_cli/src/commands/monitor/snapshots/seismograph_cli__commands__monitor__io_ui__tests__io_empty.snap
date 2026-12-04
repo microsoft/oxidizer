@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/io_ui.rs
+expression: empty_output
+---
+120x12
+┌ I/O Resources · 0 of 0 · 0 retained I/O events · capture: 0 accepted, 0 overwritten (0.0%) ──────────────────────────┐
+│No instrumented I/O was retained in this capture.                                                                     │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Operations · 0 of 0 ─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Select a resource to inspect its operations.                                                                          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
