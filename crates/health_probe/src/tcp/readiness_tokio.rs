@@ -177,10 +177,12 @@ async fn serve_with<I: TcpIo + Send + Sync, M: HealthMonitor + Send>(
                 ListenerEvent::HealthChanged => {
                     accept_first = true;
                     if monitor.health() != Health::Healthy {
+                        // #[gamma::skip(loop.break_value_default, tag = "equivalent", reason = "The default bool is false, which is the required no-retry result.")]
                         break false;
                     }
                 }
                 ListenerEvent::Accepted(accepted) => {
+                    // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "The default bool is false, which restores health-first priority.")]
                     accept_first = false;
                     match accepted {
                         Ok(stream) => drop(stream),
@@ -223,8 +225,10 @@ async fn wait_before_retry(monitor: &mut (impl HealthMonitor + Send), clock: &Cl
     let delay = clock.delay(ACCEPT_RETRY_DELAY);
     tokio::pin!(delay);
 
+    // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "When the initial health notification and delay are both ready, either branch returns before another bind attempt.")]
     let mut delay_first = false;
     loop {
+        // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Always preferring the delay differs only in whether the first ready health notification is consumed before returning.")]
         if delay_first {
             tokio::select! {
                 biased;

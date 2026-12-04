@@ -19,7 +19,7 @@ use tokio::runtime::Builder;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{ACCEPT_RETRY_DELAY, HealthMonitor, TcpIo, serve_with, wait_before_retry};
+use super::{ACCEPT_RETRY_DELAY, HealthMonitor, TcpIo, is_peer_accept_error, serve_with, wait_before_retry};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 const ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081);
@@ -252,6 +252,8 @@ fn spawn_server(io: ScriptedIo, monitor: Monitor, clock: Clock) -> JoinHandle<io
 }
 
 runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
+    assert!(!is_peer_accept_error(&io::Error::from(io::ErrorKind::Other)));
+
     let mut accepts = vec![
         AcceptStep::Error(io::ErrorKind::ConnectionAborted),
         AcceptStep::Error(io::ErrorKind::ConnectionReset),
@@ -374,26 +376,21 @@ runtime_test!(healthy_report_change_keeps_retry_waiting, {
 });
 
 runtime_test!(ready_retry_delay_is_not_starved_by_healthy_reports, {
-    let mut releases = Vec::new();
-    let mut changes = Vec::new();
-    for _ in 0..3 {
-        let (release, change) = oneshot::channel();
-        releases.push(release);
-        changes.push(change);
-    }
-    let mut monitor = ScriptedMonitor::with_changes(changes);
+    let (first_release, first_change) = oneshot::channel();
+    let (second_release, second_change) = oneshot::channel();
+    let mut monitor = ScriptedMonitor::with_changes([first_change, second_change]);
     let control = ClockControl::new();
     let clock = control.to_clock();
     let mut wait = Box::pin(wait_before_retry(&mut monitor, &clock));
 
     assert!(matches!(futures::poll!(wait.as_mut()), Poll::Pending));
-    for release in releases {
-        release.send(()).unwrap();
-    }
+    first_release.send(()).unwrap();
+    assert!(matches!(futures::poll!(wait.as_mut()), Poll::Pending));
+    second_release.send(()).unwrap();
     control.advance(ACCEPT_RETRY_DELAY);
     assert!(matches!(futures::poll!(wait.as_mut()), Poll::Ready(())));
     drop(wait);
-    assert_eq!(monitor.changed_calls(), 1);
+    assert_eq!(monitor.changed_calls(), 2);
 });
 
 runtime_test!(health_change_after_rebind_failure_stops_rebinding, {
@@ -488,14 +485,20 @@ runtime_test!(healthy_report_changes_do_not_starve_accept, {
         changes.push(change);
     }
     let mut monitor = ScriptedMonitor::with_changes(changes);
-    let observed_changed_calls = Arc::new(AtomicUsize::new(usize::MAX));
+    let first_observed_changed_calls = Arc::new(AtomicUsize::new(usize::MAX));
+    let second_observed_changed_calls = Arc::new(AtomicUsize::new(usize::MAX));
     let io = ScriptedIo::new(
         [BindStep::Ready],
         [
             AcceptStep::ReadyObserved {
                 dropped: Arc::new(AtomicBool::new(false)),
                 changed_calls: Arc::clone(&monitor.changed_calls),
-                observed_changed_calls: Arc::clone(&observed_changed_calls),
+                observed_changed_calls: Arc::clone(&first_observed_changed_calls),
+            },
+            AcceptStep::ReadyObserved {
+                dropped: Arc::new(AtomicBool::new(false)),
+                changed_calls: Arc::clone(&monitor.changed_calls),
+                observed_changed_calls: Arc::clone(&second_observed_changed_calls),
             },
             AcceptStep::Pending,
         ],
@@ -504,5 +507,6 @@ runtime_test!(healthy_report_changes_do_not_starve_accept, {
     let mut server = Box::pin(serve_with(io, &mut monitor, ADDRESS, &clock));
 
     assert!(matches!(futures::poll!(server.as_mut()), Poll::Pending));
-    assert_eq!(observed_changed_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(first_observed_changed_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second_observed_changed_calls.load(Ordering::SeqCst), 2);
 });
