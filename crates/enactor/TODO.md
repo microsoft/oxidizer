@@ -10,7 +10,6 @@ history.
 
 - [T1](#t1) — Add bounded sequence fuzzing for inbox lifecycle transitions
 - [T2](#t2) — Add bounded sequence fuzzing for channel receive registration
-- [T9](#t9) — Stop testing undocumented Debug text
 - [T11](#t11) — Test eager and unbounded queue behavior through the public contract
 - [T12](#t12) — Check that the lazy first send allocates without requiring one allocator call
 - [T13](#t13) — Make poll_recv tests independent of wait-queue selection order
@@ -19,10 +18,8 @@ history.
 - [T16](#t16) — Make the drop-count test fail without waiting for a blocked receiver
 - [T17](#t17) — Make the closed-supervisor test observe the generated notice
 - [T18](#t18) — Give each producer send a distinct test value
-- [T19](#t19) — Keep one name across the builder handle conversion
 - [T20](#t20) — Keep channel endpoint clones next to their closures
 - [T21](#t21) — Name the Enactor integration test target for its package
-- [T22](#t22) — Avoid hard-coded stream marker names in the builder debug assertion
 - [T23](#t23) — Pin local test futures with `pin!`
 - [T30](#t30) — Skip the wake deletion mutant at the cooperative yield
 - [T31](#t31) — Skip the lifecycle-application deletion mutant
@@ -106,21 +103,6 @@ closes, and receiver drops.
 - `crates/performables/src/sync/channel.rs:482-523`
 - `crates/performables/tests/channel.rs:367-457`
 - `crates/performables/tests/loom_sync_primitives.rs:1202-1288`
-
-<a id="t9"></a>
-### T9 — Stop testing undocumented Debug text
-
-**Area:** `enactor/tests/pinning.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784614546)
-
-Remove the assertions on undocumented `Debug` text. Keep the existing behavior
-tests, the typed lifecycle check, and the separate `Display` coverage. If a test
-needs to verify that formatting succeeds, format the value without comparing the
-text. If it only needs to verify that the type supports `Debug`, use a
-compile-time trait check.
-
-- `crates/enactor/tests/pinning.rs:93-101`
-- `crates/enactor/tests/lifecycle.rs:400-403`
 
 <a id="t11"></a>
 ### T11 — Test eager and unbounded queue behavior through the public contract
@@ -260,19 +242,6 @@ receives any value.
 
 - `crates/performables/tests/channel.rs:994-1017`
 
-<a id="t19"></a>
-### T19 — Keep one name across the builder handle conversion
-
-**Area:** `enactor/tests/pinning.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784625894)
-
-Use `let spawned_from_builder: ActorRef<ThreadMessage> =
-spawned_from_builder.into();`, and use the same name when stopping that actor.
-Keep the existing type assertions for `spawned` and its borrowed reference.
-
-- `crates/enactor/tests/pinning.rs:79-83`
-- `crates/enactor/tests/pinning.rs:89`
-
 <a id="t20"></a>
 ### T20 — Keep channel endpoint clones next to their closures
 
@@ -300,20 +269,6 @@ Keep `path = "tests/main.rs"` and the test modules unchanged. Update any named
 target selector only if one refers to the old logical name.
 
 - `crates/enactor/Cargo.toml:53-55`
-
-<a id="t22"></a>
-### T22 — Avoid hard-coded stream marker names in the builder debug assertion
-
-**Area:** `enactor/tests/pinning.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784635790)
-
-Derive the expected marker names from `NoStream` and `WithStream`, then check
-them within the builder's `stream` field without requiring only the short type
-spelling. If the formatter provides a semantic presence indicator, assert that
-indicator instead. Keep this test limited to whether the two builder states
-remain distinguishable; do not require unrelated `Debug` details to be stable.
-
-- `crates/enactor/tests/pinning.rs:99-100`
 
 <a id="t23"></a>
 ### T23 — Pin local test futures with `pin!`

@@ -3,11 +3,12 @@
 
 //! Tests for actor pinning behavior.
 
+use std::any::type_name;
 use std::num::NonZeroUsize;
 use std::thread;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox, Reply, SpawnedActor};
+use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox, NoStream, Reply, SpawnedActor, WithStream};
 use thread_aware::{Unaware, unaware};
 
 enum ThreadMessage {
@@ -80,24 +81,33 @@ async fn spawn_return_types_are_consistent(cx: TaskContext) {
     let actor_ref: ActorRef<ThreadMessage> = system.spawn(ThreadActor { thread_id: None });
     let spawned: SpawnedActor<ThreadMessage> = system.builder().spawn(ThreadActor { thread_id: None });
     let spawned_from_builder: SpawnedActor<ThreadMessage> = system.builder().spawn(ThreadActor { thread_id: None });
-    let builder_actor_ref: ActorRef<ThreadMessage> = spawned_from_builder.into();
+    let spawned_from_builder: ActorRef<ThreadMessage> = spawned_from_builder.into();
     let borrowed: &ActorRef<ThreadMessage> = spawned.as_ref();
     assert_eq!(borrowed, spawned.actor());
 
     actor_ref.stop().await.expect("actor stop failed");
     spawned.actor().stop().await.expect("spawned actor stop failed");
-    builder_actor_ref.stop().await.expect("builder actor stop failed");
+    spawned_from_builder.stop().await.expect("builder actor stop failed");
+}
+
+/// Returns the name of `T` without its module path or type arguments.
+fn short_type_name<T>() -> &'static str {
+    let name = type_name::<T>();
+    let name = name.split_once('<').map_or(name, |(path, _arguments)| path);
+    name.rsplit_once("::").map_or(name, |(_module, short)| short)
 }
 
 #[arty::test]
 async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
+    let no_stream = short_type_name::<NoStream>();
+    let with_stream = short_type_name::<WithStream<ThreadMessage>>();
 
     let plain = format!("{:?}", system.builder());
     let streamed = format!("{:?}", system.builder().stream(futures::stream::empty::<ThreadMessage>()));
 
-    assert!(plain.contains("stream: NoStream"), "{plain}");
-    assert!(streamed.contains("stream: WithStream"), "{streamed}");
+    assert!(plain.contains(no_stream) && !plain.contains(with_stream), "{plain}");
+    assert!(streamed.contains(with_stream) && !streamed.contains(no_stream), "{streamed}");
 }
 
 #[arty::test(workers = 2)]
