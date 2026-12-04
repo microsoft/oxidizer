@@ -313,8 +313,9 @@ where
     /// deadline passes, you get the answer.
     ///
     /// A request that still waits for mailbox space when the deadline passes is
-    /// not sent. A request can time out after the mailbox took it. The actor
-    /// then still handles the request, and the answer is dropped.
+    /// not sent. A timeout does not cancel a request that the mailbox already
+    /// took, so the actor can still handle it. If it does, [`Reply::send`]
+    /// returns the answer in its error.
     ///
     /// # Errors
     ///
@@ -353,7 +354,9 @@ where
 
     /// Sends a request like [`ask_with`](Self::ask_with), and waits at most `timeout`.
     ///
-    /// The deadline works as in [`ask_timeout`](Self::ask_timeout).
+    /// The deadline works as in [`ask_timeout`](Self::ask_timeout). A timeout
+    /// does not cancel a request that the mailbox already took, so the actor
+    /// can still handle it.
     ///
     /// # Errors
     ///

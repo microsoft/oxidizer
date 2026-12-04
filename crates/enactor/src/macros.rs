@@ -42,9 +42,9 @@ macro_rules! ask {
 /// [`AskError::is_timeout`](crate::AskError::is_timeout) reports a missed
 /// deadline.
 ///
-/// A request that timed out can still be handled. If the mailbox accepted the
-/// request before the deadline, the actor still handles it and its reply is
-/// dropped.
+/// A timeout does not cancel a request that the mailbox already took, so the
+/// actor can still handle it. If it does, [`Reply::send`](crate::Reply::send)
+/// returns the answer in its error.
 ///
 /// # Examples
 ///

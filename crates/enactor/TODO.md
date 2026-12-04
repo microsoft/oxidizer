@@ -17,10 +17,8 @@ history.
 - [D6](#d6) — Clarify that slow interval handlers delay the next period
 - [D8](#d8) — Remove the real-time wait from the SpawnedActor doctest
 - [D9](#d9) — Limit the self-tell warning to a full mailbox
-- [D10](#d10) — Clarify that the actor may still handle a request after a timeout
 - [D11](#d11) — Explain what an actor is before the Quick start
 - [D12](#d12) — Avoid duplicating the size of the SpawnedActor method list
-- [D13](#d13) — Explain what timeout means to the reply sender
 - [D14](#d14) — Name the call that spawns a child on the parent's worker
 - [D16](#d16) — Keep messaging equivalence without promising wrapper-free futures
 - [D17](#d17) — Show the Arty entrypoint in the receive-loop example
@@ -142,23 +140,6 @@ crates/performables/src/sync/channel.rs:157-165,254-255
 
 - `crates/enactor/src/actor/context.rs:86-88`
 
-<a id="d10"></a>
-### D10 — Clarify that the actor may still handle a request after a timeout
-
-**Area:** `enactor/src/macros.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784620774)
-
-At each timed-ask entry point, say that a timeout does not cancel a request
-already accepted into the mailbox, so the actor may still handle it. Keep the
-details about stopping the actor in the lifecycle documentation. Regenerate the
-crate README from the corrected overview. No runtime change is needed.
-
-- `crates/enactor/src/macros.rs:45-47`
-- `crates/enactor/src/lib.rs:115-117`
-- `crates/enactor/src/actor/actor_ref.rs:392-394`
-- `crates/enactor/src/actor/actor_ref.rs:476-500`
-- `crates/enactor/README.md:122-124`
-
 <a id="d11"></a>
 ### D11 — Explain what an actor is before the Quick start
 
@@ -184,20 +165,6 @@ Use a count-free introduction such as “It adds these methods:”. Keep the
 existing bullets.
 
 - `crates/enactor/src/spawn.rs:62-66`
-
-<a id="d13"></a>
-### D13 — Explain what timeout means to the reply sender
-
-**Area:** `enactor/src/actor/actor_ref.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784623155)
-
-Say in the timed ask docs and crate overview that an accepted request may still
-be handled and that a later `Reply::send` returns the unsent value in its error.
-
-- `crates/enactor/src/actor/actor_ref.rs:392-394`
-- `crates/enactor/src/actor/actor_ref.rs:476-500`
-- `crates/enactor/src/reply.rs:74-82`
-- `crates/enactor/src/lib.rs:115-117`
 
 <a id="d14"></a>
 ### D14 — Name the call that spawns a child on the parent's worker

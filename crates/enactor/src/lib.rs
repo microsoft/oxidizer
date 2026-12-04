@@ -113,8 +113,9 @@
 //! | Ask with a deadline | [`ActorRef::ask_timeout`], [`ActorRef::ask_with_timeout`], or [`ask_timeout!`](macro@ask_timeout) |
 //!
 //! One deadline covers the wait for mailbox space and the wait for the answer.
-//! If the deadline passes after the mailbox took the request, the actor still
-//! handles it and the answer is dropped.
+//! A timeout does not cancel a request that the mailbox already took, so the
+//! actor can still handle it. If it does, [`Reply::send`] returns the answer
+//! in its error.
 //!
 //! # Mailbox and control queue
 //!

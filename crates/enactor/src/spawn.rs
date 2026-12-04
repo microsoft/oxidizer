@@ -449,6 +449,9 @@ impl<M: Message> SpawnedActor<M> {
 
     /// Sends a request and waits at most `timeout`, as [`ActorRef::ask_timeout`] does.
     ///
+    /// A timeout does not cancel a request that the mailbox already took, so
+    /// the actor can still handle it.
+    ///
     /// # Errors
     ///
     /// Returns the same errors as [`ActorRef::ask_timeout`].
@@ -465,6 +468,9 @@ impl<M: Message> SpawnedActor<M> {
     }
 
     /// Sends a request with one data field and waits at most `timeout`, as [`ActorRef::ask_with_timeout`] does.
+    ///
+    /// A timeout does not cancel a request that the mailbox already took, so
+    /// the actor can still handle it.
     ///
     /// # Errors
     ///
