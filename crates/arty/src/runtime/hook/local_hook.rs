@@ -8,6 +8,7 @@ use std::thread::LocalKey;
 use thread_aware::{Thread, ThreadAware};
 
 use super::{ErasedHookFn, Hook};
+use crate::runtime::threads::ThreadError;
 
 pub(crate) type LocalHookStorage<H> = RefCell<Option<Arc<Vec<Arc<ErasedHookFn<H>>>>>>;
 
@@ -42,13 +43,12 @@ impl<H: Hook> LocalHook<H> {
         });
     }
 
-    pub(crate) fn execute(&self, event: &mut H) {
+    /// Runs the hooks in installation order, until one of them returns an error.
+    pub(crate) fn execute(&self, event: &mut H::Event<'_>) -> Result<(), ThreadError> {
         let hooks = self
             .hooks
             .with_borrow(|hooks| Arc::clone(hooks.as_ref().expect("a running worker retains its installed hooks")));
-        for hook in hooks.iter() {
-            hook.execute(event);
-        }
+        hooks.iter().try_for_each(|hook| hook.execute(event))
     }
 }
 

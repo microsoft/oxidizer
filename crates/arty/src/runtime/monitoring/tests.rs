@@ -6,7 +6,7 @@ use seismograph::recorder::{Configuration, Policy};
 use seismograph::snapshot::SnapshotOptions;
 use seismograph_runtime::snapshot::{RuntimeState, WorkerState};
 
-use crate::runtime::policy::{MonitorPolicy, WorkersPolicy};
+use crate::runtime::policy::MonitorPolicy;
 use crate::runtime::{Runtime, RuntimeBuilder};
 
 struct RecorderGuard;
@@ -28,7 +28,7 @@ fn runtime(name: &str) -> Runtime {
     RuntimeBuilder::new()
         .name(name)
         .monitor(MonitorPolicy::enabled())
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(crate::runtime::ThreadPool::new().async_workers(1))
         .build()
         .unwrap()
 }

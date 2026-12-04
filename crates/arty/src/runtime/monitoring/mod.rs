@@ -9,6 +9,8 @@
 //! Each submission creates an immutable identity from its caller's source location.
 //! The executor stores each async task's identity and sets it during polls.
 //! Blocking tasks report their queue and execution lifecycle.
+//! A thread that runs a function of an application blocking pool registers as a
+//! blocking worker on first use and keeps that registration until it exits.
 //! Handles provide access to these registrations but do not own runtime shutdown.
 
 mod blocking;
@@ -24,6 +26,6 @@ mod tests;
 #[cfg(test)]
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub(crate) use blocking::BlockingJob;
-pub(crate) use runtime::Monitoring;
+pub(crate) use blocking::{BlockingJob, PoolMonitoring};
+pub(crate) use runtime::{LateWorkers, Monitoring};
 pub(crate) use task::current_origin;

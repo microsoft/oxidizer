@@ -6,19 +6,24 @@
 #![cfg(feature = "rt")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
+mod support;
+
 use std::collections::{BTreeMap, HashSet};
 use std::pin::Pin;
 use std::sync::{Mutex, mpsc};
 use std::task::{Context, Poll};
 
-use arty::runtime::Runtime;
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::policy::{BlockingPoolPolicy, MonitorPolicy, WorkersPolicy};
+use arty::runtime::policy::MonitorPolicy;
+use arty::runtime::threads::{BlockingTask, Pool as _};
+use arty::runtime::{Runtime, ThreadPool};
 use arty::task::{JoinError, JoinHandle};
 use seismograph::recorder::event::{Event, EventKind};
-use seismograph::recorder::runtime::{RuntimeId, TaskId};
+use seismograph::recorder::runtime::{RuntimeId, TaskId, WorkerId};
 use seismograph_runtime::WorkerRole;
 use testing_aids::TEST_TIMEOUT;
+
+use crate::support::WithBlocking;
 
 static RECORDING: Mutex<()> = Mutex::new(());
 
@@ -66,6 +71,7 @@ struct RuntimeCapture {
 
 struct RuntimeRegistration {
     id: RuntimeId,
+    configured_workers: u32,
     workers: BTreeMap<u64, WorkerRole>,
 }
 
@@ -84,7 +90,11 @@ fn runtime_registration(name: &str) -> RuntimeRegistration {
         .find(|runtime| runtime.name == name)
         .expect("the named Arty runtime is active");
     let workers = runtime.workers.iter().map(|worker| (worker.id.get(), worker.role)).collect();
-    RuntimeRegistration { id: runtime.id, workers }
+    RuntimeRegistration {
+        id: runtime.id,
+        configured_workers: runtime.configured_workers,
+        workers,
+    }
 }
 
 fn capture_events(runtime_id: RuntimeId) -> Vec<Event> {
@@ -213,7 +223,7 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
     let name = "arty-nested-relocating-monitoring";
     let runtime = Runtime::builder()
         .name(name)
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .monitor(MonitorPolicy::enabled())
         .build()
         .unwrap();
@@ -226,9 +236,9 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
         })
         .unwrap();
 
-    let spawned = capture_runtime(name)
-        .events
-        .into_iter()
+    let events = capture_runtime(name).events;
+    let spawned = events
+        .iter()
         .filter(|event| event.kind == EventKind::TaskSpawned)
         .filter(|event| {
             event
@@ -240,6 +250,13 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
     let payload = spawned[0].runtime().unwrap();
     assert!(payload.worker_id.is_some(), "a worker-originated task records its origin");
     assert_ne!(payload.related_id, 0, "a nested task records its parent");
+    // The queue of the pool is not visible, so a placed task counts as queued from its submission.
+    let queue_depths = events
+        .iter()
+        .filter(|event| event.kind == EventKind::TaskEnqueued)
+        .map(|event| event.runtime().unwrap().value_0)
+        .collect::<Vec<_>>();
+    assert_eq!(queue_depths, [0, 0]);
 
     runtime.stop().unwrap();
 }
@@ -252,7 +269,7 @@ fn remote_task_records_enqueue_before_the_destination_consumes_its_submission() 
     let name = "arty-remote-enqueue-monitoring";
     let runtime = Runtime::builder()
         .name(name)
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .monitor(MonitorPolicy::enabled())
         .build()
         .unwrap();
@@ -305,7 +322,7 @@ fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
     let name = "arty-async-task-monitoring";
     let runtime = Runtime::builder()
         .name(name)
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .monitor(MonitorPolicy::enabled())
         .on(TaskPanic::ignore())
         .build()
@@ -367,8 +384,7 @@ fn blocking_tasks_record_queue_execution_timing_depth_and_terminal_outcomes() {
     let name = "arty-blocking-task-monitoring";
     let runtime = Runtime::builder()
         .name(name)
-        .workers(WorkersPolicy::exactly(1))
-        .blocking_pool(BlockingPoolPolicy::shared().max(1))
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(1))
         .monitor(MonitorPolicy::enabled())
         .build()
         .unwrap();
@@ -444,6 +460,138 @@ fn blocking_tasks_record_queue_execution_timing_depth_and_terminal_outcomes() {
         }
     }
     assert_eq!((completed_tasks, panicked_tasks, canceled_tasks), (3, 1, 1));
+
+    runtime.stop().unwrap();
+}
+
+/// Returns the worker that started each blocking function, and the number of functions that completed and panicked.
+fn blocking_runs(capture: &RuntimeCapture) -> (HashSet<u64>, (usize, usize)) {
+    let mut workers = HashSet::new();
+    let (mut completed, mut panicked) = (0, 0);
+    for events in task_events(&capture.events).values() {
+        assert_queue_and_execution_timing(events, &capture.workers, WorkerRole::Blocking);
+        let queued = events.iter().find(|event| event.kind == EventKind::BlockingTaskEnqueued).unwrap();
+        assert_eq!(
+            queued.runtime().unwrap().value_0,
+            0,
+            "the queue of an application pool is not visible"
+        );
+        let started = events.iter().find(|event| event.kind == EventKind::BlockingTaskStarted).unwrap();
+        workers.insert(started.runtime().unwrap().worker_id.unwrap().get());
+        completed += events.iter().filter(|event| event.kind == EventKind::BlockingTaskCompleted).count();
+        panicked += events.iter().filter(|event| event.kind == EventKind::BlockingTaskPanicked).count();
+    }
+    (workers, (completed, panicked))
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn a_thread_of_an_application_pool_registers_once_and_records_each_function() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-application-pool-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .thread_pool(WithBlocking {
+            workers: ThreadPool::new().async_workers(1),
+            execute: BlockingTask::run,
+        })
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    let scheduler = runtime.scheduler().block_on(async |context| context.scheduler().clone()).unwrap();
+    seismograph::recorder::clear_buffers().unwrap();
+
+    // The pool runs each function on the submitting thread, so the nested function runs inside the outer one.
+    let nested = scheduler.clone();
+    let outer = scheduler.spawn_blocking(move || nested.spawn_blocking(|| 41).join().unwrap() + 1);
+    assert_eq!(outer.join().unwrap(), 42);
+    assert!(
+        scheduler
+            .spawn_blocking(|| panic!("recorded blocking panic"))
+            .join()
+            .unwrap_err()
+            .is_panic()
+    );
+
+    let capture = capture_runtime(name);
+    let (workers, outcomes) = blocking_runs(&capture);
+    assert_eq!(outcomes, (2, 1));
+    assert_eq!(workers.len(), 1, "the thread registers one worker for the pool");
+    // Arty does not know how many threads an application pool starts.
+    assert_eq!(runtime_registration(name).configured_workers, 0);
+    let worker = workers.into_iter().next();
+    let transitions = |kind| {
+        capture
+            .events
+            .iter()
+            .filter(|event| event.kind == kind && event.runtime().unwrap().worker_id.map(WorkerId::get) == worker)
+            .count()
+    };
+    // The worker runs from the start of the outer function to its end, also while the nested function runs.
+    assert_eq!(
+        (transitions(EventKind::WorkerUnparked), transitions(EventKind::WorkerParked)),
+        (2, 2)
+    );
+
+    runtime.stop().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn a_thread_of_an_application_pool_registers_also_while_task_recording_is_off() {
+    // The lock keeps other tests from turning on recording.
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    let name = "arty-application-pool-without-recording";
+    let runtime = Runtime::builder()
+        .name(name)
+        .thread_pool(WithBlocking {
+            workers: ThreadPool::new().async_workers(1),
+            execute: BlockingTask::run,
+        })
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    let blocking_workers = || {
+        runtime_registration(name)
+            .workers
+            .values()
+            .filter(|role| **role == WorkerRole::Blocking)
+            .count()
+    };
+    assert_eq!(blocking_workers(), 0);
+
+    // The pool runs the function on this thread.
+    runtime.scheduler().spawn_blocking(|| ()).join().unwrap();
+
+    assert_eq!(blocking_workers(), 1);
+    runtime.stop().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn a_function_that_an_application_pool_forwards_records_the_thread_pool_thread_that_runs_it() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-forwarded-function-monitoring";
+    let forward_to = ThreadPool::new().max_blocking_threads(1);
+    let runtime = Runtime::builder()
+        .name(name)
+        .thread_pool(WithBlocking {
+            workers: ThreadPool::new().async_workers(1),
+            execute: move |job| forward_to.execute_blocking(job),
+        })
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+    seismograph::recorder::clear_buffers().unwrap();
+
+    let thread = runtime.scheduler().spawn_blocking(|| std::thread::current().id()).join().unwrap();
+
+    let (workers, outcomes) = blocking_runs(&capture_runtime(name));
+    assert_eq!((workers.len(), outcomes), (1, (1, 0)));
+    assert_ne!(thread, std::thread::current().id());
 
     runtime.stop().unwrap();
 }

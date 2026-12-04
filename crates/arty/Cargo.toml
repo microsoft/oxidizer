@@ -148,10 +148,6 @@ name = "construction"
 required-features = ["rt"]
 
 [[test]]
-name = "builder_defaults"
-required-features = ["rt"]
-
-[[test]]
 name = "join_failures"
 required-features = ["rt", "macros"]
 
@@ -192,6 +188,10 @@ name = "stop"
 required-features = ["rt"]
 
 [[test]]
+name = "task_monitoring"
+required-features = ["rt"]
+
+[[test]]
 name = "test_macro"
 required-features = ["rt", "macros", "test-util"]
 
@@ -202,6 +202,10 @@ required-features = ["rt"]
 [[test]]
 name = "time"
 required-features = ["rt", "macros"]
+
+[[test]]
+name = "worker_pool"
+required-features = ["rt"]
 
 [[test]]
 name = "worker_wait_guards"
@@ -246,6 +250,10 @@ required-features = ["macros"]
 [[example]]
 name = "arty_monitoring"
 required-features = ["macros"]
+
+[[example]]
+name = "arty_worker_pool"
+required-features = ["rt"]
 
 # >>> anvil-managed: anvil-lints
 [lints]
