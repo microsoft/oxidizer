@@ -237,7 +237,7 @@ mod tests {
     use crate::breaker::{AbandonedPolicy, HealthMetricsBuilder};
 
     #[test]
-    fn gamma_round2_open_to_half_open_retains_the_rejected_initial_probe_in_its_statistics() {
+    fn open_to_half_open_retains_the_rejected_initial_probe_in_its_statistics() {
         use crate::breaker::engine::probing::{HealthProbeOptions, ProbeOptions};
 
         let now = Clock::new_frozen().instant();
@@ -269,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_half_open_rejections_increment_private_statistics_for_every_denied_probe() {
+    fn half_open_rejections_increment_private_statistics_for_every_denied_probe() {
         let control = ClockControl::new();
         let engine = EngineCore::new(create_test_settings(), control.to_clock());
         open_engine(&engine);

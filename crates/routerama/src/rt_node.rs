@@ -32,7 +32,7 @@ struct FlatNode {
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod child_lifecycle_tests {
     use http_path_template::{Grammar, PathTemplate};
     use routerama_build::Route;
     use routerama_build::trie::build_trie;
@@ -52,7 +52,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_nov4_actual_drop_visits_every_descendant_in_iterative_family_order() {
+    fn actual_drop_visits_every_descendant_in_iterative_family_order() {
         let routes = [
             route("literal", "/literal/deep"),
             route("affix", "/pre-{id}.txt/deep"),
@@ -86,7 +86,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_child_extraction_empties_all_edge_families_once() {
+    fn child_extraction_empties_all_edge_families_once() {
         let trie = build_trie(&[
             route("literal", "/literal"),
             route("affix", "/pre-{id}.txt"),
@@ -105,7 +105,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_iterative_destruction_visits_every_edge_family_and_grandchild_once() {
+    fn iterative_destruction_visits_every_edge_family_and_grandchild_once() {
         let routes = [
             route("literal", "/literal/deep"),
             route("affix", "/pre-{id}.txt/deep"),
@@ -137,7 +137,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_compile_orders_literals_by_descendant_leaf_weight() {
+    fn compile_orders_literals_by_descendant_leaf_weight() {
         let trie = build_trie(&[
             route("light", "/a"),
             route("heavy1", "/z/one"),
@@ -329,7 +329,7 @@ impl Drop for RtNode {
 }
 
 #[cfg(test)]
-use gamma_round2_tests::observe_drop;
+use child_lifecycle_tests::observe_drop;
 
 #[cfg(not(test))]
 fn observe_drop(_: &RtNode) {}

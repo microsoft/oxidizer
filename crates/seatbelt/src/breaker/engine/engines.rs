@@ -84,7 +84,7 @@ mod tests {
     use crate::metrics::create_resilience_event_counter;
 
     #[test]
-    fn gamma_survivor_default_engine_reuses_precreated_identity_without_entering_named_map() {
+    fn default_engine_reuses_precreated_identity_without_entering_named_map() {
         let policy = AbandonedPolicy::default();
         let engines = Engines::new(
             EngineOptions {

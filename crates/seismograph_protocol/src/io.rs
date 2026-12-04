@@ -587,7 +587,7 @@ impl std::error::Error for DescriptorCleanup {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov6_native_directory_cleanup_report_preserves_the_error_without_stderr_io() {
+    fn native_directory_cleanup_report_preserves_the_error_without_stderr_io() {
         thread_local! {
             static ERRORS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         }
@@ -608,7 +608,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn november_actual_native_io_preserves_entropy_bytes_and_registry_errors_before_constructing_owners_without_native_observation() {
+    fn actual_native_io_preserves_entropy_bytes_and_registry_errors_before_constructing_owners_without_native_observation() {
         const BYTES: [u8; 16] = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59];
         struct Reset(Option<TestNativeSources>);
         impl Drop for Reset {
@@ -648,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_temporary_directory_drop_closes_owned_resources_once_and_reports_only_cleanup_failure_without_files() {
+    fn actual_temporary_directory_drop_closes_owned_resources_once_and_reports_only_cleanup_failure_without_files() {
         #[derive(Debug)]
         struct Failure(std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>);
         impl std::fmt::Display for Failure {
@@ -701,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_wait_records_the_request_before_the_injected_handoff_without_advancing_time() {
+    fn wait_records_the_request_before_the_injected_handoff_without_advancing_time() {
         let (io, control) = MonitorIo::new_mocked();
         let before = io.instant();
         assert_eq!(control.operations(), [IoOperation::Instant]);

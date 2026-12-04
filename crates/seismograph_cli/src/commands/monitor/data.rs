@@ -2167,7 +2167,7 @@ pub(super) fn format_hotspot_frame(address: u64, lookup: Option<&seismograph_ral
 mod tests;
 
 #[cfg(test)]
-mod gamma_tests {
+mod boundary_tests {
     use std::collections::HashMap;
 
     use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};

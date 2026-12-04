@@ -177,13 +177,13 @@ mod tests {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod block_debug_tests {
     use alloc::format;
 
     use super::*;
 
     #[test]
-    fn gamma_survivor_block_state_debug_preserves_type_field_and_refcount() {
+    fn block_state_debug_preserves_type_field_and_refcount() {
         let arena = Arena::new();
         let state = ArenaBlockState {
             _arc: arena.alloc_uninit_slice_arc::<u8>(1),

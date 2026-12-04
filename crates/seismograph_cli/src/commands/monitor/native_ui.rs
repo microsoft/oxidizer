@@ -825,7 +825,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_native_capacity_units_and_rounding_boundaries() {
+    fn native_capacity_units_and_rounding_boundaries() {
         use super::bytes;
         for (value, expected) in [
             (0, "0 B"),

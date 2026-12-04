@@ -303,14 +303,14 @@ fn borrowed_drop(_: *const ()) {
 #[cfg(test)]
 #[test]
 #[should_panic(expected = "a borrowed polling waker cannot be consumed")]
-fn nov4_borrowed_polling_waker_cannot_be_consumed() {
+fn borrowed_polling_waker_cannot_be_consumed() {
     borrowed_consume(std::ptr::null());
 }
 
 #[cfg(test)]
 #[test]
 #[should_panic(expected = "a borrowed polling waker cannot be dropped")]
-fn nov4_borrowed_polling_waker_cannot_be_dropped() {
+fn borrowed_polling_waker_cannot_be_dropped() {
     borrowed_drop(std::ptr::null());
 }
 
@@ -356,7 +356,7 @@ mod tests {
     use crate::TaskIdentity;
 
     #[test]
-    fn nov4_executor_shutdown_closes_the_retained_task_wakers_remote_sender() {
+    fn executor_shutdown_closes_the_retained_task_wakers_remote_sender() {
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
         use std::task::Poll;
@@ -512,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_remote_close_drains_ownership_resets_flag_and_rejects_later_wakes() {
+    fn remote_close_drains_ownership_resets_flag_and_rejects_later_wakes() {
         let pool = MultiPool::new();
         let task = crate::allocate_test_task_in(&pool);
         let (shared, receiver) = WakeShared::new(Waker::noop().clone(), thread::current().id());
@@ -540,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_draining_a_retired_remote_notification_does_not_requeue_task() {
+    fn draining_a_retired_remote_notification_does_not_requeue_task() {
         let owner = thread::current().id();
         executor_context::register(owner);
         let pool = MultiPool::new();
@@ -561,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_local_wakes_only_notify_idle_owner_and_retirement_removes_queue_owner() {
+    fn local_wakes_only_notify_idle_owner_and_retirement_removes_queue_owner() {
         let owner = thread::current().id();
         executor_context::register(owner);
         let pool = MultiPool::new();

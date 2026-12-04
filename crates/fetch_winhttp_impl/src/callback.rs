@@ -399,7 +399,7 @@ mod tests {
     use crate::mocks::{complete, drive, finish, installed, status_info_len};
 
     #[test]
-    fn november4_handle_closing_delivers_cancellation_before_reclaiming_event_storage() {
+    fn handle_closing_delivers_cancellation_before_reclaiming_event_storage() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
         use std::task::{Context, Poll, Wake, Waker};
@@ -470,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_request_error_reports_the_received_payload_length() {
+    fn request_error_reports_the_received_payload_length() {
         let (mut guard, context, contexts, session, closes) = installed();
         let operation = guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(()));
         // SAFETY: installed owns this live context; a null status payload is
@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_malformed_completion_preserves_exact_status_and_length() {
+    fn malformed_completion_preserves_exact_status_and_length() {
         for status in [
             WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
             WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
@@ -519,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_status_payload_rejects_null_wrong_size_and_alignment() {
+    fn status_payload_rejects_null_wrong_size_and_alignment() {
         // SAFETY: null is explicitly admitted, and is checked before dereferencing.
         assert!(unsafe { super::read_status_info::<u32>(null_mut(), 4) }.is_none());
         let mut bytes = [0_u32; 2];
@@ -534,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_status_callback_round_trips_installed_context_address() {
+    fn status_callback_round_trips_installed_context_address() {
         use windows::Win32::Networking::WinHttp::{
             WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER,
         };

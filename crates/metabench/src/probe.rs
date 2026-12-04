@@ -220,7 +220,7 @@ fn run_probe_groups_inner(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn november_actual_probe_publication_retains_the_requested_path_and_every_target_field_without_files() {
+    fn actual_probe_publication_retains_the_requested_path_and_every_target_field_without_files() {
         let targets = [ProbeTarget {
             identity: "canonical".to_owned(),
             native_identity: "native-id".to_owned(),
@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_probe_publication_requires_output_and_propagates_writer_errors() {
+    fn probe_publication_requires_output_and_propagates_writer_errors() {
         assert!(publish_targets_with(None, &[], |_, _| panic!("missing output")).is_err());
         let targets = vec![
             serde_json::from_value::<ProbeTarget>(serde_json::json!({
@@ -319,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_listing_reports_discovery_errors_before_publication() {
+    fn listing_reports_discovery_errors_before_publication() {
         static CASES: [InternalMacroLibBench; 2] = [
             InternalMacroLibBench {
                 id_display: Some("case_0"),
@@ -347,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_case_budget_precedes_identity_collisions() {
+    fn case_budget_precedes_identity_collisions() {
         static CASES: [InternalMacroLibBench; 2] = [
             InternalMacroLibBench {
                 id_display: Some("case_0"),
