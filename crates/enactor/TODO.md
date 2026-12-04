@@ -18,9 +18,7 @@ history.
 - [D9](#d9) — Limit the self-tell warning to a full mailbox
 - [D12](#d12) — Avoid duplicating the size of the SpawnedActor method list
 - [D16](#d16) — Keep messaging equivalence without promising wrapper-free futures
-- [D18](#d18) — Show the Arty task context in the ActorRef store example
 - [D19](#d19) — Cancel the existing deadline before replacing a job timer
-- [D20](#d20) — Show the caller context in the examples
 - [D22](#d22) — Separate the receive-loop case in the `ActorExit::Stopped` summary
 - [D23](#d23) — Summarize `ActorSystem::dispatch` before explaining its inbox stream
 - [D24](#d24) — State the inherited mailbox capacity in the spawner constructor summary
@@ -144,19 +142,6 @@ a wrapper. No code change is needed.
 
 - `crates/enactor/src/spawn.rs:60-62`
 
-<a id="d18"></a>
-### D18 — Show the Arty task context in the ActorRef store example
-
-**Area:** `enactor/src/actor/actor_ref.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784628103)
-
-Show the `#[arty::main]` attribute, the async `main` signature that declares
-`cx`, and the matching `Ok(())` return and closing brace. Keep only the doctest
-plumbing that does not teach runtime setup hidden, following the pattern used by
-the Enactor quickstart.
-
-- `crates/enactor/src/actor/actor_ref.rs:144-152`
-
 <a id="d19"></a>
 ### D19 — Cancel the existing deadline before replacing a job timer
 
@@ -172,23 +157,6 @@ dropping the handle does not stop the timer.
 
 - `crates/enactor/src/actor/context.rs:201-211`
 - `crates/enactor/src/timer.rs:34-39`
-
-<a id="d20"></a>
-### D20 — Show the caller context in the examples
-
-**Area:** `enactor/src/macros.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784629079)
-
-Show the short signatures that bind the inputs and the variant shape that
-includes the reply field. In examples that construct an actor runtime, show the
-Arty entry point or another binding that supplies the task context. Hide only
-unrelated setup.
-
-- `crates/enactor/src/macros.rs:19-21`
-- `crates/enactor/src/macros.rs:57-59`
-- `crates/enactor/src/macros.rs:79-81`
-- `crates/enactor/src/spawn.rs`
-- `crates/enactor/src/system.rs`
 
 <a id="d22"></a>
 ### D22 — Separate the receive-loop case in the `ActorExit::Stopped` summary

@@ -13,14 +13,18 @@
 /// # Examples
 ///
 /// ```rust
-/// # use enactor::{ActorRef, AskError, Reply};
-/// # type UserId = u64;
-/// # #[derive(Debug, PartialEq, Eq)] struct User;
-/// # enum Message { Lookup(UserId, Reply<User>) }
-/// # async fn example(actor: ActorRef<Message>, id: UserId) -> Result<User, AskError> {
-/// let user = enactor::ask!(actor, Message::Lookup(id)).await?;
-/// # Ok(user)
-/// # }
+/// use enactor::{ActorRef, AskError, Reply};
+///
+/// struct User;
+///
+/// enum Message {
+///     // `ask!` fills in the `Reply` field.
+///     Lookup(u64, Reply<User>),
+/// }
+///
+/// async fn find(actor: &ActorRef<Message>, id: u64) -> Result<User, AskError> {
+///     enactor::ask!(actor, Message::Lookup(id)).await
+/// }
 /// ```
 #[macro_export]
 macro_rules! ask {
@@ -49,16 +53,21 @@ macro_rules! ask {
 /// # Examples
 ///
 /// ```rust
-/// # use std::time::Duration;
-/// # use enactor::{ActorRef, AskError, Reply};
-/// # use tick::Clock;
-/// # type UserId = u64;
-/// # #[derive(Debug, PartialEq, Eq)] struct User;
-/// # enum Message { Lookup(UserId, Reply<User>) }
-/// # async fn example(actor: ActorRef<Message>, id: UserId, clock: &Clock) -> Result<User, AskError> {
-/// let user = enactor::ask_timeout!(actor, Message::Lookup(id), clock, Duration::from_secs(1)).await?;
-/// # Ok(user)
-/// # }
+/// use std::time::Duration;
+///
+/// use enactor::{ActorRef, AskError, Reply};
+/// use tick::Clock;
+///
+/// struct User;
+///
+/// enum Message {
+///     // `ask_timeout!` fills in the `Reply` field.
+///     Lookup(u64, Reply<User>),
+/// }
+///
+/// async fn find(actor: &ActorRef<Message>, id: u64, clock: &Clock) -> Result<User, AskError> {
+///     enactor::ask_timeout!(actor, Message::Lookup(id), clock, Duration::from_secs(1)).await
+/// }
 /// ```
 #[macro_export]
 macro_rules! ask_timeout {
@@ -75,12 +84,15 @@ macro_rules! ask_timeout {
 /// # Examples
 ///
 /// ```rust
-/// # use enactor::{ActorRef, TellError};
-/// # enum Message { Tick }
-/// # async fn example(actor: ActorRef<Message>) -> Result<(), TellError> {
-/// enactor::tell!(actor, Message::Tick).await?;
-/// # Ok(())
-/// # }
+/// use enactor::{ActorRef, TellError};
+///
+/// enum Message {
+///     Tick,
+/// }
+///
+/// async fn tick(actor: &ActorRef<Message>) -> Result<(), TellError> {
+///     enactor::tell!(actor, Message::Tick).await
+/// }
 /// ```
 #[macro_export]
 macro_rules! tell {

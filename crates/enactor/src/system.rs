@@ -119,22 +119,24 @@ impl ActorSystem {
     /// # Examples
     ///
     /// ```
-    /// # use std::num::NonZeroUsize;
-    /// # use enactor::ActorSystem;
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    /// let capacity = NonZeroUsize::new(8).expect("8 is not zero");
-    /// let system = ActorSystem::new(&cx).with_capacity(capacity);
+    /// use std::num::NonZeroUsize;
     ///
-    /// let task = cx.scheduler().spawn(move |cx| async move {
-    ///     // Spawn on the worker of this task, with the same capacity.
-    ///     let here = system.bind(&cx);
-    ///     here.capacity()
-    /// });
+    /// use enactor::ActorSystem;
     ///
-    /// assert_eq!(task.await?, capacity);
-    /// # Ok(())
-    /// # }
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ///     let capacity = NonZeroUsize::new(8).expect("8 is not zero");
+    ///     let system = ActorSystem::new(&cx).with_capacity(capacity);
+    ///
+    ///     let task = cx.scheduler().spawn(move |cx| async move {
+    ///         // Spawn on the worker of this task, with the same capacity.
+    ///         let here = system.bind(&cx);
+    ///         here.capacity()
+    ///     });
+    ///
+    ///     assert_eq!(task.await?, capacity);
+    ///     Ok(())
+    /// }
     /// ```
     #[must_use]
     pub fn bind(&self, cx: &TaskContext) -> Self {
@@ -152,15 +154,17 @@ impl ActorSystem {
     /// # Examples
     ///
     /// ```
-    /// # use std::num::NonZeroUsize;
-    /// # use enactor::ActorSystem;
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) {
-    /// let capacity = NonZeroUsize::new(128).expect("128 is not zero");
-    /// let system = ActorSystem::new(&cx).with_capacity(capacity);
+    /// use std::num::NonZeroUsize;
     ///
-    /// assert_eq!(system.capacity(), capacity);
-    /// # }
+    /// use enactor::ActorSystem;
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) {
+    ///     let capacity = NonZeroUsize::new(128).expect("128 is not zero");
+    ///     let system = ActorSystem::new(&cx).with_capacity(capacity);
+    ///
+    ///     assert_eq!(system.capacity(), capacity);
+    /// }
     /// ```
     #[must_use]
     pub const fn with_capacity(mut self, capacity: NonZeroUsize) -> Self {

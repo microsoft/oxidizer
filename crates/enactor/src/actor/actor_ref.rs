@@ -59,15 +59,15 @@ use crate::{ActorId, AskError, Message, Reply, TellError};
 ///     }
 /// }
 ///
-/// # #[arty::main]
-/// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-/// let store: ActorRef<Message> = ActorSystem::new(&cx).spawn(Store(String::new()));
-/// let writer = store.clone();
+/// #[arty::main]
+/// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+///     let store: ActorRef<Message> = ActorSystem::new(&cx).spawn(Store(String::new()));
+///     let writer = store.clone();
 ///
-/// writer.tell(Message::Set("ready".to_owned())).await?;
-/// assert_eq!(store.ask(Message::Get).await?, "ready");
-/// # Ok(())
-/// # }
+///     writer.tell(Message::Set("ready".to_owned())).await?;
+///     assert_eq!(store.ask(Message::Get).await?, "ready");
+///     Ok(())
+/// }
 /// ```
 pub struct ActorRef<M: Message> {
     id: ActorId,

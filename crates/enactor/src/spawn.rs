@@ -50,21 +50,23 @@ use crate::{
 ///     async fn handle(&mut self, _document: String, _ctx: &mut Context<String>) {}
 /// }
 ///
-/// # #[arty::main]
-/// # async fn main(cx: arty::task::Context) {
-/// // Run the indexer on the last worker of the Arty runtime.
-/// let worker = cx
-///     .control()
-///     .workers()
-///     .last()
-///     .expect("an Arty runtime has at least one worker");
-/// let indexer = ActorSystem::new(&cx)
-///     .builder()
-///     .thread(worker)
-///     .capacity(NonZeroUsize::new(1024).expect("1024 is not zero"))
-///     .spawn(Indexer);
-/// # let _ = indexer;
-/// # }
+/// #[arty::main]
+/// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+///     // Run the indexer on the last worker of the Arty runtime.
+///     let worker = cx
+///         .control()
+///         .workers()
+///         .last()
+///         .expect("an Arty runtime has at least one worker");
+///     let indexer = ActorSystem::new(&cx)
+///         .builder()
+///         .thread(worker)
+///         .capacity(NonZeroUsize::new(1024).expect("1024 is not zero"))
+///         .spawn(Indexer);
+///
+///     indexer.tell("readme".to_owned()).await?;
+///     Ok(())
+/// }
 /// ```
 // The `S` type parameter tracks whether a stream has been attached, so
 // [`stream`](Self::stream) is available only before one is set.
@@ -108,23 +110,29 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     /// # Examples
     ///
     /// ```
-    /// # use enactor::{Actor, ActorSystem, Context};
-    /// # struct Summer(u32);
-    /// # impl Actor for Summer {
-    /// #     type Message = u32;
-    /// #     async fn handle(&mut self, value: u32, _ctx: &mut Context<u32>) { self.0 += value; }
-    /// # }
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    /// let summer = ActorSystem::new(&cx)
-    ///     .builder()
-    ///     .stream(futures::stream::iter([1_u32, 2, 3]))
-    ///     .spawn(Summer(0));
+    /// use enactor::{Actor, ActorSystem, Context};
     ///
-    /// // Senders can still use the mailbox.
-    /// summer.tell(10).await?;
-    /// # Ok(())
-    /// # }
+    /// struct Summer(u32);
+    ///
+    /// impl Actor for Summer {
+    ///     type Message = u32;
+    ///
+    ///     async fn handle(&mut self, value: u32, _ctx: &mut Context<u32>) {
+    ///         self.0 += value;
+    ///     }
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ///     let summer = ActorSystem::new(&cx)
+    ///         .builder()
+    ///         .stream(futures::stream::iter([1_u32, 2, 3]))
+    ///         .spawn(Summer(0));
+    ///
+    ///     // Senders can still use the mailbox.
+    ///     summer.tell(10).await?;
+    ///     Ok(())
+    /// }
     /// ```
     #[must_use]
     pub fn stream<M, St>(self, stream: St) -> ActorBuilder<'sys, WithStream<M>>
@@ -194,31 +202,35 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     ///     Close,
     /// }
     ///
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    /// let session = ActorSystem::new(&cx).builder().spawn_with(async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
-    ///     // The first message must open the session.
-    ///     let Ok(Step::Open(name)) = inbox.recv().await else { return };
-    ///     // An `Rc` can live across `.await` in a receive loop.
-    ///     let name = Rc::new(name);
-    ///     let mut written = 0;
-    ///     while let Ok(step) = inbox.recv().await {
-    ///         match step {
-    ///             Step::Write(bytes) => written += bytes.len(),
-    ///             Step::Close | Step::Open(_) => break,
-    ///         }
-    ///     }
-    ///     println!("{name}: {written} bytes");
-    /// });
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ///     let session = ActorSystem::new(&cx).builder().spawn_with(
+    ///         async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
+    ///             // The first message must open the session.
+    ///             let Ok(Step::Open(name)) = inbox.recv().await else {
+    ///                 return;
+    ///             };
+    ///             // An `Rc` can live across `.await` in a receive loop.
+    ///             let name = Rc::new(name);
+    ///             let mut written = 0;
+    ///             while let Ok(step) = inbox.recv().await {
+    ///                 match step {
+    ///                     Step::Write(bytes) => written += bytes.len(),
+    ///                     Step::Close | Step::Open(_) => break,
+    ///                 }
+    ///             }
+    ///             println!("{name}: {written} bytes");
+    ///         },
+    ///     );
     ///
-    /// session.tell(Step::Open("log".to_owned())).await?;
-    /// session.tell(Step::Write(vec![1, 2, 3])).await?;
-    /// session.tell(Step::Close).await?;
-    /// // A tell returns when the mailbox takes the message, not when the loop
-    /// // handles it. Wait for the loop to end before `main` stops the runtime.
-    /// session.exit().await;
-    /// # Ok(())
-    /// # }
+    ///     session.tell(Step::Open("log".to_owned())).await?;
+    ///     session.tell(Step::Write(vec![1, 2, 3])).await?;
+    ///     session.tell(Step::Close).await?;
+    ///     // A tell returns when the mailbox takes the message, not when the loop
+    ///     // handles it. Wait for the loop to end before `main` stops the runtime.
+    ///     session.exit().await;
+    ///     Ok(())
+    /// }
     /// ```
     #[track_caller]
     pub fn spawn_with<M, F>(self, body: F) -> SpawnedActor<M>
@@ -330,16 +342,18 @@ impl<M: Message> fmt::Debug for WithStream<M> {
 ///     async fn handle(&mut self, _step: u32, _ctx: &mut Context<u32>) {}
 /// }
 ///
-/// # #[arty::main]
-/// # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-/// let job = ActorSystem::new(&cx).builder().spawn(Job);
+/// #[arty::main]
+/// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+///     let job = ActorSystem::new(&cx).builder().spawn(Job);
 ///
-/// job.tell(1).await?;
-/// job.drain().await?;
-/// let exit = job.wait_for_completion(cx.clock(), Duration::from_secs(5)).await?;
-/// assert_eq!(exit, ActorExit::Drained);
-/// # Ok(())
-/// # }
+///     job.tell(1).await?;
+///     job.drain().await?;
+///     let exit = job
+///         .wait_for_completion(cx.clock(), Duration::from_secs(5))
+///         .await?;
+///     assert_eq!(exit, ActorExit::Drained);
+///     Ok(())
+/// }
 /// ```
 pub struct SpawnedActor<M: Message> {
     actor: ActorRef<M>,
@@ -549,9 +563,11 @@ impl<M: Message> SpawnedActor<M> {
     /// # Examples
     ///
     /// ```
-    /// # use std::time::Duration;
-    /// # use enactor::{ActorExit, CompletionTimeoutError, SpawnedActor};
-    /// # use tick::Clock;
+    /// use std::time::Duration;
+    ///
+    /// use enactor::{ActorExit, CompletionTimeoutError, SpawnedActor};
+    /// use tick::Clock;
+    ///
     /// // Give the writer 10 seconds to save its queue.
     /// async fn shut_down(
     ///     writer: &SpawnedActor<Vec<u8>>,
@@ -588,7 +604,8 @@ impl<M: Message> SpawnedActor<M> {
     /// # Examples
     ///
     /// ```
-    /// # use enactor::{ActorExit, SpawnedActor};
+    /// use enactor::{ActorExit, SpawnedActor};
+    ///
     /// async fn report(worker: &SpawnedActor<u32>) {
     ///     match worker.exit().await {
     ///         ActorExit::Panicked => eprintln!("worker {} panicked", worker.id()),
