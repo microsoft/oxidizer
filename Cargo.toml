@@ -142,7 +142,7 @@ fetch_winhttp_impl = { path = "crates/fetch_winhttp_impl", default-features = fa
 file-rotate = { version = "0.9.0", default-features = false }
 flate2 = { version = "1.1.10", default-features = false }
 fluent-uri = { version = "0.1.4", default-features = false }
-flume = { version = "0.12.0", default-features = false, features = ["async"] }
+flume = { version = "0.12.0", default-features = false }
 foldhash = { version = "0.2.0", default-features = false }
 fundle = { path = "crates/fundle", default-features = false, version = "0.4.2" }
 fundle_macros = { path = "crates/fundle_macros", default-features = false, version = "=0.4.2" }
@@ -221,7 +221,7 @@ observed_utils = { path = "crates/observed_utils", default-features = false, ver
 # Use published ohno intentionally so unreleased local changes stay isolated from workspace consumers.
 ohno = { default-features = false, version = "0.5.4" }
 once_cell = { version = "1.21.3", default-features = false }
-oneshot = { version = "0.1.13", default-features = false, features = ["std", "async"] }
+oneshot = { version = "0.1.13", default-features = false }
 opentelemetry = { version = "0.33.0", default-features = false }
 opentelemetry_sdk = { version = "0.33.0", default-features = false }
 opool = { version = "0.2.0", default-features = false }

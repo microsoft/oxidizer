@@ -6,10 +6,6 @@ history.
 
 ## Contents
 
-### API and packaging
-
-- [API6](#api6) — Declare each new Enactor dependency feature in one place
-
 ### Testing
 
 - [T1](#t1) — Add bounded sequence fuzzing for inbox lifecycle transitions
@@ -109,25 +105,6 @@ history.
 - [S21](#s21) — Add inline hints to thin public Enactor wrappers
 - [S22](#s22) — Give the wrapped Performables channel endpoints distinct names
 - [S23](#s23) — Derive actor spawn debug labels from their types
-
-## API and packaging
-
-<a id="api6"></a>
-### API6 — Declare each new Enactor dependency feature in one place
-
-**Area:** `Cargo.toml` · **Priority:** Medium · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784640891)
-
-Keep the workspace entries for the shared versions and disabled default
-features. Declare `std` and `async` on Enactor's normal `oneshot` dependency and
-`async` on its `flume` development dependency only. Remove the duplicate
-`oneshot` development entry. This uses member-level settings for member-specific
-needs and leaves today's enabled features and benchmark dependency unchanged.
-
-- `Cargo.toml:144`
-- `Cargo.toml:220`
-- `crates/enactor/Cargo.toml:39`
-- `crates/enactor/Cargo.toml:48-50`
 
 ## Testing
 
