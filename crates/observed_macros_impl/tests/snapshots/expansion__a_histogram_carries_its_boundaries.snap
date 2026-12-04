@@ -13,26 +13,8 @@ const _: () = {
             visitor: &mut ::observed::processing::FieldVisitorFn<'_>,
         ) -> ::core::ops::ControlFlow<()> {
             {
-                const FIELD_DESC: ::observed::metadata::FieldDescriptor = ::observed::metadata::FieldDescriptor::new(
-                    "duration_secs",
-                    ::core::option::Option::Some(
-                        ::observed::metadata::LogFieldEntry::new("duration_secs"),
-                    ),
-                    ::core::option::Option::Some(
-                        ::observed::metadata::MetricFieldEntry::instrument(
-                            "duration_secs",
-                            ::observed::metadata::MetricDescription::new(
-                                    "operation",
-                                    ::observed::metadata::InstrumentKind::Histogram,
-                                    "",
-                                    "s",
-                                )
-                                .with_boundaries(BOUNDARIES),
-                        ),
-                    ),
-                );
                 visitor(
-                    &FIELD_DESC,
+                    &<Self as ::observed::Event>::DESCRIPTION.fields()[0usize],
                     &|_| ::observed::Value::from(self.duration_secs.clone()),
                 )?;
             }
@@ -40,19 +22,43 @@ const _: () = {
         }
     }
     impl ::observed::Event for Operation {
-        const DESCRIPTION: ::observed::metadata::EventDescription = ::observed::metadata::EventDescription::new(
+        const DESCRIPTION: ::observed::metadata::EventDescription = ::observed::__private::event_description(
             "operation",
             ::core::option::Option::Some(::core::any::TypeId::of::<Operation>()),
             ::core::option::Option::Some(
-                ::observed::metadata::LogDescription::new(
+                ::observed::__private::log_description(
                     "operation",
                     ::observed::Severity::Info,
                     ::core::option::Option::None,
                 ),
             ),
             ::core::option::Option::None,
-            true,
             false,
+            &::observed::__private::event_fields([
+                ::observed::__private::field_descriptor(
+                    "duration_secs",
+                    ::core::option::Option::Some(
+                        ::observed::__private::log_field("duration_secs"),
+                    ),
+                    ::core::option::Option::Some(
+                        ::observed::__private::metric_field(
+                            "duration_secs",
+                            ::core::option::Option::Some(
+                                ::observed::__private::with_boundaries(
+                                    ::observed::__private::metric_description(
+                                        "operation",
+                                        ::observed::metadata::InstrumentKind::Histogram,
+                                        "",
+                                        "s",
+                                        ::observed::metadata::MetricValueKind::F64,
+                                    ),
+                                    BOUNDARIES,
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ]),
         );
     }
 };
