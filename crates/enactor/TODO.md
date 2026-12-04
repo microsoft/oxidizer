@@ -14,8 +14,6 @@ history.
 ### Documentation
 
 - [D1](#d1) — Explain Enactor's lifecycle guarantees in an implementation guide
-- [D2](#d2) — Distinguish the Inbox receive interface from the mailbox queue
-- [D3](#d3) — Describe the yield budget in receive calls
 - [D4](#d4) — Document why relaxed ordering is sufficient for actor ID allocation
 - [D5](#d5) — Explain the ordering contract of the queued-state check
 - [D6](#d6) — Clarify that slow interval handlers delay the next period
@@ -26,7 +24,6 @@ history.
 - [D12](#d12) — Avoid duplicating the size of the SpawnedActor method list
 - [D13](#d13) — Explain what timeout means to the reply sender
 - [D14](#d14) — Name the call that spawns a child on the parent's worker
-- [D15](#d15) — Document the yield behavior without fixing its cadence
 - [D16](#d16) — Keep messaging equivalence without promising wrapper-free futures
 - [D17](#d17) — Show the Arty entrypoint in the receive-loop example
 - [D18](#d18) — Show the Arty task context in the ActorRef store example
@@ -106,36 +103,6 @@ guarantees.
 - `crates/enactor/src/inbox/mod.rs:134-185`
 - `crates/enactor/src/spawn.rs:24-42`
 - `Cargo.toml:130`
-
-<a id="d2"></a>
-### D2 — Distinguish the Inbox receive interface from the mailbox queue
-
-**Area:** `enactor/src/inbox/mod.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784616003)
-
-In the crate overview and the first sentence of the type documentation, describe
-`Inbox` as the receive interface for a receive-loop actor. Reserve “mailbox” for
-the bounded queue that holds messages sent to the actor. No API or behavior
-change is needed.
-
-- `crates/enactor/src/lib.rs:87`
-- `crates/enactor/src/inbox/mod.rs:68-76`
-- `crates/enactor/src/inbox/mod.rs:117-236`
-- `crates/enactor/src/inbox/delivery.rs:36-56`
-- `crates/enactor/src/lib.rs:121-130`
-
-<a id="d3"></a>
-### D3 — Describe the yield budget in receive calls
-
-**Area:** `enactor/src/inbox/mod.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784616577)
-
-Change only the private comment. Explain that the receive-call budget gives
-other tasks a chance to run while spreading the scheduling cost over several
-receives. Keep the constant and the public documentation unchanged.
-
-- `crates/enactor/src/inbox/mod.rs:36-38`
-- `crates/enactor/src/inbox/mod.rs:126-142`
 
 <a id="d4"></a>
 ### D4 — Document why relaxed ordering is sufficient for actor ID allocation
@@ -279,23 +246,6 @@ the same worker as its parent.”
 
 - `crates/enactor/src/lib.rs:162-163`
 - `crates/enactor/src/actor/context.rs:161-162`
-
-<a id="d15"></a>
-### D15 — Document the yield behavior without fixing its cadence
-
-**Area:** `enactor/src/inbox/mod.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784623642)
-
-Change the public `Inbox::recv` documentation to say that repeated calls
-periodically yield to other tasks on the worker even when a message is ready.
-Keep the exact cadence only in the internal comment beside `MESSAGES_PER_YIELD`.
-Do not change the scheduler or the fairness behavior. **References**: - [Private
-cooperative-yield
-budget](https://github.com/microsoft/oxidizer/blob/dbc811d388287a4be79ddf788b88651b94405317/crates/enactor/src/inbox/mod.rs#L30-L37)
-- [Public receive documentation and yield
-check](https://github.com/microsoft/oxidizer/blob/dbc811d388287a4be79ddf788b88651b94405317/crates/enactor/src/inbox/mod.rs#L126-L141)
-
-- `crates/enactor/src/inbox/mod.rs:126-128`
 
 <a id="d16"></a>
 ### D16 — Keep messaging equivalence without promising wrapper-free futures

@@ -175,7 +175,7 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     /// Arty records the source location of this call for the actor task,
     /// not the location where the builder was created.
     ///
-    /// When the body returns, the inbox drops the messages that it still holds,
+    /// When the body returns, the inbox drops the messages left in the mailbox,
     /// so their asks fail with
     /// [`AskError::is_canceled`](crate::AskError::is_canceled). The exit is
     /// [`ActorExit::Drained`] if a drain was in progress and the body read

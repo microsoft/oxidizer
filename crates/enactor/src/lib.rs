@@ -83,7 +83,8 @@
 //!   system for child actors, timers, and stop and drain requests.
 //! - [`TimerHandle`] cancels a timer.
 //! - [`Reply`] sends one answer back to an ask.
-//! - [`Inbox`] is the mailbox that a receive-loop actor reads.
+//! - [`Inbox`] is the receive interface of a receive-loop actor. It reads the
+//!   mailbox, the timers, and the stream of the actor.
 //! - [`ActorExit`] tells how an actor ended.
 //!
 //! ## Errors

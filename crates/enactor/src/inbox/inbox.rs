@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! The inbox of one actor, which a receive-loop actor reads.
+//! The receive interface of one actor, which a receive-loop actor reads itself.
 
 use std::cell::Cell;
 use std::fmt;
@@ -23,8 +23,10 @@ use crate::{Message, RecvError};
 /// A mailbox or stream that always has a message ready, with a handler that
 /// never waits, would keep the actor inside one poll forever. Other tasks on the
 /// worker, including a caller that wants to stop the actor, would never run.
-/// One yield per 64 messages lets them run, and costs one extra wake-up for 64
-/// handled messages.
+/// A yield after this many receive calls gives them a chance to run. Each
+/// yield costs one extra wake-up, and the budget spreads that cost over many
+/// receives. The budget counts calls, not handled messages, because a call can
+/// end without a message.
 const MESSAGES_PER_YIELD: u8 = 64;
 
 /// The most stop and drain requests that one receive reads.
@@ -56,7 +58,12 @@ async fn yield_now() {
     .await;
 }
 
-/// The mailbox of one actor, which a receive-loop actor reads.
+/// The receive interface of a receive-loop actor.
+///
+/// The mailbox is the queue with a fixed capacity that holds the messages
+/// that senders address to the actor. An inbox reads the mailbox, the timers
+/// of the actor, and the stream of the actor, if it has one. Only mailbox
+/// messages use mailbox space.
 ///
 /// Messages and stop or drain requests arrive on separate queues, so a stop or
 /// a drain takes effect before the next message. A message from a timer of
@@ -108,15 +115,15 @@ impl<M: Message> Inbox<M> {
     ///
     /// The inbox applies stop and drain requests before it takes a message.
     /// Then it takes a message from a timer that is due, and then a message
-    /// from the mailbox. After a timer message, it takes a mailbox message that
-    /// waits first, so timers cannot keep the mailbox waiting. During a drain,
-    /// it returns the messages left in the mailbox without waiting, then
-    /// returns an error. Timers give no messages after a stop or a drain
-    /// request.
+    /// from the mailbox or the stream. After a timer message, it takes a
+    /// mailbox message that waits first, so timers cannot keep the mailbox
+    /// waiting. During a drain, it returns the messages left in the mailbox
+    /// without waiting, then returns an error. Timers and the stream give no
+    /// messages after a stop or a drain request.
     ///
-    /// Every 64 calls, `recv` yields once to the other tasks on the worker, even
-    /// when a message is ready. A busy actor then cannot keep its worker to
-    /// itself.
+    /// Repeated calls to `recv` periodically yield to the other tasks on the
+    /// worker, even when a message is ready. A busy actor then cannot keep its
+    /// worker to itself.
     ///
     /// # Errors
     ///
@@ -197,9 +204,9 @@ impl<M: Message> Inbox<M> {
     /// Returns the next message if one is ready, without waiting.
     ///
     /// Use it to handle a batch of waiting messages after one
-    /// [`recv`](Self::recv). It reads only the mailbox. Timer messages come
-    /// from `recv`. Each call applies at most 64 queued stop and drain
-    /// requests, and the rest apply on a later call.
+    /// [`recv`](Self::recv). It reads only the mailbox. Timer messages and
+    /// stream items come from `recv`. Each call applies at most 64 queued stop
+    /// and drain requests, and the rest apply on a later call.
     ///
     /// # Errors
     ///

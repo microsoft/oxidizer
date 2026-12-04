@@ -1,10 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Actor mailboxes and lifecycle control.
+//! The receive side of an actor: its mailbox, its control queue, and the
+//! [`Inbox`] that reads them.
 //!
-//! An [`Inbox`] combines actor messages with a control queue so stop and drain
-//! requests can be applied before more messages are delivered.
+//! An [`Inbox`] reads the control queue before the mailbox, so stop and drain
+//! requests take effect before more messages are delivered.
 
 pub(crate) use self::channel::{Receiver, SendError, Sender, TryRecvKind, TrySendError};
 pub(crate) use self::control::Signal;

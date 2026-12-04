@@ -91,7 +91,8 @@ plain task and a channel do not give you:
   system for child actors, timers, and stop and drain requests.
 * [`TimerHandle`][__link8] cancels a timer.
 * [`Reply`][__link9] sends one answer back to an ask.
-* [`Inbox`][__link10] is the mailbox that a receive-loop actor reads.
+* [`Inbox`][__link10] is the receive interface of a receive-loop actor. It reads the
+  mailbox, the timers, and the stream of the actor.
 * [`ActorExit`][__link11] tells how an actor ended.
 
 ### Errors
@@ -309,7 +310,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbP-bdLAjRTp0bd4vX-bjJ9EAbVGckKlhi96gbJUDcLjUdnJ5hZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbr5jqI9JJ57Ybkjz_cMabQQ8bbLYOxuhQyJQbH50p_w1pSd5hZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
  [__link0]: https://crates.io/crates/arty/0.7.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
