@@ -24,7 +24,7 @@ fn record_spawns(cx: &TaskContext) -> flume::Receiver<String> {
     receiver
 }
 
-fn assert_location(receiver: &flume::Receiver<String>, line: u32) {
+fn assert_location(receiver: &flume::Receiver<String>, line: u32, column: u32) {
     let events: Vec<_> = receiver.try_iter().collect();
     assert_eq!(events.len(), 1, "{events:?}");
     let location = events[0]
@@ -32,10 +32,13 @@ fn assert_location(receiver: &flume::Receiver<String>, line: u32) {
         .and_then(|(_, location)| location.split_once(", line: "));
     let expected_file = format!("{:?}", file!());
     assert_eq!(location.map(|(file, _)| file), Some(expected_file.as_str()), "{}", events[0]);
-    let actual_line = location
-        .and_then(|(_, location)| location.split_once(", column: "))
-        .map(|(line, _)| line.parse::<u32>());
+    let coordinates = location.and_then(|(_, location)| location.split_once(", column: "));
+    let actual_line = coordinates.map(|(line, _)| line.parse::<u32>());
     assert_eq!(actual_line, Some(Ok(line)), "{}", events[0]);
+    let actual_column = coordinates
+        .and_then(|(_, column)| column.split_once(" }"))
+        .map(|(column, _)| column.parse::<u32>());
+    assert_eq!(actual_column, Some(Ok(column)), "{}", events[0]);
 }
 
 #[track_caller]
@@ -50,17 +53,17 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
 
     let line = line!() + 1;
     let actor = system.spawn(Idle);
-    assert_location(&locations, line);
+    assert_location(&locations, line, 24);
     actor.stop().await.unwrap();
 
     let line = line!() + 1;
     let actor = system.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
-    assert_location(&locations, line);
+    assert_location(&locations, line, 24);
     actor.stop().await.unwrap();
 
     let line = line!() + 1;
     let actor = spawn_through_wrapper(&system);
-    assert_location(&locations, line);
+    assert_location(&locations, line, 17);
     actor.stop().await.unwrap();
 
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
@@ -68,28 +71,28 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
         let builder = system.builder().thread(worker.clone());
         let line = line!() + 1;
         let actor = builder.spawn(Idle);
-        assert_location(&locations, line);
+        assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
 
         let builder = system.builder().thread(worker.clone());
         let line = line!() + 1;
         let actor = builder.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
-        assert_location(&locations, line);
+        assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
 
         let builder = system.builder().thread(worker.clone()).stream(futures::stream::empty());
         let line = line!() + 1;
         let actor = builder.spawn(Idle);
-        assert_location(&locations, line);
+        assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
 
         let builder = system.builder().thread(worker).stream(futures::stream::empty());
         let line = line!() + 1;
         let actor = builder.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
-        assert_location(&locations, line);
+        assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
     }
@@ -104,7 +107,7 @@ async fn monitor_task_reports_the_monitor_call(cx: TaskContext) {
 
     let line = line!() + 1;
     system.monitor(&worker, supervisor.actor(), |_| ());
-    assert_location(&locations, line);
+    assert_location(&locations, line, 12);
 
     worker.stop().await.unwrap();
     worker.exit().await;
