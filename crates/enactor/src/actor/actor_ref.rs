@@ -518,6 +518,11 @@ where
     /// actor runs [`Actor::on_shutdown`](crate::Actor::on_shutdown) and ends
     /// with [`ActorExit::Stopped`](crate::ActorExit::Stopped).
     ///
+    /// Each receive of the actor reads at most 64 stop and drain requests, so
+    /// handles on other threads cannot keep its worker busy. If more than 64
+    /// drain requests wait before the stop, the actor handles one message
+    /// from the drain for each 64 of them before the stop takes effect.
+    ///
     /// The method returns when the request is queued, not when the actor ends.
     /// To wait for the end, use
     /// [`SpawnedActor::exit`](crate::SpawnedActor::exit).

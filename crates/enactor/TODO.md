@@ -8,7 +8,6 @@ history.
 
 ### Decisions
 
-- [DEC1](#dec1) — Preserve stop priority across the control-request budget
 - [DEC4](#dec4) — Keep one spelling for sending a constructed message
 
 ### API and packaging
@@ -121,26 +120,6 @@ history.
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## Decisions
-
-<a id="dec1"></a>
-### DEC1 — Preserve stop priority across the control-request budget
-
-**Area:** `enactor/src/inbox/mod.rs` · **Priority:** Medium · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784641545)
-
-This comes from the cap of 64 requests per receive. A stop behind more than 64
-drain requests lets one more buffered message through. Either document this on
-`ActorRef::stop`, or remove the cap and accept the starvation risk again.
-
-- `crates/enactor/src/inbox/mod.rs:262-266`
-- `crates/enactor/src/inbox/mod.rs:230-232`
-- `crates/enactor/src/inbox/mod.rs:390-406`
-- `crates/enactor/src/lib.rs:216-217`
-- `crates/enactor/src/inbox/mod.rs:150-165`
-- `crates/enactor/src/inbox/mod.rs:205-209`
-- `crates/enactor/src/inbox/mod.rs:349-369`
-- `crates/enactor/src/inbox/mod.rs:389-406`
-- `crates/enactor/src/actor/actor_ref.rs:503-513`
 
 <a id="dec4"></a>
 ### DEC4 — Keep one spelling for sending a constructed message
