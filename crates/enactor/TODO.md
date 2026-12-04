@@ -82,7 +82,6 @@ history.
 
 ### Style and structure
 
-- [S1](#s1) — Move the Inbox implementation into a mailbox submodule
 - [S2](#s2) — Move supporting module declarations after the parent module's direct members
 - [S3](#s3) — Place TryTellError after the ActorRef API it supports
 - [S4](#s4) — Lead spawn.rs with the public spawn configuration API
@@ -1130,16 +1129,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s1"></a>
-### S1 — Move the Inbox implementation into a mailbox submodule
-
-**Area:** `enactor/src/inbox/mod.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784634418)
-
-Move `Inbox` from `inbox/mod.rs` into its own file.
-
-- `crates/enactor/src/inbox/mod.rs:77`
 
 <a id="s2"></a>
 ### S2 — Move supporting module declarations after the parent module's direct members
