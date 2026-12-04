@@ -6,8 +6,8 @@
 use arty::runtime::hook::{HookFn, TaskSpawn};
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox};
-use flume::{Receiver, unbounded};
 use futures::stream::empty;
+use performables::sync::channel::{Receiver, unbounded};
 use thread_aware::unaware;
 
 struct Idle;
@@ -21,7 +21,7 @@ impl Actor for Idle {
 fn record_spawns(cx: &TaskContext) -> Receiver<String> {
     let (sender, receiver) = unbounded();
     cx.control().on(HookFn::<TaskSpawn, _>::new(unaware(sender), |event, sender| {
-        let _ = sender.clone().into_inner().send(format!("{event:?}"));
+        _ = sender.clone().into_inner().try_send(format!("{event:?}"));
         Ok(())
     }));
     receiver
@@ -29,7 +29,7 @@ fn record_spawns(cx: &TaskContext) -> Receiver<String> {
 
 fn assert_location(receiver: &Receiver<String>, line: u32, column: u32) {
     // Spawn hooks run before spawn returns, so a missing event is not a worker race.
-    let mut events = receiver.try_iter();
+    let mut events = std::iter::from_fn(|| receiver.try_recv().ok());
     let event = events.next();
     assert!(event.is_some(), "missing spawn event");
     let extra = events.next();
