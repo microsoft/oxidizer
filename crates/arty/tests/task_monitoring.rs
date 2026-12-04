@@ -296,6 +296,29 @@ fn remote_task_records_enqueue_before_the_destination_consumes_its_submission() 
     runtime.stop().unwrap();
 }
 
+fn wait_until_async_worker_parks(runtime_id: RuntimeId) {
+    let deadline = std::time::Instant::now() + TEST_TIMEOUT;
+    loop {
+        let events = capture_events(runtime_id);
+        let async_worker = events
+            .iter()
+            .find(|event| event.kind == EventKind::TaskPollStarted)
+            .map(|event| event.thread_id);
+        if let Some(async_worker) = async_worker
+            && events
+                .iter()
+                .any(|event| event.kind == EventKind::WorkerParked && event.thread_id == async_worker)
+        {
+            return;
+        }
+        assert!(
+            testing_aids::is_mutation_testing() || std::time::Instant::now() < deadline,
+            "async worker did not park before shutdown"
+        );
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
 fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
@@ -336,6 +359,7 @@ fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
         .block_on(async |context| context.scheduler().spawn(move |_| PendingProbe(Some(started_tx))))
         .unwrap();
     started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+    wait_until_async_worker_parks(registration.id);
     control.shutdown();
     assert!(canceled.join().unwrap_err().is_shutdown());
     runtime.stop().unwrap();
