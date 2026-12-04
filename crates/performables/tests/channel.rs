@@ -8,6 +8,7 @@
 #[path = "support/waker.rs"]
 mod waker_support;
 
+use std::iter::from_fn;
 use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
@@ -993,7 +994,7 @@ fn bounded_queues_keep_order_while_the_buffer_grows_and_wraps_around() {
         }
         sender.try_send(values.next().unwrap()).unwrap();
         assert!(sender.try_send(usize::MAX).unwrap_err().is_full(), "{name}");
-        delivered.extend(std::iter::from_fn(|| receiver.try_recv().ok()));
+        delivered.extend(from_fn(|| receiver.try_recv().ok()));
 
         assert_eq!(delivered, (0..values.next().unwrap()).collect::<Vec<_>>(), "{name}");
     }
@@ -1009,7 +1010,7 @@ fn bounded_queues_hand_values_from_one_thread_to_another_in_order() {
                 sender.send(value).unwrap();
             }
         });
-        let consumer = std::thread::spawn(move || std::iter::from_fn(|| receiver.recv().ok()).collect::<Vec<_>>());
+        let consumer = std::thread::spawn(move || from_fn(|| receiver.recv().ok()).collect::<Vec<_>>());
 
         join_with_timeout(producer);
 
@@ -1036,7 +1037,7 @@ fn bounded_queues_deliver_each_value_to_exactly_one_of_many_receivers() {
         let consumers: Vec<_> = (0..THREADS)
             .map(|_| {
                 let receiver = receiver.clone();
-                std::thread::spawn(move || std::iter::from_fn(|| receiver.recv().ok()).collect::<Vec<_>>())
+                std::thread::spawn(move || from_fn(|| receiver.recv().ok()).collect::<Vec<_>>())
             })
             .collect();
         drop((sender, receiver));

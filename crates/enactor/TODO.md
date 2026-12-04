@@ -82,7 +82,6 @@ history.
 
 ### Style and structure
 
-- [S18](#s18) — Import the standard-library names used by the new tests
 - [S19](#s19) — Add an inline hint to TryTellError::into_message
 - [S20](#s20) — Add inline hints to trivial public actor accessors
 - [S21](#s21) — Add inline hints to thin public Enactor wrappers
@@ -1112,23 +1111,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s18"></a>
-### S18 — Import the standard-library names used by the new tests
-
-**Area:** `performables/tests/ready_blocking_allocations.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784633213)
-
-Import `Context`, `Poll`, and `Waker` from `std::task` at module scope in
-`ready_blocking_allocations.rs`, and import `from_fn` from `std::iter` at module
-scope in `channel.rs`. Use the short names at the cited sites without changing
-test behavior or pre-existing lines.
-
-- `crates/performables/tests/ready_blocking_allocations.rs:72`
-- `crates/performables/tests/ready_blocking_allocations.rs:84`
-- `crates/performables/tests/channel.rs:963`
-- `crates/performables/tests/channel.rs:979`
-- `crates/performables/tests/channel.rs:1006`
 
 <a id="s19"></a>
 ### S19 — Add an inline hint to TryTellError::into_message
