@@ -3,7 +3,12 @@
 
 //! Tests for the owned-work hook that runs after the inbox closes.
 
-use super::*;
+use std::time::Duration;
+
+use arty::task::Context as TaskContext;
+use enactor::{Actor, ActorSystem, Context};
+
+use crate::lifecycle::{Ack, LifecycleMessage, completion_timeout};
 
 struct OwnedShutdown {
     entered: Option<oneshot::Sender<()>>,

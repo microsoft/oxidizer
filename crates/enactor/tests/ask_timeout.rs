@@ -11,13 +11,14 @@ use std::time::Duration;
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, AskError, Context, Reply, TellError};
 use futures::poll;
+use oneshot::{Receiver, Sender, channel as oneshot_channel};
 use tick::{Clock, ClockControl};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 struct Gate {
-    started: oneshot::Sender<()>,
-    release: oneshot::Receiver<()>,
+    started: Sender<()>,
+    release: Receiver<()>,
 }
 
 enum Request {
@@ -66,9 +67,9 @@ fn is_tell_error(error: &AskError) -> bool {
     error.source().and_then(|source| source.downcast_ref::<TellError>()).is_some()
 }
 
-async fn block(actor: &ActorRef<Request>) -> oneshot::Sender<()> {
-    let (started, started_rx) = oneshot::channel();
-    let (release, release_rx) = oneshot::channel();
+async fn block(actor: &ActorRef<Request>) -> Sender<()> {
+    let (started, started_rx) = oneshot_channel();
+    let (release, release_rx) = oneshot_channel();
     actor
         .tell(Request::Block(Gate {
             started,

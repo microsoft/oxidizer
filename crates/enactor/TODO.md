@@ -82,8 +82,6 @@ history.
 
 ### Style and structure
 
-- [S16](#s16) — Import shutdown test dependencies explicitly
-- [S17](#s17) — Import oneshot gate types in Enactor integration tests
 - [S18](#s18) — Import the standard-library names used by the new tests
 - [S19](#s19) — Add an inline hint to TryTellError::into_message
 - [S20](#s20) — Add inline hints to trivial public actor accessors
@@ -1114,40 +1112,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s16"></a>
-### S16 — Import shutdown test dependencies explicitly
-
-**Area:** `enactor/tests/lifecycle/shutdown.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784632674)
-
-Replace `use super::*;` with explicit imports. Import `Duration` from
-`std::time`, `TaskContext` from `arty::task::Context`, and the required Enactor
-types from `enactor`. Import `Ack`, `LifecycleMessage`, and `completion_timeout`
-explicitly through `crate::lifecycle`. No visibility changes or broader
-test-module changes are needed.
-
-- `crates/enactor/tests/lifecycle/shutdown.rs:6`
-
-<a id="s17"></a>
-### S17 — Import oneshot gate types in Enactor integration tests
-
-**Area:** `enactor/tests/lifecycle.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784632925)
-
-Import `Sender` and `Receiver` at module scope and import `channel` under a
-descriptive alias such as `oneshot_channel` if that improves local clarity.
-Replace the redundant `oneshot::` prefixes at the cited gate declarations and
-construction sites without changing the synchronization flow or introducing a
-shared test abstraction.
-
-- `crates/enactor/tests/lifecycle.rs:24-29`
-- `crates/enactor/tests/lifecycle.rs:79-82`
-- `crates/enactor/tests/ask_timeout.rs:17-18`
-- `crates/enactor/tests/ask_timeout.rs:67-69`
-- `crates/enactor/tests/exit.rs:32-34`
-- `crates/enactor/tests/exit.rs:80-82`
-- `crates/enactor/tests/receive_loop.rs:16-23`
 
 <a id="s18"></a>
 ### S18 — Import the standard-library names used by the new tests
