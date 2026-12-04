@@ -17,9 +17,6 @@ homepage.workspace = true
 include.workspace = true
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph"
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-libc.workspace = true
-
 [package.metadata.docs.rs]
 all-features = true
 
@@ -40,6 +37,9 @@ backtrace = { workspace = true, features = ["std"] }
 derive_more = { workspace = true, features = ["debug"] }
 seismograph_protocol = { workspace = true, optional = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = { workspace = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug"] }
 
@@ -49,6 +49,22 @@ tempfile = { workspace = true }
 
 [[test]]
 name = "snapshot_symbols"
+required-features = ["test-util"]
+
+[[test]]
+name = "monitor_io"
+required-features = ["monitor", "test-util"]
+
+[[test]]
+name = "monitor"
+required-features = ["test-util"]
+
+[[test]]
+name = "record"
+required-features = ["test-util"]
+
+[[test]]
+name = "snapshot_source"
 required-features = ["test-util"]
 
 # >>> anvil-managed: anvil-lints

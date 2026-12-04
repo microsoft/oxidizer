@@ -208,7 +208,7 @@ impl<'b, T, A: Allocator + Clone> IntoIterator for &'b mut Vec<'_, T, A> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
 impl<T: serde::ser::Serialize, A: Allocator + Clone> serde::ser::Serialize for Vec<'_, T, A> {
     fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -223,10 +223,10 @@ impl<'a, T, A: Allocator + Clone> crate::vec::FromIteratorIn<'a, T, A> for Vec<'
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 use std::io;
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl<A: Allocator + Clone> io::Write for Vec<'_, u8, A> {
     /// Appends `buf` to the vector. Always succeeds with `buf.len()`.
     /// Panics if the backing allocator fails (matching `std::vec::Vec`).

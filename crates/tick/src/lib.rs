@@ -4,7 +4,7 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
-    not(all(feature = "test-util", feature = "tokio")),
+    not(any(test, all(feature = "test-util", feature = "tokio"))),
     expect(rustdoc::broken_intra_doc_links, reason = "simpler docs")
 )]
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/tick/logo.png")]

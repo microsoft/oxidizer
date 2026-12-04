@@ -32,7 +32,7 @@ use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::{Arc as StdArc, RwLock, Weak as StdWeak};
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thread_aware_core::{Owner, Thread, ThreadAware};
 
@@ -1054,7 +1054,7 @@ impl<'a, T: Clone> From<Cow<'a, [T]>> for Arc<[T], PerProcess> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<T: ?Sized + Serialize, S: Strategy<T>> Serialize for Arc<T, S> {
     fn serialize<SerializerType>(&self, serializer: SerializerType) -> Result<SerializerType::Ok, SerializerType::Error>
     where
@@ -1064,7 +1064,7 @@ impl<T: ?Sized + Serialize, S: Strategy<T>> Serialize for Arc<T, S> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de, T> Deserialize<'de> for Arc<T, PerProcess>
 where
     T: Deserialize<'de>,
@@ -1077,7 +1077,7 @@ where
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de, T> Deserialize<'de> for Arc<[T], PerProcess>
 where
     T: Deserialize<'de>,
@@ -1090,7 +1090,7 @@ where
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de> Deserialize<'de> for Arc<str, PerProcess> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -1161,7 +1161,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Wake;
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     use serde::de::value::{Error as ValueError, SeqDeserializer, StrDeserializer, U64Deserializer};
     use thread_aware::Relocator;
 
@@ -1576,7 +1576,7 @@ mod tests {
         assert_ne!(Arc::new(7_u64), Arc::new(9_u64));
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     #[test]
     fn per_process_deserializes_sized_slice_and_str_values() {
         let decoded = Arc::<u64>::deserialize(U64Deserializer::<ValueError>::new(42)).unwrap();

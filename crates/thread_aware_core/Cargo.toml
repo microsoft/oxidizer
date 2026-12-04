@@ -27,6 +27,17 @@ std = []
 [dev-dependencies]
 static_assertions = { workspace = true }
 
+[[test]]
+name = "container_relocation"
+required-features = ["std"]
+
+[[test]]
+name = "impls"
+required-features = ["std"]
+
+[[test]]
+name = "no_std_surface"
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

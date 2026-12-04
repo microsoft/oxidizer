@@ -49,7 +49,7 @@ clap = { workspace = true, features = ["color", "derive", "error-context", "help
 crossterm = { workspace = true, optional = true }
 jiff = { workspace = true, default-features = true, optional = true }
 performables = { workspace = true, features = ["seismograph"], optional = true }
-ratatui = { workspace = true, features = ["unstable-rendered-line-info"], optional = true }
+ratatui = { workspace = true, features = ["crossterm", "unstable-rendered-line-info"], optional = true }
 seismograph.workspace = true
 seismograph_model.workspace = true
 seismograph_protocol = { workspace = true, optional = true }
@@ -62,7 +62,7 @@ crossterm.workspace = true
 insta.workspace = true
 jiff = { workspace = true, default-features = true }
 performables = { path = "../performables", features = ["seismograph"] }
-ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
+ratatui = { workspace = true, features = ["crossterm", "unstable-rendered-line-info"] }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
 seismograph_rallocator = { path = "../seismograph_rallocator" }
 seismograph_runtime = { path = "../seismograph_runtime" }

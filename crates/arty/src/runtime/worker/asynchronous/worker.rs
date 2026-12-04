@@ -1650,7 +1650,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "test-util", not(miri)))]
+    #[cfg(not(miri))]
     #[test]
     fn monitoring_cycles_only_park_when_waiting() {
         use seismograph_runtime::Runtime;

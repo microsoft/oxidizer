@@ -121,7 +121,7 @@ impl fmt::Debug for AcceptRangesView<'_> {
 }
 
 impl AcceptRangesOwned {
-    #[cfg(all(feature = "serde", feature = "headers-range"))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-range")))]
     pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'_>> + '_ {
         let canonical = self
             .values

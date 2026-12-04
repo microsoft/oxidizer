@@ -1188,7 +1188,7 @@ impl<'a, A: Allocator + Clone> Extend<&'a str> for String<'_, A> {
         }
     }
 }
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
 impl<A: Allocator + Clone> serde::ser::Serialize for String<'_, A> {
     fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -1265,7 +1265,7 @@ impl<A: Allocator + Clone> AsRef<[u8]> for String<'_, A> {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl<A: Allocator + Clone> AsRef<std::ffi::OsStr> for String<'_, A> {
     #[inline]
     fn as_ref(&self) -> &std::ffi::OsStr {
@@ -1273,7 +1273,7 @@ impl<A: Allocator + Clone> AsRef<std::ffi::OsStr> for String<'_, A> {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl<A: Allocator + Clone> AsRef<std::path::Path> for String<'_, A> {
     #[inline]
     fn as_ref(&self) -> &std::path::Path {

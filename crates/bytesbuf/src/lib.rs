@@ -661,7 +661,7 @@ pub mod mem;
 
 mod buf;
 mod buf_put;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 mod buf_writer;
 #[cfg(any(test, feature = "bytes-compat"))]
@@ -675,11 +675,11 @@ mod telemetry;
 mod vec;
 mod view;
 mod view_get;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 mod view_read;
 
 pub use buf::{BytesBuf, BytesBufRemaining, BytesBufVectoredWrite};
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub use buf_writer::BytesBufWriter;
 pub use constants::MAX_INLINE_SPANS;

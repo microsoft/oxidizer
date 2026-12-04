@@ -11,11 +11,10 @@
 //! wall-clock time: a plan that must stay in flight stalls indefinitely and is
 //! aborted at shutdown.
 //!
-//! The module is not part of any supported API. It is reached only through the
-//! `private-test-util` feature, which `fetch_winhttp` turns on in its own
-//! dev-dependency on this crate, so the integration tests, benchmarks and
-//! examples that drive these fixtures can live beside the public API they
-//! exercise. See
+//! The module is not part of any supported API. Unit tests compile it through
+//! `cfg(test)`. `fetch_winhttp` enables the `private-test-util` feature in its
+//! dev-dependency on this crate so that its integration tests, benchmarks and
+//! examples can use the fixtures beside the public API they exercise. See
 //! [`docs/private-test-utils.md`](https://github.com/microsoft/oxidizer/blob/main/docs/private-test-utils.md).
 
 #![expect(

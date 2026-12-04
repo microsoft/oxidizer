@@ -198,7 +198,7 @@ macro_rules! known_headers {
             /// # #[cfg(not(feature = "http"))]
             /// # fn main() {}
             /// ```
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             #[must_use]
             #[inline]
             pub fn http_name(&self) -> Option<&'static http::HeaderName> {
@@ -479,7 +479,7 @@ impl FieldName {
     /// accepts one byte this crate's own parser does not — `"`, which its
     /// HTTP/2 name table admits — so revalidating a name that crate produced
     /// would reject a name it considers valid.
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     fn from_validated_lowercase(name: &str) -> Self {
         Self::known_from_bytes(name.as_bytes()).unwrap_or_else(|| Self::Custom(Arc::from(name)))
     }
@@ -506,7 +506,7 @@ impl FieldName {
     /// # #[cfg(not(feature = "http"))]
     /// # fn main() {}
     /// ```
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     pub fn try_to_http_header_name(&self) -> Result<http::HeaderName, InvalidFieldName> {
         if let Some(known) = self.http_name() {
             return Ok(known.clone());
@@ -652,7 +652,7 @@ const fn is_lowercase_name(bytes: &[u8]) -> bool {
     true
 }
 
-#[cfg(feature = "http")]
+#[cfg(any(test, feature = "http"))]
 mod http_conversions {
     use super::FieldName;
 
@@ -734,7 +734,7 @@ mod tests {
                 *name
             );
             assert_eq!(name.as_bytes(), name.as_str().as_bytes());
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             assert_eq!(name.http_name().expect("known http constant").as_str(), name.as_str());
         }
 
@@ -753,7 +753,7 @@ mod tests {
             FieldName::Custom(Arc::from("x-request-id"))
         );
         assert_eq!(disguised_known.index(), None);
-        #[cfg(feature = "http")]
+        #[cfg(any(test, feature = "http"))]
         assert_eq!(disguised_known.http_name(), None);
     }
 
@@ -804,7 +804,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[test]
     fn http_name_conversions_cover_known_and_custom_owned_and_borrowed_paths() {
         let known_ref = http::HeaderName::from(&FieldName::Accept);

@@ -163,7 +163,7 @@ mod layout_pool;
 mod multi_builder;
 mod multi_pool;
 mod pool;
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 mod pool_stats;
 mod rc;
 mod slot;
@@ -181,7 +181,7 @@ pub use error::AllocError;
 pub use multi_builder::MultiPoolBuilder;
 pub use multi_pool::MultiPool;
 pub use pool::Pool;
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "stats")))]
 pub use pool_stats::PoolStats;
 pub use rc::Rc;
