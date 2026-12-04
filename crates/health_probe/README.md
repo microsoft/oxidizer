@@ -15,8 +15,10 @@
 
 Readiness adapters for [`health`][__link0].
 
-The adapter reads a
-[`health::Monitor`][__link1] for each
+The TCP adapter listens on a dedicated port after it observes
+[`health::Health::Healthy`][__link1].
+It closes the port after it observes another state. The HTTP adapter reads a
+[`health::Monitor`][__link2] for each
 request. A healthy process returns status `200 OK` with the JSON body `true`. A degraded or
 unhealthy process returns `503 Service Unavailable` with the JSON body `false`. Responses
 contain no component details and disable caching.
@@ -24,8 +26,41 @@ contain no component details and disable caching.
 ## Features
 
 * `http-readiness-tower` enables the Tower readiness service.
+* `tcp-readiness-tokio` enables the Tokio TCP readiness server.
 
 No features are enabled by default.
+
+## Usage
+
+Create a component publisher and retain it in application state. Poll the readiness server
+beside the application future so an initial bind error stops the process.
+
+```rust
+use health::{Aggregator, Health};
+use health_probe::tcp::readiness_tokio;
+use observed::Sink;
+use tick::Clock;
+
+let aggregator = Aggregator::new(Sink::noop());
+let startup = aggregator.component("startup");
+let mut publisher = startup.publisher_with(Health::Unhealthy, [("phase", "starting")]);
+let monitor = aggregator.monitor();
+
+let readiness = readiness_tokio::serve(monitor, "0.0.0.0:8081".parse()?, Clock::new_tokio());
+
+// Initialization succeeded.
+publisher.publish(Health::Healthy, [("phase", "running")]);
+
+let application = async {
+    // Run the application until shutdown.
+    std::future::pending::<()>().await;
+};
+
+tokio::select! {
+    result = readiness => result?,
+    () = application => {}
+}
+```
 
 
 <hr/>
@@ -34,4 +69,5 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
 </sub>
 
  [__link0]: https://docs.rs/process_health/latest/health/
- [__link1]: https://docs.rs/process_health/latest/health/?search=Monitor
+ [__link1]: https://docs.rs/process_health/latest/health/?search=Health::Healthy
+ [__link2]: https://docs.rs/process_health/latest/health/?search=Monitor

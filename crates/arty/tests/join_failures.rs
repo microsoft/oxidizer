@@ -16,8 +16,7 @@ use std::sync::{Arc, mpsc};
 use std::task::{Context as PollContext, Poll, Waker};
 
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::policy::{BlockingPoolPolicy, WorkersPolicy};
-use arty::runtime::{Runtime, RuntimeBuilder, ShutdownCause};
+use arty::runtime::{Runtime, RuntimeBuilder, ShutdownCause, ThreadPool};
 use arty::task::JoinError;
 #[cfg(feature = "macros")]
 use arty::task::{Context, JoinHandle};
@@ -27,9 +26,7 @@ use thread_aware::Unaware;
 
 #[cfg(test)]
 fn runtime_builder() -> RuntimeBuilder {
-    Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
-        .blocking_pool(BlockingPoolPolicy::shared().max(1))
+    Runtime::builder().thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(1))
 }
 
 #[cfg(test)]
@@ -83,8 +80,7 @@ async fn async_and_blocking_panics_are_join_errors(cx: Context) {
 #[test]
 fn blocking_callback_cannot_wait_for_blocking_work() {
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
-        .blocking_pool(BlockingPoolPolicy::shared().max(2))
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
         .build()
         .unwrap();
     let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();

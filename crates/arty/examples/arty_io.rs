@@ -1,13 +1,13 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Initialize one I/O driver on every runtime worker.
+//! Creates an I/O driver on every runtime worker.
 
 use std::task::Waker;
 
 use arty::io::Io;
 use arty::task::{Context, JoinError};
-use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole, IoContext};
+use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
 use thread_aware::ThreadAware;
 
 #[derive(Clone, ThreadAware)]
@@ -42,10 +42,7 @@ impl IoContext for ExampleContext {
     }
 
     fn driver(&mut self, options: DriverOptions) -> Result<Self::Driver, DriverError> {
-        if options.role() != DriverRole::Primary {
-            return Err(DriverError::from_message("example driver requires the primary role"));
-        }
-        println!("initialized driver on {:?}", options.thread().id());
+        println!("created a driver on {:?}", options.thread().id());
         Ok(ExampleDriver)
     }
 }

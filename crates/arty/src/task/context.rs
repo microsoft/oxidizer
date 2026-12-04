@@ -14,42 +14,13 @@ use crate::task::scheduler::Scheduler;
 
 /// Services supplied to an async task on its worker.
 ///
-/// It is not `std::task::Context`, which Rust passes to a future's `poll` method.
+/// Arty passes a new `Context` to the function that creates the future of a task. It is not
+/// `std::task::Context`, which Rust passes to the `poll` method of a future. Cloning or moving a
+/// `Context` does not change its worker or keep its runtime running.
 ///
-/// Use [`scheduler`](Self::scheduler) for child tasks and [`clock`](Self::clock)
-/// for delays and timeouts. Arty passes this value to the function that
-/// creates a task's future.
-///
-/// New tasks receive their own `Context`. Cloning or moving an existing value
-/// does not change its worker or keep its runtime running.
-///
-/// Relocation updates a value's state for a selected worker.
-/// [`Scheduler::spawn_anywhere`] can relocate an existing `Context` to
-/// another ready worker of the same runtime.
-/// Relocation to a worker from another runtime or one that is not ready leaves
-/// the context unchanged.
-///
-/// # Examples
-///
-/// ```
-/// # #[cfg(all(feature = "macros", feature = "rt"))]
-/// # #[arty::main]
-/// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
-/// let answer = cx
-///     .scheduler()
-///     .spawn(async |child| {
-///         child
-///             .clock()
-///             .delay(std::time::Duration::from_millis(1))
-///             .await;
-///         42
-///     })
-///     .await?;
-/// assert_eq!(answer, 42);
-/// # Ok(())
-/// # }
-/// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
-/// ```
+/// The functions of [`Scheduler::spawn_anywhere`] and [`Scheduler::spawn_at`] receive only their
+/// data. A `Context` in that data relocates to the worker of the task if that worker is ready and
+/// belongs to the same runtime. Otherwise the context stays unchanged.
 #[derive(Debug, Clone)]
 pub struct Context {
     inner: Arc<ContextInner>,
@@ -67,9 +38,8 @@ struct ContextInner {
 impl Context {
     /// Returns a scheduler that creates tasks on this context's worker.
     ///
-    /// A clone still targets the same worker, even if used from another
-    /// thread. Use [`Scheduler::spawn_anywhere`] to let the runtime choose
-    /// a worker for new tasks instead.
+    /// A clone targets the same worker, even on another thread. To let the thread
+    /// pool choose a worker, use [`Scheduler::spawn_anywhere`].
     ///
     /// # Examples
     ///
@@ -77,12 +47,8 @@ impl Context {
     /// # #[cfg(all(feature = "macros", feature = "rt"))]
     /// # #[arty::main]
     /// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
-    /// let parent_thread = cx.thread().id();
-    /// let child_thread = cx
-    ///     .scheduler()
-    ///     .spawn(async |child| child.thread().id())
-    ///     .await?;
-    /// assert_eq!(child_thread, parent_thread);
+    /// let task = cx.scheduler().spawn(async |child| child.thread().id());
+    /// assert_eq!(task.await?, cx.thread().id());
     /// # Ok(())
     /// # }
     /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
@@ -105,11 +71,6 @@ impl Context {
 
     /// Returns this context's worker details, including its thread and NUMA node.
     ///
-    /// A NUMA node groups processors near the same memory.
-    ///
-    /// Moving `Context` to another thread does not change these details unless
-    /// you relocate it.
-    ///
     /// # Examples
     ///
     /// ```
@@ -129,23 +90,9 @@ impl Context {
     /// Returns this context's worker clock.
     ///
     /// Use it for time queries, delays, stopwatches, and timeouts. The runtime
-    /// wakes tasks when their timers expire while the worker runs.
-    /// With controlled time, use `ClockControl` to advance time.
-    /// Keeping the clock does not keep that worker alive.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # #[cfg(all(feature = "macros", feature = "rt"))]
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) {
-    /// let duration = std::time::Duration::from_millis(1);
-    /// let watch = cx.clock().stopwatch();
-    /// cx.clock().delay(duration).await;
-    /// assert!(watch.elapsed() >= duration);
-    /// # }
-    /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
-    /// ```
+    /// wakes tasks when their timers expire while the worker runs. With controlled
+    /// time, use `ClockControl` to advance time. Keeping the clock does not keep
+    /// that worker alive. See [`time`](crate::time) for examples.
     #[must_use]
     #[inline]
     pub fn clock(&self) -> &Clock {
@@ -168,13 +115,13 @@ impl ThreadAware for Context {
         }
 
         // The scheduler validates runtime ownership before resolving a worker.
-        let Some(worker_index) = self.inner.scheduler.resolve_worker_index(destination) else {
+        let Some(worker) = self.inner.scheduler.resolve_worker(destination) else {
             return;
         };
         let inner = Arc::make_mut(&mut self.inner);
         let source = inner.thread.clone();
 
-        inner.scheduler.relocate_to_worker(destination, worker_index);
+        inner.scheduler.relocate_to_worker(destination, worker);
         inner.thread = destination.clone();
         inner.clock.relocate(Some(&source), destination);
         // #[gamma::skip(option.some_to_none, reason = "Io::relocate ignores its source argument and resolves only destination ownership.")]
