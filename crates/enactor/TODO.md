@@ -8,7 +8,6 @@ history.
 
 ### API and packaging
 
-- [API2](#api2) — Restrict the internal ask error causes to crate visibility
 - [API3](#api3) — Store the concrete mapped completion future in shared state
 - [API4](#api4) — Use Signal directly for inbox control requests
 - [API5](#api5) — Exclude Enactor integration tests from the published crate
@@ -115,19 +114,6 @@ history.
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## API and packaging
-
-<a id="api2"></a>
-### API2 — Restrict the internal ask error causes to crate visibility
-
-**Area:** `enactor/src/error.rs` · **Priority:** Medium · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784631820)
-
-Change both declarations to `pub(crate)`. Keep their construction, wrapping, and
-`AskError` predicate behavior unchanged, and keep the concrete types unavailable
-through the crate root and therefore unnameable by downstream callers.
-
-- `crates/enactor/src/error.rs:91`
-- `crates/enactor/src/error.rs:96`
 
 <a id="api3"></a>
 ### API3 — Store the concrete mapped completion future in shared state

@@ -87,12 +87,12 @@ impl<T> From<ChannelSendError<T>> for TellError {
 #[ohno::error]
 #[from(oneshot::RecvError)]
 #[display("actor dropped the reply channel before sending a response")]
-pub struct CanceledError;
+pub(crate) struct CanceledError;
 
 /// The actor did not reply before the deadline of a timed ask.
 #[ohno::error]
 #[display("actor did not reply within {} ms", timeout.as_millis())]
-pub struct AskTimeoutError {
+pub(crate) struct AskTimeoutError {
     timeout: Duration,
 }
 
