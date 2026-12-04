@@ -15,6 +15,10 @@
 
 Typed actors for the [Arty][__link0] thread-per-core runtime.
 
+An actor is a task that owns its state and handles one message at a time.
+Other code changes that state only by sending the actor a message, so the
+state needs no lock.
+
 ## Quick start
 
 Define a message enum and an actor, spawn the actor, then send it work.
@@ -60,10 +64,6 @@ async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error +
 ```
 
 ## Purpose
-
-An actor is a task that owns its state and handles one message at a time.
-Other code changes that state only by sending the actor a message, so the
-state needs no lock.
 
 Arty runs each task on one worker thread for the whole life of the task.
 Enactor runs each actor as one Arty task. This crate adds the parts that a
@@ -147,8 +147,11 @@ of its own for this.
 
 [`Context::start_timer`][__link33] sends the actor a message once, after a delay.
 [`Context::start_interval`][__link34] sends the actor a new message every period.
-The clock of the Arty runtime measures the time. A delay or a period of less
-than 1 millisecond counts as 1 millisecond.
+Each period starts when the actor next waits for a message after it gets
+the previous timer message. A slow handler therefore delays the next timer
+message, and timer messages do not pile up. The clock of the Arty runtime
+measures the time. A delay or a period of less than 1 millisecond counts as
+1 millisecond.
 
 A timer message does not use mailbox space. The actor gets it after stop
 and drain requests and before mailbox messages. After a timer message, a
@@ -168,8 +171,8 @@ can trade messages without a cross-thread wake-up, or a worker from Arty’s
 [`RuntimeControl::workers`][__link40] to
 spread actors over the workers.
 
-Inside a handler, [`Context::system`][__link41] spawns child actors. A child that is
-spawned without a thread runs on the worker of its parent.
+In a handler, call `ctx.system().spawn(child)` to run a child actor on the
+same worker as its parent. See [`Context::system`][__link41].
 
 An actor value moves to its worker as it is: Enactor relocates only its own
 context. Create state that belongs to a worker, such as Arty I/O, on that
@@ -204,14 +207,22 @@ async fn start_client((cx, system): (TaskContext, ActorSystem)) -> Unaware<Actor
     unaware(system.spawn(Client(Socket::open(&cx))))
 }
 
-let system = ActorSystem::new(&cx);
-let worker = cx.control().workers().last().expect("an Arty runtime has at least one worker");
-let client = cx
-    .scheduler()
-    .spawn_at(&worker, (cx.clone(), system), start_client)
-    .await?
-    .into_inner();
-client.tell(1).await?;
+#[arty::main]
+async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let system = ActorSystem::new(&cx);
+    let worker = cx
+        .control()
+        .workers()
+        .last()
+        .expect("an Arty runtime has at least one worker");
+    let client = cx
+        .scheduler()
+        .spawn_at(&worker, (cx.clone(), system), start_client)
+        .await?
+        .into_inner();
+    client.tell(1).await?;
+    Ok(())
+}
 ```
 
 ## Lifecycle and supervision
@@ -261,23 +272,30 @@ ends when the closure returns.
 ```rust
 use enactor::{ActorRef, ActorSystem, Context, Inbox};
 
-let system = ActorSystem::new(&cx);
-let (sum_tx, sum_rx) = oneshot::channel();
+#[arty::main]
+async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let system = ActorSystem::new(&cx);
+    let (sum_tx, sum_rx) = oneshot::channel();
 
-// This actor adds the first three numbers it gets, then ends.
-let adder: ActorRef<u32> = system.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
-    let mut sum = 0;
-    for _ in 0..3 {
-        let Ok(value) = inbox.recv().await else { return };
-        sum += value;
+    // This actor adds the first three numbers it gets, then ends.
+    let adder: ActorRef<u32> =
+        system.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
+            let mut sum = 0;
+            for _ in 0..3 {
+                let Ok(value) = inbox.recv().await else {
+                    return;
+                };
+                sum += value;
+            }
+            let _ = sum_tx.send(sum);
+        });
+
+    for value in [1, 2, 3] {
+        adder.tell(value).await?;
     }
-    let _ = sum_tx.send(sum);
-});
-
-for value in [1, 2, 3] {
-    adder.tell(value).await?;
+    assert_eq!(sum_rx.await?, 6);
+    Ok(())
 }
-assert_eq!(sum_rx.await?, 6);
 ```
 
 ## Testing
@@ -311,7 +329,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbJzGRYz-xqf8bj3PL21ksXXYbWgEFnOJQC68b2GvAvN7yR51hZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbriOkq6RlsCkbk9Ud-GqfrbobnCh5lJT9FrkbtPFdLRJ8XuRhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
  [__link0]: https://crates.io/crates/arty/0.7.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox

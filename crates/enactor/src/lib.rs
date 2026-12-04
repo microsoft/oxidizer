@@ -7,6 +7,10 @@
 
 //! Typed actors for the [Arty](arty) thread-per-core runtime.
 //!
+//! An actor is a task that owns its state and handles one message at a time.
+//! Other code changes that state only by sending the actor a message, so the
+//! state needs no lock.
+//!
 //! # Quick start
 //!
 //! Define a message enum and an actor, spawn the actor, then send it work.
@@ -52,10 +56,6 @@
 //! ```
 //!
 //! # Purpose
-//!
-//! An actor is a task that owns its state and handles one message at a time.
-//! Other code changes that state only by sending the actor a message, so the
-//! state needs no lock.
 //!
 //! Arty runs each task on one worker thread for the whole life of the task.
 //! Enactor runs each actor as one Arty task. This crate adds the parts that a
@@ -139,8 +139,11 @@
 //!
 //! [`Context::start_timer`] sends the actor a message once, after a delay.
 //! [`Context::start_interval`] sends the actor a new message every period.
-//! The clock of the Arty runtime measures the time. A delay or a period of less
-//! than 1 millisecond counts as 1 millisecond.
+//! Each period starts when the actor next waits for a message after it gets
+//! the previous timer message. A slow handler therefore delays the next timer
+//! message, and timer messages do not pile up. The clock of the Arty runtime
+//! measures the time. A delay or a period of less than 1 millisecond counts as
+//! 1 millisecond.
 //!
 //! A timer message does not use mailbox space. The actor gets it after stop
 //! and drain requests and before mailbox messages. After a timer message, a
@@ -160,8 +163,8 @@
 //! [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers) to
 //! spread actors over the workers.
 //!
-//! Inside a handler, [`Context::system`] spawns child actors. A child that is
-//! spawned without a thread runs on the worker of its parent.
+//! In a handler, call `ctx.system().spawn(child)` to run a child actor on the
+//! same worker as its parent. See [`Context::system`].
 //!
 //! Arty records the source location of each `spawn` or `spawn_with` call for
 //! the actor task, including calls through a builder or to another worker.
@@ -202,18 +205,22 @@
 //!     unaware(system.spawn(Client(Socket::open(&cx))))
 //! }
 //!
-//! # #[arty::main]
-//! # async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//! let system = ActorSystem::new(&cx);
-//! let worker = cx.control().workers().last().expect("an Arty runtime has at least one worker");
-//! let client = cx
-//!     .scheduler()
-//!     .spawn_at(&worker, (cx.clone(), system), start_client)
-//!     .await?
-//!     .into_inner();
-//! client.tell(1).await?;
-//! # Ok(())
-//! # }
+//! #[arty::main]
+//! async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+//!     let system = ActorSystem::new(&cx);
+//!     let worker = cx
+//!         .control()
+//!         .workers()
+//!         .last()
+//!         .expect("an Arty runtime has at least one worker");
+//!     let client = cx
+//!         .scheduler()
+//!         .spawn_at(&worker, (cx.clone(), system), start_client)
+//!         .await?
+//!         .into_inner();
+//!     client.tell(1).await?;
+//!     Ok(())
+//! }
 //! ```
 //!
 //! # Lifecycle and supervision
@@ -264,27 +271,30 @@
 //! ```
 //! use enactor::{ActorRef, ActorSystem, Context, Inbox};
 //!
-//! # #[arty::main]
-//! # async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//! let system = ActorSystem::new(&cx);
-//! let (sum_tx, sum_rx) = oneshot::channel();
+//! #[arty::main]
+//! async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+//!     let system = ActorSystem::new(&cx);
+//!     let (sum_tx, sum_rx) = oneshot::channel();
 //!
-//! // This actor adds the first three numbers it gets, then ends.
-//! let adder: ActorRef<u32> = system.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
-//!     let mut sum = 0;
-//!     for _ in 0..3 {
-//!         let Ok(value) = inbox.recv().await else { return };
-//!         sum += value;
+//!     // This actor adds the first three numbers it gets, then ends.
+//!     let adder: ActorRef<u32> =
+//!         system.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
+//!             let mut sum = 0;
+//!             for _ in 0..3 {
+//!                 let Ok(value) = inbox.recv().await else {
+//!                     return;
+//!                 };
+//!                 sum += value;
+//!             }
+//!             let _ = sum_tx.send(sum);
+//!         });
+//!
+//!     for value in [1, 2, 3] {
+//!         adder.tell(value).await?;
 //!     }
-//!     let _ = sum_tx.send(sum);
-//! });
-//!
-//! for value in [1, 2, 3] {
-//!     adder.tell(value).await?;
+//!     assert_eq!(sum_rx.await?, 6);
+//!     Ok(())
 //! }
-//! assert_eq!(sum_rx.await?, 6);
-//! # Ok(())
-//! # }
 //! ```
 //!
 //! # Testing

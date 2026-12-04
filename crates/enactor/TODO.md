@@ -14,14 +14,10 @@ history.
 ### Documentation
 
 - [D1](#d1) — Explain Enactor's lifecycle guarantees in an implementation guide
-- [D6](#d6) — Clarify that slow interval handlers delay the next period
 - [D8](#d8) — Remove the real-time wait from the SpawnedActor doctest
 - [D9](#d9) — Limit the self-tell warning to a full mailbox
-- [D11](#d11) — Explain what an actor is before the Quick start
 - [D12](#d12) — Avoid duplicating the size of the SpawnedActor method list
-- [D14](#d14) — Name the call that spawns a child on the parent's worker
 - [D16](#d16) — Keep messaging equivalence without promising wrapper-free futures
-- [D17](#d17) — Show the Arty entrypoint in the receive-loop example
 - [D18](#d18) — Show the Arty task context in the ActorRef store example
 - [D19](#d19) — Cancel the existing deadline before replacing a job timer
 - [D20](#d20) — Show the caller context in the examples
@@ -98,21 +94,6 @@ guarantees.
 - `crates/enactor/src/spawn.rs:24-42`
 - `Cargo.toml:130`
 
-<a id="d6"></a>
-### D6 — Clarify that slow interval handlers delay the next period
-
-**Area:** `enactor/src/lib.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784619659)
-
-State in the source crate overview that a slow handler delays the next period
-and that missed ticks do not accumulate. Regenerate the README from the source
-docs and leave the timer implementation unchanged.
-
-- `crates/enactor/src/lib.rs:140`
-- `crates/enactor/src/actor/context.rs:220-226`
-- `crates/enactor/src/actor/context.rs:266-270`
-- `crates/enactor/tests/timers.rs:239-258`
-
 <a id="d8"></a>
 ### D8 — Remove the real-time wait from the SpawnedActor doctest
 
@@ -140,21 +121,6 @@ crates/performables/src/sync/channel.rs:157-165,254-255
 
 - `crates/enactor/src/actor/context.rs:86-88`
 
-<a id="d11"></a>
-### D11 — Explain what an actor is before the Quick start
-
-**Area:** `enactor/src/lib.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784621071)
-
-Move the existing actor definition ahead of the Quick start in the crate
-documentation. Keep the runnable example prominent, and regenerate the README
-from the updated source.
-
-- `crates/enactor/src/lib.rs:11-15`
-- `crates/enactor/src/lib.rs:55-59`
-- `crates/enactor/src/lib.rs:11-69`
-- `crates/enactor/README.md:16-76`
-
 <a id="d12"></a>
 ### D12 — Avoid duplicating the size of the SpawnedActor method list
 
@@ -165,18 +131,6 @@ Use a count-free introduction such as “It adds these methods:”. Keep the
 existing bullets.
 
 - `crates/enactor/src/spawn.rs:62-66`
-
-<a id="d14"></a>
-### D14 — Name the call that spawns a child on the parent's worker
-
-**Area:** `enactor/src/lib.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784623383)
-
-Write: “In a handler, call `ctx.system().spawn(child)` to run a child actor on
-the same worker as its parent.”
-
-- `crates/enactor/src/lib.rs:162-163`
-- `crates/enactor/src/actor/context.rs:161-162`
 
 <a id="d16"></a>
 ### D16 — Keep messaging equivalence without promising wrapper-free futures
@@ -189,21 +143,6 @@ Keep the statement that `SpawnedActor` provides the same messaging behavior as
 a wrapper. No code change is needed.
 
 - `crates/enactor/src/spawn.rs:60-62`
-
-<a id="d17"></a>
-### D17 — Show the Arty entrypoint in the receive-loop example
-
-**Area:** `enactor/src/lib.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784627886)
-
-Make the `#[arty::main]` attribute, the async entrypoint with `cx:
-arty::task::Context`, and its matching `Ok(())` return and closing brace visible
-in `crates/enactor/src/lib.rs`, following the same pattern as the crate's
-quickstart. Then regenerate `crates/enactor/README.md` from the crate
-documentation rather than editing the generated README separately.
-
-- `crates/enactor/src/lib.rs:259-261`
-- `crates/enactor/README.md:262`
 
 <a id="d18"></a>
 ### D18 — Show the Arty task context in the ActorRef store example
