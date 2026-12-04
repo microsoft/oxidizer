@@ -481,6 +481,33 @@ fn dropping_a_receiver_passes_on_only_a_wake_up_that_it_did_not_use() {
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
 }
 
+/// A waker that panics when its last handle drops.
+struct PanicOnDrop;
+
+impl Wake for PanicOnDrop {
+    fn wake(self: Arc<Self>) {}
+}
+
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        panic!("the waker panicked on drop");
+    }
+}
+
+#[test]
+fn dropping_the_final_receiver_closes_the_channel_when_its_waker_panics() {
+    let (sender, mut receiver) = bounded::<u32>(1);
+    let waker = Waker::from(Arc::new(PanicOnDrop));
+    assert!(receiver.poll_recv(&mut Context::from_waker(&waker)).is_pending());
+    // The registration now holds the last handle to the waker.
+    drop(waker);
+
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(receiver)));
+
+    assert!(dropped.is_err());
+    assert!(sender.is_closed());
+}
+
 #[test]
 fn dropping_final_endpoints_wakes_blocked_queue_operations() {
     let (sender, receiver) = bounded::<usize>(1);

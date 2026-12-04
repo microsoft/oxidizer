@@ -8,7 +8,6 @@ history.
 
 ### Bugs
 
-- [BUG2](#bug2) — Complete receiver cleanup before cancellation runs waker callbacks
 - [BUG3](#bug3) — Avoid cyclic mailbox waits in the peer handshake example
 - [BUG4](#bug4) — Bound each synchronous `try_recv` batch
 - [BUG5](#bug5) — Preserve the nonzero mailbox capacity in the Enactor wrapper
@@ -134,22 +133,6 @@ history.
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## Bugs
-
-<a id="bug2"></a>
-### BUG2 — Complete receiver cleanup before cancellation runs waker callbacks
-
-**Area:** `performables/src/sync/channel.rs` · **Priority:** High · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784636993)
-
-If a waker panics while `Receiver::drop` cancels its registration, the receiver
-count is never decremented, and the channel never closes. Update the count and
-close the channel first, then cancel the waiter.
-
-- `crates/performables/src/sync/channel.rs:495-509`
-- `crates/performables/src/sync/channel.rs:621-633`
-- `crates/performables/src/sync/channel.rs:621-637`
-- `crates/performables/src/sync/wait_queue.rs:251-266`
-- `crates/performables/src/sync/wait_queue.rs:377-394`
 
 <a id="bug3"></a>
 ### BUG3 — Avoid cyclic mailbox waits in the peer handshake example

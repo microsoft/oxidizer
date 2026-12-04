@@ -620,9 +620,9 @@ impl<T> Clone for Receiver<T> {
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        if let Some(waiter) = self.waiter.take() {
-            self.shared.cancel_receive_wait(&waiter);
-        }
+        // Count the receiver out before the cancel below, which can run waker
+        // code. A waker that panics then cannot leave the channel open with
+        // no receiver.
         let (final_receiver, buffered) = {
             let mut state = self.shared.state();
             state.receivers -= 1;
@@ -633,6 +633,9 @@ impl<T> Drop for Receiver<T> {
                 (false, None)
             }
         };
+        if let Some(waiter) = self.waiter.take() {
+            self.shared.cancel_receive_wait(&waiter);
+        }
         if final_receiver {
             self.shared.record(EventKind::ChannelClose);
             self.shared.send_waiters.wake_all();
