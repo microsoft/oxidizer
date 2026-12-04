@@ -3,6 +3,7 @@
 
 //! Builder for actor spawn options.
 
+use std::any::type_name;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -76,7 +77,7 @@ pub struct ActorBuilder<'sys, S = NoStream> {
 
 impl<S: fmt::Debug> fmt::Debug for ActorBuilder<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ActorBuilder")
+        f.debug_struct(short_type_name::<Self>())
             .field("thread", &self.thread)
             .field("capacity", &self.capacity)
             .field("stream", &self.stream)
@@ -298,7 +299,7 @@ pub struct WithStream<M: Message>(MessageStream<M>);
 
 impl<M: Message> fmt::Debug for WithStream<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WithStream").finish_non_exhaustive()
+        f.debug_struct(short_type_name::<Self>()).finish_non_exhaustive()
     }
 }
 
@@ -631,6 +632,14 @@ fn exit_of(result: Result<Unaware<LoopExit>, JoinError>) -> ActorExit {
         // Arty reports a task that shutdown canceled, or that it rejected, without a panic.
         Err(_) => ActorExit::Aborted,
     }
+}
+
+/// Returns the name of `T` without its module path or type arguments, such
+/// as `ActorBuilder`.
+fn short_type_name<T: ?Sized>() -> &'static str {
+    let name = type_name::<T>();
+    let name = name.split_once('<').map_or(name, |(path, _arguments)| path);
+    name.rsplit_once("::").map_or(name, |(_module, short)| short)
 }
 
 #[cfg(test)]

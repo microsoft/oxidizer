@@ -85,7 +85,6 @@ history.
 - [S19](#s19) — Add an inline hint to TryTellError::into_message
 - [S20](#s20) — Add inline hints to trivial public actor accessors
 - [S21](#s21) — Add inline hints to thin public Enactor wrappers
-- [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## Testing
 
@@ -1156,17 +1155,3 @@ contracts unchanged. Do not apply forced inlining or annotate unrelated logic.
 - `crates/enactor/src/error.rs:28`
 - `crates/enactor/src/reply.rs:81`
 - `crates/enactor/src/timer.rs:55`
-
-<a id="s23"></a>
-### S23 — Derive actor spawn debug labels from their types
-
-**Area:** `enactor/src/spawn.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784635264)
-
-Derive the labels from their types, for example with `type_name::<Self>()` or a
-suitable short-name helper if short diagnostics matter. Keep the field
-selection, formatting and `Debug` bounds, and do not make exact text part of the
-API.
-
-- `crates/enactor/src/spawn.rs:54`
-- `crates/enactor/src/spawn.rs:417`
