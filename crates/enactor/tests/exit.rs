@@ -10,8 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Wake, Waker};
 use std::time::Duration;
 
-use arty::runtime::Runtime;
-use arty::runtime::policy::WorkersPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorSystem, Context};
 use thread_aware::unaware;
@@ -85,7 +84,7 @@ fn wait_command() -> (Command, oneshot::Receiver<()>, oneshot::Sender<()>) {
 
 fn single_worker_runtime() -> Runtime {
     Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .build()
         .expect("one worker is a valid runtime configuration")
 }
