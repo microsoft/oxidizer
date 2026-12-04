@@ -3,14 +3,17 @@
 
 //! Basic actor tests.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::time::Duration;
 
 use enactor::{
-    Actor, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, Inbox, Reply, SpawnedActor, TellError,
-    TimerHandle, TryTellError,
+    Actor, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, Inbox, NoStream, RecvError, Reply,
+    SpawnedActor, TellError, TimerHandle, TryTellError, WithStream,
 };
+use static_assertions::{assert_impl_all, assert_not_impl_any};
 
 struct Reset {
     ack: oneshot::Sender<()>,
@@ -119,24 +122,40 @@ async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
     pong.drain().await.unwrap_err();
 }
 
-fn assert_send_sync<T: Send + Sync>() {}
+// Handles and errors can move between threads. The checks below test unwind
+// safety only where a type promises it.
+assert_impl_all!(ActorRef<Message>: Send, Sync);
+assert_impl_all!(SpawnedActor<Message>: Send, Sync);
+assert_impl_all!(ActorSystem: Send, Sync);
+assert_impl_all!(TimerHandle: Send, Sync);
+assert_impl_all!(TellError: Send, Sync);
+assert_impl_all!(AskError: Send, Sync);
+assert_impl_all!(RecvError: Send, Sync);
+assert_impl_all!(CompletionTimeoutError: Send, Sync);
+assert_impl_all!(TryTellError<u32>: Send, Sync);
+assert_impl_all!(Reply<String>: Send);
+
+// A handle only sends messages, so it does not take these traits from the
+// message type. `Cell<u32>` is not `Sync` and not `RefUnwindSafe`.
+assert_impl_all!(ActorRef<Cell<u32>>: Send, Sync, UnwindSafe, RefUnwindSafe);
+assert_impl_all!(SpawnedActor<Cell<u32>>: Send, Sync);
+assert_impl_all!(Context<Cell<u32>>: Send, Sync);
+
+// These values hold no state that a panic can leave half changed.
+assert_impl_all!(ActorId: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
+assert_impl_all!(ActorExit: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
+assert_impl_all!(NoStream: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
+
+// An inbox keeps its state in a `Cell`, so only one thread can use it at a
+// time. It also polls the stream of the caller, which only has to be `Send`,
+// and a panic in that stream can leave it half changed. A builder with a
+// stream holds the same stream.
+assert_impl_all!(Inbox<u32>: Send);
+assert_not_impl_any!(Inbox<u32>: Sync, UnwindSafe, RefUnwindSafe);
+assert_impl_all!(WithStream<u32>: Send);
+assert_not_impl_any!(WithStream<u32>: Sync, UnwindSafe, RefUnwindSafe);
 
 fn assert_send<T: Send>(_: &T) {}
-
-#[test]
-fn handles_and_errors_can_move_between_threads() {
-    assert_send_sync::<ActorRef<Message>>();
-    assert_send_sync::<SpawnedActor<Message>>();
-    assert_send_sync::<ActorSystem>();
-    assert_send_sync::<TimerHandle>();
-    assert_send_sync::<ActorId>();
-    assert_send_sync::<ActorExit>();
-    assert_send_sync::<TellError>();
-    assert_send_sync::<AskError>();
-    assert_send_sync::<CompletionTimeoutError>();
-    assert_send_sync::<TryTellError<u32>>();
-    assert_send::<Reply<String>>(&Reply::channel().0);
-}
 
 #[arty::test]
 async fn handle_futures_can_move_between_threads(cx: arty::task::Context) {
