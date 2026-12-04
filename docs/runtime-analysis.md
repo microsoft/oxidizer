@@ -60,18 +60,18 @@ capacity limits, exhaustive grammar products, and benchmark corpora may stay
 native while compact consumer cases retain every accelerated operation and
 important block, tail, and parser-state transition.
 
-SIMD differential matrices separate byte classification from lane placement
-under Miri: all byte values run at representative first/last and vector-boundary
-lanes across two blocks, while every lane retains byte-class and scanner-state
-boundaries. Block lengths, overlapping tails, backend selection, and state
-transitions remain covered. Repeated-fragment and case-folding checks likewise
-retain boundary/state cases rather than every pair. Native tests and
-`cargo careful` keep the exhaustive combinations. Test buffers are reused and
-assertion diagnostics are formatted only on failure to avoid interpreting
-allocation and formatting work unrelated to the scanner.
-The `http_headers_simd` mutation-regression targets use the same byte probes at
-representative SIMD lanes. Native tests and `cargo careful` keep their
-exhaustive byte and lane products.
+The `http_headers_simd` library tests separate byte classification from lane
+placement under pull request Miri: all byte values run at representative
+first, final, and vector-boundary lanes, while every lane retains byte-class
+and scanner-state boundaries. Block lengths, overlapping tails, backend
+selection, and state transitions remain covered.
+The `scanner_boundaries` and `vector_lane_boundaries` integration tests use
+selected positions and byte values under pull request Miri. Scheduled Miri
+sets `cfg(anvil_miri_exhaustive)` for all four profiles and runs their
+exhaustive byte and lane products. Compiled tests and `cargo careful` also keep
+the exhaustive combinations. Test buffers are reused and assertion diagnostics
+are formatted only on failure to avoid interpreting allocation and formatting
+work unrelated to the scanner.
 Range-grammar sweeps retain two-specification inputs under Miri without
 repeating every digit/whitespace combination; direct grammar tests and the
 short-input sweep retain those classes. Ordering probes retain equal,

@@ -108,7 +108,7 @@ fn byte_classes_and_search_lanes() {
 }
 
 #[test]
-fn case_fold_all_byte_pairs_and_tails() {
+fn case_folding_matches_byte_oracle_and_tail_boundaries() {
     for left in 0..=u8::MAX {
         for right in case_partners(left) {
             assert_eq!(

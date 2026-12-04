@@ -43,7 +43,7 @@ fn range_windows_retain_a_single_member_starting_at_lane_zero() {
 }
 
 #[test]
-fn case_folding_covers_every_byte_in_vector_and_overlapping_tail_lanes() {
+fn case_folding_matches_oracle_at_vector_and_overlapping_tail_lanes() {
     for length in [16, 23, 24, 25, 31, 32, 33, 39, 40, 41, 47, 48, 49, 63, 64, 65] {
         for lane in [0, length / 2, length - 1] {
             for byte in lane_bytes(length, lane) {
@@ -113,7 +113,7 @@ fn token68_padding_must_follow_data_and_remain_a_suffix_across_vectors() {
 
 #[cfg(feature = "benchmarking")]
 #[test]
-fn uri_backends_match_the_rfc_byte_grammar_at_every_vector_lane() {
+fn uri_backends_match_rfc_grammar_at_selected_vector_boundaries() {
     use http_headers_simd::benchmarking::{is_simple_uri_path_sse2, is_simple_uri_path_sse42, is_simple_uri_path_ssse3};
     use http_headers_simd::is_simple_uri_path;
 

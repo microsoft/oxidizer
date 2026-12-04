@@ -37,8 +37,8 @@ mod scalar;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod test_support;
+// Keep policy tests library-only: integration targets include test_support.rs directly.
 #[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
 mod test_support_tests;
 mod uri;
 
