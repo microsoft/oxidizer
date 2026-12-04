@@ -63,11 +63,13 @@ pub struct Builder {
 
 impl Builder {
     /// Creates a builder that reads readiness from `monitor`.
+    // #[gamma::skip(fn_value.default, tag = "unviable", reason = "The required monitor has no valid default readiness source.")]
     pub fn new(monitor: Monitor) -> Self {
         Self { monitor }
     }
 
     /// Builds the readiness service.
+    // #[gamma::skip(fn_value.default, tag = "unviable", reason = "The readiness service requires the configured monitor and has no valid default.")]
     pub fn build(self) -> ReadinessService {
         ReadinessService { monitor: self.monitor }
     }
