@@ -107,8 +107,10 @@ impl TelemetryLayer<Server> {
 
     /// Adds route parameters to log and their data classes for redaction.
     ///
-    /// By default, no route parameter is logged. A layer logs route parameters only if it has a
-    /// [resolver](Self::route_resolver).
+    /// By default, no route parameter is logged in a field of its own, and the value of each route parameter in
+    /// `url.path` is redacted according to [`Uri::DATA_CLASS`](templated_uri::Uri::DATA_CLASS). If the layer has a
+    /// [resolver](Self::route_resolver), each parameter added here is logged in a field of its own. Its value in this
+    /// field and in `url.path` is redacted according to its data class.
     #[must_use]
     pub fn route_parameter_data_classes(mut self, data_classes: impl IntoIterator<Item = (impl Into<String>, impl IntoDataClass)>) -> Self {
         for (name, class) in data_classes {
