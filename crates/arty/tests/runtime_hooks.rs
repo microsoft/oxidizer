@@ -9,7 +9,7 @@
 
 mod support;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -19,55 +19,58 @@ use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use arty::core::{Thread, ThreadAware};
-use arty::runtime::hook::{HookFn, TaskObserver, TaskPanic, TaskSpawn, WorkerSpawn};
-use arty::runtime::policy::WorkersPolicy;
-use arty::runtime::{Runtime, RuntimeControl};
-use arty::task::Context;
-use support::JoinHandleExt as _;
+use arty::runtime::hook::{HookFn, TaskObserver, TaskPanic, TaskSpawn, WorkerRun};
+use arty::runtime::threads::ThreadError;
+use arty::runtime::{Runtime, RuntimeControl, ThreadPool};
+use arty::task::{Context, JoinHandle, Scheduler};
+use support::{JoinHandleExt as _, attachable_runtime, build_attachable};
 
 #[derive(Clone)]
-struct WorkerSpawnProbe {
+struct WorkerRunProbe {
     destination: Option<ThreadId>,
-    observed: mpsc::Sender<WorkerSpawnObservation>,
+    observed: mpsc::Sender<WorkerRunObservation>,
 }
 
-impl ThreadAware for WorkerSpawnProbe {
+impl ThreadAware for WorkerRunProbe {
     fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
         self.destination = Some(destination.id());
     }
 }
 
-struct WorkerSpawnObservation {
+struct WorkerRunObservation {
     callback: ThreadId,
     event: ThreadId,
     relocated: ThreadId,
 }
 
 #[test]
-fn worker_spawn_runs_once_per_worker() {
+fn worker_run_runs_on_each_worker_with_its_relocated_data() {
     let (observed, observations) = mpsc::channel();
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(2))
-        .on(HookFn::<WorkerSpawn, _>::new(
-            WorkerSpawnProbe {
+        .thread_pool(ThreadPool::new().async_workers(2))
+        .on(HookFn::<WorkerRun, _>::new(
+            WorkerRunProbe {
                 destination: None,
                 observed,
             },
             |event, data| {
                 data.observed
-                    .send(WorkerSpawnObservation {
+                    .send(WorkerRunObservation {
                         callback: std::thread::current().id(),
                         event: event.thread().id(),
                         relocated: data.destination.unwrap(),
                     })
                     .unwrap();
+                event.run();
+                Ok(())
             },
         ))
         .build()
         .unwrap();
 
-    let observations = (0..2).map(|_| observations.try_recv().unwrap()).collect::<Vec<_>>();
-    assert_eq!(observations.len(), 2);
+    let observations = (0..2)
+        .map(|_| observations.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect::<Vec<_>>();
     assert_ne!(observations[0].event, observations[1].event);
     for observation in observations {
         assert_eq!(observation.callback, observation.event);
@@ -77,36 +80,76 @@ fn worker_spawn_runs_once_per_worker() {
 }
 
 #[test]
-fn builder_retains_worker_spawn_data_until_shutdown() {
+fn builder_retains_worker_run_data_until_shutdown() {
     let calls = Arc::new(AtomicUsize::new(0));
     let lifetime = Arc::downgrade(&calls);
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(2))
-        .on(HookFn::<WorkerSpawn, _>::new(PanicCount(calls), |_event, data| {
-            data.0.fetch_add(1, Ordering::SeqCst);
-        }))
+        .thread_pool(ThreadPool::new().async_workers(2))
+        .on(HookFn::<WorkerRun, _>::new(PanicCount(calls), |_event, _data| Ok(())))
         .build()
         .unwrap();
 
-    assert_eq!(lifetime.upgrade().unwrap().load(Ordering::SeqCst), 2);
+    assert!(lifetime.upgrade().is_some());
     runtime.stop().unwrap();
     assert!(lifetime.upgrade().is_none());
 }
 
+/// Hook data that starts runtime shutdown each time the runtime clones it.
+struct ShutdownOnClone {
+    control: RuntimeControl,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Clone for ShutdownOnClone {
+    fn clone(&self) -> Self {
+        self.control.shutdown();
+        Self {
+            control: self.control.clone(),
+            calls: Arc::clone(&self.calls),
+        }
+    }
+}
+
+impl ThreadAware for ShutdownOnClone {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
+
+#[test]
+fn a_hook_whose_registration_races_with_shutdown_is_released_at_once() {
+    let runtime = Runtime::builder().build().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let lifetime = Arc::downgrade(&calls);
+    let data = ShutdownOnClone {
+        control: runtime.control().clone(),
+        calls,
+    };
+
+    // Registration clones the data after its first shutdown check, so shutdown starts in between.
+    runtime.control().on(HookFn::<TaskPanic, _>::new(data, |_event, data| {
+        data.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+
+    assert!(lifetime.upgrade().is_none());
+    runtime.stop().unwrap();
+}
+
 #[test]
 fn worker_local_hooks_accept_non_sync_data() {
-    let worker_spawn_calls = Arc::new(AtomicUsize::new(0));
+    let worker_run_calls = Arc::new(AtomicUsize::new(0));
     let task_panic_calls = Arc::new(AtomicUsize::new(0));
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
-        .on(HookFn::<WorkerSpawn, _>::new(
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(HookFn::<WorkerRun, _>::new(
             WorkerLocalData {
-                calls: Arc::clone(&worker_spawn_calls),
+                calls: Arc::clone(&worker_run_calls),
                 local_calls: Cell::new(0),
             },
-            |_event, data| {
+            |event, data| {
                 data.local_calls.set(data.local_calls.get() + 1);
                 data.calls.fetch_add(1, Ordering::SeqCst);
+                event.run();
+                Ok(())
             },
         ))
         .on(HookFn::<TaskPanic, _>::new(
@@ -118,12 +161,12 @@ fn worker_local_hooks_accept_non_sync_data() {
                 data.local_calls.set(data.local_calls.get() + 1);
                 data.calls.fetch_add(1, Ordering::SeqCst);
                 event.set_ignore();
+                Ok(())
             },
         ))
         .build()
         .unwrap();
 
-    assert_eq!(worker_spawn_calls.load(Ordering::SeqCst), 1);
     assert!(
         runtime
             .scheduler()
@@ -135,6 +178,7 @@ fn worker_local_hooks_accept_non_sync_data() {
     assert_eq!(task_panic_calls.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.scheduler().spawn_anywhere((), |_, ()| async { 42 }).join().unwrap(), 42);
     runtime.stop().unwrap();
+    assert_eq!(worker_run_calls.load(Ordering::SeqCst), 1);
 }
 
 #[derive(Clone)]
@@ -174,14 +218,21 @@ impl ThreadAware for SpawnDebugLog {
     fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
 }
 
+/// Hook data that records the worker of its hook instance.
+///
+/// Arty relocates the data of each worker-local hook instance to its worker.
+/// Arty does not relocate the worker-neutral instance, so its `worker` is `None`.
 #[derive(Clone)]
 struct SpawnSourceProbe {
-    events: mpsc::Sender<(Option<ThreadId>, ThreadId)>,
+    worker: Option<ThreadId>,
+    events: mpsc::Sender<Option<ThreadId>>,
     observers: mpsc::Sender<(Option<ThreadId>, ThreadId, ThreadId)>,
 }
 
 impl ThreadAware for SpawnSourceProbe {
-    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+    fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
+        self.worker = Some(destination.id());
+    }
 }
 
 struct SpawnSourceObserver {
@@ -191,7 +242,8 @@ struct SpawnSourceObserver {
 }
 
 impl ThreadAware for SpawnSourceObserver {
-    fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
+    fn relocate(&mut self, source: Option<&Thread>, destination: &Thread) {
+        self.source = source.map(Thread::id);
         self.destination = Some(destination.id());
     }
 }
@@ -206,11 +258,37 @@ impl TaskObserver for SpawnSourceObserver {
     fn poll_end(&mut self, _outcome: Poll<()>) {}
 }
 
+type SourceLog = Arc<Mutex<Vec<Option<ThreadId>>>>;
+
+/// Hook data that counts events and logs the submitting worker of each task.
+#[derive(Clone)]
+struct SpawnSourceLog {
+    calls: Arc<AtomicUsize>,
+    sources: SourceLog,
+}
+
+impl ThreadAware for SpawnSourceLog {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
+
+/// Logs the submitting worker that Arty passes when it relocates the observer to the worker of the task.
+struct SourceRecorder(SourceLog);
+
+impl ThreadAware for SourceRecorder {
+    fn relocate(&mut self, source: Option<&Thread>, _destination: &Thread) {
+        self.0.lock().unwrap().push(source.map(Thread::id));
+    }
+}
+
+impl TaskObserver for SourceRecorder {
+    fn poll_start(&mut self) {}
+
+    fn poll_end(&mut self, _outcome: Poll<()>) {}
+}
+
 #[derive(Default)]
 struct SpawnLifecycle {
     callback: Option<ThreadId>,
-    source: Option<ThreadId>,
-    target: Option<ThreadId>,
     relocation: Option<(Option<ThreadId>, ThreadId)>,
     poll_starts: Vec<ThreadId>,
     poll_ends: Vec<(ThreadId, Poll<()>)>,
@@ -274,9 +352,10 @@ impl TaskObserver for PollRecorder {
 fn task_spawn_debug_includes_the_public_spawn_location() {
     let locations = SpawnDebugLog(Arc::new(Mutex::new(Vec::new())));
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(HookFn::<TaskSpawn, _>::new(locations.clone(), |event, locations| {
             locations.push(event);
+            Ok(())
         }))
         .build()
         .unwrap();
@@ -309,7 +388,7 @@ fn task_spawn_debug_includes_the_public_spawn_location() {
 fn spawn_hook_brackets_the_complete_task_poll_in_registration_order() {
     let log = SharedLog(Arc::new(Mutex::new(Vec::new())));
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(HookFn::<TaskSpawn, _>::new(log.clone(), |event, log| {
             log.push("outer spawn");
             event.observe(PollRecorder {
@@ -319,6 +398,7 @@ fn spawn_hook_brackets_the_complete_task_poll_in_registration_order() {
                 destination: None,
                 log: log.clone(),
             });
+            Ok(())
         }))
         .on(HookFn::<TaskSpawn, _>::new(log.clone(), |event, log| {
             log.push("inner spawn");
@@ -329,6 +409,7 @@ fn spawn_hook_brackets_the_complete_task_poll_in_registration_order() {
                 destination: None,
                 log: log.clone(),
             });
+            Ok(())
         }))
         .build()
         .unwrap();
@@ -360,7 +441,7 @@ fn spawn_hook_brackets_the_complete_task_poll_in_registration_order() {
 fn poll_hook_scope_completes_when_the_task_panics() {
     let log = SharedLog(Arc::new(Mutex::new(Vec::new())));
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(TaskPanic::ignore())
         .on(HookFn::<TaskSpawn, _>::new(log.clone(), |event, log| {
             event.observe(PollRecorder {
@@ -370,6 +451,7 @@ fn poll_hook_scope_completes_when_the_task_panics() {
                 destination: None,
                 log: log.clone(),
             });
+            Ok(())
         }))
         .build()
         .unwrap();
@@ -401,9 +483,10 @@ impl TaskObserver for PanickingPoll {
 #[test]
 fn poll_hook_panic_fails_the_worker_instead_of_the_task() {
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(HookFn::<TaskSpawn, _>::new((), |event, ()| {
             event.observe(PanickingPoll);
+            Ok(())
         }))
         .build()
         .unwrap();
@@ -412,6 +495,80 @@ fn poll_hook_panic_fails_the_worker_instead_of_the_task() {
 
     assert!(error.is_shutdown());
     assert!(!error.is_panic());
+    assert!(runtime.stop().is_err());
+}
+
+/// Hook data that makes tasks fail their worker once the test arms it.
+#[derive(Clone)]
+struct ArmedPollPanic(Arc<AtomicBool>);
+
+impl ThreadAware for ArmedPollPanic {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
+
+#[test]
+fn a_worker_failure_on_an_attached_thread_finishes_its_other_tasks_before_the_panic_continues() {
+    let armed = Arc::new(AtomicBool::new(false));
+    let (runtime, registry) = build_attachable(
+        Runtime::builder().on(HookFn::<TaskSpawn, _>::new(ArmedPollPanic(Arc::clone(&armed)), |event, data| {
+            if data.0.load(Ordering::SeqCst) {
+                event.observe(PanickingPoll);
+            }
+            Ok(())
+        })),
+        ThreadPool::new(),
+    );
+    let worker = registry.attach_worker().unwrap();
+    let pending = worker.context().scheduler().spawn(async |_| std::future::pending::<()>().await);
+    armed.store(true, Ordering::SeqCst);
+    let failing = worker.context().scheduler().spawn(async |_| ());
+
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run())).unwrap_err();
+
+    // The worker stopped its tasks before the panic left `run`.
+    assert!(futures::FutureExt::now_or_never(pending).unwrap().unwrap_err().is_shutdown());
+    drop((failure, failing));
+    assert!(runtime.stop().is_err());
+}
+
+/// A panic payload that panics again when code drops it outside of unwinding.
+struct PanicsWhenDropped;
+
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        // A panic during unwinding would abort the test, so panic only outside of unwinding.
+        assert!(thread::panicking(), "a dropped panic payload panicked");
+    }
+}
+
+struct PollPanicsWithPanickingPayload;
+
+impl ThreadAware for PollPanicsWithPanickingPayload {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
+
+impl TaskObserver for PollPanicsWithPanickingPayload {
+    fn poll_start(&mut self) {
+        std::panic::panic_any(PanicsWhenDropped);
+    }
+
+    fn poll_end(&mut self, _outcome: Poll<()>) {}
+}
+
+#[test]
+fn a_worker_failure_whose_payload_panics_when_dropped_still_stops_the_runtime() {
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(HookFn::<TaskSpawn, _>::new((), |event, ()| {
+            event.observe(PollPanicsWithPanickingPayload);
+            Ok(())
+        }))
+        .build()
+        .unwrap();
+
+    runtime.scheduler().spawn_anywhere((), |_, ()| async {}).join().unwrap_err();
+
+    // The worker thread ends with the payload, and the thread pool joins it when the runtime stops.
     assert!(runtime.stop().is_err());
 }
 
@@ -462,9 +619,10 @@ impl TaskObserver for PollOutcomes {
 fn task_observer_receives_each_poll_outcome() {
     let outcomes = PollOutcomes(Arc::new(Mutex::new(Vec::new())));
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(HookFn::<TaskSpawn, _>::new(outcomes.clone(), |event, outcomes| {
             event.observe(outcomes.clone());
+            Ok(())
         }))
         .build()
         .unwrap();
@@ -494,9 +652,10 @@ fn task_observer_receives_each_poll_outcome() {
 #[test]
 fn poll_hook_scope_is_removed_before_the_next_poll() {
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(HookFn::<TaskSpawn, _>::new((), |event, ()| {
             event.observe(ScopedPoll);
+            Ok(())
         }))
         .build()
         .unwrap();
@@ -523,12 +682,20 @@ fn poll_hook_scope_is_removed_before_the_next_poll() {
 #[test]
 fn spawn_hook_covers_runtime_local_relocating_and_specific_worker_submissions() {
     let calls = Arc::new(AtomicUsize::new(0));
+    let sources = SourceLog::default();
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(2))
-        .on(HookFn::<TaskSpawn, _>::new(PanicCount(Arc::clone(&calls)), |event, count| {
-            assert!(event.origin().is_none());
-            count.0.fetch_add(1, Ordering::SeqCst);
-        }))
+        .thread_pool(ThreadPool::new().async_workers(2))
+        .on(HookFn::<TaskSpawn, _>::new(
+            SpawnSourceLog {
+                calls: Arc::clone(&calls),
+                sources: Arc::clone(&sources),
+            },
+            |event, log| {
+                log.calls.fetch_add(1, Ordering::SeqCst);
+                event.observe(SourceRecorder(Arc::clone(&log.sources)));
+                Ok(())
+            },
+        ))
         .build()
         .unwrap();
     runtime.scheduler().spawn_anywhere((), |_, ()| async {}).join().unwrap();
@@ -544,6 +711,12 @@ fn spawn_hook_covers_runtime_local_relocating_and_specific_worker_submissions() 
     scheduler.spawn_at(&destination, (), |()| async {}).join().unwrap();
 
     assert_eq!(calls.load(Ordering::SeqCst) - baseline, 3);
+    let sources = sources.lock().unwrap();
+    assert_eq!(sources.len(), calls.load(Ordering::SeqCst));
+    assert!(
+        sources.iter().all(Option::is_none),
+        "every task comes from the test thread, outside the runtime workers"
+    );
     runtime.stop().unwrap();
 }
 
@@ -552,20 +725,21 @@ fn spawn_hook_uses_the_actual_submitting_worker() {
     let (observed, observations) = mpsc::channel();
     let (observed_observer, observer_observations) = mpsc::channel();
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(2))
+        .thread_pool(ThreadPool::new().async_workers(2))
         .on(HookFn::<TaskSpawn, _>::new(
             SpawnSourceProbe {
+                worker: None,
                 events: observed,
                 observers: observed_observer,
             },
             |event, probe| {
-                let source = event.origin().map(Thread::id);
-                probe.events.send((source, event.target().id())).unwrap();
+                probe.events.send(probe.worker).unwrap();
                 event.observe(SpawnSourceObserver {
-                    source,
+                    source: None,
                     destination: None,
                     observations: probe.observers.clone(),
                 });
+                Ok(())
             },
         ))
         .build()
@@ -590,9 +764,11 @@ fn spawn_hook_uses_the_actual_submitting_worker() {
         .join()
         .unwrap();
 
-    let submissions: Vec<_> = (0..2).map(|_| observations.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
-    assert!(submissions.contains(&(None, destination.id())));
-    assert!(submissions.contains(&(Some(destination.id()), target.id())));
+    // The outer task comes from the test thread, so the worker-neutral hook
+    // instance runs. The inner task comes from `destination`, so its instance runs.
+    let instances: Vec<_> = (0..2).map(|_| observations.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+    assert!(instances.contains(&None));
+    assert!(instances.contains(&Some(destination.id())));
     let relocated: Vec<_> = (0..2)
         .map(|_| observer_observations.recv_timeout(Duration::from_secs(5)).unwrap())
         .collect();
@@ -606,7 +782,7 @@ fn worker_originated_spawn_runs_the_complete_hook_lifecycle() {
     let enabled = Arc::new(AtomicBool::new(false));
     let lifecycle = Arc::new(Mutex::new(SpawnLifecycle::default()));
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(2))
+        .thread_pool(ThreadPool::new().async_workers(2))
         .on(HookFn::<TaskSpawn, _>::new(
             SpawnLifecycleProbe {
                 enabled: Arc::clone(&enabled),
@@ -614,15 +790,14 @@ fn worker_originated_spawn_runs_the_complete_hook_lifecycle() {
             },
             |event, probe| {
                 if !probe.enabled.load(Ordering::Acquire) {
-                    return;
+                    return Ok(());
                 }
                 {
                     let mut lifecycle = probe.lifecycle.lock().unwrap();
                     lifecycle.callback = Some(thread::current().id());
-                    lifecycle.source = event.origin().map(Thread::id);
-                    lifecycle.target = Some(event.target().id());
                 }
                 event.observe(LifecyclePoll(Arc::clone(&probe.lifecycle)));
+                Ok(())
             },
         ))
         .build()
@@ -657,16 +832,12 @@ fn worker_originated_spawn_runs_the_complete_hook_lifecycle() {
     assert_eq!(
         (
             lifecycle.callback,
-            lifecycle.source,
-            lifecycle.target,
             lifecycle.relocation,
             lifecycle.poll_starts.as_slice(),
             lifecycle.poll_ends.as_slice(),
         ),
         (
             Some(source.id()),
-            Some(source.id()),
-            Some(destination.id()),
             Some((Some(source.id()), destination.id())),
             [destination.id()].as_slice(),
             [(destination.id(), Poll::Ready(()))].as_slice(),
@@ -679,9 +850,10 @@ fn worker_originated_spawn_runs_the_complete_hook_lifecycle() {
 fn spawn_hook_runs_for_a_detached_scheduler() {
     let calls = Arc::new(AtomicUsize::new(0));
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(HookFn::<TaskSpawn, _>::new(PanicCount(Arc::clone(&calls)), |_, count| {
             count.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
         }))
         .build()
         .unwrap();
@@ -750,7 +922,7 @@ impl ThreadAware for TargetTaskData {
 
 #[test]
 fn detached_scheduler_relocates_and_starts_observer_before_factory() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(2)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
     let factory_created = Arc::new(AtomicBool::new(false));
     let relocation = Arc::new(Mutex::new(None));
     let began = Arc::new(AtomicBool::new(false));
@@ -766,13 +938,13 @@ fn detached_scheduler_relocates_and_starts_observer_before_factory() {
                     began: Arc::clone(&began),
                 },
                 |event, probe| {
-                    assert!(event.origin().is_none());
                     probe.factory_created.store(false, Ordering::Release);
                     event.observe(RelocatedPoll {
                         factory_created: Arc::clone(&probe.factory_created),
                         relocation: Arc::clone(&probe.relocation),
                         began: Arc::clone(&probe.began),
                     });
+                    Ok(())
                 },
             ));
             (cx.scheduler().clone(), destination)
@@ -804,6 +976,7 @@ fn detached_scheduler_relocates_and_starts_observer_before_factory() {
 struct LateSpawnProbe {
     calls: Arc<AtomicUsize>,
     destinations: Arc<Mutex<Vec<ThreadId>>>,
+    sources: SourceLog,
 }
 
 impl ThreadAware for LateSpawnProbe {
@@ -814,32 +987,37 @@ impl ThreadAware for LateSpawnProbe {
 
 #[test]
 fn control_registration_precedes_later_task_submissions() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(2)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
     let (control, scheduler) = runtime
         .scheduler()
         .block_on(async |cx| (cx.control().clone(), cx.scheduler().clone()))
         .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let destinations = Arc::new(Mutex::new(Vec::new()));
+    let sources = SourceLog::default();
 
     control.on(HookFn::<TaskSpawn, _>::new(
         LateSpawnProbe {
             calls: Arc::clone(&calls),
             destinations: Arc::clone(&destinations),
+            sources: Arc::clone(&sources),
         },
         |event, probe| {
-            assert!(event.origin().is_none());
             probe.calls.fetch_add(1, Ordering::SeqCst);
+            event.observe(SourceRecorder(Arc::clone(&probe.sources)));
+            Ok(())
         },
     ));
     let (initialized, initialization) = mpsc::channel();
-    control.on(HookFn::<WorkerSpawn, _>::new(
+    control.on(HookFn::<WorkerRun, _>::new(
         InitSignal {
             calls: PanicCount(Arc::new(AtomicUsize::new(0))),
             initialized,
         },
-        |_event, data| {
-            data.initialized.send(()).unwrap();
+        |event, data| {
+            _ = data.initialized.send(());
+            event.run();
+            Ok(())
         },
     ));
     for _ in 0..control.workers().len() {
@@ -856,6 +1034,7 @@ fn control_registration_precedes_later_task_submissions() {
 
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(destinations.lock().unwrap().iter().copied().collect::<HashSet<_>>().len(), 2);
+    assert_eq!(*sources.lock().unwrap(), [None, None]);
 
     control.shutdown();
     assert!(scheduler.spawn(async |_| {}).join().unwrap_err().is_shutdown());
@@ -865,7 +1044,7 @@ fn control_registration_precedes_later_task_submissions() {
 
 #[test]
 fn spawn_hook_registration_applies_before_local_spawn() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
 
     runtime
@@ -874,6 +1053,7 @@ fn spawn_hook_registration_applies_before_local_spawn() {
             cx.control()
                 .on(HookFn::<TaskSpawn, _>::new(PanicCount(Arc::clone(&calls)), |_, count| {
                     count.0.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
                 }));
             cx.scheduler().spawn(async |_| {}).await.unwrap();
         })
@@ -899,7 +1079,7 @@ impl ThreadAware for NestedSpawnRegistration {
 
 #[test]
 fn spawn_hook_can_register_another_spawn_hook() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let context = runtime.scheduler().block_on(async |cx| cx).unwrap();
     let outer_calls = Arc::new(AtomicUsize::new(0));
     let nested_calls = Arc::new(AtomicUsize::new(0));
@@ -918,9 +1098,11 @@ fn spawn_hook_can_register_another_spawn_hook() {
                     PanicCount(Arc::clone(&data.nested_calls)),
                     |_event, calls| {
                         calls.0.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
                     },
                 ));
             }
+            Ok(())
         },
     ));
 
@@ -1016,32 +1198,6 @@ impl ThreadAware for LocalRegistrationProbe {
     }
 }
 
-struct ShutdownDuringRegistration {
-    control: RuntimeControl,
-    original_dropped: Option<Arc<AtomicBool>>,
-}
-
-impl Clone for ShutdownDuringRegistration {
-    fn clone(&self) -> Self {
-        Self {
-            control: self.control.clone(),
-            original_dropped: None,
-        }
-    }
-}
-
-impl Drop for ShutdownDuringRegistration {
-    fn drop(&mut self) {
-        if let Some(original_dropped) = &self.original_dropped {
-            original_dropped.store(true, Ordering::SeqCst);
-        }
-    }
-}
-
-impl ThreadAware for ShutdownDuringRegistration {
-    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-}
-
 #[derive(Clone)]
 struct PanicProbe {
     count: Arc<AtomicUsize>,
@@ -1093,7 +1249,7 @@ async fn panic_with_payload(payload: u8) {
 fn panic_hook_covers_async_user_panics_only() {
     let count = Arc::new(AtomicUsize::new(0));
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(HookFn::<TaskPanic, _>::new(
             PanicProbe {
                 count: Arc::clone(&count),
@@ -1104,6 +1260,7 @@ fn panic_hook_covers_async_user_panics_only() {
                 assert_eq!(event.payload().downcast_ref::<&str>(), Some(&"async panic"));
                 data.count.fetch_add(1, Ordering::SeqCst);
                 event.set_ignore();
+                Ok(())
             },
         ))
         .build()
@@ -1133,11 +1290,12 @@ fn panic_hook_covers_async_user_panics_only() {
 #[test]
 fn panic_hook_selects_shutdown_from_the_payload() {
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(HookFn::<TaskPanic, _>::new((), |event, ()| {
             if event.payload().downcast_ref::<u32>() != Some(&2) {
                 event.set_ignore();
             }
+            Ok(())
         }))
         .build()
         .unwrap();
@@ -1165,7 +1323,7 @@ fn panic_hook_selects_shutdown_from_the_payload() {
 
 #[test]
 fn control_appends_panic_hooks_in_registration_order() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let control = support::runtime_control(&runtime);
 
     let order = SharedLog(Arc::new(Mutex::new(Vec::new())));
@@ -1178,6 +1336,7 @@ fn control_appends_panic_hooks_in_registration_order() {
         |event, data| {
             data.log.push("ignore");
             event.set_ignore();
+            Ok(())
         },
     ));
     installation.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1202,6 +1361,7 @@ fn control_appends_panic_hooks_in_registration_order() {
         |event, data| {
             data.log.push("shutdown");
             event.set_shutdown();
+            Ok(())
         },
     ));
     installation.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1219,7 +1379,7 @@ fn control_appends_panic_hooks_in_registration_order() {
 
 #[test]
 fn control_registration_applies_before_local_spawn() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
 
     runtime
@@ -1229,6 +1389,7 @@ fn control_registration_applies_before_local_spawn() {
             cx.control()
                 .on(HookFn::<TaskPanic, _>::new(PanicCount(Arc::clone(&calls)), |_event, data| {
                     data.0.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
                 }));
             let panic = cx.scheduler().spawn(async |_| panic!("local panic")).await.unwrap_err();
             assert!(panic.is_panic());
@@ -1242,7 +1403,7 @@ fn control_registration_applies_before_local_spawn() {
 
 #[test]
 fn local_registration_clones_once_and_relocates_from_the_current_worker() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let clones = Arc::new(AtomicUsize::new(0));
     let (relocated, relocation) = mpsc::channel();
 
@@ -1255,7 +1416,7 @@ fn local_registration_clones_once_and_relocates_from_the_current_worker() {
                     clones: Arc::clone(&clones),
                     relocated,
                 },
-                |_event, _data| {},
+                |_event, _data| Ok(()),
             ));
             assert_eq!(clones.load(Ordering::SeqCst), 1);
             source
@@ -1267,29 +1428,8 @@ fn local_registration_clones_once_and_relocates_from_the_current_worker() {
 }
 
 #[test]
-fn local_worker_spawn_retains_original_before_callback_starts_shutdown() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
-    let original_dropped = Arc::new(AtomicBool::new(false));
-
-    let result = runtime.scheduler().block_on(async |cx| {
-        cx.control().on(HookFn::<WorkerSpawn, _>::new(
-            ShutdownDuringRegistration {
-                control: cx.control().clone(),
-                original_dropped: Some(Arc::clone(&original_dropped)),
-            },
-            |_event, data| data.control.shutdown(),
-        ));
-        assert!(!original_dropped.load(Ordering::SeqCst));
-    });
-
-    result.unwrap();
-    runtime.stop().unwrap();
-    assert!(original_dropped.load(Ordering::SeqCst));
-}
-
-#[test]
 fn worker_registration_relocates_and_runs_on_every_worker() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(2)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
     let (installed, installations) = mpsc::channel();
     let (observed, observations) = mpsc::channel();
 
@@ -1319,6 +1459,7 @@ fn worker_registration_relocates_and_runs_on_every_worker() {
                         "the test retains the observation receiver until both callbacks run"
                     );
                     event.set_ignore();
+                    Ok(())
                 },
             ));
             (workers, source, cx.scheduler().clone())
@@ -1353,16 +1494,18 @@ fn worker_registration_relocates_and_runs_on_every_worker() {
 fn panic_callbacks_share_one_borrowed_event() {
     let addresses = EventAddresses(Arc::new(Mutex::new(Vec::new())));
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(HookFn::<TaskPanic, _>::new(addresses.clone(), |event, data| {
             let address = std::ptr::from_mut(event).addr();
             data.0.lock().unwrap().push(address);
             event.set_ignore();
+            Ok(())
         }))
         .on(HookFn::<TaskPanic, _>::new(addresses.clone(), |event, data| {
             let address = std::ptr::from_mut(event).addr();
             data.0.lock().unwrap().push(address);
             event.set_ignore();
+            Ok(())
         }))
         .build()
         .unwrap();
@@ -1383,20 +1526,22 @@ fn panic_callbacks_share_one_borrowed_event() {
 }
 
 #[test]
-fn control_worker_spawn_runs_once_on_every_worker() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(2)).build().unwrap();
+fn control_worker_run_runs_on_every_worker() {
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
     let control = runtime.scheduler().block_on(async |cx| cx.control().clone()).unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let (initialized, initialization) = mpsc::channel();
 
-    control.on(HookFn::<WorkerSpawn, _>::new(
+    control.on(HookFn::<WorkerRun, _>::new(
         InitSignal {
             calls: PanicCount(Arc::clone(&calls)),
             initialized,
         },
-        |_event, data| {
+        |event, data| {
             data.calls.0.fetch_add(1, Ordering::SeqCst);
-            data.initialized.send(()).unwrap();
+            _ = data.initialized.send(());
+            event.run();
+            Ok(())
         },
     ));
     for _ in 0..control.workers().len() {
@@ -1415,7 +1560,7 @@ struct RetainedContext {
 
 impl Drop for RetainedContext {
     fn drop(&mut self) {
-        self.context.control().on(HookFn::<WorkerSpawn, _>::new((), |_event, ()| {}));
+        self.context.control().on(HookFn::<WorkerRun, _>::new((), |_event, ()| Ok(())));
     }
 }
 
@@ -1456,20 +1601,20 @@ impl ThreadAware for BlockingDrop {
 }
 
 #[test]
-fn retained_worker_spawn_data_is_released_during_shutdown() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+fn retained_worker_run_data_is_released_during_shutdown() {
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let lifetime = Arc::new(());
     let weak = Arc::downgrade(&lifetime);
 
     runtime
         .scheduler()
         .block_on(async move |cx| {
-            cx.control().on(HookFn::<WorkerSpawn, _>::new(
+            cx.control().on(HookFn::<WorkerRun, _>::new(
                 RetainedContext {
                     context: cx.clone(),
                     _lifetime: lifetime,
                 },
-                |_event, _data| {},
+                |_event, _data| Ok(()),
             ));
         })
         .unwrap();
@@ -1481,19 +1626,19 @@ fn retained_worker_spawn_data_is_released_during_shutdown() {
 
 #[test]
 fn shutdown_does_not_drop_retained_hook_data() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let (started, drop_started) = mpsc::channel();
     let (release, released) = mpsc::channel();
     let control = runtime
         .scheduler()
         .block_on(async move |cx| {
-            cx.control().on(HookFn::<WorkerSpawn, _>::new(
+            cx.control().on(HookFn::<WorkerRun, _>::new(
                 BlockingDrop {
                     retained: true,
                     started,
                     release: Arc::new(Mutex::new(released)),
                 },
-                |_event, _data| {},
+                |_event, _data| Ok(()),
             ));
             cx.control().clone()
         })
@@ -1512,12 +1657,12 @@ fn shutdown_does_not_drop_retained_hook_data() {
 
 #[test]
 fn control_ignores_registration_after_shutdown_starts() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let control = support::runtime_control(&runtime);
     let clones = Arc::new(AtomicUsize::new(0));
 
     control.shutdown();
-    control.on(HookFn::<TaskPanic, _>::new(CloneCount(Arc::clone(&clones)), |_event, _data| {}));
+    control.on(HookFn::<TaskPanic, _>::new(CloneCount(Arc::clone(&clones)), |_event, _data| Ok(())));
 
     assert_eq!(clones.load(Ordering::SeqCst), 0);
     runtime.stop().unwrap();
@@ -1543,7 +1688,7 @@ fn control_clones_nonretained_hook_data_for_each_worker() {
         fn relocate(&mut self, _: Option<&Thread>, _: &Thread) {}
     }
 
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let control = support::runtime_control(&runtime);
     let clones = Arc::new(AtomicUsize::new(0));
     let original = Arc::new(());
@@ -1554,10 +1699,348 @@ fn control_clones_nonretained_hook_data_for_each_worker() {
             clone_count: CloneCount(Arc::clone(&clones)),
             _original: Some(original),
         },
-        |_event, _data| {},
+        |_event, _data| Ok(()),
     ));
 
     assert_eq!(clones.load(Ordering::SeqCst), 1);
-    assert!(original_lifetime.upgrade().is_none());
+    // The runtime keeps the original for threads that attach later, until it stops.
+    assert!(original_lifetime.upgrade().is_some());
     runtime.stop().unwrap();
+    assert!(original_lifetime.upgrade().is_none());
+}
+
+thread_local! {
+    /// The `WorkerRun` hooks whose callbacks are running on this thread, outermost first.
+    static RUN_SCOPES: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Identifies a `WorkerRun` hook in `RUN_SCOPES`.
+#[derive(Clone)]
+struct ScopeId(u32);
+
+impl ThreadAware for ScopeId {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "a hook callback returns a Result")]
+fn enter_scope(event: &mut WorkerRun<'_>, id: &ScopeId) -> Result<(), ThreadError> {
+    assert_eq!(event.thread().id(), thread::current().id());
+    RUN_SCOPES.with_borrow_mut(|scopes| scopes.push(id.0));
+    event.run();
+    RUN_SCOPES.with_borrow_mut(Vec::pop);
+    Ok(())
+}
+
+fn run_scopes() -> Vec<u32> {
+    RUN_SCOPES.with_borrow(Clone::clone)
+}
+
+/// Returns `Pending` once and wakes itself, so that the caller continues in a later worker cycle.
+async fn yield_once() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+}
+
+#[test]
+fn worker_run_hooks_wrap_the_run_of_a_worker_in_registration_order() {
+    let (runtime, registry) = build_attachable(
+        Runtime::builder()
+            .on(HookFn::<WorkerRun, _>::new(ScopeId(1), enter_scope))
+            .on(HookFn::<WorkerRun, _>::new(ScopeId(2), enter_scope)),
+        ThreadPool::new(),
+    );
+    let (attached_tx, attached) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        let worker = registry.attach_worker().unwrap();
+        attached_tx.send(worker.context().scheduler().clone()).unwrap();
+        worker.run();
+        run_scopes()
+    });
+    let scheduler = attached.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let in_task = scheduler.spawn(async |_| run_scopes()).join().unwrap();
+
+    assert_eq!(in_task, vec![1, 2]);
+    // The thread of the default pool runs its tasks inside the same hooks.
+    assert_eq!(runtime.scheduler().block_on(async |_| run_scopes()).unwrap(), vec![1, 2]);
+    runtime.stop().unwrap();
+    // The callbacks end when `run` returns.
+    assert_eq!(thread.join().unwrap(), Vec::<u32>::new());
+}
+
+thread_local! {
+    /// The `WorkerRun` callbacks on this thread that returned without running the worker.
+    static CALLBACKS_WITHOUT_RUN: Cell<usize> = const { Cell::new(0) };
+}
+
+#[test]
+fn a_worker_runs_after_a_worker_run_callback_that_does_not_run_it() {
+    let (runtime, registry) = build_attachable(
+        Runtime::builder().on(HookFn::<WorkerRun, _>::new((), |_scope, ()| {
+            CALLBACKS_WITHOUT_RUN.set(CALLBACKS_WITHOUT_RUN.get() + 1);
+            Ok(())
+        })),
+        ThreadPool::new(),
+    );
+    let worker = registry.attach_worker().unwrap();
+    let task = worker.context().scheduler().spawn(async |_| 7);
+    let stopper = thread::spawn(move || {
+        let value = task.join();
+        runtime.stop().unwrap();
+        value
+    });
+
+    worker.run();
+
+    assert_eq!((stopper.join().unwrap().unwrap(), CALLBACKS_WITHOUT_RUN.get()), (7, 1));
+}
+
+/// Records the `WorkerRun` scopes that are active on the thread that drops it.
+struct RecordScopesOnDrop(Arc<Mutex<Option<Vec<u32>>>>);
+
+impl Drop for RecordScopesOnDrop {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = Some(run_scopes());
+    }
+}
+
+#[test]
+fn a_worker_drops_its_tasks_inside_its_worker_run_hooks_at_shutdown() {
+    let (runtime, registry) = build_attachable(
+        Runtime::builder().on(HookFn::<WorkerRun, _>::new(ScopeId(1), enter_scope)),
+        ThreadPool::new(),
+    );
+    let (cx, thread) = support::spawn_worker(&registry);
+    let recorded = Arc::new(Mutex::new(None));
+    let probe = RecordScopesOnDrop(Arc::clone(&recorded));
+    let (started_tx, started) = mpsc::channel();
+    let pending = cx.scheduler().spawn(move |_| async move {
+        let _probe = probe;
+        started_tx.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    runtime.stop().unwrap();
+    thread.join().unwrap();
+
+    assert!(pending.join().unwrap_err().is_shutdown());
+    assert_eq!(*recorded.lock().unwrap(), Some(vec![1]));
+}
+
+#[test]
+fn a_worker_run_hook_registered_while_workers_run_applies_from_their_next_cycle() {
+    let (runtime, registry) = attachable_runtime();
+
+    // A task registers the hook on its own worker, and runs inside it after it yields.
+    let from_task = runtime
+        .scheduler()
+        .block_on(async |cx| {
+            cx.control().on(HookFn::<WorkerRun, _>::new(ScopeId(1), enter_scope));
+            let before = run_scopes();
+            yield_once().await;
+            (before, run_scopes())
+        })
+        .unwrap();
+    // A registration from outside the runtime reaches the running workers.
+    support::runtime_control(&runtime).on(HookFn::<WorkerRun, _>::new(ScopeId(2), enter_scope));
+    let from_outside = runtime
+        .scheduler()
+        .block_on(async |_| {
+            yield_once().await;
+            run_scopes()
+        })
+        .unwrap();
+    // A thread that attaches later runs inside all hooks, and its task can add one.
+    let (cx, thread) = support::spawn_worker(&registry);
+    let from_attached = cx
+        .scheduler()
+        .spawn(async |cx| {
+            let before = run_scopes();
+            cx.control().on(HookFn::<WorkerRun, _>::new(ScopeId(3), enter_scope));
+            yield_once().await;
+            (before, run_scopes())
+        })
+        .join()
+        .unwrap();
+
+    assert_eq!(from_task, (vec![], vec![1]));
+    assert_eq!(from_outside, vec![1, 2]);
+    assert_eq!(from_attached, (vec![1, 2], vec![1, 2, 3]));
+    runtime.stop().unwrap();
+    thread.join().unwrap();
+}
+
+#[test]
+fn a_worker_run_error_before_run_stops_the_runtime_with_that_error() {
+    let runtime = Runtime::builder()
+        .on(HookFn::<WorkerRun, _>::new((), |_event, ()| Err(ThreadError::new("setup failed"))))
+        .build()
+        .unwrap();
+
+    runtime.scheduler().block_on(async |_| 42).unwrap_err();
+    assert_eq!(runtime.stop().unwrap_err().to_string(), "setup failed");
+}
+
+#[test]
+fn a_worker_run_error_after_run_is_reported_also_after_a_requested_stop() {
+    let runtime = Runtime::builder()
+        .on(HookFn::<WorkerRun, _>::new((), |event, ()| {
+            event.run();
+            Err(ThreadError::new("cleanup failed"))
+        }))
+        .build()
+        .unwrap();
+
+    assert_eq!(runtime.scheduler().block_on(async |_| 42).unwrap(), 42);
+    assert_eq!(runtime.stop().unwrap_err().to_string(), "cleanup failed");
+}
+
+#[test]
+fn an_inner_worker_run_error_ends_the_outer_callback_and_stops_the_runtime() {
+    let (outer_ended, outer_end) = mpsc::channel();
+    let runtime = Runtime::builder()
+        .on(HookFn::<WorkerRun, _>::new(thread_aware::Unaware(outer_ended), |event, ended| {
+            event.run();
+            ended.0.send(()).unwrap();
+            Ok(())
+        }))
+        .on(HookFn::<WorkerRun, _>::new((), |_event, ()| {
+            Err(ThreadError::new("inner setup failed"))
+        }))
+        .build()
+        .unwrap();
+
+    outer_end.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(runtime.stop().unwrap_err().to_string(), "inner setup failed");
+}
+
+#[derive(Clone)]
+struct SpawnCount(Arc<AtomicUsize>);
+
+impl ThreadAware for SpawnCount {
+    fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
+}
+
+#[test]
+fn a_task_spawn_error_rejects_the_task_skips_later_hooks_and_stops_the_runtime() {
+    let later_calls = Arc::new(AtomicUsize::new(0));
+    let runtime = Runtime::builder()
+        .on(HookFn::<TaskSpawn, _>::new((), |_event, ()| Err(ThreadError::new("spawn refused"))))
+        .on(HookFn::<TaskSpawn, _>::new(
+            SpawnCount(Arc::clone(&later_calls)),
+            |_event, calls| {
+                calls.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        ))
+        .build()
+        .unwrap();
+
+    let error = runtime.scheduler().spawn_anywhere((), |_, ()| async { 42 }).join().unwrap_err();
+
+    assert!(error.is_shutdown());
+    assert_eq!(later_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.stop().unwrap_err().to_string(), "spawn refused");
+}
+
+#[test]
+fn a_task_spawn_error_on_a_worker_rejects_the_task_and_stops_the_runtime() {
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(HookFn::<TaskSpawn, _>::new(
+            SpawnCount(Arc::new(AtomicUsize::new(0))),
+            |_event, spawns| {
+                // The root task of `block_on` starts, and its child is refused.
+                if spawns.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(())
+                } else {
+                    Err(ThreadError::new("spawn refused"))
+                }
+            },
+        ))
+        .build()
+        .unwrap();
+
+    let child = runtime
+        .scheduler()
+        .block_on(async |cx| cx.scheduler().spawn(async |_| 42).await)
+        .unwrap();
+
+    assert!(child.unwrap_err().is_shutdown());
+    assert_eq!(runtime.stop().unwrap_err().to_string(), "spawn refused");
+}
+
+/// Builds a runtime whose `TaskSpawn` hook refuses tasks once the test arms it, and calls `submit`
+/// with the scheduler of its worker. This thread is not a worker, so each task leaves the thread.
+fn assert_a_task_spawn_error_rejects(submit: impl FnOnce(&Scheduler, &Thread) -> JoinHandle<i32>) {
+    let armed = Arc::new(AtomicBool::new(false));
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(HookFn::<TaskSpawn, _>::new(
+            thread_aware::Unaware(Arc::clone(&armed)),
+            |_event, armed| {
+                if armed.0.load(Ordering::SeqCst) {
+                    Err(ThreadError::new("spawn refused"))
+                } else {
+                    Ok(())
+                }
+            },
+        ))
+        .build()
+        .unwrap();
+    let (scheduler, worker) = runtime
+        .scheduler()
+        .block_on(async |cx| (cx.scheduler().clone(), cx.thread().clone()))
+        .unwrap();
+    armed.store(true, Ordering::SeqCst);
+
+    let error = submit(&scheduler, &worker).join().unwrap_err();
+
+    assert!(error.is_shutdown());
+    assert_eq!(runtime.stop().unwrap_err().to_string(), "spawn refused");
+}
+
+#[test]
+fn a_task_spawn_error_rejects_a_task_that_a_scheduler_sends_to_its_worker() {
+    assert_a_task_spawn_error_rejects(|scheduler, _| scheduler.spawn(async |_| 42));
+}
+
+#[test]
+fn a_task_spawn_error_rejects_a_task_that_a_scheduler_gives_to_the_pool() {
+    assert_a_task_spawn_error_rejects(|scheduler, _| scheduler.spawn_anywhere((), |()| async { 42 }));
+}
+
+#[test]
+fn a_task_spawn_error_rejects_a_task_that_a_scheduler_sends_to_a_named_worker() {
+    assert_a_task_spawn_error_rejects(|scheduler, worker| scheduler.spawn_at(worker, (), |()| async { 42 }));
+}
+
+#[test]
+fn a_task_panic_error_stops_the_runtime_with_that_error_also_after_an_ignore() {
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .on(TaskPanic::ignore())
+        .on(HookFn::<TaskPanic, _>::new((), |_event, ()| {
+            Err(ThreadError::new("panic report failed"))
+        }))
+        .build()
+        .unwrap();
+
+    let error = runtime
+        .scheduler()
+        .spawn_anywhere((), |_, ()| async { std::panic::panic_any(1_u32) })
+        .join()
+        .unwrap_err();
+
+    assert!(error.is_panic());
+    assert_eq!(runtime.stop().unwrap_err().to_string(), "panic report failed");
 }

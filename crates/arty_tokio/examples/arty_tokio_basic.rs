@@ -8,7 +8,7 @@ use arty_tokio::TokioCompatExt as _;
 
 #[arty::main]
 async fn main(cx: Context) {
-    cx.control().tokio_compat();
+    cx.control().tokio_compat().await;
 
     let value = tokio::spawn(async { 42 }).await.expect("Tokio task must complete");
     println!("Tokio returned {value}");

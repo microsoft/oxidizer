@@ -16,11 +16,12 @@ thread_local! {
 #[derive(Debug)]
 pub(crate) struct LocalWorker {
     pool: PoolIdentity,
-    monitoring: seismograph_runtime::blocking::Worker,
+    /// `None` if the thread started after runtime monitoring stopped.
+    monitoring: Option<seismograph_runtime::blocking::Worker>,
 }
 
 impl LocalWorker {
-    pub(crate) fn install(pool: PoolIdentity, monitoring: seismograph_runtime::blocking::Worker) {
+    pub(crate) fn install(pool: PoolIdentity, monitoring: Option<seismograph_runtime::blocking::Worker>) {
         worker::WorkerMarker::attach();
         CURRENT.with_borrow_mut(|current| {
             assert!(current.is_none(), "a blocking local worker is already attached to this thread");
@@ -33,7 +34,9 @@ impl LocalWorker {
         CURRENT
             .try_with(|current| {
                 let current = current.borrow();
-                run.take().expect("the local-worker callback is invoked exactly once")(current.as_ref().map(|current| &current.monitoring))
+                run.take().expect("the local-worker callback is invoked exactly once")(
+                    current.as_ref().and_then(|current| current.monitoring.as_ref()),
+                )
             })
             .unwrap_or_else(|_| run.take().expect("the local-worker callback is invoked exactly once")(None))
     }

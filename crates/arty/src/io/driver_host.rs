@@ -44,7 +44,8 @@ impl RuntimeDriverHost {
         )
     }
 
-    pub(crate) fn uninstall() -> Self {
+    /// Removes the host of the current worker. Returns `None` after thread exit destroyed it.
+    pub(crate) fn uninstall() -> Option<Self> {
         LocalWorker::uninstall_driver_host()
     }
 
@@ -199,7 +200,7 @@ mod tests {
     fn uninstall_removes_current_host() {
         let (runtime, thread, mut host) = host();
 
-        let uninstalled = RuntimeDriverHost::uninstall();
+        let uninstalled = RuntimeDriverHost::uninstall().unwrap();
         host.installed = false;
 
         assert!(RuntimeDriverHost::with_current(&runtime, &thread, |_| ()).is_none());

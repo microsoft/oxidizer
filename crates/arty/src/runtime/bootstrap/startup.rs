@@ -2,152 +2,112 @@
 // Licensed under the MIT License.
 
 use arty_io_host::IoRuntime;
-use many_cpus::{ProcessorSet, SystemHardware};
-use nonempty::NonEmpty;
 use thread_aware::ThreadBuilder;
 use tick::runtime::InactiveClock;
 
-use crate::runtime::config::RuntimeConfig;
+use crate::runtime::available_processors;
+use crate::runtime::config::{PoolChoice, RuntimeConfig};
 use crate::runtime::dispatch::{DispatcherClient, DispatcherCore};
 use crate::runtime::error::Error;
 use crate::runtime::handle::Runtime;
 use crate::runtime::monitoring::Monitoring;
 use crate::runtime::shutdown::Shutdown;
-use crate::runtime::worker::{WorkerJoiner, asynchronous};
+use crate::runtime::threads::{BlockingSetup, SharedPool, WorkerServices};
 
-pub(crate) fn build(processor_config: RuntimeConfig, clock: &InactiveClock, thread_builder: &ThreadBuilder) -> Result<Runtime, Error> {
-    let available = available_processors();
-    build_with_processors(processor_config, clock, thread_builder, &available)
-}
-
-fn build_with_processors(
-    processor_config: RuntimeConfig,
-    clock: &InactiveClock,
-    thread_builder: &ThreadBuilder,
-    available: &ProcessorSet,
-) -> Result<Runtime, Error> {
-    let prepared = prepare_workers(
-        processor_config,
-        clock,
-        thread_builder,
-        available,
-        |name| std::env::var(name).ok(),
-        asynchronous::start,
-    )?;
-    let workers = prepared.workers;
-
-    let dispatcher = DispatcherCore::new(
-        NonEmpty::from_vec(workers.iter().map(|worker| worker.endpoint().clone()).collect())
-            .expect("the number is either hardcoded or validated in the builder, so can never be zero"),
-        prepared.shutdown,
-        prepared.hook_registrations,
-        Some(prepared.monitoring),
-    );
-    let dispatcher_client = DispatcherClient::new(dispatcher);
-    let mut join_handles = Vec::with_capacity(workers.len());
-    for worker in workers {
-        join_handles.push(worker.activate(dispatcher_client.clone()));
-    }
-    let worker_joiner = WorkerJoiner::new(join_handles);
-    Ok(Runtime::with_dispatcher(dispatcher_client, worker_joiner))
-}
-
-struct PreparedWorkers<W> {
-    workers: Vec<W>,
-    shutdown: Shutdown,
-    hook_registrations: Vec<crate::runtime::hook::HookRegistration>,
-    monitoring: Monitoring,
-}
-
-fn prepare_workers<W>(
-    processor_config: RuntimeConfig,
-    clock: &InactiveClock,
-    thread_builder: &ThreadBuilder,
-    available: &ProcessorSet,
-    environment: impl FnOnce(&str) -> Option<String>,
-    mut start: impl FnMut(asynchronous::StartOptions) -> W,
-) -> Result<PreparedWorkers<W>, Error> {
-    processor_config.name.validate()?;
-    let processors = processor_config.workers_policy.select(available)?;
-
-    let worker_count = processors.len();
-    let mut workers = Vec::with_capacity(worker_count);
-    let monitoring = Monitoring::from_config(&processor_config, worker_count)?;
+pub(crate) fn build(config: RuntimeConfig, clock: &InactiveClock) -> Result<Runtime, Error> {
+    config.name.validate()?;
+    let configured_workers = match &config.pool {
+        // Monitoring reports the worker count of a `ThreadPool`.
+        PoolChoice::Default(pool) => pool.async_worker_count().placements(&available_processors()).len(),
+        PoolChoice::Custom(_) => 0,
+    };
+    let monitored = config.monitor_policy.is_enabled();
+    let monitoring = Monitoring::from_config(&config, configured_workers)?;
     let RuntimeConfig {
         name,
-        stack_size,
-        blocking_pool_policy,
+        pool,
         hook_registrations,
         ..
-    } = processor_config;
-
-    // Respect the RUST_MIN_STACK environment variable if set and larger than the configured stack size.
-    let stack_size = select_stack_size(stack_size, environment);
+    } = config;
+    let late_workers = monitoring.late_workers().clone();
+    let (pool, blocking) = match pool {
+        PoolChoice::Default(pool) => {
+            let blocking = BlockingSetup::Builtin(pool.blocking_config().pool(name.clone(), late_workers.clone()));
+            (std::sync::Arc::new(SharedPool::new(Box::new(pool))), blocking)
+        }
+        PoolChoice::Custom(pool) => {
+            let pool = std::sync::Arc::new(SharedPool::new(pool));
+            (std::sync::Arc::clone(&pool), BlockingSetup::Custom(pool))
+        }
+    };
+    // Without monitoring, the threads of an application pool do not register.
+    if
+    // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Without monitoring, the threads register with a disabled diagnostics runtime, which reports nothing, so only the cost differs.")]
+    monitored {
+        blocking.enable_monitoring(&late_workers);
+    }
     let hook_registrations = hook_registrations.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     let shutdown = Shutdown::default();
-    let io_runtime = IoRuntime::new(observed::Sink::noop());
-    let blocking_pools = blocking_pool_policy.into_pools(name.clone())?;
-
-    for (worker_index, processor) in processors.into_iter().enumerate() {
-        workers.push(start(asynchronous::StartOptions {
-            stack_size,
-            inactive_clock: clock.clone(),
-            processor,
-            runtime_name: name.clone(),
-            worker_index,
-            thread_builder: thread_builder.clone(),
-            blocking_pools: blocking_pools.clone(),
-            shutdown: shutdown.clone(),
-            io_runtime: io_runtime.clone(),
-            hook_registrations: hook_registrations.clone(),
-        }));
-    }
-
-    Ok(PreparedWorkers {
-        workers,
+    // `RuntimeScheduler` submits blocking jobs through this worker, without an async worker.
+    let runtime_blocking = blocking.worker(&shutdown, None, monitoring.runtime());
+    let services = WorkerServices {
+        name,
+        clock: clock.clone(),
+        io_runtime: IoRuntime::new(observed::Sink::noop()),
+        blocking,
+    };
+    let core = DispatcherCore::empty(
+        ThreadBuilder::default(),
         shutdown,
         hook_registrations,
-        monitoring,
-    })
-}
-
-fn select_stack_size(configured: std::num::NonZeroUsize, environment: impl FnOnce(&str) -> Option<String>) -> usize {
-    configured
-        .get()
-        // #[gamma::skip(literal.int_increment, reason = "configured is NonZeroUsize, so max(configured, 0) and max(configured, 1) coincide.")]
-        .max(environment("RUST_MIN_STACK").unwrap_or_default().parse().unwrap_or(0))
-}
-
-fn available_processors() -> ProcessorSet {
-    #[cfg(all(miri, any(test, feature = "test-util")))]
-    {
-        use std::num::NonZeroUsize;
-        SystemHardware::fake(many_cpus::fake::HardwareBuilder::from_counts(
-            NonZeroUsize::new(6).expect("six is nonzero"),
-            NonZeroUsize::new(2).expect("two is nonzero"),
-        ))
-        .processors()
-    }
-    #[cfg(not(all(miri, any(test, feature = "test-util"))))]
-    {
-        SystemHardware::current().processors()
+        Some(monitoring),
+        runtime_blocking,
+        services,
+        std::sync::Arc::clone(&pool),
+    );
+    let dispatcher = DispatcherClient::new(core);
+    let runtime = Runtime::with_dispatcher(dispatcher);
+    match pool.start(runtime.registry()) {
+        Ok(()) => Ok(runtime),
+        // Dropping the runtime stops the workers that attached and releases the
+        // thread pool before the error returns.
+        Err(error) => Err(error.into_runtime_error()),
     }
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-// The public builder cannot inject the fake processor topology used by these startup checks.
+// The public builder cannot inject monitor I/O failures.
 mod tests {
-    use std::collections::HashSet;
-    use std::num::NonZero;
-    use std::sync::Arc as StdArc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::task::Waker;
-    use std::thread;
-    use std::thread::ThreadId;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::runtime::policy::MonitorPolicy;
+    use crate::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
+
+    /// Records whether the runtime started it.
+    struct Started(Arc<AtomicBool>);
+
+    impl Pool for Started {
+        fn start(&self, _: &ThreadRegistry) -> Result<(), ThreadError> {
+            self.0.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn submit_remote(&self, _task: RemoteTask) {}
+
+        fn request_remote(&self, _request: &WorkRequest<'_>) -> Option<RemoteTask> {
+            None
+        }
+
+        fn execute_blocking(&self, task: BlockingTask) {
+            task.run();
+        }
+    }
 
     #[test]
-    fn monitor_start_failure_returns_before_starting_async_workers() {
+    fn monitor_start_failure_returns_before_starting_the_thread_pool() {
         use seismograph_protocol::io::{IoOperation, MonitorIo};
 
         let (io, control) = MonitorIo::new_mocked();
@@ -155,282 +115,24 @@ mod tests {
             IoOperation::CreateDirectory,
             std::io::Error::other("runtime monitor startup failed"),
         );
-        let started = std::cell::Cell::new(false);
-        let hardware = fake_hardware(1);
+        let started = Arc::new(AtomicBool::new(false));
         let result = crate::runtime::monitoring::Monitoring::with_test_io(io, || {
-            prepare_workers(
+            build(
                 RuntimeConfig {
-                    name: crate::runtime::config::RuntimeName::default(),
-                    workers_policy: WorkersPolicy::exactly(1),
-                    stack_size: NonZero::new(16_384).unwrap(),
-                    blocking_pool_policy: BlockingPoolPolicy::shared(),
+                    pool: PoolChoice::Custom(Box::new(Started(Arc::clone(&started)))),
                     monitor_policy: MonitorPolicy::enabled(),
-                    hook_registrations: std::sync::Mutex::new(Vec::new()),
+                    ..RuntimeConfig::default()
                 },
                 &InactiveClock::new_isolated(),
-                &ThreadBuilder::default(),
-                &hardware.processors(),
-                |_| None,
-                |_| started.set(true),
             )
         });
 
         let error = result.err().unwrap();
-        assert!(!started.get());
+        assert!(!started.load(Ordering::SeqCst));
         let mut source: &dyn std::error::Error = &error;
         while let Some(inner) = source.source() {
             source = inner;
         }
         assert_eq!(source.to_string(), "runtime monitor startup failed");
-    }
-
-    #[test]
-    fn startup_passes_the_selected_stack_size_to_each_native_worker_request() {
-        let hardware = many_cpus::SystemHardware::fake(HardwareBuilder::from_counts(NonZero::new(2).unwrap(), NonZero::new(1).unwrap()));
-        for environment in [None, Some("32769")] {
-            let prepared = prepare_workers(
-                RuntimeConfig {
-                    name: crate::runtime::config::RuntimeName::default(),
-                    workers_policy: WorkersPolicy::at_most(2),
-                    stack_size: NonZero::new(16_385).unwrap(),
-                    blocking_pool_policy: BlockingPoolPolicy::shared(),
-                    monitor_policy: MonitorPolicy::default(),
-                    hook_registrations: std::sync::Mutex::new(Vec::new()),
-                },
-                &InactiveClock::new_isolated(),
-                &ThreadBuilder::default(),
-                &hardware.processors(),
-                |name| {
-                    assert_eq!(name, "RUST_MIN_STACK");
-                    environment.map(str::to_owned)
-                },
-                |request| request,
-            )
-            .unwrap();
-            let requests = prepared.workers;
-            let shutdown = prepared.shutdown;
-            assert_eq!(requests.len(), 2);
-            assert!(
-                requests
-                    .iter()
-                    .all(|request| request.stack_size == if environment.is_some() { 32_769 } else { 16_385 })
-            );
-            assert!(matches!(shutdown.state(), crate::runtime::shutdown::ShutdownState::Running));
-        }
-    }
-
-    #[test]
-    fn stack_selection_uses_the_named_environment_lower_bound() {
-        let configured = NonZero::new(16_384).unwrap();
-        for (environment, expected) in [
-            (None, 16_384),
-            (Some(""), 16_384),
-            (Some("invalid"), 16_384),
-            (Some("1"), 16_384),
-            (Some("32768"), 32_768),
-            (Some("99999999999999999999999999999999999999"), 16_384),
-        ] {
-            assert_eq!(
-                super::select_stack_size(configured, |name| {
-                    assert_eq!(name, "RUST_MIN_STACK");
-                    environment.map(str::to_owned)
-                }),
-                expected
-            );
-        }
-    }
-
-    use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, IoContext};
-    use many_cpus::fake::HardwareBuilder;
-    use performables::arc::{Arc, PerThread};
-    use thread_aware::{Thread, ThreadAware};
-
-    use super::*;
-    use crate::runtime::policy::{BlockingPoolPolicy, MonitorPolicy, WorkersPolicy};
-
-    thread_local! {
-        static WORKER_LOCAL_CALLS: AtomicUsize = const { AtomicUsize::new(0) };
-    }
-
-    #[derive(Clone)]
-    struct DriverCounts {
-        initialized: StdArc<AtomicUsize>,
-        stopped: StdArc<AtomicUsize>,
-    }
-
-    impl ThreadAware for DriverCounts {
-        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-    }
-
-    #[derive(Clone)]
-    struct HardwareProbe(SystemHardware);
-
-    impl ThreadAware for HardwareProbe {
-        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-    }
-
-    #[derive(Clone)]
-    struct TestContext {
-        counts: DriverCounts,
-    }
-
-    impl ThreadAware for TestContext {
-        fn relocate(&mut self, _source: Option<&Thread>, _destination: &Thread) {}
-    }
-
-    impl IoContext for TestContext {
-        type ContextOptions = DriverCounts;
-        type Driver = TestDriver;
-
-        fn new(options: Self::ContextOptions) -> Self {
-            Self { counts: options }
-        }
-
-        fn driver(&mut self, _options: DriverOptions) -> Result<Self::Driver, DriverError> {
-            self.counts.initialized.fetch_add(1, Ordering::SeqCst);
-            Ok(TestDriver {
-                stopped: StdArc::clone(&self.counts.stopped),
-            })
-        }
-    }
-
-    struct TestDriver {
-        stopped: StdArc<AtomicUsize>,
-    }
-
-    impl Driver for TestDriver {
-        fn waker(&self) -> Waker {
-            Waker::noop().clone()
-        }
-
-        fn execute_cycle(&mut self, _cycle: &mut Cycle) -> Result<(), DriverError> {
-            Ok(())
-        }
-
-        fn shutdown(self) -> Result<(), DriverError> {
-            self.stopped.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn exact_workers_oversubscribe_fake_processors_with_isolated_worker_state() {
-        const PROCESSORS: usize = if cfg!(miri) { 2 } else { 4 };
-        const WORKERS: usize = if cfg!(miri) { 4 } else { 16 };
-
-        let hardware = fake_hardware(PROCESSORS);
-        let runtime = runtime_with_processors(WorkersPolicy::exactly(WORKERS), MonitorPolicy::disabled(), &hardware.processors());
-        let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
-        let scheduler = cx.scheduler().clone();
-        let counts = DriverCounts {
-            initialized: StdArc::new(AtomicUsize::new(0)),
-            stopped: StdArc::new(AtomicUsize::new(0)),
-        };
-        let per_thread = Arc::<AtomicUsize, PerThread>::new_with(AtomicUsize::default);
-        let tasks: Vec<_> = cx
-            .control()
-            .workers()
-            .map(|worker| {
-                scheduler.spawn_at(
-                    &worker,
-                    (cx.clone(), counts.clone(), per_thread.clone(), HardwareProbe(hardware.clone())),
-                    |(cx, counts, value, hardware)| async move {
-                        let thread = thread::current().id();
-                        assert_eq!(cx.thread().id(), thread);
-                        let _context = cx.io().context::<TestContext>(&counts);
-                        let local_calls = WORKER_LOCAL_CALLS.with(|calls| calls.fetch_add(1, Ordering::SeqCst));
-                        let per_thread_calls = value.fetch_add(1, Ordering::SeqCst);
-                        (thread, hardware.0.current_processor_id(), local_calls, per_thread_calls)
-                    },
-                )
-            })
-            .collect();
-        assert_eq!(tasks.len(), WORKERS);
-        let outcomes: Vec<_> = tasks.into_iter().map(|task| task.join().unwrap()).collect();
-
-        assert_eq!(
-            outcomes
-                .iter()
-                .map(|(thread, _, _, _)| *thread)
-                .collect::<HashSet<ThreadId>>()
-                .len(),
-            WORKERS
-        );
-        assert_eq!(
-            outcomes.iter().map(|(_, processor, _, _)| *processor).collect::<Vec<_>>(),
-            (0..WORKERS)
-                .map(|index| u32::try_from(index % PROCESSORS).unwrap())
-                .collect::<Vec<_>>()
-        );
-        assert!(
-            outcomes
-                .iter()
-                .all(|(_, _, local_calls, per_thread_calls)| (*local_calls, *per_thread_calls) == (0, 0))
-        );
-        assert_eq!(counts.initialized.load(Ordering::SeqCst), WORKERS);
-        runtime.stop().unwrap();
-        assert_eq!(counts.stopped.load(Ordering::SeqCst), WORKERS);
-    }
-
-    #[test]
-    fn maximum_workers_remain_bounded_by_fake_processor_capacity() {
-        const PROCESSORS: usize = 4;
-
-        let hardware = fake_hardware(PROCESSORS);
-        let runtime = runtime_with_processors(WorkersPolicy::at_most(16), MonitorPolicy::disabled(), &hardware.processors());
-        let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
-        let workers: HashSet<_> = cx
-            .control()
-            .workers()
-            .map(|worker| cx.scheduler().spawn_at(&worker, (), |()| async move { thread::current().id() }))
-            .map(|task| task.join().unwrap())
-            .collect();
-
-        assert_eq!(workers.len(), PROCESSORS);
-        runtime.stop().unwrap();
-    }
-
-    // Prove that all-worker startup creates distinct running workers while the
-    // fake topology keeps processor capacity independent of the test host.
-    #[test]
-    fn all_workers_use_fake_processor_capacity() {
-        const PROCESSORS: usize = 4;
-
-        let hardware = fake_hardware(PROCESSORS);
-        let runtime = runtime_with_processors(WorkersPolicy::all(), MonitorPolicy::disabled(), &hardware.processors());
-        let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
-        let workers: HashSet<_> = cx
-            .control()
-            .workers()
-            .map(|worker| cx.scheduler().spawn_at(&worker, (), |()| async move { thread::current().id() }))
-            .map(|task| task.join().unwrap())
-            .collect();
-
-        assert_eq!(workers.len(), PROCESSORS);
-        runtime.stop().unwrap();
-    }
-
-    fn fake_hardware(processors: usize) -> SystemHardware {
-        SystemHardware::fake(HardwareBuilder::from_counts(
-            NonZero::new(processors).unwrap(),
-            NonZero::new(1).unwrap(),
-        ))
-    }
-
-    fn runtime_with_processors(policy: WorkersPolicy, monitor_policy: MonitorPolicy, processors: &ProcessorSet) -> Runtime {
-        build_with_processors(
-            RuntimeConfig {
-                name: crate::runtime::config::RuntimeName::default(),
-                workers_policy: policy,
-                stack_size: NonZero::new(2 * 1024 * 1024).unwrap(),
-                blocking_pool_policy: BlockingPoolPolicy::shared(),
-                monitor_policy,
-                hook_registrations: std::sync::Mutex::new(Vec::new()),
-            },
-            &InactiveClock::new_isolated(),
-            &ThreadBuilder::default(),
-            processors,
-        )
-        .unwrap()
     }
 }

@@ -1,11 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Runtime assembly and worker startup.
+//! Runtime assembly and startup.
 //!
-//! Startup selects worker placement and starts each asynchronous worker. It
-//! collects all worker endpoints before it builds the dispatcher. It then
-//! activates the workers and waits until every worker is ready.
+//! Startup builds the dispatcher without workers, and then calls `Pool::start`. The pool attaches
+//! the async workers through the thread registry, and `build` returns when `start` returns.
 
 mod startup;
 
