@@ -83,7 +83,6 @@ history.
 ### Style and structure
 
 - [S4](#s4) — Lead spawn.rs with the public spawn configuration API
-- [S5](#s5) — Share the send-and-reply sequence across untimed ask methods
 - [S6](#s6) — Share the receive-wait cancellation rule
 - [S7](#s7) — Use the minimum memory ordering needed by the wake test helper
 - [S8](#s8) — Use direct result discard syntax for ignored reply sends
@@ -1141,18 +1140,6 @@ builder, and place the private completion helpers above the tests.
 - `crates/enactor/src/spawn.rs:24-42`
 - `crates/enactor/src/spawn.rs:96`
 - `crates/enactor/src/spawn.rs:408-409`
-
-<a id="s5"></a>
-### S5 — Share the send-and-reply sequence across untimed ask methods
-
-**Area:** `enactor/src/actor/actor_ref.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784617889)
-
-Use one private helper that takes the constructed message and reply receiver for
-the two untimed methods. Leave the timed send and reply races unchanged.
-
-- `crates/enactor/src/actor/actor_ref.rs:349-354`
-- `crates/enactor/src/actor/actor_ref.rs:380-384`
 
 <a id="s6"></a>
 ### S6 — Share the receive-wait cancellation rule

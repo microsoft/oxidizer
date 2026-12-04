@@ -267,8 +267,7 @@ where
         R: Send + 'static,
     {
         let (reply, answer) = Reply::channel();
-        self.tell(request(reply)).await?;
-        answer.await.map_err(Into::into)
+        self.ask_message(request(reply), answer).await
     }
 
     /// Sends a request with one data field and waits for the answer.
@@ -298,8 +297,14 @@ where
         R: Send + 'static,
     {
         let (reply, answer) = Reply::channel();
-        self.tell(request(payload, reply)).await?;
-        answer.await.map_err(Into::into)
+        self.ask_message(request(payload, reply), answer).await
+    }
+
+    /// Sends `message`, then waits for `answer`.
+    fn ask_message<R>(&self, message: M, answer: oneshot::Receiver<R>) -> impl Future<Output = Result<R, AskError>> {
+        // Chain the futures instead of awaiting them in an `async fn`, which
+        // would keep another copy of the message in its own state.
+        self.tell(message).err_into().and_then(|()| answer.err_into())
     }
 
     /// Sends a request like [`ask`](Self::ask), and waits at most `timeout`.
