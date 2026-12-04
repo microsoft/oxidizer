@@ -9,7 +9,6 @@ history.
 ### Decisions
 
 - [DEC1](#dec1) — Preserve stop priority across the control-request budget
-- [DEC3](#dec3) — Use one opaque error type for inbox receives
 - [DEC4](#dec4) — Keep one spelling for sending a constructed message
 
 ### API and packaging
@@ -142,20 +141,6 @@ drain requests lets one more buffered message through. Either document this on
 - `crates/enactor/src/inbox/mod.rs:349-369`
 - `crates/enactor/src/inbox/mod.rs:389-406`
 - `crates/enactor/src/actor/actor_ref.rs:503-513`
-
-<a id="dec3"></a>
-### DEC3 — Use one opaque error type for inbox receives
-
-**Area:** `enactor/src/error.rs` · **Priority:** Medium · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784626420)
-
-Merge `RecvError` and `TryRecvError` into one error with `is_closed` and
-`is_empty`.
-
-- `crates/enactor/src/error.rs:33-64`
-- `crates/enactor/src/inbox/mod.rs:130-141`
-- `crates/enactor/src/inbox/mod.rs:211-235`
-- `crates/enactor/src/lib.rs:322`
 
 <a id="dec4"></a>
 ### DEC4 — Keep one spelling for sending a constructed message

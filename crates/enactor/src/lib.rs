@@ -94,7 +94,7 @@
 //!   closed. It gives the message back.
 //! - [`AskError`]: an ask failed. Its methods tell you why.
 //! - [`CompletionTimeoutError`]: the actor did not end before a deadline.
-//! - [`RecvError`] and [`TryRecvError`]: an [`Inbox`] has no message to give.
+//! - [`RecvError`]: an [`Inbox`] has no message to give.
 //!
 //! # Messages
 //!
@@ -326,7 +326,7 @@ mod timer;
 
 #[doc(inline)]
 pub use actor::{Actor, ActorId, ActorRef, Context, TryTellError};
-pub use error::{AskError, CompletionTimeoutError, RecvError, TellError, TryRecvError};
+pub use error::{AskError, CompletionTimeoutError, RecvError, TellError};
 pub use exit::ActorExit;
 pub use inbox::Inbox;
 #[doc(inline)]

@@ -25,7 +25,7 @@ pub(crate) use self::delivery::MessageStream;
 use self::state::State;
 use crate::exit::LoopExit;
 use crate::timer::{TimerStarter, Timers};
-use crate::{Message, RecvError, TryRecvError};
+use crate::{Message, RecvError};
 
 /// Number of [`Inbox::recv`] calls between two cooperative yields.
 ///
@@ -130,7 +130,8 @@ impl<M: Message> Inbox<M> {
     /// # Errors
     ///
     /// Returns [`RecvError`] after a stop, or after a drain delivers the last
-    /// message in the mailbox.
+    /// message in the mailbox. Its [`is_closed`](RecvError::is_closed) is then
+    /// `true`.
     pub async fn recv(&mut self) -> Result<M, RecvError> {
         if self.recv_budget == 0 {
             self.recv_budget = MESSAGES_PER_YIELD;
@@ -162,7 +163,7 @@ impl<M: Message> Inbox<M> {
             match self.state() {
                 State::Running => {}
                 State::Draining => return Poll::Ready(self.recv_while_draining()),
-                State::Stopped => return Poll::Ready(Err(RecvError::new())),
+                State::Stopped => return Poll::Ready(Err(RecvError::closed())),
             }
 
             if let Some(timers) = &mut self.timers {
@@ -183,7 +184,7 @@ impl<M: Message> Inbox<M> {
                 // it closes the mailbox, so read the request that closed it.
                 Poll::Ready(None) => match self.control_rx.try_recv() {
                     Ok(control) => self.transition(control),
-                    Err(_) => return Poll::Ready(Err(RecvError::new())),
+                    Err(_) => return Poll::Ready(Err(RecvError::closed())),
                 },
                 // #[gamma::skip(match_guard.always_false, tag = "equivalent", reason = "The timers were already polled in this receive, so a second poll finds nothing new.")]
                 Poll::Pending if timers_first => return Poll::Pending,
@@ -211,8 +212,8 @@ impl<M: Message> Inbox<M> {
     ///
     /// # Errors
     ///
-    /// Returns a [`TryRecvError`] for which [`is_empty`](TryRecvError::is_empty)
-    /// is `true` if no message is ready. Its [`is_closed`](TryRecvError::is_closed)
+    /// Returns a [`RecvError`] for which [`is_empty`](RecvError::is_empty)
+    /// is `true` if no message is ready. Its [`is_closed`](RecvError::is_closed)
     /// is `true` after a stop, or after a drain delivers the last
     /// message in the mailbox.
     ///
@@ -235,11 +236,11 @@ impl<M: Message> Inbox<M> {
     ///     }
     /// }
     /// ```
-    pub fn try_recv(&self) -> Result<M, TryRecvError> {
+    pub fn try_recv(&self) -> Result<M, RecvError> {
         match self.advance() {
-            State::Running => self.delivery.try_recv().map_err(TryRecvError::new),
-            State::Draining => self.try_recv_while_draining(),
-            State::Stopped => Err(TryRecvError::new(TryRecvKind::Closed)),
+            State::Running => self.delivery.try_recv().map_err(RecvError::new),
+            State::Draining => self.recv_while_draining(),
+            State::Stopped => Err(RecvError::closed()),
         }
     }
 
@@ -278,14 +279,8 @@ impl<M: Message> Inbox<M> {
     }
 
     fn recv_while_draining(&self) -> Result<M, RecvError> {
-        self.delivery.try_recv().map_err(|_no_message| RecvError::new())
-    }
-
-    fn try_recv_while_draining(&self) -> Result<M, TryRecvError> {
         // During a drain, an empty mailbox means that the drain is done.
-        self.delivery
-            .try_recv()
-            .map_err(|_no_message| TryRecvError::new(TryRecvKind::Closed))
+        self.delivery.try_recv().map_err(|_no_message| RecvError::closed())
     }
 
     /// Closes the mailbox and applies `signal` at once.

@@ -30,27 +30,27 @@ impl CompletionTimeoutError {
     }
 }
 
-/// An inbox is closed, and no message is left to receive.
+/// An inbox has no message to give.
 ///
-/// [`Inbox::recv`](crate::Inbox::recv) returns this error after a stop, or
-/// after a drain delivers the last message.
-#[ohno::error]
-#[display("the inbox is closed")]
-pub struct RecvError;
-
-/// A receive that does not wait returned no message.
-///
-/// [`Inbox::try_recv`](crate::Inbox::try_recv) returns this error.
-/// [`is_empty`](Self::is_empty) and [`is_closed`](Self::is_closed) tell why.
+/// [`is_closed`](Self::is_closed) and [`is_empty`](Self::is_empty) tell why.
 /// The inbox is closed after a stop, or after a drain delivers the last
-/// message, even while handles still exist.
+/// message, even while handles still exist. [`Inbox::recv`](crate::Inbox::recv)
+/// returns this error only when the inbox is closed.
+/// [`Inbox::try_recv`](crate::Inbox::try_recv) also returns it when the inbox
+/// is open, but no message is ready.
 #[ohno::error]
 #[display("the inbox is {}", kind.as_str())]
-pub struct TryRecvError {
+pub struct RecvError {
     kind: TryRecvKind,
 }
 
-impl TryRecvError {
+impl RecvError {
+    /// The error for an inbox that is closed.
+    #[track_caller]
+    pub(crate) fn closed() -> Self {
+        Self::new(TryRecvKind::Closed)
+    }
+
     /// Returns `true` if the inbox is open, but no message is ready.
     #[must_use]
     pub fn is_empty(&self) -> bool {
