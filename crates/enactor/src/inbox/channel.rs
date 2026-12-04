@@ -162,12 +162,16 @@ mod tests {
     use super::{SendError, TryRecvKind, TrySendError, bounded};
 
     /// Records whether a waker was woken.
+    ///
+    /// `Wake` needs a type that threads can share, so the flag is atomic. The
+    /// channel calls the waker on the test thread before its call returns,
+    /// and the flag guards no other data, so `Relaxed` is enough.
     #[derive(Default)]
     struct WakeFlag(AtomicBool);
 
     impl Wake for WakeFlag {
         fn wake(self: Arc<Self>) {
-            self.0.store(true, Ordering::SeqCst);
+            self.0.store(true, Ordering::Relaxed);
         }
     }
 
@@ -183,7 +187,7 @@ mod tests {
 
         tx.close();
 
-        assert!(flag.0.load(Ordering::SeqCst), "a close must wake a waiting send");
+        assert!(flag.0.load(Ordering::Relaxed), "a close must wake a waiting send");
         assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Err(SendError(2))));
     }
 
@@ -199,7 +203,7 @@ mod tests {
 
         assert_eq!(rx.poll_recv(&mut Context::from_waker(Waker::noop())), Poll::Ready(Some(1)));
 
-        assert!(flag.0.load(Ordering::SeqCst), "a receive must wake a waiting send");
+        assert!(flag.0.load(Ordering::Relaxed), "a receive must wake a waiting send");
         assert_eq!(send.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
         assert_eq!(rx.try_recv(), Ok(2));
     }

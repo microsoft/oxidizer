@@ -82,7 +82,6 @@ history.
 
 ### Style and structure
 
-- [S7](#s7) — Use the minimum memory ordering needed by the wake test helper
 - [S8](#s8) — Use direct result discard syntax for ignored reply sends
 - [S9](#s9) — Use direct discard syntax for channel close results
 - [S10](#s10) — Format ActorSystem with a compact Debug representation
@@ -1124,20 +1123,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s7"></a>
-### S7 — Use the minimum memory ordering needed by the wake test helper
-
-**Area:** `enactor/src/inbox/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784619028)
-
-Use `Ordering::Relaxed` consistently for this helper's store and loads. Add a
-short comment that the atomic type satisfies `Wake`'s cross-thread sharing
-requirement, while the observed value records only whether the synchronous
-callback ran before the channel operation returned. Do not present this as a fix
-for incorrect behavior; it makes the test's synchronization intent explicit.
-
-- `crates/enactor/src/inbox/channel.rs:168-200`
 
 <a id="s8"></a>
 ### S8 — Use direct result discard syntax for ignored reply sends
