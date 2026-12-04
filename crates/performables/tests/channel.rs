@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use performables::sync::channel::{bounded, oneshot, unbounded, watch};
+use performables::sync::channel::{Receiver, Sender, bounded, bounded_lazy, oneshot, unbounded, watch};
 #[cfg(feature = "seismograph")]
 use seismograph::recorder::Configuration;
 #[cfg(feature = "seismograph")]
@@ -361,6 +361,124 @@ fn cancelling_a_queue_wait_releases_its_registered_waker() {
     drop(counter);
 
     assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn poll_recv_returns_buffered_values_and_then_the_close() {
+    let (sender, mut receiver) = bounded(2);
+    let mut context = Context::from_waker(Waker::noop());
+    sender.try_send(1).unwrap();
+    assert!(sender.close());
+
+    assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(1)));
+    let Poll::Ready(Err(error)) = receiver.poll_recv(&mut context) else {
+        panic!("a closed and empty channel must end the receive");
+    };
+    assert!(error.is_closed());
+}
+
+#[test]
+fn poll_recv_wakes_only_the_waker_of_the_latest_poll() {
+    let (sender, mut receiver) = bounded(1);
+    let first = Arc::new(WakeCounter::default());
+    let second = Arc::new(WakeCounter::default());
+    assert!(receiver.poll_recv(&mut Context::from_waker(&test_waker(&first))).is_pending());
+    assert!(receiver.poll_recv(&mut Context::from_waker(&test_waker(&second))).is_pending());
+
+    sender.try_send(7).unwrap();
+
+    assert_eq!((first.0.load(Ordering::Relaxed), second.0.load(Ordering::Relaxed)), (0, 1));
+    assert_eq!(receiver.poll_recv(&mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(7)));
+}
+
+#[test]
+fn poll_recv_waits_again_after_each_value() {
+    let (sender, mut receiver) = unbounded();
+    let counter = Arc::new(WakeCounter::default());
+    let waker = test_waker(&counter);
+    let mut context = Context::from_waker(&waker);
+
+    for value in 0..3 {
+        assert!(receiver.poll_recv(&mut context).is_pending());
+        sender.try_send(value).unwrap();
+        assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(value)));
+    }
+
+    assert_eq!(counter.0.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn poll_recv_takes_a_value_that_arrives_while_it_registers() {
+    let (sender, mut receiver) = bounded(1);
+    let hook_sender = sender.clone();
+    // A registration clones the waker, and this clone sends a value.
+    let waker = clone_hook_waker(move || hook_sender.try_send(7).unwrap());
+
+    assert_eq!(receiver.poll_recv(&mut Context::from_waker(&waker)), Poll::Ready(Ok(7)));
+
+    // The next wait still gets a wake-up.
+    let counter = Arc::new(WakeCounter::default());
+    let waker = test_waker(&counter);
+    let mut context = Context::from_waker(&waker);
+    assert!(receiver.poll_recv(&mut context).is_pending());
+    sender.try_send(8).unwrap();
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(8)));
+}
+
+#[test]
+fn poll_recv_takes_back_its_registration_when_it_gets_a_value_without_a_wake_up() {
+    let (sender, mut first) = bounded(2);
+    let mut second = first.clone();
+    let first_counter = Arc::new(WakeCounter::default());
+    let first_waker = test_waker(&first_counter);
+    let mut first_context = Context::from_waker(&first_waker);
+    let second_counter = Arc::new(WakeCounter::default());
+    let second_waker = test_waker(&second_counter);
+    let mut second_context = Context::from_waker(&second_waker);
+    // `second` waits first, so the next send wakes it, not `first`.
+    assert!(second.poll_recv(&mut second_context).is_pending());
+    assert!(first.poll_recv(&mut first_context).is_pending());
+    sender.try_send(1).unwrap();
+
+    // `first` takes the value before `second` runs, and stops waiting.
+    assert_eq!(first.poll_recv(&mut first_context), Poll::Ready(Ok(1)));
+    assert!(second.poll_recv(&mut second_context).is_pending());
+    sender.try_send(2).unwrap();
+
+    assert_eq!(
+        (first_counter.0.load(Ordering::Relaxed), second_counter.0.load(Ordering::Relaxed)),
+        (0, 2)
+    );
+    assert_eq!(second.poll_recv(&mut second_context), Poll::Ready(Ok(2)));
+}
+
+#[test]
+fn dropping_a_receiver_passes_on_only_a_wake_up_that_it_did_not_use() {
+    let (sender, mut first) = bounded(1);
+    let mut second = first.clone();
+    let mut noop_context = Context::from_waker(Waker::noop());
+    let counter = Arc::new(WakeCounter::default());
+    let waker = test_waker(&counter);
+    let mut second_context = Context::from_waker(&waker);
+    assert!(first.poll_recv(&mut noop_context).is_pending());
+    assert!(second.poll_recv(&mut second_context).is_pending());
+    sender.try_send(1).unwrap();
+
+    // The send woke `first`, which drops without taking the value.
+    drop(first);
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert_eq!(second.poll_recv(&mut second_context), Poll::Ready(Ok(1)));
+
+    let mut third = second.clone();
+    assert!(third.poll_recv(&mut noop_context).is_pending());
+    assert!(second.poll_recv(&mut second_context).is_pending());
+    sender.try_send(2).unwrap();
+
+    // The send woke `third`, which takes the value before it drops.
+    assert_eq!(third.poll_recv(&mut noop_context), Poll::Ready(Ok(2)));
+    drop(third);
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -788,4 +906,182 @@ fn channel_operations_share_runtime_telemetry_identity() {
 
     seismograph::recorder(Configuration::default());
     drop(watch_sender);
+}
+
+// The bounded-queue cases below cover the same behaviors as the array-channel
+// tests of flume and crossbeam-channel. Each case runs for both bounded
+// constructors, which differ only in when they allocate their buffer.
+
+/// Creates a bounded queue with the given capacity.
+type BoundedConstructor<T> = fn(usize) -> (Sender<T>, Receiver<T>);
+
+/// Returns each bounded constructor with its name, for assertion messages.
+fn bounded_constructors<T>() -> [(&'static str, BoundedConstructor<T>); 2] {
+    [("bounded", bounded::<T>), ("bounded_lazy", bounded_lazy::<T>)]
+}
+
+#[test]
+fn bounded_queues_report_capacity_and_length() {
+    for (name, make) in bounded_constructors::<u32>() {
+        for capacity in 1..10 {
+            let (sender, receiver) = make(capacity);
+            assert_eq!((sender.capacity(), receiver.capacity()), (Some(capacity), Some(capacity)), "{name}");
+        }
+
+        let (sender, receiver) = make(2);
+        let mut lengths = vec![(sender.len(), receiver.is_empty())];
+        sender.try_send(1).unwrap();
+        lengths.push((sender.len(), receiver.is_empty()));
+        sender.try_send(2).unwrap();
+        lengths.push((sender.len(), receiver.is_empty()));
+        assert!(sender.try_send(3).unwrap_err().is_full(), "{name}");
+        receiver.try_recv().unwrap();
+        lengths.push((sender.len(), receiver.is_empty()));
+
+        assert_eq!(lengths, [(0, true), (1, false), (2, false), (1, false)], "{name}");
+    }
+}
+
+#[test]
+fn bounded_queues_keep_order_while_the_buffer_grows_and_wraps_around() {
+    const CAPACITY: usize = 10;
+    for (name, make) in bounded_constructors::<usize>() {
+        let (sender, receiver) = make(CAPACITY);
+        let mut values = 0..;
+        let mut delivered = Vec::new();
+        // Each round sends two values and receives one. The queue grows by one
+        // value per round, while its start moves along the ring buffer.
+        for round in 1..CAPACITY {
+            for value in values.by_ref().take(2) {
+                sender.try_send(value).unwrap();
+            }
+            delivered.push(receiver.try_recv().unwrap());
+            assert_eq!(receiver.len(), round, "{name}");
+        }
+        sender.try_send(values.next().unwrap()).unwrap();
+        assert!(sender.try_send(usize::MAX).unwrap_err().is_full(), "{name}");
+        delivered.extend(std::iter::from_fn(|| receiver.try_recv().ok()));
+
+        assert_eq!(delivered, (0..values.next().unwrap()).collect::<Vec<_>>(), "{name}");
+    }
+}
+
+#[test]
+fn bounded_queues_hand_values_from_one_thread_to_another_in_order() {
+    let count = 10 * CHANNEL_ITEMS_PER_PRODUCER;
+    for (name, make) in bounded_constructors::<usize>() {
+        let (sender, receiver) = make(3);
+        let producer = std::thread::spawn(move || {
+            for value in 0..count {
+                sender.send(value).unwrap();
+            }
+        });
+        let consumer = std::thread::spawn(move || std::iter::from_fn(|| receiver.recv().ok()).collect::<Vec<_>>());
+
+        join_with_timeout(producer);
+
+        assert_eq!(join_with_timeout(consumer), (0..count).collect::<Vec<_>>(), "{name}");
+    }
+}
+
+#[test]
+fn bounded_queues_deliver_each_value_to_exactly_one_of_many_receivers() {
+    const THREADS: usize = 4;
+    for (name, make) in bounded_constructors::<usize>() {
+        let (sender, receiver) = make(3);
+        #[expect(clippy::needless_collect, reason = "every thread must start before the test joins any of them")]
+        let producers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let sender = sender.clone();
+                std::thread::spawn(move || {
+                    for value in 0..CHANNEL_ITEMS_PER_PRODUCER {
+                        sender.send(value).unwrap();
+                    }
+                })
+            })
+            .collect();
+        let consumers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let receiver = receiver.clone();
+                std::thread::spawn(move || std::iter::from_fn(|| receiver.recv().ok()).collect::<Vec<_>>())
+            })
+            .collect();
+        drop((sender, receiver));
+        producers.into_iter().for_each(join_with_timeout);
+
+        let mut deliveries = vec![0; CHANNEL_ITEMS_PER_PRODUCER];
+        for value in consumers.into_iter().flat_map(join_with_timeout) {
+            deliveries[value] += 1;
+        }
+
+        assert_eq!(deliveries, vec![THREADS; CHANNEL_ITEMS_PER_PRODUCER], "{name}");
+    }
+}
+
+/// Counts how many of its values were dropped.
+struct DropCounter(Arc<AtomicUsize>);
+
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn bounded_queues_drop_each_value_exactly_once() {
+    for (name, make) in bounded_constructors::<DropCounter>() {
+        for (handed_over, left_queued) in [
+            (0, 0),
+            (1, 0),
+            (0, 50),
+            (CHANNEL_ITEMS_PER_PRODUCER, 7),
+            (CHANNEL_ITEMS_PER_PRODUCER, 50),
+        ] {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let (sender, receiver) = make(50);
+            let consumer_receiver = receiver.clone();
+            let consumer = std::thread::spawn(move || {
+                for _ in 0..handed_over {
+                    drop(consumer_receiver.recv().unwrap());
+                }
+            });
+            for _ in 0..handed_over {
+                sender.send(DropCounter(Arc::clone(&drops))).unwrap();
+            }
+            join_with_timeout(consumer);
+            for _ in 0..left_queued {
+                sender.try_send(DropCounter(Arc::clone(&drops))).unwrap();
+            }
+            assert_eq!(drops.load(Ordering::SeqCst), handed_over, "{name}");
+
+            drop((sender, receiver));
+
+            assert_eq!(drops.load(Ordering::SeqCst), handed_over + left_queued, "{name}");
+        }
+    }
+}
+
+#[test]
+fn bounded_queue_with_one_place_per_thread_never_rejects_a_send() {
+    const THREADS: usize = 4;
+    for (name, make) in bounded_constructors::<u8>() {
+        let (sender, receiver) = make(THREADS);
+        // Each thread sends before it receives, so the queue never holds more
+        // values than threads, and it is never empty when a thread receives.
+        #[expect(clippy::needless_collect, reason = "every thread must start before the test joins any of them")]
+        let threads: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let (sender, receiver) = (sender.clone(), receiver.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..CHANNEL_ITEMS_PER_PRODUCER {
+                        sender.try_send(0).unwrap();
+                        receiver.try_recv().unwrap();
+                    }
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(join_with_timeout);
+
+        assert!(receiver.is_empty(), "{name}");
+    }
 }
