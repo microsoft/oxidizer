@@ -185,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_startup_passes_the_selected_stack_size_to_each_native_worker_request() {
+    fn startup_passes_the_selected_stack_size_to_each_native_worker_request() {
         let hardware = many_cpus::SystemHardware::fake(HardwareBuilder::from_counts(NonZero::new(2).unwrap(), NonZero::new(1).unwrap()));
         for environment in [None, Some("32769")] {
             let prepared = prepare_workers(
@@ -220,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_stack_selection_uses_the_named_environment_lower_bound() {
+    fn stack_selection_uses_the_named_environment_lower_bound() {
         let configured = NonZero::new(16_384).unwrap();
         for (environment, expected) in [
             (None, 16_384),

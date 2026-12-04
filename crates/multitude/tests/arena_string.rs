@@ -985,7 +985,7 @@ mod arena_box_str {
     }
 }
 
-mod mutants_for_string {
+mod storage_and_ownership {
     #![allow(clippy::std_instead_of_core, reason = "test code")]
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::doc_markdown, reason = "doc comments cite raw identifier names")]

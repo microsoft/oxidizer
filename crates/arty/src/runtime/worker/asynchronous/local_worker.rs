@@ -234,9 +234,9 @@ fn only_on_worker<R>(current_worker: bool, access: impl FnOnce() -> Option<R>) -
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod driver_access_tests {
     #[test]
-    fn gamma_round2_unmarked_driver_access_never_invokes_the_tls_accessor() {
+    fn unmarked_driver_access_never_invokes_the_tls_accessor() {
         for marked in [false, true] {
             let mut accesses = 0;
             let result = super::only_on_worker(marked, || {

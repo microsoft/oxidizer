@@ -448,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_dispatch_starts_at_worker_zero_and_wakes_io_destination() {
+    fn private_dispatch_starts_at_worker_zero_and_wakes_io_destination() {
         let threads = test_threads(3);
         let counter = StdArc::new(WakeCounter::default());
         let (mut first, rx) = endpoint(&threads[0]);

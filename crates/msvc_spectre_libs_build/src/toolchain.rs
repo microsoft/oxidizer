@@ -57,13 +57,13 @@ fn find_cl_exe_with(target: &str, find: impl FnOnce(&str, &str) -> Option<PathBu
 }
 
 #[cfg(test)]
-mod gamma_round2 {
+mod compiler_lookup_tests {
     use std::path::PathBuf;
 
     use super::find_cl_exe_with;
 
     #[test]
-    fn gamma_round2_compiler_lookup_preserves_target_executable_and_result() {
+    fn compiler_lookup_preserves_target_executable_and_result() {
         let path = PathBuf::from(r"C:\controlled\cl.exe");
         assert_eq!(
             find_cl_exe_with("aarch64-pc-windows-msvc", |target, executable| {

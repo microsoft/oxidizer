@@ -807,13 +807,13 @@ impl<T: ?Sized + fmt::Display, M: Mode> fmt::Display for RwLockWriteGuard<'_, T,
 mod tests {
     #[test]
     #[cfg(feature = "seismograph")]
-    fn gamma_round2_blocking_async_rwlock_pre_records_each_contention_once_before_waiting() {
+    fn blocking_async_rwlock_pre_records_each_contention_once_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         let lock = super::RwLock::<_, crate::sync::Async>::new(11);
         let held = lock.write();
-        let before_read = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::RwLockReadContention);
+        let before_read = crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockReadContention);
         lock.wait_read_with_recorded_contention(|mut future| {
             assert!(future.contention_recorded);
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -822,11 +822,11 @@ mod tests {
         });
         drop(held);
         assert_eq!(
-            crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::RwLockReadContention),
+            crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockReadContention),
             before_read + 1
         );
         let held = lock.read();
-        let before_write = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::RwLockWriteContention);
+        let before_write = crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockWriteContention);
         let guard = lock.write_result_with(|mut future| {
             assert!(future.contention_recorded);
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -840,7 +840,7 @@ mod tests {
         });
         assert_eq!(*guard.unwrap(), 11);
         assert_eq!(
-            crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::RwLockWriteContention),
+            crate::telemetry_test_util::recorded_test_events(RecordedKind::RwLockWriteContention),
             before_write + 1
         );
     }
@@ -861,7 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_rwlock_ready_completion_drops_private_waiters_before_future_drop() {
+    fn rwlock_ready_completion_drops_private_waiters_before_future_drop() {
         let lock = RwLock::<u32, Async>::new(7);
         let held = lock.write();
         let mut read = lock.read_async();
@@ -995,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_registration_success_releases_both_private_waiter_handles() {
+    fn registration_success_releases_both_private_waiter_handles() {
         let lock = RwLock::<_, Async>::new(19);
         let context = Context::from_waker(Waker::noop());
         let mut read = RwLockReadFuture::new(&lock);

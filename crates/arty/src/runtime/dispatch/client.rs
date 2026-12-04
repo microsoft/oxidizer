@@ -185,7 +185,7 @@ mod tests {
     use crate::task::scheduler::Scheduler;
 
     #[test]
-    fn gamma_survivor_private_io_closed_response_returns_error_and_preserves_thread_debug() {
+    fn private_io_closed_response_returns_error_and_preserves_thread_debug() {
         use arty_io_host::IoRuntime;
 
         use crate::io::Io;
@@ -275,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_context_and_scheduler_relocation_preserve_clone_and_worker_bindings() {
+    fn private_context_and_scheduler_relocation_preserve_clone_and_worker_bindings() {
         use crate::io::Io;
         use crate::runtime::worker::asynchronous::{SpawnCommand, command_channel};
 

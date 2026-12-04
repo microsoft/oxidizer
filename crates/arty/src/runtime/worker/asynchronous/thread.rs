@@ -270,7 +270,7 @@ fn combine_outcomes(run: std::thread::Result<()>, teardown: std::thread::Result<
 // Public runtime construction cannot inject independent run and teardown outcomes.
 mod tests {
     #[test]
-    fn nov4_actual_spawn_wrapper_forwards_the_exact_stack_to_the_native_adapter() {
+    fn actual_spawn_wrapper_forwards_the_exact_stack_to_the_native_adapter() {
         for stack_size in [16_385, 32_769] {
             NATIVE_SPAWN_PROBE.set(true);
             let outcome = std::panic::catch_unwind(|| spawn_thread("nov4-native-request", stack_size, || {}));
@@ -281,7 +281,7 @@ mod tests {
         }
     }
     #[test]
-    fn gamma_round2_worker_clock_preparation_isolates_each_workers_clock_owner_count() {
+    fn worker_clock_preparation_isolates_each_workers_clock_owner_count() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::task::Wake;
 
@@ -319,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_worker_start_forwards_the_original_configured_stack_without_adjustment() {
+    fn worker_start_forwards_the_original_configured_stack_without_adjustment() {
         for stack_size in [16_384, 32_769] {
             let mut executions = 0;
             spawn_worker_entry(
@@ -336,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_activation_consumes_the_actual_buffered_ready_acknowledgment() {
+    fn activation_consumes_the_actual_buffered_ready_acknowledgment() {
         let dispatcher = DispatcherClient::new(DispatcherCore::new(
             NonEmpty::new(idle_endpoint()),
             Shutdown::default(),
@@ -361,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_thread_entry_reports_a_drop_failure_even_after_a_successful_run() {
+    fn thread_entry_reports_a_drop_failure_even_after_a_successful_run() {
         struct FailedDrop;
 
         impl Drop for FailedDrop {
@@ -391,7 +391,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_worker_thread_construction_preserves_the_exact_name_stack_and_task() {
+    fn worker_thread_construction_preserves_the_exact_name_stack_and_task() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         for stack_size in [16_384, 32_769] {
@@ -415,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_worker_outcomes_keep_primary_and_dispose_panicking_secondary_once() {
+    fn private_worker_outcomes_keep_primary_and_dispose_panicking_secondary_once() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct Payload(StdArc<AtomicUsize>);

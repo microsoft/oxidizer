@@ -901,7 +901,7 @@ where
 mod tests {
     use super::Mergers;
     #[test]
-    fn gamma_round2_transform_build_does_not_enable_unrequested_stampede_protection() {
+    fn transform_build_does_not_enable_unrequested_stampede_protection() {
         let clock = tick::Clock::new_frozen();
         let cache = crate::Cache::builder::<i32, i32>(clock.clone())
             .storage(cachet_tier::MockCache::new())

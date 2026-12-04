@@ -97,7 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_middle_and_tail_unlinks_preserve_neighbors_and_owner_counts() {
+    fn middle_and_tail_unlinks_preserve_neighbors_and_owner_counts() {
         let pool = MultiPool::new();
         let mut list = TaskList::default();
         let pointers: Vec<_> = (0..4).map(|_| list.insert(crate::allocate_test_task_in(&pool))).collect();

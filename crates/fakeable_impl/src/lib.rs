@@ -1469,10 +1469,10 @@ fn rewrite_expect_meta(meta: &mut Meta) {
 mod output_verification;
 
 #[cfg(test)]
-mod gamma_survivor_tests;
+mod expansion_tests;
 
 #[cfg(test)]
-mod gamma_round2;
+mod method_validation_tests;
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]

@@ -58,11 +58,11 @@ fn growth_chunk_cap(max_chunks: Option<u32>, chunk_size: u32) -> u64 {
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod growth_tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_unbounded_growth_uses_the_actual_chunk_size_at_the_slot_index_ceiling() {
+    fn unbounded_growth_uses_the_actual_chunk_size_at_the_slot_index_ceiling() {
         assert_eq!(growth_chunk_cap(None, 1), MAX_POOL_SLOTS);
         assert_eq!(growth_chunk_cap(None, 2), MAX_POOL_SLOTS / 2);
         assert_eq!(growth_chunk_cap(Some(17), 2), 17);
@@ -70,7 +70,7 @@ mod gamma_round2_tests {
 
     #[cfg(not(loom))]
     #[test]
-    fn nov4_real_growth_passes_the_actual_chunk_size_to_the_slot_ceiling_policy() {
+    fn real_growth_passes_the_actual_chunk_size_to_the_slot_ceiling_policy() {
         crate::test_hooks::with_slot_limit(12, || {
             let pool = Pool::<u32>::builder().chunk_size(4).build();
             let values: alloc::vec::Vec<_> = (0..12).map(|value| pool.try_alloc_box(value).unwrap()).collect();
@@ -144,7 +144,7 @@ pub struct Pool<T, A: Allocator = Global> {
 
 #[cfg(test)]
 #[test]
-fn gamma_survivor_builder_stores_exact_two_slot_layout_and_accepts_slot_index_ceiling() {
+fn builder_stores_exact_two_slot_layout_and_accepts_slot_index_ceiling() {
     extern crate std;
 
     let pool = Pool::<u64>::builder().chunk_size(2).max_chunks(u32::MAX / 2).build();

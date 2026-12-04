@@ -214,7 +214,7 @@ fn stable_ids_follow_chronological_moves_while_preserving_input_and_recorder_ide
 }
 
 #[test]
-fn gamma_survivor_projection_distinguishes_orphans_pairing_and_input_identity() {
+fn projection_distinguishes_orphans_pairing_and_input_identity() {
     let mut ignored = event(EventKind::TaskSpawned, 1, 7, 0);
     ignored.payload = EventPayload::Object(seismograph::recorder::event::ObjectId::new(1));
     let runtime = Events {
@@ -262,7 +262,7 @@ fn gamma_survivor_projection_distinguishes_orphans_pairing_and_input_identity() 
 }
 
 #[test]
-fn gamma_survivor_field_adapters_preserve_nondefault_values() {
+fn field_adapters_preserve_nondefault_values() {
     use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields, Callers, CallersFields, ThreadName, ThreadNameFields};
     let callers = Callers::from_fields(CallersFields {
         session_id: 13,

@@ -64,13 +64,13 @@ impl Drop for RefcountOverflowBomb {
 }
 
 #[cfg(all(test, not(loom)))]
-mod nov4_tests {
+mod refcount_overflow_tests {
     extern crate std;
 
     use super::*;
 
     #[test]
-    fn nov4_overflow_policy_aborts_at_the_exact_refcount_boundary() {
+    fn overflow_policy_aborts_at_the_exact_refcount_boundary() {
         assert!(!crate::test_hooks::abort_was_requested(|| check_refcount_overflow(
             MAX_REFCOUNT - 1
         )));
@@ -79,7 +79,7 @@ mod nov4_tests {
     }
 
     #[test]
-    fn nov4_overflow_bomb_destructor_panics_before_any_unwinding_is_started() {
+    fn overflow_bomb_destructor_panics_before_any_unwinding_is_started() {
         let payload = std::panic::catch_unwind(|| drop(RefcountOverflowBomb)).unwrap_err();
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"plurality: refcount overflow"));
     }
