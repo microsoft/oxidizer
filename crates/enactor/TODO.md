@@ -17,7 +17,6 @@ history.
 - [T16](#t16) — Make the drop-count test fail without waiting for a blocked receiver
 - [T18](#t18) — Give each producer send a distinct test value
 - [T20](#t20) — Keep channel endpoint clones next to their closures
-- [T21](#t21) — Name the Enactor integration test target for its package
 - [T30](#t30) — Skip the wake deletion mutant at the cooperative yield
 - [T31](#t31) — Skip the lifecycle-application deletion mutant
 
@@ -217,18 +216,6 @@ all test behavior unchanged.
 
 - `crates/performables/tests/channel.rs:413-415`
 - `crates/performables/tests/channel.rs:1042-1047`
-
-<a id="t21"></a>
-### T21 — Name the Enactor integration test target for its package
-
-**Area:** `enactor/tests/main.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784635554)
-
-Change the `[[test]]` target name from `integration` to `enactor_integration`.
-Keep `path = "tests/main.rs"` and the test modules unchanged. Update any named
-target selector only if one refers to the old logical name.
-
-- `crates/enactor/Cargo.toml:53-55`
 
 <a id="t30"></a>
 ### T30 — Skip the wake deletion mutant at the cooperative yield

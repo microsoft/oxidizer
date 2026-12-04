@@ -61,7 +61,7 @@ static_assertions = { workspace = true }
 tick = { path = "../tick", features = ["test-util"] }
 
 [[test]]
-name = "integration"
+name = "enactor_integration"
 path = "tests/main.rs"
 
 [[bench]]
