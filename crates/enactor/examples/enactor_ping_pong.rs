@@ -16,7 +16,7 @@ impl Actor for PongActor {
     async fn handle(&mut self, msg: Message, _ctx: &mut Context<Message>) {
         match msg {
             Message::Ping(reply) => {
-                let _ = reply.send("pong".to_string());
+                _ = reply.send("pong".to_string());
             }
         }
     }

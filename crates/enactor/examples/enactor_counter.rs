@@ -31,7 +31,7 @@ impl Actor for CounterActor {
                 self.total += by;
             }
             CounterMessage::Snapshot(Snapshot { reply }) => {
-                let _ = reply.send(self.total);
+                _ = reply.send(self.total);
             }
         }
     }

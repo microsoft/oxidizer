@@ -19,7 +19,7 @@ impl Actor for WorkerActor {
     async fn handle(&mut self, msg: WorkerMessage, _ctx: &mut Context<WorkerMessage>) {
         match msg {
             WorkerMessage::Describe(value, reply) => {
-                let _ = reply.send(format!("worker-{} handled {value}", self.id));
+                _ = reply.send(format!("worker-{} handled {value}", self.id));
             }
         }
     }
@@ -47,7 +47,7 @@ impl Actor for RouterActor {
                     .await
                     .expect("worker ask failed");
 
-                let _ = reply.send(response);
+                _ = reply.send(response);
             }
         }
     }

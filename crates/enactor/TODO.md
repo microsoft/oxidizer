@@ -82,8 +82,6 @@ history.
 
 ### Style and structure
 
-- [S8](#s8) — Use direct result discard syntax for ignored reply sends
-- [S9](#s9) — Use direct discard syntax for channel close results
 - [S10](#s10) — Format ActorSystem with a compact Debug representation
 - [S11](#s11) — Name the closed actor inbox in TellError's display text
 - [S12](#s12) — Import Enactor's public types from the crate root
@@ -1123,38 +1121,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s8"></a>
-### S8 — Use direct result discard syntax for ignored reply sends
-
-**Area:** `enactor/benches/enactor_overhead.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784625218)
-
-Replace `let _ = reply.send(value);` with `_ = reply.send(value);` in this
-handler and the related benchmark and example instances. Keep the existing send
-behavior and error handling unchanged.
-
-- `crates/enactor/benches/enactor_overhead.rs:55`
-- `crates/enactor/benches/enactor_overhead.rs:95`
-- `crates/enactor/benches/enactor_overhead.rs:117`
-- `crates/enactor/examples/enactor_counter.rs:34`
-- `crates/enactor/examples/enactor_handshake.rs:31`
-- `crates/enactor/examples/enactor_ping_pong.rs:19`
-- `crates/enactor/examples/enactor_supervisor.rs:27`
-- `crates/enactor/examples/enactor_worker_pool.rs:22`
-- `crates/enactor/examples/enactor_worker_pool.rs:50`
-
-<a id="s9"></a>
-### S9 — Use direct discard syntax for channel close results
-
-**Area:** `enactor/src/inbox/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784625460)
-
-Replace `let _ = self.0.close();` with `_ = self.0.close();` in both wrappers.
-Keep the existing unit return behavior and comments.
-
-- `crates/enactor/src/inbox/channel.rs:105`
-- `crates/enactor/src/inbox/channel.rs:137`
 
 <a id="s10"></a>
 ### S10 — Format ActorSystem with a compact Debug representation

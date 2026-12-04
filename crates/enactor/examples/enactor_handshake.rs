@@ -28,7 +28,7 @@ async fn main(cx: arty::task::Context) {
                 return;
             };
             println!("step 2: {name} sent {value}");
-            let _ = reply.send(format!("{name} finished the handshake"));
+            _ = reply.send(format!("{name} finished the handshake"));
         });
 
     let actor = spawned.actor();

@@ -103,7 +103,7 @@ impl<T> Sender<T> {
     /// Closes the channel to new sends.
     pub(crate) fn close(&self) {
         // `false` means that the channel was already closed.
-        let _ = self.0.close();
+        _ = self.0.close();
     }
 }
 
@@ -135,7 +135,7 @@ impl<T> Receiver<T> {
     /// Closes the channel to new sends.
     pub(crate) fn close(&self) {
         // `false` means that the channel was already closed.
-        let _ = self.0.close();
+        _ = self.0.close();
     }
 }
 

@@ -52,7 +52,7 @@ impl Actor for EchoActor {
 
     async fn handle(&mut self, msg: Echo, _ctx: &mut Context<Echo>) {
         let Echo::Ask(value, reply) = msg;
-        let _ = reply.send(value);
+        _ = reply.send(value);
     }
 }
 
@@ -92,7 +92,7 @@ fn sample_receive_loop(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
                 .capacity(INBOX_CAPACITY)
                 .spawn_with(async |inbox: &mut Inbox<Echo>, _ctx: &Context<Echo>| {
                     while let Ok(Echo::Ask(value, reply)) = inbox.recv().await {
-                        let _ = reply.send(value);
+                        _ = reply.send(value);
                     }
                 })
                 .into();
@@ -114,7 +114,7 @@ fn sample_plain_task(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
                 let mut inbox = inbox;
                 // Keep one receive registration between requests, as the actor inbox does.
                 while let Ok((value, reply)) = poll_fn(|task_cx| inbox.poll_recv(task_cx)).await {
-                    let _ = reply.send(value);
+                    _ = reply.send(value);
                 }
             });
             let ask = async |value: u32| {

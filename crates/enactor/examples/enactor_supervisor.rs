@@ -24,7 +24,7 @@ impl Actor for Worker {
     async fn handle(&mut self, msg: WorkerMessage, _ctx: &mut Context<WorkerMessage>) {
         match msg {
             WorkerMessage::Square(value, reply) => {
-                let _ = reply.send(value * value);
+                _ = reply.send(value * value);
             }
             #[expect(clippy::panic, reason = "the example worker fails on purpose")]
             WorkerMessage::Poison => panic!("the worker received a poison message"),
