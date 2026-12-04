@@ -1547,7 +1547,7 @@ impl<'a> Finalizer<'a> {
         let finish_key = (self.storage.events[finish].sequence, finish);
         let start = indices
             .binary_search_by_key(&start_key, |&index| (self.storage.events[index].sequence, index))
-            .ok()?;
+            .expect("the start event came from this thread's event index and remains present");
         let finish = indices
             .binary_search_by_key(&finish_key, |&index| (self.storage.events[index].sequence, index))
             .ok()?;

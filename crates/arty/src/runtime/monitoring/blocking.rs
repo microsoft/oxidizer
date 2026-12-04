@@ -94,11 +94,9 @@ where
 
     fn run(mut self: Box<Self>) {
         let task = self.task.take().expect("a blocking callback runs exactly once");
-        let monitoring = self.monitoring.take();
+        let monitoring = self.monitoring.take().expect("a blocking task retains monitoring until completion");
         task.run(move |outcome| {
-            if let Some(task) = monitoring {
-                task.complete(outcome);
-            }
+            monitoring.complete(outcome);
         });
     }
 }
@@ -278,6 +276,46 @@ mod tests {
         .unwrap();
 
         seismograph::recorder(Configuration::default());
+    }
+
+    #[test]
+    fn exiting_an_application_pool_thread_records_worker_stopped() {
+        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+        seismograph::recorder::clear_buffers().unwrap();
+        let monitoring = Monitoring::from_runtime(Runtime::builder("pool-worker-stop").build());
+        let runtime_id = monitoring.runtime().id();
+        let pool = std::sync::Arc::new(PoolMonitoring::default());
+        pool.enable(monitoring.late_workers().clone());
+
+        let worker_thread = std::thread::spawn({
+            let pool = std::sync::Arc::clone(&pool);
+            let runtime = monitoring.runtime().clone();
+            move || {
+                // Initialize this thread's recorder before POOL_WORKERS so
+                // PoolWorker::drop runs while the recorder is still active.
+                let thread_id = seismograph::recorder::thread_id();
+                let identity = TaskIdentity::from_location(std::panic::Location::caller());
+                let task = runtime.blocking_task(identity);
+                let (job, handle) = prepare_blocking(&JoinHandlePool::new(Shutdown::default()), || (), task);
+                pool.run(job).unwrap();
+                futures::executor::block_on(handle).unwrap();
+                thread_id
+            }
+        })
+        .join()
+        .unwrap();
+
+        let encoded = seismograph::snapshot(seismograph::snapshot::SnapshotOptions::new()).unwrap();
+        monitoring.finish();
+        seismograph::recorder(Configuration::default());
+        seismograph::recorder::clear_buffers().unwrap();
+        let decoded = seismograph::snapshot::decode(encoded.as_bytes()).unwrap();
+        assert!(decoded.events.events.iter().any(|event| {
+            event.kind == seismograph::recorder::event::EventKind::WorkerStopped
+                && event.thread_id == worker_thread
+                && event.runtime().is_some_and(|payload| payload.runtime_id == runtime_id)
+        }));
     }
 
     #[test]

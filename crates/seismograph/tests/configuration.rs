@@ -40,6 +40,14 @@ fn full_configuration_enables_every_policy_with_backtraces() {
         assert_eq!(policy.event_sampling, EventSampling::ALL);
     }
     assert_eq!(configuration.event_capacity_per_thread, EventBufferCapacity::DEFAULT);
+    let policies = Policies::new()
+        .allocations(Policy::enabled().capture_backtraces(true))
+        .general_events(Policy::enabled().capture_backtraces(true))
+        .arc_dereferences(Policy::enabled().capture_backtraces(true))
+        .runtime_tasks(Policy::enabled().capture_backtraces(true))
+        .io(Policy::enabled().capture_backtraces(true))
+        .cache(Policy::enabled().capture_backtraces(true));
+    assert_eq!(policies, configuration.policies);
     #[cfg(not(miri))]
     insta::assert_json_snapshot!("full_configuration", configuration);
 }

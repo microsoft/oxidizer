@@ -68,6 +68,7 @@ impl Task {
     #[inline]
     pub fn enqueued(&mut self, queue_len: u64) {
         self.cancel_on_drop = true;
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "record_observation independently skips recording when RuntimeTask is disabled, so this guard only avoids reading EventTimestamp::now().")]
         if !is_enabled(EventClass::RuntimeTask) {
             return;
         }
@@ -79,6 +80,7 @@ impl Task {
     /// Records the start of blocking execution on the current thread.
     #[inline]
     pub fn started(&mut self) {
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "record_observation independently skips recording when RuntimeTask is disabled, so this guard only avoids reading EventTimestamp::now().")]
         if !is_enabled(EventClass::RuntimeTask) {
             return;
         }
@@ -105,6 +107,7 @@ impl Task {
     }
 
     fn record_terminal(&self, outcome: TaskOutcome) {
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "record_observation independently skips recording when RuntimeTask is disabled, so this guard only avoids reading EventTimestamp::now().")]
         if !is_enabled(EventClass::RuntimeTask) {
             return;
         }

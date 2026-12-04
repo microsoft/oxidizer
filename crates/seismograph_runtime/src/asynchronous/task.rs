@@ -54,7 +54,6 @@ impl Task {
             EventKind::TaskSpawned,
             properties.parent.map_or(0, TaskId::get),
             self.body_size,
-            0,
             BacktraceCapture::Configured,
         );
     }
@@ -70,12 +69,13 @@ impl Task {
     #[inline]
     pub fn enqueued(&mut self, queue_len: u64) {
         self.cancel_on_drop = true;
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "record_observation independently skips recording when RuntimeTask is disabled, so this guard only avoids reading EventTimestamp::now().")]
         if !is_enabled(EventClass::RuntimeTask) {
             return;
         }
         let at = EventTimestamp::now();
         self.enqueued_at = Some(at);
-        self.record_observation(at, EventKind::TaskEnqueued, 0, queue_len, 0, BacktraceCapture::Configured);
+        self.record_observation(at, EventKind::TaskEnqueued, 0, queue_len, BacktraceCapture::Configured);
     }
 
     /// Records that an executor materialized this task future for registration.
@@ -109,7 +109,7 @@ impl Task {
     #[inline]
     pub fn ready(&mut self, ready_at: EventTimestamp) {
         self.ready_at = Some(ready_at);
-        self.record_observation(ready_at, EventKind::TaskReady, 0, 0, 0, BacktraceCapture::Never);
+        self.record_observation(ready_at, EventKind::TaskReady, 0, 0, BacktraceCapture::Never);
     }
 
     /// Records the start of one poll.
@@ -139,15 +139,15 @@ impl Task {
     /// Records the end of one poll.
     #[inline]
     pub fn poll_finished(&mut self) {
+        // #[gamma::skip(stmt.delete_assign, tag = "equivalent", reason = "ready timestamps precede poll completion, so a stale value cannot exceed last_poll_finished_at in the next max() calculation")]
+        self.ready_at = None;
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "record_observation independently skips recording when RuntimeTask is disabled, so this guard only avoids reading EventTimestamp::now().")]
         if !is_enabled(EventClass::RuntimeTask) {
-            self.ready_at = None;
             return;
         }
         let finished_at = EventTimestamp::now();
-        self.record_observation(finished_at, EventKind::TaskPollFinished, 0, 0, 0, BacktraceCapture::Never);
+        self.record_observation(finished_at, EventKind::TaskPollFinished, 0, 0, BacktraceCapture::Never);
         self.last_poll_finished_at = Some(finished_at);
-        // #[gamma::skip(stmt.delete_assign, reason = "ready timestamps precede poll completion, so a stale value cannot exceed last_poll_finished_at in the next max() calculation")]
-        self.ready_at = None;
     }
 
     /// Records the terminal task outcome.
@@ -163,6 +163,7 @@ impl Task {
     }
 
     fn record_terminal(&self, outcome: TaskOutcome) {
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "record_observation independently skips recording when RuntimeTask is disabled, so this guard only avoids reading EventTimestamp::now().")]
         if !is_enabled(EventClass::RuntimeTask) {
             return;
         }
@@ -180,20 +181,12 @@ impl Task {
             TaskOutcome::Completed | TaskOutcome::Panicked => self.last_poll_finished_at.unwrap_or_else(EventTimestamp::now),
             TaskOutcome::Cancelled => EventTimestamp::now(),
         };
-        self.record_observation(at, kind, 0, 0, 0, backtrace);
+        self.record_observation(at, kind, 0, 0, backtrace);
     }
 
-    fn record_observation(
-        &self,
-        at: EventTimestamp,
-        kind: EventKind,
-        related_id: u64,
-        value_0: u64,
-        value_1: u64,
-        backtrace: BacktraceCapture,
-    ) {
+    fn record_observation(&self, at: EventTimestamp, kind: EventKind, related_id: u64, value_0: u64, backtrace: BacktraceCapture) {
         seismograph::record(EventClass::RuntimeTask, || {
-            Some(runtime_record(at, kind, self, related_id, value_0, value_1, backtrace))
+            Some(runtime_record(at, kind, self, related_id, value_0, 0, backtrace))
         });
     }
 }

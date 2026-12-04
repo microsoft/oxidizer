@@ -603,7 +603,7 @@ fn worker_row(worker_index: usize, worker: &Worker) -> WorkerRow {
         display_name: worker
             .key()
             .thread_id()
-            .map_or_else(|| "unassigned".into(), |thread| format!("#{}", thread.get())),
+            .map_or_else(String::new, |thread| format!("#{}", thread.get())),
         state: worker.state().map_or_else(|| "Unknown".into(), |state| format!("{state:?}")),
         task_types: summary.task_groups,
         tasks: summary.tasks,
@@ -647,43 +647,39 @@ fn worker_display_name(snapshot: &CapturedSnapshot, worker: &Worker) -> String {
         )
 }
 
+fn trim_leading_zeros(digits: &[u8]) -> &[u8] {
+    digits
+        .iter()
+        .position(|&byte| byte != b'0')
+        .map_or(&[][..], |index| &digits[index..])
+}
+
 fn compare_natural(left: &str, right: &str) -> Ordering {
-    let mut left_bytes = left.as_bytes();
-    let mut right_bytes = right.as_bytes();
-    while !left_bytes.is_empty() && !right_bytes.is_empty() {
-        if left_bytes[0].is_ascii_digit() && right_bytes[0].is_ascii_digit() {
-            let left_len = left_bytes.iter().take_while(|byte| byte.is_ascii_digit()).count();
-            let right_len = right_bytes.iter().take_while(|byte| byte.is_ascii_digit()).count();
-            let left_digits = &left_bytes[..left_len];
-            let right_digits = &right_bytes[..right_len];
-            let left_trimmed = left_digits
-                .iter()
-                .position(|&byte| byte != b'0')
-                .map_or(&[][..], |index| &left_digits[index..]);
-            let right_trimmed = right_digits
-                .iter()
-                .position(|&byte| byte != b'0')
-                .map_or(&[][..], |index| &right_digits[index..]);
-            let ordering = left_trimmed
+    let left_chunks = left
+        .as_bytes()
+        .chunk_by(|first, second| first.is_ascii_digit() && second.is_ascii_digit());
+    let right_chunks = right
+        .as_bytes()
+        .chunk_by(|first, second| first.is_ascii_digit() && second.is_ascii_digit());
+
+    for (left_chunk, right_chunk) in left_chunks.zip(right_chunks) {
+        let ordering = if left_chunk[0].is_ascii_digit() && right_chunk[0].is_ascii_digit() {
+            let left_trimmed = trim_leading_zeros(left_chunk);
+            let right_trimmed = trim_leading_zeros(right_chunk);
+            left_trimmed
                 .len()
                 .cmp(&right_trimmed.len())
                 .then_with(|| left_trimmed.cmp(right_trimmed))
-                .then_with(|| left_len.cmp(&right_len));
-            if ordering != Ordering::Equal {
-                return ordering;
-            }
-            left_bytes = &left_bytes[left_len..];
-            right_bytes = &right_bytes[right_len..];
+                .then_with(|| left_chunk.len().cmp(&right_chunk.len()))
         } else {
-            let ordering = left_bytes[0].cmp(&right_bytes[0]);
-            if ordering != Ordering::Equal {
-                return ordering;
-            }
-            left_bytes = &left_bytes[1..];
-            right_bytes = &right_bytes[1..];
+            left_chunk.cmp(right_chunk)
+        };
+        if ordering != Ordering::Equal {
+            return ordering;
         }
     }
-    left_bytes.len().cmp(&right_bytes.len())
+
+    left.len().cmp(&right.len())
 }
 
 fn compare_workers(left: &WorkerRow, right: &WorkerRow, sort: RuntimeWorkerSort, descending: bool) -> Ordering {
@@ -4434,10 +4430,31 @@ mod tests {
     #[test]
     fn worker_display_names_sort_naturally_and_match_between_grid_and_task_lookup() {
         assert_eq!(compare_natural("arty-async-2", "arty-async-10"), Ordering::Less);
+        assert_eq!(compare_natural("arty-async-10", "arty-async-2"), Ordering::Greater);
+        assert_eq!(compare_natural("worker-2a", "worker-10a"), Ordering::Less);
+        assert_eq!(compare_natural("worker-10a", "worker-2a"), Ordering::Greater);
         assert_eq!(compare_natural("#2", "#10"), Ordering::Less);
         assert_eq!(compare_natural("worker-01", "worker-1"), Ordering::Greater);
+        assert_eq!(compare_natural("worker-1", "worker-01"), Ordering::Less);
+        assert_eq!(compare_natural("002", "2"), Ordering::Greater);
+        assert_eq!(compare_natural("2", "002"), Ordering::Less);
+        assert_eq!(compare_natural("01", "002"), Ordering::Less);
+        assert_eq!(compare_natural("0", "00"), Ordering::Less);
+        assert_eq!(compare_natural("a1", "1a"), Ordering::Greater);
+        assert_eq!(compare_natural("1a", "a1"), Ordering::Less);
+        assert_eq!(compare_natural("worker-10", "worker-a"), Ordering::Less);
+        assert_eq!(compare_natural("worker-a", "worker-10"), Ordering::Greater);
+        assert_eq!(compare_natural("worker-!", "worker-1"), Ordering::Less);
+        assert_eq!(compare_natural("a-1-b", "a-1-a"), Ordering::Greater);
+        assert_eq!(compare_natural("a-1", "b-1"), Ordering::Less);
+        assert_eq!(compare_natural("worker-x", "worker-y"), Ordering::Less);
         assert_eq!(compare_natural("worker-1", "worker-1"), Ordering::Equal);
         assert_eq!(compare_natural("worker", "worker-1"), Ordering::Less);
+        assert_eq!(compare_natural("worker-1", "worker"), Ordering::Greater);
+
+        let unassigned_snapshot = prepare(vec![runtime_event(1, 1, EventKind::TaskSpawned, 5, None, 17, 17, 0)]);
+        let unassigned_worker = &unassigned_snapshot.model().runtime().runtimes()[0].workers()[0];
+        assert_eq!(worker_display_name(&unassigned_snapshot, unassigned_worker), "unassigned");
 
         let mut decoded = DecodedSnapshot::new().events(
             Events::new()

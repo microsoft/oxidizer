@@ -102,7 +102,7 @@ impl MonitoringState for Monitored {
 
 #[cfg(test)]
 mod tests {
-    use super::{Monitored, MonitoringState as _};
+    use super::{Monitored, MonitoringState as _, Unmonitored};
 
     #[test]
     fn cancelling_an_empty_monitored_state_is_a_noop() {
@@ -116,5 +116,20 @@ mod tests {
         let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
 
         state.cancelled(identity, &shared, false);
+    }
+
+    #[test]
+    fn unmonitored_poll_hooks_ignore_disabled_runtimes() {
+        let mut state = Unmonitored;
+        let shared = crate::ExecutorShared::new_with_monitoring(
+            std::task::Waker::noop().clone(),
+            std::thread::current().id(),
+            crate::PanicPolicy::IGNORE,
+            Some(seismograph_runtime::Runtime::disabled("disabled")),
+        );
+        let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
+
+        state.poll_recorded_started(identity, &shared, None);
+        state.poll_recorded_finished(identity, &shared, Some(seismograph_runtime::TaskOutcome::Completed));
     }
 }

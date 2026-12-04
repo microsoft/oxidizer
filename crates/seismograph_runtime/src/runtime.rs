@@ -237,6 +237,7 @@ impl RuntimeHandle {
 
     fn register_task_identity(&self, identity: TaskIdentity) {
         let key = (self.control.id, identity.descriptor());
+        // #[gamma::skip(cond.always_false, literal.bool_flip, tag = "equivalent", reason = "Skipping or falling through the thread-local cache still inserts idempotently into the authoritative location maps.")]
         if REGISTERED_TASK_LOCATIONS
             .try_with(|cache| cache.borrow().contains(&key))
             .unwrap_or(false)
@@ -246,6 +247,7 @@ impl RuntimeHandle {
         without_recording(|| {
             register_task_location(&TASK_LOCATIONS, identity);
             register_task_location(&self.control.task_locations, identity);
+            // #[gamma::skip(stmt.delete_assign, stmt.delete_call, call.replace_with_default, call_result.default, expr.decrement, expr.increment, tag = "equivalent", reason = "Updating or tuning the thread-local lock-avoidance cache only changes whether later spawns re-read the authoritative maps.")]
             _ = REGISTERED_TASK_LOCATIONS.try_with(|cache| {
                 cache_task_location(&mut cache.borrow_mut(), key, MAX_CACHED_TASK_LOCATIONS);
             });
@@ -257,11 +259,14 @@ impl RuntimeHandle {
     }
 
     fn thread_event(&self, kind: EventKind) {
+        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "record_with returns unit; default_after preserves all emitted events and its unit result.")]
         record_with(&self.control, EventTimestamp::now, kind, 0, 0, 0, 0, BacktraceCapture::Never);
     }
 
     fn stopping(&self) {
+        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "stopping_with returns unit; default_after preserves the state transition and emitted event.")]
         stopping_with(&self.control.state, || {
+            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "record_with returns unit; default_after preserves all emitted events and its unit result.")]
             record_with(
                 &self.control,
                 EventTimestamp::now,
@@ -280,6 +285,7 @@ impl RuntimeHandle {
         if !self.retire_at(at) {
             return;
         }
+        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "record_with returns unit; default_after preserves all emitted events and its unit result.")]
         record_with(
             &self.control,
             || at,
@@ -332,6 +338,7 @@ fn build_runtime(metadata: RuntimeBuilder) -> RuntimeHandle {
     });
     // #[gamma::skip(cond.always_true, reason = "record_with independently rejects an unregistered control, so calling it for a disabled runtime has no effect")]
     if control.registered {
+        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "record_with returns unit; default_after preserves all emitted events and its unit result.")]
         record_with(
             &control,
             || control.created_at,

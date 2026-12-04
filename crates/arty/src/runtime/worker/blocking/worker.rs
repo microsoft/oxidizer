@@ -987,6 +987,12 @@ mod tests {
             crate::runtime::monitoring::LateWorkers::open(runtime.clone()),
         );
         pool.start();
+        let (installed_tx, installed_rx) = channel();
+        assert!(pool.execute(move || {
+            let id = LocalWorker::with_monitoring(|rt| rt.map(seismograph_runtime::Runtime::id));
+            installed_tx.send(id).unwrap();
+        }));
+        assert_eq!(installed_rx.recv_timeout(TEST_TIMEOUT).unwrap(), Some(runtime.id()));
         pool.join();
 
         let (started, stopped) = worker_lifecycle_threads(runtime.id());

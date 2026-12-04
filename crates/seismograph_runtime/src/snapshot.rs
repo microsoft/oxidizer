@@ -471,8 +471,13 @@ const fn backtrace_wire_value(value: BacktraceCapture) -> Option<u8> {
         BacktraceCapture::Configured => Some(1),
         BacktraceCapture::Never => Some(2),
         BacktraceCapture::Always => Some(3),
-        _ => None,
+        _ => unsupported_backtrace_capture(),
     }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))] // BacktraceCapture is #[non_exhaustive] and every constructible variant is matched above.
+const fn unsupported_backtrace_capture() -> Option<u8> {
+    None
 }
 
 const fn backtrace_from_wire_value(value: u8) -> Option<BacktraceCapture> {

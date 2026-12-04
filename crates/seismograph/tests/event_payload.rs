@@ -99,6 +99,17 @@ fn typed_payloads_round_trip_without_explicit_variant_wrappers() {
     let decoded = decode(encoded.as_bytes()).unwrap();
 
     assert_eq!(decoded, snapshot);
+    assert_eq!(decoded.capture_duration, Duration::from_nanos(123));
+    assert_eq!(decoded.sources.len(), 1);
+    assert_eq!(decoded.sources[0].id, SourceId::new(1));
+    assert_eq!(decoded.sources[0].name, "custom");
+    assert_eq!(decoded.sources[0].data, [1, 2]);
+    assert_eq!(decoded.symbols.len(), 1);
+    assert_eq!(decoded.symbols[0].address, Address::new(0x1000));
+    assert_eq!(decoded.symbols[0].name.as_deref(), Some("app::run"));
+    assert_eq!(decoded.symbols[0].filename.as_deref(), Some("src/main.rs"));
+    assert_eq!(decoded.symbols[0].line, Some(12));
+    assert_eq!(decoded.symbols[0].column, Some(4));
     assert_eq!(
         (
             decoded.events.threads[0].thread_id,

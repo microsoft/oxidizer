@@ -717,10 +717,23 @@ fn runtime_snapshot_constructors_configure_all_fields() {
         .retired_at(EventTimestamp::from_ticks(20))
         .task_locations(vec![location.clone()]);
     let snapshot = seismograph_runtime::snapshot::Snapshot::new()
-        .runtimes(vec![runtime.clone()])
+        .runtimes(vec![runtime])
         .task_locations(vec![location.clone()]);
 
-    assert_eq!(snapshot.runtimes, vec![runtime]);
-    assert_eq!(snapshot.task_locations, vec![location]);
+    assert_eq!(snapshot.runtimes.len(), 1);
+    assert_eq!(snapshot.runtimes[0].id, runtime_id);
+    assert_eq!(snapshot.runtimes[0].name, "api");
+    assert_eq!(
+        snapshot.runtimes[0].lifecycle_backtraces,
+        seismograph::recorder::event::BacktraceCapture::Never
+    );
+    assert_eq!(snapshot.runtimes[0].state, seismograph_runtime::snapshot::RuntimeState::Stopped);
+    assert_eq!(snapshot.runtimes[0].created_at, EventTimestamp::from_ticks(10));
     assert_eq!(snapshot.runtimes[0].retired_at, Some(EventTimestamp::from_ticks(20)));
+    assert_eq!(snapshot.runtimes[0].task_locations.len(), 1);
+    assert_eq!(snapshot.runtimes[0].task_locations[0].type_descriptor, descriptor);
+    assert_eq!(snapshot.runtimes[0].task_locations[0].file, "src/app.rs");
+    assert_eq!(snapshot.runtimes[0].task_locations[0].line, 12);
+    assert_eq!(snapshot.runtimes[0].task_locations[0].column, 3);
+    assert_eq!(snapshot.task_locations, vec![location]);
 }
