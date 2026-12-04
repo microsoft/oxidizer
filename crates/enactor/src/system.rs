@@ -422,38 +422,3 @@ where
 
     unaware(inbox.finish())
 }
-
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
-    use super::{TaskData, run};
-    use crate::{Actor, Context};
-
-    /// State size that would dominate every task layer if it were stored inline.
-    const LARGE_STATE: usize = 4096;
-
-    struct LargeActor {
-        state: [u8; LARGE_STATE],
-    }
-
-    impl Actor for LargeActor {
-        type Message = ();
-
-        async fn handle(&mut self, (): (), _ctx: &mut Context<()>) {
-            self.state[0] = self.state[0].wrapping_add(1);
-        }
-    }
-
-    fn returned_future_size<D, F>(_: fn(D) -> F) -> usize {
-        size_of::<F>()
-    }
-
-    #[test]
-    fn task_layers_hold_the_actor_by_pointer() {
-        let data = size_of::<TaskData<(), Box<LargeActor>>>();
-        assert!(data < LARGE_STATE / 8, "spawn data holds the actor inline: {data} bytes");
-
-        let run = returned_future_size(run::<LargeActor>);
-        assert!(run < LARGE_STATE / 4, "the actor loop holds the actor inline: {run} bytes");
-    }
-}

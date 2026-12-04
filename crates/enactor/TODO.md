@@ -10,7 +10,6 @@ history.
 
 - [T1](#t1) — Add bounded sequence fuzzing for inbox lifecycle transitions
 - [T2](#t2) — Add bounded sequence fuzzing for channel receive registration
-- [T7](#t7) — Replace the task-layout assertions with a real spawn-path check
 - [T8](#t8) — Remove the unequal-hash assertion for distinct actor handles
 - [T9](#t9) — Stop testing undocumented Debug text
 - [T10](#t10) — Remove the retained-handle future-size equality test
@@ -113,21 +112,6 @@ closes, and receiver drops.
 - `crates/performables/src/sync/channel.rs:482-523`
 - `crates/performables/tests/channel.rs:367-457`
 - `crates/performables/tests/loom_sync_primitives.rs:1202-1288`
-
-<a id="t7"></a>
-### T7 — Replace the task-layout assertions with a real spawn-path check
-
-**Area:** `enactor/src/system.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784614094)
-
-Remove the misleading layout assertions. If spawn footprint merits a regression
-check, measure the real production spawn path in a separate performance check
-instead.
-
-- `crates/enactor/src/system.rs:21-30`
-- `crates/enactor/src/system.rs:210-221`
-- `crates/enactor/src/system.rs:427-433`
-- `crates/enactor/src/system.rs:208-221`
 
 <a id="t8"></a>
 ### T8 — Remove the unequal-hash assertion for distinct actor handles
