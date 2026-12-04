@@ -8,7 +8,6 @@ history.
 
 ### Bugs
 
-- [BUG1](#bug1) — Recheck control requests when try_recv observes mailbox closure
 - [BUG2](#bug2) — Complete receiver cleanup before cancellation runs waker callbacks
 - [BUG3](#bug3) — Avoid cyclic mailbox waits in the peer handshake example
 - [BUG4](#bug4) — Bound each synchronous `try_recv` batch
@@ -135,25 +134,6 @@ history.
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## Bugs
-
-<a id="bug1"></a>
-### BUG1 — Recheck control requests when try_recv observes mailbox closure
-
-**Area:** `enactor/src/inbox/mod.rs` · **Priority:** High · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784624398)
-
-When `try_recv` sees the mailbox closed, it does not read the control queue
-again as `recv` does. A drain that closes the mailbox is then missed, and the
-loop reports `Stopped` instead of `Drained`. Read the control queue again when
-the mailbox reports closure.
-
-- `crates/enactor/src/inbox/mod.rs:172-182`
-- `crates/enactor/src/inbox/mod.rs:230-234`
-- `crates/enactor/src/actor/actor_ref.rs:556-559`
-- `crates/enactor/src/system.rs`
-- `crates/enactor/src/inbox/mod.rs:176-185`
-- `crates/enactor/src/actor/actor_ref.rs:552-560`
-- `crates/enactor/src/system.rs:386-400`
 
 <a id="bug2"></a>
 ### BUG2 — Complete receiver cleanup before cancellation runs waker callbacks

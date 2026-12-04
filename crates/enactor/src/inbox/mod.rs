@@ -299,10 +299,17 @@ impl<M: Message> Inbox<M> {
 
     /// Ends delivery after a receive-loop body returns, and reports how the loop ended.
     ///
-    /// The mailbox closes first, so senders on other threads cannot keep it
+    /// A stop or drain request from a handle queues itself before it closes
+    /// the mailbox. So when [`try_recv`](Self::try_recv) finds the mailbox
+    /// closed after it read the requests, the request that closed it is still
+    /// queued. `finish` reads it first, so a loop that a drain ended counts as
+    /// drained.
+    ///
+    /// The mailbox closes next, so senders on other threads cannot keep it
     /// full while the inbox drops what is left. A drain that left messages
     /// unread did not finish, so it counts as a stop.
     pub(crate) fn finish(&self) -> LoopExit {
+        self.advance();
         self.delivery.close();
         let unread = std::iter::from_fn(|| self.delivery.try_recv().ok()).count();
         match (self.exit(), unread) {
@@ -557,6 +564,19 @@ mod tests {
         assert_eq!(inbox.try_recv().ok(), Some(7));
         assert_eq!(message_tx.try_send(8), Err(TrySendError::Closed(8)));
         assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
+    }
+
+    #[test]
+    fn finish_reads_the_drain_that_closed_the_mailbox_after_try_recv() {
+        let (message_tx, message_rx) = channel::bounded::<u8>(1);
+        let (control_tx, control_rx) = channel::unbounded();
+        let inbox = Inbox::new(message_rx, control_rx, None);
+        // `try_recv` found no request. Then `ActorRef::drain` on another thread
+        // queued its request and closed the mailbox before `try_recv` read it.
+        control_tx.try_send(Control::Signal(Signal::Drain)).unwrap();
+        message_tx.close();
+
+        assert!(matches!(inbox.finish(), LoopExit::Drained));
     }
 
     #[test]
