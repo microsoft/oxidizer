@@ -82,7 +82,6 @@ history.
 
 ### Style and structure
 
-- [S11](#s11) — Name the closed actor inbox in TellError's display text
 - [S12](#s12) — Import Enactor's public types from the crate root
 - [S13](#s13) — Use inbox-root paths for internal inbox imports
 - [S14](#s14) — Import Enactor public runtime types from the crate root
@@ -1119,18 +1118,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s11"></a>
-### S11 — Name the closed actor inbox in TellError's display text
-
-**Area:** `enactor/src/error.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784629994)
-
-Keep this as a one-line diagnostic, but state that the actor inbox is closed, as
-the closed `TryTellError` display does. Avoid wording that implies the failed
-request was necessarily a user message.
-
-- `crates/enactor/src/error.rs:29-74`
 
 <a id="s12"></a>
 ### S12 — Import Enactor's public types from the crate root

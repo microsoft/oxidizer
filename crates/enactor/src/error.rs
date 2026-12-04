@@ -70,7 +70,7 @@ impl RecvError {
 /// [`ActorRef::stop`](crate::ActorRef::stop), and
 /// [`ActorRef::drain`](crate::ActorRef::drain) return this error.
 #[ohno::error]
-#[display("failed to send message to actor")]
+#[display("the actor inbox is closed")]
 pub struct TellError;
 
 impl<T> From<ChannelSendError<T>> for TellError {
