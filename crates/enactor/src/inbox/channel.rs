@@ -125,8 +125,10 @@ impl<T> Receiver<T> {
         })
     }
 
-    /// Polls for the next value. While the channel is empty, the task of `cx`
-    /// gets a wake-up when a value arrives or the channel closes.
+    /// Polls for the next value.
+    ///
+    /// While the channel is empty, the task of `cx` gets a wake-up when a value
+    /// arrives or the channel closes.
     ///
     /// Returns `None` once the channel is closed and exhausted.
     pub(crate) fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Option<T>> {

@@ -444,8 +444,10 @@ impl<T> Receiver<T> {
         }
     }
 
-    /// Polls for the next value. While the channel is empty, the task of `cx`
-    /// gets a wake-up when a value arrives or the channel closes.
+    /// Polls for the next value.
+    ///
+    /// While the channel is empty, the task of `cx` gets a wake-up when a value
+    /// arrives or the channel closes.
     ///
     /// Use it in your own `poll` function, for example to check this channel
     /// and other sources in a fixed order. The receiver keeps its registration
@@ -468,6 +470,24 @@ impl<T> Receiver<T> {
     /// have been received.
     ///
     /// # Examples
+    ///
+    /// Pass on the context that your own poll function gets. A value that
+    /// arrives later then wakes the task that awaits your future.
+    ///
+    /// ```
+    /// use std::future::poll_fn;
+    ///
+    /// use performables::sync::channel::Receiver;
+    ///
+    /// // Waits for the next value, or returns `None` after the channel closes.
+    /// async fn next(receiver: &mut Receiver<u32>) -> Option<u32> {
+    ///     // `poll_fn` gives the closure the context of the task that awaits it.
+    ///     poll_fn(|cx| receiver.poll_recv(cx).map(Result::ok)).await
+    /// }
+    /// ```
+    ///
+    /// This probe polls with a waker that does nothing, to show the result of
+    /// each call:
     ///
     /// ```
     /// use std::task::{Context, Poll, Waker};

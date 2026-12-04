@@ -27,13 +27,11 @@ history.
 - [D18](#d18) — Show the Arty task context in the ActorRef store example
 - [D19](#d19) — Cancel the existing deadline before replacing a job timer
 - [D20](#d20) — Show the caller context in the examples
-- [D21](#d21) — Forward the task context in the poll_recv example
 - [D22](#d22) — Separate the receive-loop case in the `ActorExit::Stopped` summary
 - [D23](#d23) — Summarize `ActorSystem::dispatch` before explaining its inbox stream
 - [D24](#d24) — State the inherited mailbox capacity in the spawner constructor summary
 - [D25](#d25) — Explain why benchmark failures must panic
 - [D27](#d27) — Describe the timeout accessor as a duration, not a deadline
-- [D28](#d28) — Separate both poll_recv summaries from their wake-up conditions
 
 ### Examples
 
@@ -286,21 +284,6 @@ unrelated setup.
 - `crates/enactor/src/spawn.rs`
 - `crates/enactor/src/system.rs`
 
-<a id="d21"></a>
-### D21 — Forward the task context in the poll_recv example
-
-**Area:** `performables/src/sync/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784629312)
-
-Show the real usage by passing the `Context` received by the enclosing poll
-function directly to `poll_recv`. For example, wrap the call in
-`std::future::poll_fn` or add a small custom `Future` implementation that
-forwards `cx`. If the deterministic manual probe remains useful, label it as a
-probe and place it beside a concise example of the real context-forwarding call.
-This requires no public API or test change.
-
-- `crates/performables/src/sync/channel.rs:469-474`
-
 <a id="d22"></a>
 ### D22 — Separate the receive-loop case in the `ActorExit::Stopped` summary
 
@@ -363,19 +346,6 @@ is needed.
 
 - `crates/enactor/src/error.rs:23-29`
 - `crates/enactor/src/spawn.rs:313-321`
-
-<a id="d28"></a>
-### D28 — Separate both poll_recv summaries from their wake-up conditions
-
-**Area:** `performables/src/sync/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784641222)
-
-Put a paragraph break after “Polls for the next value.” in both comments. Keep
-the wake-up conditions in the following paragraph. No behavior changes are
-needed.
-
-- `crates/performables/src/sync/channel.rs:440-441`
-- `crates/enactor/src/inbox/channel.rs:126-127`
 
 ## Examples
 
