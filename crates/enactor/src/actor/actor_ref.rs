@@ -21,89 +21,6 @@ use crate::error::AskTimeoutError;
 use crate::inbox::{Sender, Signal, TrySendError};
 use crate::{AskError, Message, Reply, TellError};
 
-/// A message that [`ActorRef::try_tell`] did not put in the mailbox.
-///
-/// [`is_full`](Self::is_full) and [`is_closed`](Self::is_closed) tell why, and
-/// [`into_message`](Self::into_message) gives the message back. `Debug` prints
-/// only why, so the message type needs no `Debug` impl.
-///
-/// # Examples
-///
-/// ```
-/// use enactor::ActorRef;
-///
-/// // Keep a sample only if the actor has room for it now.
-/// fn offer(actor: &ActorRef<u32>, sample: u32) -> Option<u32> {
-///     match actor.try_tell(sample) {
-///         Ok(()) => None,
-///         Err(error) if error.is_full() => Some(error.into_message()),
-///         Err(_closed) => None,
-///     }
-/// }
-/// ```
-#[ohno::error]
-#[no_debug]
-#[display("the actor inbox is {}", kind.as_str())]
-pub struct TryTellError<M> {
-    kind: TryTellKind,
-    message: M,
-}
-
-/// Why [`ActorRef::try_tell`] did not put a message in the mailbox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TryTellKind {
-    /// The mailbox has no free space.
-    Full,
-    /// The mailbox is closed, because the actor stopped, drained, or ended.
-    Closed,
-}
-
-impl TryTellKind {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::Closed => "closed",
-        }
-    }
-}
-
-impl<M> TryTellError<M> {
-    /// Returns `true` if the mailbox had no free space.
-    #[must_use]
-    pub fn is_full(&self) -> bool {
-        self.kind == TryTellKind::Full
-    }
-
-    /// Returns `true` if the mailbox is closed, because the actor stopped,
-    /// drained, or ended.
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        self.kind == TryTellKind::Closed
-    }
-
-    /// Returns the message that was not sent.
-    #[must_use]
-    pub fn into_message(self) -> M {
-        self.message
-    }
-}
-
-/// Prints only why the message was not sent, so the message type needs no `Debug` impl.
-impl<M> fmt::Debug for TryTellError<M> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TryTellError").field("kind", &self.kind).finish_non_exhaustive()
-    }
-}
-
-impl<M> From<TrySendError<M>> for TryTellError<M> {
-    fn from(error: TrySendError<M>) -> Self {
-        match error {
-            TrySendError::Full(message) => Self::new(TryTellKind::Full, message),
-            TrySendError::Closed(message) => Self::new(TryTellKind::Closed, message),
-        }
-    }
-}
-
 /// A handle that sends messages and stop or drain requests to one actor.
 ///
 /// Get a handle from a spawn method of [`ActorSystem`](crate::ActorSystem),
@@ -572,6 +489,89 @@ where
         self.control_tx.drain().await?;
         self.message_tx.close();
         Ok(())
+    }
+}
+
+/// A message that [`ActorRef::try_tell`] did not put in the mailbox.
+///
+/// [`is_full`](Self::is_full) and [`is_closed`](Self::is_closed) tell why, and
+/// [`into_message`](Self::into_message) gives the message back. `Debug` prints
+/// only why, so the message type needs no `Debug` impl.
+///
+/// # Examples
+///
+/// ```
+/// use enactor::ActorRef;
+///
+/// // Keep a sample only if the actor has room for it now.
+/// fn offer(actor: &ActorRef<u32>, sample: u32) -> Option<u32> {
+///     match actor.try_tell(sample) {
+///         Ok(()) => None,
+///         Err(error) if error.is_full() => Some(error.into_message()),
+///         Err(_closed) => None,
+///     }
+/// }
+/// ```
+#[ohno::error]
+#[no_debug]
+#[display("the actor inbox is {}", kind.as_str())]
+pub struct TryTellError<M> {
+    kind: TryTellKind,
+    message: M,
+}
+
+impl<M> TryTellError<M> {
+    /// Returns `true` if the mailbox had no free space.
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.kind == TryTellKind::Full
+    }
+
+    /// Returns `true` if the mailbox is closed, because the actor stopped,
+    /// drained, or ended.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.kind == TryTellKind::Closed
+    }
+
+    /// Returns the message that was not sent.
+    #[must_use]
+    pub fn into_message(self) -> M {
+        self.message
+    }
+}
+
+/// Prints only why the message was not sent, so the message type needs no `Debug` impl.
+impl<M> fmt::Debug for TryTellError<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TryTellError").field("kind", &self.kind).finish_non_exhaustive()
+    }
+}
+
+impl<M> From<TrySendError<M>> for TryTellError<M> {
+    fn from(error: TrySendError<M>) -> Self {
+        match error {
+            TrySendError::Full(message) => Self::new(TryTellKind::Full, message),
+            TrySendError::Closed(message) => Self::new(TryTellKind::Closed, message),
+        }
+    }
+}
+
+/// Why [`ActorRef::try_tell`] did not put a message in the mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TryTellKind {
+    /// The mailbox has no free space.
+    Full,
+    /// The mailbox is closed, because the actor stopped, drained, or ended.
+    Closed,
+}
+
+impl TryTellKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Closed => "closed",
+        }
     }
 }
 

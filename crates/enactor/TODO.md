@@ -82,7 +82,6 @@ history.
 
 ### Style and structure
 
-- [S3](#s3) — Place TryTellError after the ActorRef API it supports
 - [S4](#s4) — Lead spawn.rs with the public spawn configuration API
 - [S5](#s5) — Share the send-and-reply sequence across untimed ask methods
 - [S6](#s6) — Share the receive-wait cancellation rule
@@ -1128,23 +1127,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s3"></a>
-### S3 — Place TryTellError after the ActorRef API it supports
-
-**Area:** `enactor/src/actor/actor_ref.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784617333)
-
-Move the `TryTellError` definition and all of its implementation blocks together
-below the `ActorRef` blocks and above the tests. Keep all blocks for
-`TryTellError` contiguous. This is a layout-only change and does not require
-runtime or test behavior changes.
-
-- `crates/enactor/src/actor/actor_ref.rs:21-103`
-- `crates/enactor/src/actor/actor_ref.rs:154-313`
-- `crates/enactor/src/actor/actor_ref.rs:42-102`
-- `crates/enactor/src/actor/actor_ref.rs:154-157`
-- `crates/enactor/src/actor/actor_ref.rs:310-313`
 
 <a id="s4"></a>
 ### S4 — Lead spawn.rs with the public spawn configuration API
