@@ -29,7 +29,6 @@ history.
 - [T24](#t24) — Extend the public ActorId auto-trait assertions
 - [T25](#t25) — Assert the public Inbox limits on sharing and panic recovery
 - [T26](#t26) — Check the intended panic-boundary traits of Enactor's public types
-- [T29](#t29) — Remove redundant coverage exclusions from unit test modules
 - [T30](#t30) — Skip the wake deletion mutant at the cooperative yield
 - [T31](#t31) — Skip the lifecycle-application deletion mutant
 
@@ -434,25 +433,6 @@ public-path auto-trait assertions](crates/arty/tests/public_paths.rs)
 - `crates/enactor/src/actor/context.rs`
 - `crates/enactor/src/system.rs`
 - `crates/enactor/src/exit.rs`
-
-<a id="t29"></a>
-### T29 — Remove redundant coverage exclusions from unit test modules
-
-**Area:** `enactor/src/system.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784639093)
-
-Delete the `#[cfg_attr(coverage_nightly, coverage(off))]` attributes from the
-test modules in `system.rs` and `spawn.rs`. If the crate no longer uses
-`coverage_nightly` anywhere else, also remove the now-unused enabling directive
-in `crates/enactor/src/lib.rs:4`. Keep the existing `#[cfg(test)]` attributes,
-which already mark the modules as test-only for the coverage gate.
-**References**: - [.github/workflows/anvil-pr-impl.yml, anvil-pr-test coverage
-report generation and
-gating](https://github.com/microsoft/oxidizer/blob/be281832262418cadc3a6c9e5404cc2b022afe23/.github/workflows/anvil-pr-impl.yml#L238-L242)
-
-- `crates/enactor/src/spawn.rs:616`
-- `crates/enactor/src/lib.rs:4`
-- `crates/enactor/src/system.rs:402-404`
 
 <a id="t30"></a>
 ### T30 — Skip the wake deletion mutant at the cooperative yield
