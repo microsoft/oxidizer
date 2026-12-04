@@ -82,9 +82,12 @@ impl<M: Message> Context<M> {
     /// Clone the handle to give it to another actor or task, for example so
     /// that another actor can send messages back to this actor.
     ///
-    /// Do not ask this actor through the handle from its own handler, and do
-    /// not wait to tell it. The handler then waits for itself and never ends.
-    /// The [crate docs](crate#waits-that-never-end) explain why.
+    /// Do not ask this actor through the handle from its own handler. The
+    /// handler then waits for an answer that only it can give, and never ends.
+    /// If the mailbox is full, an awaited tell to this actor also never ends,
+    /// because the actor frees mailbox space only after this handler returns.
+    /// To send to this actor without a wait, use [`ActorRef::try_tell`]. The
+    /// [crate docs](crate#waits-that-never-end) explain why.
     ///
     /// # Examples
     ///
@@ -199,8 +202,12 @@ impl<M: Message> Context<M> {
     ///
     ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
     ///         match message {
-    ///             // Give the job 30 seconds to finish.
+    ///             // Give the job 30 seconds to finish. A dropped handle does
+    ///             // not stop its timer, so cancel the old deadline first.
     ///             Message::Start => {
+    ///                 if let Some(deadline) = self.deadline.take() {
+    ///                     deadline.cancel();
+    ///                 }
     ///                 self.deadline =
     ///                     Some(ctx.start_timer(Duration::from_secs(30), Message::TimedOut));
     ///             }

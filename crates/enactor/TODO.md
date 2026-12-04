@@ -14,8 +14,6 @@ history.
 ### Documentation
 
 - [D1](#d1) — Explain Enactor's lifecycle guarantees in an implementation guide
-- [D9](#d9) — Limit the self-tell warning to a full mailbox
-- [D19](#d19) — Cancel the existing deadline before replacing a job timer
 - [D25](#d25) — Explain why benchmark failures must panic
 
 ### Examples
@@ -84,37 +82,6 @@ guarantees.
 - `crates/enactor/src/inbox/mod.rs:134-185`
 - `crates/enactor/src/spawn.rs:24-42`
 - `Cargo.toml:130`
-
-<a id="d9"></a>
-### D9 — Limit the self-tell warning to a full mailbox
-
-**Area:** `enactor/src/actor/context.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784620489)
-
-Keep the warning and the link to the crate guide, but state that awaiting a
-self-tell can stall the handler when the mailbox is full. Mention `try_tell` as
-the nonwaiting alternative. **References**: -
-crates/enactor/src/actor/actor_ref.rs:213-238 -
-crates/enactor/src/lib.rs:177-188 -
-crates/performables/src/sync/channel.rs:157-165,254-255
-
-- `crates/enactor/src/actor/context.rs:86-88`
-
-<a id="d19"></a>
-### D19 — Cancel the existing deadline before replacing a job timer
-
-**Area:** `enactor/src/actor/context.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784628307)
-
-Cancel and take the existing `job.deadline` in the `Start` branch before
-installing the replacement timer, using the same cancellation pattern as the
-`Done` branch. If repeated `Start` messages are not part of the intended
-protocol, explicitly ignore them after the first start instead. **References**:
-- `TimerHandle` documentation in `crates/enactor/src/timer.rs` explains that
-dropping the handle does not stop the timer.
-
-- `crates/enactor/src/actor/context.rs:201-211`
-- `crates/enactor/src/timer.rs:34-39`
 
 <a id="d25"></a>
 ### D25 — Explain why benchmark failures must panic
