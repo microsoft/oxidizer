@@ -173,6 +173,18 @@ impl SpanBuilder {
         span
     }
 
+    /// Converts an exhausted builder into a span by transferring its block reference.
+    ///
+    /// This avoids cloning the reference when the builder can no longer own useful capacity
+    /// after the initialized bytes become immutable.
+    pub(crate) fn into_span(self) -> Span {
+        debug_assert_eq!(self.available_bytes, 0, "the builder must have no spare capacity");
+        debug_assert_ne!(self.filled_bytes, 0, "the builder must contain initialized bytes");
+
+        // SAFETY: `filled_bytes` records the initialized range at the start of the builder.
+        unsafe { Span::new(self.start.cast(), self.filled_bytes, self.block_ref) }
+    }
+
     /// Creates a `Span` over the data in the span builder without consuming it from the builder.
     pub(crate) fn peek(&self) -> Span {
         // SAFETY: The data in the span builder up to `filled_bytes` is initialized.

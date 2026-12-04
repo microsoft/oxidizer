@@ -444,6 +444,45 @@ fn consume_part_of_frozen_span() {
 }
 
 #[test]
+fn freeze_transfers_full_builder_while_preserving_shared_references() {
+    // SAFETY: The pinned block outlives every `BlockRef` created in this test.
+    let block = unsafe { TestMemoryBlock::new(nz!(8), None) };
+    let block = pin!(block);
+
+    // SAFETY: This test grants the buffer exclusive access to the block's memory capacity.
+    let mut buffer = BytesBuf::from_blocks([unsafe { block.as_ref().to_block() }]);
+    buffer.put_slice(*b"abcd");
+
+    let peeked = buffer.peek();
+    assert_eq!(peeked, b"abcd");
+    assert_eq!(block.clone_count(), 1);
+    assert_eq!(block.ref_count(), 2);
+    drop(peeked);
+
+    let prefix = buffer.consume(2);
+    assert_eq!(prefix, b"ab");
+    assert_eq!(block.clone_count(), 2);
+    assert_eq!(block.ref_count(), 2);
+    drop(prefix);
+
+    let spare = buffer.split_off_remaining(4);
+    assert_eq!(spare.remaining_capacity(), 4);
+    assert_eq!(block.clone_count(), 3);
+    assert_eq!(block.ref_count(), 2);
+
+    let suffix = buffer.consume_all();
+    assert_eq!(suffix, b"cd");
+    assert_eq!(block.clone_count(), 3);
+    assert_eq!(block.ref_count(), 2);
+
+    drop(suffix);
+    drop(spare);
+    drop(buffer);
+
+    assert_eq!(block.ref_count(), 0);
+}
+
+#[test]
 fn empty_buffer() {
     let mut buf = BytesBuf::new();
     assert!(buf.is_empty());
