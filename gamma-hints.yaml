@@ -3657,30 +3657,27 @@ files:
     target: lib:arty
     test: runtime::policy::blocking_pool_policy::tests::maximum_applies_to_both_pool_modes
   - package: arty
-    target: lib:arty
-    test: runtime::worker::blocking::worker::tests::blocking_pool_reports_configured_max_thread_count
-  - package: arty
     target: test:construction
     test: custom_name_is_copied
   mutants:
   - id: 214bea872cb5
-    killer: 3
-  - id: 31dada2cc08a
-    killer: 3
-  - id: 352617081edf
-    killer: 3
-  - id: 3cc0d0c2178d
-    killer: 3
-  - id: 6745be9a9087
     killer: 2
+  - id: 31dada2cc08a
+    killer: 2
+  - id: 352617081edf
+    killer: 2
+  - id: 3cc0d0c2178d
+    killer: 2
+  - id: 6745be9a9087
+    killer: 1
   - id: 716266dbce86
     killer: 1
   - id: 92e51e6b46b3
-    killer: 3
+    killer: 2
   - id: a42feaa5a3e7
     killer: 0
   - id: ad3bdcfa9c47
-    killer: 3
+    killer: 2
 - path: crates/arty/src/runtime/worker/blocking/queue.rs
   killers:
   - package: arty
