@@ -41,7 +41,8 @@
 //! let mut publisher = startup.publisher_with(Health::Unhealthy, [("phase", "starting")]);
 //! let monitor = aggregator.monitor();
 //!
-//! let readiness = readiness_tokio::serve(monitor, "0.0.0.0:8081".parse()?, Clock::new_tokio());
+//! let readiness =
+//!     readiness_tokio::Builder::new(monitor, "0.0.0.0:8081".parse()?, Clock::new_tokio()).serve();
 //!
 //! // Initialization succeeded.
 //! publisher.publish(Health::Healthy, [("phase", "running")]);

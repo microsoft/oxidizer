@@ -101,37 +101,56 @@ impl TcpIo for TokioTcp {
     }
 }
 
-/// Serves TCP readiness for `monitor` on `address`.
+/// Builds a Tokio TCP readiness server.
 ///
-/// The function binds `address` only while the aggregate state is [`Health::Healthy`].
-/// It closes accepted connections and continues to listen. When the state becomes
-/// degraded or unhealthy, it drops the listener until the process recovers. It also
-/// keeps listening after a peer-specific accept failure. A listener-level failure
-/// drops and reopens the listener.
-///
-/// Cancel this future to stop the server and release the address.
+/// Supply the required monitor, address, and clock with [`Builder::new`]. Then call
+/// [`Builder::serve`] to run the server.
 ///
 /// # Examples
 ///
 /// ```no_run
 /// # #[cfg(feature = "tcp-readiness-tokio")]
 /// # async fn example(monitor: health::Monitor, clock: tick::Clock) -> std::io::Result<()> {
-/// use health_probe::tcp::readiness_tokio::serve;
+/// use health_probe::tcp::readiness_tokio::Builder;
 ///
 /// let address = "0.0.0.0:8081".parse().unwrap();
-/// serve(monitor, address, clock).await
+/// Builder::new(monitor, address, clock).serve().await
 /// # }
 /// ```
-///
-/// # Errors
-///
-/// Returns an error when the server cannot bind `address` before it has listened
-/// successfully. Later bind failures are retried while the process remains healthy.
-/// The future runs until cancellation and does not return successfully.
-#[cfg_attr(coverage_nightly, coverage(off))] // Thin native-I/O entry point delegates to covered policy logic.
-// #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "This thin Tokio socket entry point cannot be executed without prohibited host network I/O; deterministic tests cover the delegated readiness policy through scripted I/O.")]
-pub async fn serve(mut monitor: Monitor, address: SocketAddr, clock: Clock) -> io::Result<()> {
-    serve_with(TokioTcp, &mut monitor, address, &clock).await
+#[derive(Debug)]
+pub struct Builder {
+    monitor: Monitor,
+    address: SocketAddr,
+    clock: Clock,
+}
+
+impl Builder {
+    /// Creates a TCP readiness server builder.
+    #[must_use]
+    pub fn new(monitor: Monitor, address: SocketAddr, clock: Clock) -> Self {
+        Self { monitor, address, clock }
+    }
+
+    /// Serves TCP readiness on the configured address.
+    ///
+    /// The server binds the address only while the aggregate state is [`Health::Healthy`].
+    /// It closes accepted connections and continues to listen. When the state becomes
+    /// degraded or unhealthy, it drops the listener until the process recovers. It also
+    /// keeps listening after a peer-specific accept failure. A listener-level failure
+    /// drops and reopens the listener.
+    ///
+    /// Cancel this future to stop the server and release the address.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server cannot bind the address before it has listened
+    /// successfully. Later bind failures are retried while the process remains healthy.
+    /// The future runs until cancellation and does not return successfully.
+    #[cfg_attr(coverage_nightly, coverage(off))] // Thin native-I/O entry point delegates to covered policy logic.
+    // #[gamma::skip(fn_value.ok, tag = "native-adapter", reason = "This thin Tokio socket entry point cannot be executed without prohibited host network I/O; deterministic tests cover the delegated readiness policy through scripted I/O.")]
+    pub async fn serve(mut self) -> io::Result<()> {
+        serve_with(TokioTcp, &mut self.monitor, self.address, &self.clock).await
+    }
 }
 
 async fn serve_with<I: TcpIo + Send + Sync, M: HealthMonitor + Send>(
