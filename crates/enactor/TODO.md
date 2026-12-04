@@ -8,7 +8,6 @@ history.
 
 ### Bugs
 
-- [BUG3](#bug3) — Avoid cyclic mailbox waits in the peer handshake example
 - [BUG4](#bug4) — Bound each synchronous `try_recv` batch
 - [BUG5](#bug5) — Preserve the nonzero mailbox capacity in the Enactor wrapper
 - [BUG6](#bug6) — Restore recorder state and release the lock before resuming test panics
@@ -133,17 +132,6 @@ history.
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## Bugs
-
-<a id="bug3"></a>
-### BUG3 — Avoid cyclic mailbox waits in the peer handshake example
-
-**Area:** `enactor/src/actor/context.rs` · **Priority:** High · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784628543)
-
-The peer handshake example can wait forever: both handlers `tell` each other
-while both mailboxes are full. Use `try_tell` in the example.
-
-- `crates/enactor/src/actor/context.rs:108-111`
 
 <a id="bug4"></a>
 ### BUG4 — Bound each synchronous `try_recv` batch

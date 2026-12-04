@@ -105,9 +105,11 @@ impl<M: Message> Context<M> {
     ///
     ///     async fn handle(&mut self, message: Message, ctx: &mut Context<Message>) {
     ///         match message {
-    ///             // Send a handle to this actor back to the new peer.
+    ///             // Send a handle to this actor back to the new peer. Two peers
+    ///             // that join each other at once can both have full mailboxes,
+    ///             // so a waiting `tell` could wait forever. `try_tell` does not wait.
     ///             Message::Join(peer) => {
-    ///                 let _ = peer.tell(Message::Welcome(ctx.actor_ref().clone())).await;
+    ///                 let _ = peer.try_tell(Message::Welcome(ctx.actor_ref().clone()));
     ///                 self.peers.push(peer);
     ///             }
     ///             Message::Welcome(peer) => self.peers.push(peer),
