@@ -641,32 +641,3 @@ fn short_type_name<T: ?Sized>() -> &'static str {
     let name = name.split_once('<').map_or(name, |(path, _arguments)| path);
     name.rsplit_once("::").map_or(name, |(_module, short)| short)
 }
-
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
-    use std::num::NonZeroUsize;
-
-    use arty::task::Context as TaskContext;
-
-    use super::ActorSystem;
-
-    #[arty::test]
-    async fn builder_uses_tuned_default_and_preserves_override(cx: TaskContext) {
-        let system = ActorSystem::new(&cx);
-
-        assert_eq!(system.builder().capacity.get(), 64);
-        let system = system.with_capacity(NonZeroUsize::new(63).unwrap());
-        assert_eq!(system.builder().capacity.get(), 63);
-        assert_eq!(system.builder().capacity(NonZeroUsize::new(7).unwrap()).capacity.get(), 7);
-    }
-
-    #[arty::test]
-    async fn thread_sets_the_worker(cx: TaskContext) {
-        let system = ActorSystem::new(&cx);
-        assert_eq!(system.builder().thread, None);
-
-        let same_thread = system.builder().thread(cx.thread().clone());
-        assert_eq!(same_thread.thread.as_ref(), Some(cx.thread()));
-    }
-}

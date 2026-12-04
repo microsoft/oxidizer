@@ -466,7 +466,10 @@ async fn mailbox_capacity(spawn: impl FnOnce(Gated) -> ActorRef<usize>) -> usize
 async fn mailbox_holds_64_messages_by_default(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
 
-    assert_eq!(mailbox_capacity(|actor| system.spawn(actor)).await, 64);
+    let accepted = mailbox_capacity(|actor| system.spawn(actor)).await;
+    let from_builder = mailbox_capacity(|actor| system.builder().spawn(actor).into()).await;
+
+    assert_eq!((accepted, from_builder), (64, 64));
 }
 
 #[arty::test]
@@ -474,8 +477,9 @@ async fn system_capacity_applies_to_its_spawns(cx: TaskContext) {
     let system = ActorSystem::new(&cx).with_capacity(NonZeroUsize::new(4).unwrap());
 
     let accepted = mailbox_capacity(|actor| system.spawn(actor)).await;
+    let from_builder = mailbox_capacity(|actor| system.builder().spawn(actor).into()).await;
 
-    assert_eq!((system.capacity().get(), accepted), (4, 4));
+    assert_eq!((system.capacity().get(), accepted, from_builder), (4, 4, 4));
 }
 
 #[arty::test]

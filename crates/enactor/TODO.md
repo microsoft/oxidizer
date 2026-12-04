@@ -10,7 +10,6 @@ history.
 
 - [T1](#t1) — Add bounded sequence fuzzing for inbox lifecycle transitions
 - [T2](#t2) — Add bounded sequence fuzzing for channel receive registration
-- [T6](#t6) — Test spawn options through actor behavior rather than builder fields
 - [T7](#t7) — Replace the task-layout assertions with a real spawn-path check
 - [T8](#t8) — Remove the unequal-hash assertion for distinct actor handles
 - [T9](#t9) — Stop testing undocumented Debug text
@@ -114,20 +113,6 @@ closes, and receiver drops.
 - `crates/performables/src/sync/channel.rs:482-523`
 - `crates/performables/tests/channel.rs:367-457`
 - `crates/performables/tests/loom_sync_primitives.rs:1202-1288`
-
-<a id="t6"></a>
-### T6 — Test spawn options through actor behavior rather than builder fields
-
-**Area:** `enactor/src/spawn.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784613796)
-
-Remove the private-field checks. Retain the mailbox capacity cases in
-`tests/lifecycle.rs` and the thread-selection cases in `tests/pinning.rs`.
-
-- `crates/enactor/src/spawn.rs:624-641`
-- `crates/enactor/tests/lifecycle.rs`
-- `crates/enactor/tests/pinning.rs`
-- `crates/enactor/src/spawn.rs:625-640`
 
 <a id="t7"></a>
 ### T7 — Replace the task-layout assertions with a real spawn-path check
