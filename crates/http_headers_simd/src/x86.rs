@@ -1039,7 +1039,7 @@ fn in_range(value: __m128i, start: u8, end: u8) -> __m128i {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_nov6_sse2_short_token68_tail_stays_inside_its_slice() {
+    fn sse2_short_token68_tail_stays_inside_its_slice() {
         #[cfg(target_arch = "x86")]
         if !std::arch::is_x86_feature_detected!("sse2") {
             return;
@@ -1051,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_token68_rejects_entire_invalid_vectors() {
+    fn token68_rejects_entire_invalid_vectors() {
         if !std::is_x86_feature_detected!("sse2") {
             return;
         }
@@ -1078,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_token68_padding_and_second_vectors() {
+    fn token68_padding_and_second_vectors() {
         if !std::is_x86_feature_detected!("sse2") {
             return;
         }
@@ -1110,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_uri_fragment_overlap_and_exact_vectors() {
+    fn uri_fragment_overlap_and_exact_vectors() {
         let mut scanners: Vec<unsafe fn(&[u8]) -> bool> = Vec::new();
         if std::is_x86_feature_detected!("sse2") {
             scanners.push(super::is_simple_uri_tail_sse2);
@@ -1144,7 +1144,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_search_first_match_after_multiple_vectors() {
+    fn search_first_match_after_multiple_vectors() {
         if !std::is_x86_feature_detected!("sse2") {
             return;
         }
@@ -1166,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_token68_masks_are_exact_classifications() {
+    fn token68_masks_are_exact_classifications() {
         if !std::is_x86_feature_detected!("sse2") {
             return;
         }
@@ -1196,7 +1196,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_lower_tiers_classify_every_tail_lane() {
+    fn lower_tiers_classify_every_tail_lane() {
         if !std::is_x86_feature_detected!("sse2") {
             return;
         }

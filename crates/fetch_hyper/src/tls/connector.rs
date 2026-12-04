@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover rustls configuration through native cryptography")]
-    fn gamma_survivor_preconfigured_rustls_alpn_is_cleared_before_wrapping() {
+    fn preconfigured_rustls_alpn_is_cleared_before_wrapping() {
         let TlsBackend::Rustls(config) = rustls_backend() else {
             panic!("rustls fixture must use rustls");
         };
@@ -326,7 +326,7 @@ mod tests {
 
     #[tokio::test]
     #[cfg_attr(miri, ignore = "native tests cover ClientHello negotiation through native cryptography")]
-    async fn gamma_survivor_rustls_client_hello_alpn_matches_supported_versions() {
+    async fn rustls_client_hello_alpn_matches_supported_versions() {
         let cases = [
             (vec![Version::HTTP_11, Version::HTTP_2], vec![b"h2".to_vec(), b"http/1.1".to_vec()]),
             (vec![Version::HTTP_10, Version::HTTP_2], vec![b"h2".to_vec(), b"http/1.1".to_vec()]),

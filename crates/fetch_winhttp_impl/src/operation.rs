@@ -472,7 +472,7 @@ mod tests {
     };
 
     #[test]
-    fn november4_completion_and_cancellation_destroy_the_receiver_exactly_once() {
+    fn completion_and_cancellation_destroy_the_receiver_exactly_once() {
         for completed in [false, true] {
             let attempts = super::receiver_drop_calls::observe(|| {
                 let (mut guard, context, contexts, session, closes) = installed();
@@ -504,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_completed_operation_marks_receiver_dead_and_restores_handle() {
+    fn completed_operation_marks_receiver_dead_and_restores_handle() {
         let (mut guard, context, contexts, session, closes) = installed();
         let mut future = Box::pin(guard.submit(OperationKind::SendRequest, OperationBuffer::none(), |_, _| Ok(())));
         let mut cx = Context::from_waker(Waker::noop());
@@ -619,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_uninstalled_context_drop_releases_active_io_buffer() {
+    fn uninstalled_context_drop_releases_active_io_buffer() {
         for kind in [OperationKind::Read, OperationKind::Write] {
             let mut mock = crate::bindings::MockBindings::new();
             mock.expect_close_handle().returning(|_| Ok(()));
@@ -639,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_installation_debug_names_owned_fields() {
+    fn installation_debug_names_owned_fields() {
         let mut mock = crate::bindings::MockBindings::new();
         mock.expect_close_handle().returning(|_| Ok(()));
         let facade = crate::bindings::BindingsFacade::mock(Arc::new(mock));

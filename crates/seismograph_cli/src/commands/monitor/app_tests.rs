@@ -1170,7 +1170,7 @@ fn refreshing_native_heaps_reconciles_invalid_navigation_before_restoring_it() {
 }
 
 #[test]
-fn gamma_survivor_sampling_percentage_uses_precision_for_each_scale() {
+fn sampling_percentage_uses_precision_for_each_scale() {
     for (sampling, expected) in [
         (0, "100%"),
         (1, "100%"),
@@ -1209,7 +1209,7 @@ fn runtime_keys_switch_worker_category_and_section() {
 }
 
 #[test]
-fn gamma_survivor_top_level_keys_respect_read_only_and_pending_capture() {
+fn top_level_keys_respect_read_only_and_pending_capture() {
     let (io, control) = MonitorIo::new_mocked();
     let mut app = App::with_io(io);
     app.screen = Screen::Offline {
@@ -1264,7 +1264,7 @@ fn gamma_survivor_top_level_keys_respect_read_only_and_pending_capture() {
 }
 
 #[test]
-fn gamma_survivor_nested_navigation_resets_only_dependent_selection() {
+fn nested_navigation_resets_only_dependent_selection() {
     let mut primitive = PrimitiveViewState {
         primitive_selected: 3,
         operation_selected: 4,
@@ -1459,7 +1459,7 @@ fn recorded_navigation_capture(source: &crate::allocator_view::Snapshot) -> Box<
 }
 
 #[test]
-fn gamma_survivor_populated_navigation_counts_rows_and_clears_dependent_state() {
+fn populated_navigation_counts_rows_and_clears_dependent_state() {
     let (source, capture) = populated_navigation_fixture();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 60)).unwrap();
     terminal
@@ -1533,7 +1533,7 @@ fn gamma_survivor_populated_navigation_counts_rows_and_clears_dependent_state() 
 }
 
 #[test]
-fn gamma_survivor_populated_thread_and_heap_navigation_counts_and_resets() {
+fn populated_thread_and_heap_navigation_counts_and_resets() {
     let (_source, capture) = populated_navigation_fixture();
     let operation_index = capture.threads().threads[0]
         .operations

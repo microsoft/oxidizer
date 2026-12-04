@@ -346,7 +346,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nov6_native_transport_forwards_configuration_peek_and_closed_flush_without_native_io() {
+    fn native_transport_forwards_configuration_peek_and_closed_flush_without_native_io() {
         let (io, _) = MonitorIo::new_mocked();
         let directory = crate::discovery::Directory::current(&io).unwrap();
         let instance_id = crate::monitor::InstanceId::from_bytes([27; 16]);
@@ -384,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn november_public_native_transport_branches_preserve_each_backend_error_and_connection_ownership_without_native_resources() {
+    fn public_native_transport_branches_preserve_each_backend_error_and_connection_ownership_without_native_resources() {
         let (outer_io, _) = MonitorIo::new_mocked();
         let (backend_io, backend_control) = MonitorIo::new_mocked();
         let directory = crate::discovery::Directory::current(&backend_io).unwrap();
@@ -444,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_mocked_connection_pending_read_error_is_explicit() {
+    fn mocked_connection_pending_read_error_is_explicit() {
         let (_io, control) = MonitorIo::new_mocked();
         let (connection, _peer) = control.connected_pair();
         let error = connection.read_is_pending().unwrap_err();

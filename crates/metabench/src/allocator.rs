@@ -119,7 +119,7 @@ mod tests {
     static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    fn gamma_survivor_tracking_activation_and_deallocation_peak() {
+    fn tracking_activation_and_deallocation_peak() {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = DisableOnDrop;
         let allocator = Allocator::new(System);
@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_borrowed_allocator_resize_size() {
+    fn borrowed_allocator_resize_size() {
         struct RejectResize(AtomicUsize);
         // SAFETY: System owns all live allocations; rejecting realloc preserves the original allocation.
         unsafe impl GlobalAlloc for RejectResize {

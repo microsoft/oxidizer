@@ -255,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn november6_native_control_debug_names_both_distinct_channels() {
+    fn native_control_debug_names_both_distinct_channels() {
         let control = Control::Native(NativeControl {
             control: "command-channel",
             acknowledgement: "reply-channel",
@@ -267,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_perf_begin_retains_the_enabled_owner_and_disables_it_once_without_native_channels() {
+    fn actual_perf_begin_retains_the_enabled_owner_and_disables_it_once_without_native_channels() {
         struct Restore(Option<Control>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -308,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn november_owned_perf_guard_drop_disables_once_and_retains_the_original_failure() {
+    fn owned_perf_guard_drop_disables_once_and_retains_the_original_failure() {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetPerfState;
         for failure in [None, Some(io::Error::new(io::ErrorKind::BrokenPipe, "owned disable refused"))] {
@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_perf_guard_disarms_and_records_disable_failures_once() {
+    fn perf_guard_disarms_and_records_disable_failures_once() {
         let mut control = Some(17);
         let called = std::cell::Cell::new(0);
         let error = std::cell::RefCell::new(None);
@@ -374,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_perf_begin_retains_enabled_control_and_records_connection_errors() {
+    fn perf_begin_retains_enabled_control_and_records_connection_errors() {
         let active = AtomicBool::new(true);
         let measured = AtomicBool::new(false);
         let state = begin_with(
@@ -449,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_perf_connect_preserves_environment_open_flags_and_error_order() {
+    fn perf_connect_preserves_environment_open_flags_and_error_order() {
         for failing in [None, Some(0), Some(1), Some(2), Some(3)] {
             let events = std::cell::RefCell::new(Vec::new());
             let result = Control::connect_with(
@@ -492,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_perf_prime_requires_platform_support_and_control_environment() {
+    fn perf_prime_requires_platform_support_and_control_environment() {
         for supported in [false, true] {
             for configured in [false, true] {
                 let active = AtomicBool::new(true);
@@ -513,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_perf_control_protocol_requires_write_flush_and_exact_acknowledgement() {
+    fn perf_control_protocol_requires_write_flush_and_exact_acknowledgement() {
         use std::cell::RefCell;
 
         struct ControlWriter<'a>(&'a RefCell<Vec<&'static str>>, bool, bool);
@@ -603,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_first_control_error_and_measured_finish() {
+    fn first_control_error_and_measured_finish() {
         let _lock = STATE_LOCK.lock().unwrap();
         let _reset = ResetPerfState;
         assert!(ERROR.lock().unwrap().is_none());

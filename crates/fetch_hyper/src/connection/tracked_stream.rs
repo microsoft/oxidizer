@@ -122,7 +122,7 @@ mod tests {
     use crate::testing::{PanickingStream, client_attributes};
 
     #[test]
-    fn gamma_survivor_tracked_stream_preserves_write_vectored_capability() {
+    fn tracked_stream_preserves_write_vectored_capability() {
         let (inner, _) = tokio::io::duplex(64);
         let inner = hyper_util::rt::TokioIo::new(inner);
         let capability = hyper::rt::Write::is_write_vectored(&inner);

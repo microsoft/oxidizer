@@ -1727,7 +1727,7 @@ mod allocator_impl {
     }
 }
 
-mod mutants_for_chunk_provider {
+mod chunk_capacity {
     #![allow(clippy::std_instead_of_core, reason = "test code")]
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::collection_is_never_read, reason = "keep allocations live")]
@@ -1885,7 +1885,7 @@ mod mutants_for_chunk_provider {
     }
 }
 
-mod mutants_for_internal {
+mod chunk_layout {
     #![allow(clippy::std_instead_of_core, reason = "test code")]
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::clone_on_ref_ptr, reason = "explicit .clone() clarifies test intent")]
@@ -2035,7 +2035,7 @@ mod mutants_for_internal {
     }
 }
 
-mod mutants_for_kill_boundaries {
+mod allocation_boundaries {
     #![cfg(feature = "stats")]
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::missing_panics_doc, reason = "test code")]
@@ -2225,7 +2225,7 @@ mod mutants_for_kill_boundaries {
     }
 }
 
-mod coverage_arena_gaps {
+mod fallible_allocation {
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::std_instead_of_core, reason = "tests use std")]
     #![allow(
@@ -2428,7 +2428,7 @@ mod coverage_arena_gaps {
 }
 
 #[cfg(feature = "stats")]
-mod from_mutants_extras_stats {
+mod allocation_accounting {
     #![allow(clippy::items_after_statements, reason = "test-local types are declared near use")]
     #![allow(clippy::clone_on_ref_ptr, reason = "tests exercise method-call clone syntax")]
     #![allow(dead_code, reason = "helper fields preserve test layouts")]
@@ -2611,7 +2611,7 @@ mod from_mutants_extras_stats {
     }
 
     #[test]
-    fn arena_728_exact_max_normal_alloc_arc() {
+    fn arc_at_max_normal_limit_allocates_chunk() {
         let arena = Arena::builder().max_normal_alloc(4096).build();
         let _arc = arena.alloc_arc([0u8; 4096]);
         let stats = arena.stats();
@@ -3783,7 +3783,7 @@ mod oversized_paths_coverage {
     }
 }
 
-mod refactor_coverage_gaps {
+mod growth_and_conversion {
     #![allow(clippy::std_instead_of_core, reason = "test code uses std")]
     #![allow(clippy::unwrap_used, reason = "test code")]
     #![allow(clippy::missing_panics_doc, reason = "test code")]
@@ -4386,7 +4386,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_709_entry_size_gt_zero_arc_with() {
+    fn arc_with_drops_initialized_value() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
         {
@@ -4400,7 +4400,7 @@ mod alloc_hot_path_behavior {
 
     #[test]
     #[cfg(feature = "stats")]
-    fn arena_728_size_eq_max_normal_alloc_arc() {
+    fn small_drop_arcs_use_normal_chunks() {
         let _guard = reset_drop_counter();
         let arena = Arena::builder().build();
         let _a1 = arena.alloc_arc_with(|| DropTracker(1));
@@ -4413,7 +4413,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_731_needed_computation_arc_with() {
+    fn arc_with_drops_every_initialized_value() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
         let mut keep = Vec::new();
@@ -4427,7 +4427,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_1251_oversized_shared_guard_drop() {
+    fn oversized_arc_drops_initialized_value() {
         let _guard = reset_drop_counter();
         let arena = Arena::builder().max_normal_alloc(4096).build();
         #[repr(C)]
@@ -4450,7 +4450,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_1648_allocate_layout_needed() {
+    fn borrowed_allocations_have_distinct_addresses() {
         let arena = Arena::new();
         // allocate_layout is used by alloc (borrow) path.
         // Allocate many u64 values and verify they don't overlap.
@@ -4471,7 +4471,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_2261_slice_local_and_to_or() {
+    fn slice_fill_handles_empty_and_non_drop_elements() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
         let empty = arena.alloc_slice_fill_with(0, |_| DropTracker(0));
@@ -4485,7 +4485,7 @@ mod alloc_hot_path_behavior {
 
     #[cfg_attr(miri, ignore)]
     #[test]
-    fn arena_2266_slice_len_boundary() {
+    fn slice_fill_handles_large_and_drop_elements() {
         let arena = Arena::new();
         let big_len = u16::MAX as usize + 1;
         let result = arena.try_alloc_slice_fill_with(big_len, |i| i as u8);
@@ -4500,7 +4500,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_2655_shared_slice_and_to_or() {
+    fn shared_slice_fill_handles_empty_and_non_drop_elements() {
         let arena = Arena::new();
         let _guard = reset_drop_counter();
         let empty_arc = arena.alloc_slice_fill_with_arc(0, |_| DropTracker(0));
@@ -4514,7 +4514,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_2660_shared_slice_len_boundary() {
+    fn single_element_shared_slice_drops_value() {
         let arena = Arena::new();
         let _guard = reset_drop_counter();
         let one = arena.alloc_slice_fill_with_arc(1, |_| DropTracker(99));
@@ -4526,7 +4526,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_2701_shared_slice_entry_size_guard() {
+    fn shared_slices_drop_every_element() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
         let mut keep = Vec::new();
@@ -4540,7 +4540,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_2719_guard_len_increment() {
+    fn shared_slice_drops_initialized_prefix() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
         let arc = arena.alloc_slice_fill_with_arc(5, |i| DropTracker(i as u64));
@@ -4552,7 +4552,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_2739_refill_shared_entry_size_check() {
+    fn repeated_shared_slice_allocations_drop_every_element() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
         let mut keep = Vec::new();
@@ -4566,20 +4566,20 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn chunk_provider_133_reserve_budget_boundary() {
+    fn initial_allocation_fits_configured_budget() {
         let arena = Arena::builder().byte_budget(256 * 1024).build();
         let _v = arena.alloc(42u64);
     }
 
     #[test]
-    fn chunk_provider_441_shared_header_plus_target() {
+    fn shared_allocations_fit_configured_budget() {
         let arena = Arena::builder().byte_budget(512 * 1024).build();
         let _a1 = arena.alloc_arc(1u64);
         let _a2 = arena.alloc_arc(2u64);
     }
 
     #[test]
-    fn constants_76_min_class_ge_to_lt() {
+    fn slice_copy_accepts_chunk_sized_input() {
         let arena = Arena::new();
         let big = vec![0u8; 64 * 1024];
         let _alloc = arena.alloc_slice_copy(&big);
@@ -4587,13 +4587,13 @@ mod alloc_hot_path_behavior {
 
     #[test]
     #[cfg(feature = "stats")]
-    fn constants_87_loop_boundary() {
+    fn initial_allocation_fits_two_chunk_budget() {
         let arena = Arena::builder().byte_budget(128 * 1024).build();
         let _v = arena.alloc(42u64);
     }
 
     #[test]
-    fn chunk_143_max_bump_extent() {
+    fn shared_allocations_preserve_distinct_values() {
         #[cfg(miri)]
         let arena = Arena::builder().max_normal_alloc(4096).build();
         #[cfg(not(miri))]
@@ -4609,7 +4609,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn chunk_168_to_thin_ptr() {
+    fn shared_allocation_succeeds_after_repeated_batch_release() {
         let arena = Arena::new();
         for _ in 0..5 {
             let mut batch = Vec::new();
@@ -4623,7 +4623,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn chunk_186_payload_rounding() {
+    fn shared_payload_layout_preserves_drop_count() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
         let mut keep = Vec::new();
@@ -4637,7 +4637,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn string_465_try_reserve_boundary() {
+    fn string_reserve_accepts_exact_capacity_and_zero() {
         let arena = Arena::new();
         let mut s = arena.alloc_string_with_capacity(10);
         s.try_reserve(10).unwrap(); // needed == cap, should not grow
@@ -4647,7 +4647,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn vec_451_resize_reserve() {
+    fn vec_resize_to_capacity_preserves_prefix() {
         let arena = Arena::new();
         let mut v = arena.alloc_vec_with_capacity::<u64>(5);
         v.push(1);
@@ -4661,7 +4661,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn vec_460_461_resize_guard() {
+    fn vec_resize_initializes_every_new_element() {
         let arena = Arena::new();
         let mut v = arena.alloc_vec_with_capacity::<u64>(20);
         v.push(10);
@@ -4676,7 +4676,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn vec_473_474_resize_total_new() {
+    fn vec_resize_same_length_keeps_previous_fill() {
         let arena = Arena::new();
         let mut v = arena.alloc_vec_with_capacity::<u64>(10);
         v.push(1);
@@ -4691,7 +4691,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn vec_762_into_box() {
+    fn vec_into_box_preserves_every_element() {
         let arena = Arena::new();
         let mut v = arena.alloc_vec_with_capacity::<u64>(10);
         for i in 0..5 {
@@ -4707,7 +4707,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn vec_808_realloc_inplace_guard() {
+    fn vec_growth_handles_existing_and_zero_capacity() {
         let arena = Arena::new();
         let mut v = arena.alloc_vec_with_capacity::<u64>(4);
         v.push(1);
@@ -4725,7 +4725,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn vec_819_realloc_copy_guard() {
+    fn vec_reserve_after_first_push_preserves_value() {
         let arena = Arena::new();
         let mut v = arena.alloc_vec_with_capacity::<u64>(0);
         assert_eq!(v.len(), 0);
@@ -4737,7 +4737,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn vec_828_realloc_relocation_tracking() {
+    fn vec_growth_after_intervening_allocation_preserves_values() {
         let arena = Arena::new();
         let mut v = arena.alloc_vec_with_capacity::<u64>(2);
         v.push(1);
@@ -4751,7 +4751,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_709_entry_size_zero_arc() {
+    fn arc_without_drop_preserves_distinct_values() {
         let arena = Arena::new();
         // Arc<u64> — no Drop, entry_size == 0
         // With `>=`, a drop entry would be written even though no space
@@ -4768,7 +4768,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_731_needed_tight_budget_arc() {
+    fn arc_with_respects_tight_byte_budget() {
         let _guard = reset_drop_counter();
         // Use a tight byte budget so wrong `needed` could fail
         let arena = Arena::builder().byte_budget(256 * 1024).build();
@@ -4783,7 +4783,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_1251_oversized_guard_panic() {
+    fn oversized_arc_initializer_panic_releases_budget() {
         // The budget fits one oversized chunk, so panic cleanup must release
         // it before the second allocation.
         const N: usize = 70_000;
@@ -4800,7 +4800,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_1648_high_alignment_layout() {
+    fn borrowed_allocations_preserve_requested_alignment() {
         #[repr(align(64))]
         #[derive(Clone, Copy)]
         struct Aligned64 {
@@ -4820,7 +4820,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_2261_empty_drop_slice() {
+    fn empty_drop_slices_do_not_register_destructors() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
         // Allocate many empty slices of Drop type
@@ -4842,7 +4842,7 @@ mod alloc_hot_path_behavior {
 
     #[cfg_attr(miri, ignore)]
     #[test]
-    fn arena_2266_large_nondrop_slice() {
+    fn non_drop_slices_can_exceed_drop_entry_length() {
         let arena = Arena::new();
         // Non-Drop slices are not limited by the drop-entry length field.
         let result = arena.try_alloc_slice_fill_with(65536, |i| i as u8);
@@ -4854,7 +4854,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_2655_empty_drop_shared_slice() {
+    fn empty_shared_slices_do_not_register_destructors() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
         for _ in 0..200 {
@@ -4882,7 +4882,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn arena_2701_entry_size_shared_slice() {
+    fn non_drop_shared_slices_preserve_first_and_last_values() {
         let arena = Arena::new();
         // Allocate many non-Drop shared slices
         let mut keep = Vec::new();
@@ -4896,7 +4896,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn chunk_143_max_bump_many() {
+    fn shared_allocations_refill_after_uninit_fillers() {
         let _guard = reset_drop_counter();
         const N: u64 = 64;
 
@@ -4922,7 +4922,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn chunk_168_force_cache_reuse() {
+    fn cached_chunks_preserve_new_shared_values() {
         let arena = Arena::new();
         // Round 1: allocate arcs, fill a chunk
         let mut batch1: Vec<multitude::Arc<u64>> = Vec::new();
@@ -4943,7 +4943,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn chunk_186_payload_rounding_stress() {
+    fn mixed_shared_allocations_drop_every_element() {
         let _guard = reset_drop_counter();
         let arena = Arena::new();
         // Stress test with many shared allocations of varying sizes
@@ -4964,7 +4964,7 @@ mod alloc_hot_path_behavior {
     }
 
     #[test]
-    fn string_465_reserve_exact_capacity() {
+    fn string_growth_past_exact_capacity_preserves_contents() {
         let arena = Arena::new();
         let mut s = arena.alloc_string_with_capacity(10);
         s.push_str("12345");
@@ -4981,7 +4981,7 @@ mod alloc_hot_path_behavior {
     // =====================================================================
 
     #[test]
-    fn vec_460_guard_panic_clone() {
+    fn vec_resize_clone_panic_drops_initialized_elements() {
         use std::sync::atomic::AtomicUsize;
 
         static CLONE_COUNT: AtomicUsize = AtomicUsize::new(0);

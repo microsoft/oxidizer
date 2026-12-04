@@ -17,7 +17,7 @@ pub(super) fn simple_uri_tail(bytes: &[u8]) -> bool {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_nov6_portable_base64_preserves_both_answers_and_every_input_byte() {
+    fn portable_base64_preserves_both_answers_and_every_input_byte() {
         let valid = [b'A'; 64];
         assert!(super::all_base64_alphabet(&valid));
         assert!(super::all_base64_alphabet(b"+/019AZaz"));
@@ -29,7 +29,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_nov6_portable_uri_tail_preserves_both_answers_and_every_input_byte() {
+    fn portable_uri_tail_preserves_both_answers_and_every_input_byte() {
         let mut valid = [b'a'; 64];
         valid[0] = b'/';
         assert!(super::simple_uri_tail(&valid));

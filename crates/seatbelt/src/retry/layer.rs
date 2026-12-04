@@ -479,7 +479,7 @@ impl<In, Out, S1, S2> RetryLayer<In, Out, S1, S2> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_round2_retry_type_state_transition_preserves_unavailable_handling() {
+    fn retry_type_state_transition_preserves_unavailable_handling() {
         for enabled in [false, true] {
             let context = create_test_context();
             let layer = RetryLayer::new("round2".into(), &context).handle_unavailable(enabled);

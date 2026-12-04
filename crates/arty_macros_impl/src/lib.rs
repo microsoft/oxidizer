@@ -114,11 +114,11 @@ fn arty_path_with(resolve: impl FnOnce(&str) -> Option<FoundCrate>) -> TokenStre
 }
 
 #[cfg(test)]
-mod gamma_round2 {
+mod entrypoint_tests {
     use super::*;
 
     #[test]
-    fn gamma_round2_runtime_lookup_uses_the_package_name_before_resolving_an_alias() {
+    fn runtime_lookup_uses_the_package_name_before_resolving_an_alias() {
         let tokens = arty_path_with(|name| {
             assert_eq!(name, "arty");
             Some(FoundCrate::Name("renamed_runtime".to_owned()))
@@ -127,7 +127,7 @@ mod gamma_round2 {
     }
 
     #[test]
-    fn gamma_round2_clock_alone_requires_runtime_builder() {
+    fn clock_alone_requires_runtime_builder() {
         let args = Args {
             monitor: None,
             panic: None,
@@ -353,7 +353,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_worker_policy_unwraps_nested_invisible_groups() {
+    fn worker_policy_unwraps_nested_invisible_groups() {
         let literal: Expr = parse_quote!(3usize);
         let grouped = Expr::Group(syn::ExprGroup {
             attrs: Vec::new(),

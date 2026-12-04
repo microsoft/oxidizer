@@ -20,7 +20,7 @@ mod cache {
     use tick::Clock;
 
     #[test]
-    fn gamma_round2_computed_entry_and_stored_candidate_share_the_same_original_timestamp() {
+    fn computed_entry_and_stored_candidate_share_the_same_original_timestamp() {
         let control = tick::ClockControl::new().auto_advance(Duration::from_millis(1));
         let storage = MockCache::<u32, u32>::new();
         let cache = Cache::builder(control.to_clock()).storage(storage.clone()).build();
@@ -36,7 +36,7 @@ mod cache {
     #[test]
     #[serial_test::serial]
     #[cfg(feature = "seismograph")]
-    fn gamma_round2_compute_paths_record_exact_success_failure_and_none_events() {
+    fn compute_paths_record_exact_success_failure_and_none_events() {
         use seismograph::recorder::event::EventKind;
 
         seismograph::recorder(seismograph::recorder::Configuration {
