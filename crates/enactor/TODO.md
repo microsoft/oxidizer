@@ -20,7 +20,6 @@ history.
 - [EX5](#ex5) — Use `ask` for the counter snapshot reply
 - [EX6](#ex6) — Import channel types and constructors in the Enactor examples
 - [EX7](#ex7) — Alias the Arty task context in the Enactor examples
-- [EX8](#ex8) — Use a static string for the fixed reply
 - [EX9](#ex9) — Use a two-element array for the example router's workers
 - [EX10](#ex10) — Use the handler context to restart the supervised worker
 
@@ -181,21 +180,6 @@ extend to macros.
 - `crates/enactor/examples/enactor_ping_pong.rs:26`
 - `crates/enactor/examples/enactor_supervisor.rs:72`
 - `crates/enactor/examples/enactor_worker_pool.rs:57`
-
-<a id="ex8"></a>
-### EX8 — Use a static string for the fixed reply
-
-**Area:** `enactor/examples/enactor_ping_pong.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784635993)
-
-Change `Message::Ping` to carry `Reply<&'static str>`, send `"pong"` directly
-from the handler, and update the inferred or explicit local reply type as
-needed. Keep the example's actor, typed-reply, and comparison behavior
-unchanged.
-
-- `crates/enactor/examples/enactor_ping_pong.rs:9`
-- `crates/enactor/examples/enactor_ping_pong.rs:19`
-- `crates/enactor/examples/enactor_ping_pong.rs:29-30`
 
 <a id="ex9"></a>
 ### EX9 — Use a two-element array for the example router's workers
