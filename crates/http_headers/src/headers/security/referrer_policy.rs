@@ -697,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_public_referrer_policy_decoders_propagate_item_count_failure() {
+    fn public_referrer_policy_decoders_propagate_item_count_failure() {
         use crate::sink::{EncodedValues, FieldSink};
         use crate::{FieldName, FieldValue, TestSink};
 

@@ -1097,7 +1097,7 @@ fn semantic_str<'a>(name: &'static FieldName, bytes: &'a [u8], range: Range<usiz
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_nov6_mixed_domain_and_ipv4_labels_preserve_the_host_kind() {
+    fn mixed_domain_and_ipv4_labels_preserve_the_host_kind() {
         assert!(matches!(
             super::parse_serialized_host(b"123.example"),
             Some(super::ParsedOriginHost::Domain)
@@ -1109,7 +1109,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_origin_display_propagates_invalid_retained_bounds() {
+    fn origin_display_propagates_invalid_retained_bounds() {
         use std::fmt;
 
         let mut origin = super::AccessControlAllowOriginOwned::wildcard();
@@ -1120,7 +1120,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_origin_cache_distinguishes_invalid_from_unrecognized() {
+    fn origin_cache_distinguishes_invalid_from_unrecognized() {
         assert_eq!(super::common_http_origin(b"https://example.test"), Some(true));
         assert_eq!(super::common_http_origin(b"http://a..example"), Some(false));
         assert_eq!(super::common_http_origin(b"https://a..example"), Some(false));
@@ -1129,7 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_serialized_origin_scanners_validate_each_character_class() {
+    fn serialized_origin_scanners_validate_each_character_class() {
         for byte in u8::MIN..=u8::MAX {
             assert_eq!(
                 super::valid_domain_label(&[byte]),

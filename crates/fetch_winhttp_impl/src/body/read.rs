@@ -492,7 +492,7 @@ mod tests {
     const REQUEST: usize = 103;
 
     #[test]
-    fn gamma_round2_pending_read_remains_live_after_another_pending_poll() {
+    fn pending_read_remains_live_after_another_pending_poll() {
         let BodyHarness { mut body, context, record } = reader([ReadBehavior::Pending], TrailerBehavior::None).into_body();
         let mut cx = Context::from_waker(Waker::noop());
         assert!(body.as_mut().poll_frame(&mut cx).is_pending());
@@ -504,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_disconnected_read_returns_the_protocol_diagnostic() {
+    fn disconnected_read_returns_the_protocol_diagnostic() {
         let mut harness = reader([ReadBehavior::Pending], TrailerBehavior::None);
         let mut read = Box::pin(harness.reader.read_into(BytesBuf::new()));
         assert!(read.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
@@ -518,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_reader_debug_tracks_pending_and_done() {
+    fn reader_debug_tracks_pending_and_done() {
         let BodyHarness { mut body, context, record } = reader([ReadBehavior::Pending], TrailerBehavior::None).into_body();
         assert_eq!(format!("{body:?}"), "WinHttpResponseBody { state: \"ready\" }");
         let mut cx = Context::from_waker(Waker::noop());
@@ -536,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_declared_read_reserves_even_with_spare_capacity() {
+    fn declared_read_reserves_even_with_spare_capacity() {
         let mut harness = reader_with_length([ReadBehavior::data(b"x".to_vec())], TrailerBehavior::None, Some(300_000));
         let requests = Arc::new(Mutex::new(Vec::new()));
         harness.reader.memory = OpaqueMemory::new(CallbackMemory::new(unaware(Arc::clone(&requests)), |requests, min_bytes| {
@@ -553,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_closed_reader_guard_errors_and_opaque_lengths() {
+    fn closed_reader_guard_errors_and_opaque_lengths() {
         let mut harness = reader([ReadBehavior::SyncError], TrailerBehavior::None);
         drive(harness.reader.read_into(BytesBuf::new())).unwrap_err();
         assert!(

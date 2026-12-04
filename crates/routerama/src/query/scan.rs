@@ -10,7 +10,7 @@
 pub(crate) const SIMD_THRESHOLD: usize = 32;
 
 #[test]
-fn gamma_round2_scan_hits_each_position_and_first_of_multiple_matches() {
+fn scan_hits_each_position_and_first_of_multiple_matches() {
     for len in 0..=65 {
         if cfg!(miri) && !matches!(len, 0 | 1 | 15 | 16 | 17 | 31 | 32 | 33 | 48 | 64 | 65) {
             continue;

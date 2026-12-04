@@ -272,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn default_sink_gamma_afternoon_distinguishes_capacity_limits_from_allocation_failure() {
+    fn default_sink_distinguishes_capacity_limits_from_allocation_failure() {
         let mut output = CollectOutput {
             values: EncodedValues::new(),
         };
@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn default_sink_gamma_afternoon_returns_reservation_failures_without_committing() {
+    fn default_sink_returns_reservation_failures_without_committing() {
         let allocation_error = Err(InsertError::new(InsertErrorKind::AllocationFailed));
         let mut sink = Sink {
             values: vec![FieldValue::from_static("original")],

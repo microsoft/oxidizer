@@ -504,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_length_policy_retains_simple_reference_bypass_and_propagates_general_failures() {
+    fn length_policy_retains_simple_reference_bypass_and_propagates_general_failures() {
         use crate::FieldValueRef;
 
         assert!(LocationOwned::try_from("../next").is_ok());

@@ -951,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_public_basic_constructor_propagates_wire_sizing_failure() {
+    fn public_basic_constructor_propagates_wire_sizing_failure() {
         FAIL_BASIC_LENGTH.set(true);
         let result = super::AuthorizationOwned::<super::Basic>::basic(b"user", b"password");
         assert!(!FAIL_BASIC_LENGTH.get());
@@ -959,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_basic_length_checks_the_prefix_after_base64_size() {
+    fn basic_length_checks_the_prefix_after_base64_size() {
         let input_length = (usize::MAX / 4) * 3;
         assert_eq!(base64::encoded_len(input_length, true), Some(usize::MAX - 3));
         assert_eq!(
@@ -986,7 +986,7 @@ mod tests {
     type ZeroizationObserver = Arc<Mutex<Vec<(usize, usize, Vec<u8>)>>>;
 
     #[test]
-    fn gamma_round2_basic_clear_retains_capacity_at_the_exact_limit() {
+    fn basic_clear_retains_capacity_at_the_exact_limit() {
         let mut credentials = BasicCredentials::new();
         credentials.fill(b"dTpw").unwrap();
         let capacity = credentials.capacity();
@@ -1002,7 +1002,7 @@ mod tests {
         miri,
         ignore = "runs a 69696-case base64 quantum matrix; basic_validator_matches_the_decoder_and_colon_oracle covers validate_basic_last under Miri"
     )]
-    fn gamma_round2_basic_last_quantum_matches_independent_base64_decoding() {
+    fn basic_last_quantum_matches_independent_base64_decoding() {
         let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=?";
         for first in *b"OYd?" {
             for &second in alphabet {
@@ -1018,7 +1018,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_scheme_separator_and_leading_credentials_ows_are_distinct() {
+    fn scheme_separator_and_leading_credentials_ows_are_distinct() {
         for (wire, expected) in [
             (b"Bearer  abc".as_slice(), Some(8)),
             (b"Bearer \tabc", Some(7)),

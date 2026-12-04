@@ -15,13 +15,13 @@ use syn::punctuated::Punctuated;
 use syn::{Attribute, Error, Expr, Ident, LitStr, Meta, Result, Token};
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod generic_scan_tests {
     use syn::parse_quote;
 
     use super::mentions_any_type_param;
 
     #[test]
-    fn gamma_survivor_generic_scan_is_monotone_through_nested_groups() {
+    fn generic_scan_is_monotone_through_nested_groups() {
         let params = [parse_quote!(T)];
         assert!(mentions_any_type_param(&parse_quote!(Wrapper<(T, u32)>), &params));
         assert!(mentions_any_type_param(&parse_quote!((u32, Wrapper<T>)), &params));

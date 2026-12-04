@@ -1340,7 +1340,7 @@ mod tests {
     }
 
     #[test]
-    fn november_report_preparation_owns_temporary_until_write_flush_and_sync_finish() {
+    fn report_preparation_owns_temporary_until_write_flush_and_sync_finish() {
         let path = Path::new("reports").join("bench.json");
         for (case, expected) in [
             ("mkdir", vec!["mkdir"]),
@@ -1474,7 +1474,7 @@ mod tests {
     }
 
     #[test]
-    fn november_report_publication_preserves_exact_order_markers_errors_and_partial_ownership() {
+    fn report_publication_preserves_exact_order_markers_errors_and_partial_ownership() {
         let report = BenchmarkReport {
             schema_version: REPORT_SCHEMA_VERSION,
             metadata: metadata(),
@@ -1577,7 +1577,7 @@ mod tests {
     }
 
     #[test]
-    fn november_atomic_report_bytes_forward_exact_payload_and_preserve_prepare_or_publish_errors() {
+    fn atomic_report_bytes_forward_exact_payload_and_preserve_prepare_or_publish_errors() {
         for failure in [None, Some("prepare"), Some("publish")] {
             let events = Rc::new(RefCell::new(Vec::new()));
             let result = write_atomic_bytes_with(
@@ -1700,7 +1700,7 @@ mod tests {
     }
 
     #[test]
-    fn november_actual_report_entrypoints_forward_metadata_without_native_observations() {
+    fn actual_report_entrypoints_forward_metadata_without_native_observations() {
         let _scope = TestHostScope::new();
         let backends = vec!["criterion".to_owned(), "allocations".to_owned()];
         let report = BenchmarkReport::from_results(std::iter::empty::<NativeResult>(), backends.clone(), "owned-run".into()).unwrap();
@@ -1719,8 +1719,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_console_width_fallback_is_exactly_120_columns() {
-        let mut report = gamma_report(
+    fn console_width_fallback_is_exactly_120_columns() {
+        let mut report = sample_report(
             "perf",
             "cycles",
             Metric::integer("perf", "cycles", 17, MetricDirection::LowerIsBetter),
@@ -1752,7 +1752,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_report_reader_validates_policy_schema_and_publication_before_reading() {
+    fn report_reader_validates_policy_schema_and_publication_before_reading() {
         let path = Path::new("report.json");
         let expected = report("case", 7.0, MetricDirection::LowerIsBetter);
         let bytes = serde_json::to_vec(&expected).unwrap();
@@ -1792,7 +1792,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_environment_metadata_retains_inputs_and_nonempty_flags() {
+    fn environment_metadata_retains_inputs_and_nonempty_flags() {
         for flags in [None, Some(""), Some("-Ctarget-cpu=example")] {
             let metadata = EnvironmentMetadata::collect_with(
                 vec!["perf".into(), "alloc_tracker".into()],
@@ -1819,7 +1819,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_windows_cpu_query_preserves_registry_env_and_fallback_precedence() {
+    fn windows_cpu_query_preserves_registry_env_and_fallback_precedence() {
         for (registry, environment, expected) in [
             (
                 Some("ProcessorNameString REG_SZ Registry CPU"),
@@ -1861,7 +1861,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_metadata_commands_validate_status_utf8_and_trim_without_spawning() {
+    fn metadata_commands_validate_status_utf8_and_trim_without_spawning() {
         use std::ffi::OsStr;
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt as _;
@@ -1890,7 +1890,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_report_assembly_preserves_metadata_cases_sources_and_initial_state() {
+    fn report_assembly_preserves_metadata_cases_sources_and_initial_state() {
         let result = |identity: &str, source: &str| NativeResult {
             identity: identity.into(),
             native_identity: format!("native::{identity}"),
@@ -1940,7 +1940,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_report_assembly_returns_duplicate_and_validation_errors() {
+    fn report_assembly_returns_duplicate_and_validation_errors() {
         let result = || NativeResult {
             identity: "case".into(),
             native_identity: "native::case".into(),
@@ -1968,7 +1968,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_changes_inside_the_threshold_remain_stable() {
+    fn changes_inside_the_threshold_remain_stable() {
         for change in [-4.0, -1.0, 0.0, 1.0, 4.0] {
             assert_eq!(classify(&[change], 5.0), BenchmarkStatus::Stable, "{change}");
         }
@@ -1977,7 +1977,7 @@ mod tests {
     }
 
     #[test]
-    fn november_metric_selection_stops_at_first_overflow_including_zero_and_equal_widths() {
+    fn metric_selection_stops_at_first_overflow_including_zero_and_equal_widths() {
         fn width(_metrics: &[TableMetric], _rows: &[Vec<String>], count: usize) -> usize {
             assert_ne!(count, 0, "a nonempty table always retains its first metric");
             [0, 7, 11, 19][count]
@@ -2001,7 +2001,7 @@ mod tests {
     }
 
     #[test]
-    fn november_zero_threshold_keeps_positive_zero_and_detects_only_negative_improvements() {
+    fn zero_threshold_keeps_positive_zero_and_detects_only_negative_improvements() {
         for (changes, expected) in [
             (&[][..], BenchmarkStatus::Uncompared),
             (&[0.0][..], BenchmarkStatus::Stable),
@@ -2015,8 +2015,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_console_rendering_preserves_the_single_metric_at_any_width() {
-        let report = gamma_report(
+    fn console_rendering_preserves_the_single_metric_at_any_width() {
+        let report = sample_report(
             "perf",
             "cycles",
             Metric::integer("perf", "cycles", 17, MetricDirection::LowerIsBetter),
@@ -2028,7 +2028,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_console_always_retains_one_metric_at_tiny_width() {
+    fn console_always_retains_one_metric_at_tiny_width() {
         let metrics = vec![
             TableMetric::new("perf".into(), "cycles".into()),
             TableMetric::new("perf".into(), "instructions".into()),
@@ -2044,7 +2044,7 @@ mod tests {
 
     use super::*;
 
-    fn gamma_report(engine: &str, name: &str, metric: Metric) -> BenchmarkReport {
+    fn sample_report(engine: &str, name: &str, metric: Metric) -> BenchmarkReport {
         BenchmarkReport {
             schema_version: REPORT_SCHEMA_VERSION,
             metadata: metadata(),
@@ -2064,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_metric_defaults_and_status() {
+    fn metric_defaults_and_status() {
         for metric in [
             Metric::integer("perf", "cycles", 17, MetricDirection::LowerIsBetter),
             Metric::float("perf", "cycles", 1.25, MetricDirection::HigherIsBetter),
@@ -2088,7 +2088,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_percentage_and_threshold_boundaries() {
+    fn percentage_and_threshold_boundaries() {
         for (old, new, expected) in [
             (0.0, 0.0, Some(0.0)),
             (0.0, 0.5, Some(100.0)),
@@ -2118,9 +2118,9 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_baseline_validation_and_changes() {
+    fn baseline_validation_and_changes() {
         let metric = Metric::integer("perf", "cycles", 100, MetricDirection::LowerIsBetter);
-        let baseline = gamma_report("perf", "cycles", metric.clone());
+        let baseline = sample_report("perf", "cycles", metric.clone());
         for threshold in [-1.0, f64::NAN, f64::INFINITY] {
             assert!(matches!(
                 baseline.clone().apply_baseline(&baseline, threshold),
@@ -2134,7 +2134,7 @@ mod tests {
             Err(Error::UnsupportedReportSchema { path, found: 0, expected: REPORT_SCHEMA_VERSION })
                 if path == Path::new("<in-memory baseline>")
         ));
-        let mut current = gamma_report(
+        let mut current = sample_report(
             "perf",
             "cycles",
             Metric::integer("perf", "cycles", 105, MetricDirection::LowerIsBetter),
@@ -2177,8 +2177,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_baseline_skips_do_not_end_iteration() {
-        let mut old = gamma_report("z", "z", Metric::integer("z", "z", 100, MetricDirection::HigherIsBetter));
+    fn baseline_skips_do_not_end_iteration() {
+        let mut old = sample_report("z", "z", Metric::integer("z", "z", 100, MetricDirection::HigherIsBetter));
         let mut current = old.clone();
         current.entries[0].results.get_mut("z").unwrap().metrics.get_mut("z").unwrap().value = MetricValue::Integer(90);
         current.entries.insert(
@@ -2217,7 +2217,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_report_validation_is_engine_and_metric_specific() {
+    fn report_validation_is_engine_and_metric_specific() {
         for engine in ["criterion", "custom"] {
             for name in ["time", "median", "count"] {
                 for (value, lower, upper, confidence, statistic) in [
@@ -2238,7 +2238,7 @@ mod tests {
                     let expected_error = (timing && (!value.is_finite() || value < 0.0 || lower.is_some_and(|v| v < 0.0)))
                         || (engine == "criterion" && name == "time" && (lower.is_none() || statistic.is_none_or(|v| v.trim().is_empty())))
                         || (lower.is_none() && confidence.is_some());
-                    let result = validate_report(&gamma_report(engine, name, metric));
+                    let result = validate_report(&sample_report(engine, name, metric));
                     assert_eq!(result.is_err(), expected_error, "{engine}/{name}: {value}");
                     if let Err(error) = result {
                         assert!(matches!(error, Error::ReportFormat { path, message }
@@ -2250,7 +2250,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_report_grids_and_metric_precision() {
+    fn report_grids_and_metric_precision() {
         assert_eq!(escape_table("\u{2028}\u{2029}\n|"), "&#8232;&#8233;&#10;&#124;");
         let headers = vec!["A".into(), "N".into(), "S".into()];
         let rows = vec![vec!["é".into(), "12".into(), "ok".into()]];
@@ -2284,7 +2284,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_report_width_boundaries() {
+    fn report_width_boundaries() {
         let metrics = vec![
             TableMetric::new("perf".into(), "cycles".into()),
             TableMetric::new("perf".into(), "instructions".into()),
@@ -2300,7 +2300,7 @@ mod tests {
         }
         assert_eq!(console_projected_width(&metrics, &rows, 2), 38);
         assert_eq!(markdown_projected_width(&metrics, &rows, 2), 45);
-        let mut report = gamma_report("perf", "cycles", Metric::integer("perf", "cycles", 1, MetricDirection::Unknown));
+        let mut report = sample_report("perf", "cycles", Metric::integer("perf", "cycles", 1, MetricDirection::Unknown));
         report.entries[0].results.get_mut("perf").unwrap().metrics.insert(
             "instructions".into(),
             Metric::integer("perf", "instructions", 2, MetricDirection::Unknown),
@@ -2319,8 +2319,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_report_prior_labels_and_markdown_environment() {
-        let mut report = gamma_report(
+    fn report_prior_labels_and_markdown_environment() {
+        let mut report = sample_report(
             "perf",
             "cycles",
             Metric::integer("perf", "cycles", 1, MetricDirection::LowerIsBetter),
@@ -2355,7 +2355,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_report_writer_errors_are_returned() {
+    fn report_writer_errors_are_returned() {
         struct FailsAfter(usize);
         impl io::Write for FailsAfter {
             fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -2370,7 +2370,7 @@ mod tests {
                 Ok(())
             }
         }
-        let report = gamma_report("perf", "cycles", Metric::integer("perf", "cycles", 1, MetricDirection::Unknown));
+        let report = sample_report("perf", "cycles", Metric::integer("perf", "cycles", 1, MetricDirection::Unknown));
         let mut output = Vec::new();
         report.write_markdown(&mut output).unwrap();
         for budget in 0..output.len() {
@@ -2380,7 +2380,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_report_paths_and_cpu_fields() {
+    fn report_paths_and_cpu_fields() {
         assert_eq!(report_parent(Path::new("report.json")), Path::new("."));
         assert_eq!(report_parent(&Path::new("dir").join("report.json")), Path::new("dir"));
         assert_eq!(

@@ -18,7 +18,7 @@ use seismograph_protocol::transport::Connection;
 use seismograph_protocol::{read_response, write_request};
 
 #[test]
-fn gamma_survivor_startup_propagates_mock_directory_failure_before_spawning() {
+fn startup_propagates_mock_directory_failure_before_spawning() {
     let (io, control) = MonitorIo::new_mocked();
     control.fail_next(
         IoOperation::CreateDirectory,

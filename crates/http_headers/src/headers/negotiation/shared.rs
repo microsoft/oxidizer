@@ -1259,9 +1259,9 @@ pub(super) fn invalid_syntax(header: &'static FieldName) -> DecodeError {
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod validation_tests {
     #[test]
-    fn gamma_nov6_plain_quoted_validation_skips_empty_comma_members() {
+    fn plain_quoted_validation_skips_empty_comma_members() {
         fn nonempty(bytes: &[u8]) -> Result<(), crate::DecodeError> {
             if bytes.is_empty() {
                 Err(super::invalid(&crate::FieldName::Accept, crate::DecodeErrorKind::MissingValue))
@@ -1276,7 +1276,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_nov6_single_token_error_has_no_field_line_index() {
+    fn single_token_error_has_no_field_line_index() {
         let error =
             super::check_token_value(&crate::FieldName::Vary, crate::FieldValueRef::new(b"\"unterminated"), |_| Ok(())).unwrap_err();
         assert_eq!(error.kind(), crate::DecodeErrorKind::UnterminatedQuote);
@@ -1284,7 +1284,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_nov6_semicolon_iterator_preserves_an_empty_final_item() {
+    fn semicolon_iterator_preserves_an_empty_final_item() {
         let mut items = super::QuotedItems::semicolon(b"alpha;", &crate::FieldName::Accept);
         assert_eq!(items.next().transpose().unwrap(), Some(b"alpha".as_slice()));
         assert_eq!(items.next().transpose().unwrap(), Some(b"".as_slice()));
@@ -1303,7 +1303,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn clone_checked_values_gamma_afternoon_propagates_raw_source_admission_errors() {
+    fn clone_checked_values_propagates_raw_source_admission_errors() {
         let lines = crate::source::FieldLines::single(&crate::FieldName::Accept, b"text/plain\0");
         let error = super::clone_checked_values(&lines, |_, _| Ok(())).err().unwrap();
         assert_eq!(error.header(), &crate::FieldName::Accept);
@@ -1311,7 +1311,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn quoted_items_gamma_afternoon_preserves_required_empty_segments() {
+    fn quoted_items_preserves_required_empty_segments() {
         for (wire, expected) in [
             ("", vec![""]),
             (";", vec!["", ""]),
@@ -1327,7 +1327,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn weighted_token_quoted_gamma_afternoon_preserves_strict_compactness_and_parameter_names() {
+    fn weighted_token_quoted_preserves_strict_compactness_and_parameter_names() {
         let name = &crate::FieldName::AcceptEncoding;
         for wire in [b"gzip;q = 0.5".as_slice(), b"gzip; q = 0.5"] {
             assert_eq!(
@@ -1346,7 +1346,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_negotiation_internal_recognition_survives_without_caller_fallback() {
+    fn negotiation_internal_recognition_survives_without_caller_fallback() {
         let lines = crate::source::FieldLines::single(&crate::FieldName::Vary, b"accept");
         let first = super::check_token_values(&crate::FieldName::Vary, &lines, |_| Ok(())).unwrap();
         assert_eq!(first, Some(crate::FieldValueRef::new(b"accept")));
@@ -1366,7 +1366,7 @@ mod gamma_round2_tests {
     use crate::{DecodeErrorKind, FieldName};
 
     #[test]
-    fn gamma_round2_quoted_items_keep_empty_semicolon_slots_and_terminal_position() {
+    fn quoted_items_keep_empty_semicolon_slots_and_terminal_position() {
         for wire in [
             b"".as_slice(),
             b"x",
@@ -1403,7 +1403,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_weighted_fallback_honors_relaxed_spacing_and_precision() {
+    fn weighted_fallback_honors_relaxed_spacing_and_precision() {
         for wire in [b"gzip;q=0.1234".as_slice(), b"gzip; q = .5", b"gzip;q= .5"] {
             assert!(validate_weighted_token_quoted(wire, &FieldName::AcceptEncoding, crate::validate::token, false).is_err());
             validate_weighted_token_quoted(wire, &FieldName::AcceptEncoding, crate::validate::token, true).unwrap();
@@ -1417,7 +1417,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_plain_weighted_path_accepts_compact_weights_and_respects_mode() {
+    fn plain_weighted_path_accepts_compact_weights_and_respects_mode() {
         for (wire, strict, relaxed) in [
             (b"gzip;q=0.5".as_slice(), true, true),
             (b"gzip;q = 0.5", false, true),
@@ -1437,7 +1437,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_word_comparisons_cover_misaligned_tails_and_unequal_lengths() {
+    fn word_comparisons_cover_misaligned_tails_and_unequal_lengths() {
         for length in 0..=48 {
             let expected = vec![b'a'; length];
             assert!(equals_word_at_a_time(&expected, &expected));

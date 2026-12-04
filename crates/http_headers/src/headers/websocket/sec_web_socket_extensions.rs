@@ -1104,7 +1104,7 @@ fn skip_ows(bytes: &[u8], position: &mut usize) {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_cached_extension_lines_return_recognized_presence() {
+    fn cached_extension_lines_return_recognized_presence() {
         for wire in [
             b"permessage-deflate".as_slice(),
             b"permessage-deflate; client_max_window_bits",
@@ -1115,7 +1115,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_plain_parameter_value_reports_its_own_cursor_and_fallback() {
+    fn plain_parameter_value_reports_its_own_cursor_and_fallback() {
         for (wire, expected, end) in [
             (b"".as_slice(), true, 0),
             (b"=a".as_slice(), true, 2),
@@ -1128,7 +1128,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_builder_records_only_the_first_error() {
+    fn builder_records_only_the_first_error() {
         let mut builder = super::SecWebSocketExtensionsOwned::builder();
         builder.record_error(crate::DecodeErrorKind::InvalidToken);
         builder.record_error(crate::DecodeErrorKind::InvalidNumber);

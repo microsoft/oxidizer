@@ -448,7 +448,7 @@ const fn is_leading_digit(byte: u8) -> bool {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_bare_versions_return_recognition_and_the_collected_set() {
+    fn bare_versions_return_recognition_and_the_collected_set() {
         let mut versions = super::VersionSet::EMPTY;
         assert!(super::collect_bare_version_line(b"13, 8, 13", &mut versions).unwrap());
         assert_eq!(versions.iter().collect::<Vec<_>>(), [8, 13]);

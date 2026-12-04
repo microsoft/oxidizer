@@ -347,7 +347,7 @@ mod tests {
     use crate::{CompressorBuilder, DecompressorBuilder, DecompressorLimits, Level, gzip};
 
     #[test]
-    fn gamma_afternoon_successful_eof_is_fused_without_repolling_source() {
+    fn successful_eof_is_fused_without_repolling_source() {
         let polls = std::cell::Cell::new(0);
         let source = stream::poll_fn(|_| {
             polls.set(polls.get() + 1);
@@ -378,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_input_after_eof_failure_never_repolls_the_source() {
+    fn input_after_eof_failure_never_repolls_the_source() {
         let polls = std::cell::Cell::new(0);
         let source = stream::poll_fn(|_| {
             polls.set(polls.get() + 1);
@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_stream_progress_wakes_and_terminal_errors_latch() {
+    fn stream_progress_wakes_and_terminal_errors_latch() {
         let scheduled = Arc::new(CountingWaker::default());
         let waker = futures::task::waker(Arc::clone(&scheduled));
         let mut context = Context::from_waker(&waker);

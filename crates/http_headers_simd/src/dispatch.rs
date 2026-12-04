@@ -959,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_long_inputs_preserve_scalar_fallback_validation() {
+    fn long_inputs_preserve_scalar_fallback_validation() {
         struct Reset(bool);
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -989,7 +989,7 @@ mod tests {
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[test]
-    fn gamma_afternoon_feature_queries_preserve_both_available_and_unavailable_detector_answers() {
+    fn feature_queries_preserve_both_available_and_unavailable_detector_answers() {
         FEATURE_OVERRIDE.set(Some((false, false)));
         let unavailable = (super::ssse3_available(), super::sse42_available());
         FEATURE_OVERRIDE.set(Some((true, true)));
@@ -1023,7 +1023,7 @@ mod tests {
         clippy::similar_names,
         reason = "SSE2, SSSE3, and SSE4.2 are the distinct instruction-set names under test"
     )]
-    fn gamma_afternoon_dispatch_flags_choose_the_requested_kernel_and_preserve_scalar_results() {
+    fn dispatch_flags_choose_the_requested_kernel_and_preserve_scalar_results() {
         use crate::list::EmptyMembers;
 
         macro_rules! kernel {
@@ -1134,7 +1134,7 @@ mod tests {
         clippy::similar_names,
         reason = "SSE2, SSSE3, and SSE4.2 are the distinct instruction-set names under test"
     )]
-    fn gamma_afternoon_detected_features_reach_the_selected_kernels_without_losing_the_answer() {
+    fn detected_features_reach_the_selected_kernels_without_losing_the_answer() {
         let bytes = b"abcdefghijklmnopqrstuvwxyzABCDEF";
         let sse2 = super::sse2_available();
         let sse42 = super::sse42_available();
@@ -1236,14 +1236,14 @@ mod tests {
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[test]
-    fn gamma_round2_feature_queries_match_the_runtime_feature_bits() {
+    fn feature_queries_match_the_runtime_feature_bits() {
         assert_eq!(super::sse42_available(), std::is_x86_feature_detected!("sse4.2"));
         assert_eq!(super::ssse3_available(), std::is_x86_feature_detected!("ssse3"));
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[test]
-    fn gamma_survivor_optimized_option_dispatch_and_lazy_fallback() {
+    fn optimized_option_dispatch_and_lazy_fallback() {
         use core::cell::Cell;
 
         let calls = Cell::new(0);

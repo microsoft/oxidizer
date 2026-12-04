@@ -380,7 +380,7 @@ mod tests {
     use crate::runtime::shutdown::Shutdown;
 
     #[test]
-    fn gamma_round2_late_shutdown_rejects_submission_and_drops_the_job_before_entering_the_pool() {
+    fn late_shutdown_rejects_submission_and_drops_the_job_before_entering_the_pool() {
         struct Dropped<'a>(&'a AtomicBool);
 
         impl Drop for Dropped<'_> {
@@ -465,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_blocking_pool_tracks_queued_active_and_joined_workers_without_timers() {
+    fn private_blocking_pool_tracks_queued_active_and_joined_workers_without_timers() {
         let mut pool = joinable_pool(1);
         assert_eq!(
             format!("{pool:?}"),
@@ -499,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_blocking_pool_contains_job_join_and_drop_panic_payloads() {
+    fn private_blocking_pool_contains_job_join_and_drop_panic_payloads() {
         use std::sync::Arc as StdArc;
         use std::sync::atomic::AtomicUsize;
 
@@ -541,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_blocking_pool_grows_only_under_queued_pressure() {
+    fn private_blocking_pool_grows_only_under_queued_pressure() {
         let pool = pool(Some(limit(2)));
         grow_if_overloaded(&pool);
         assert_eq!(pool.inner.lock_result().unwrap().as_ref().unwrap().max_count(), 1);

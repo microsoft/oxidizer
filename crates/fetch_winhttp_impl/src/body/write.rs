@@ -475,7 +475,7 @@ mod tests {
     use crate::mocks::{finish, installed};
 
     #[test]
-    fn november6_final_chunk_rejects_a_one_byte_callback_as_invalid_status_information() {
+    fn final_chunk_rejects_a_one_byte_callback_as_invalid_status_information() {
         let (mut guard, context, contexts, session, closes) = installed();
         let address = context.addr();
         let mut bindings = MockBindings::new();
@@ -507,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn november4_final_chunk_write_omits_buffer_and_submits_exactly_zero_bytes() {
+    fn final_chunk_write_omits_buffer_and_submits_exactly_zero_bytes() {
         let (mut guard, context, contexts, session, closes) = installed();
         let address = context.addr();
         let mut bindings = MockBindings::new();
@@ -539,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_disconnected_writes_return_specific_protocol_diagnostics() {
+    fn disconnected_writes_return_specific_protocol_diagnostics() {
         for final_write in [false, true] {
             let (mut guard, context, contexts, session, closes) = installed();
             let address = context.addr();
@@ -579,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_duplicate_declared_lengths_are_normalized_and_conflicts_rejected() {
+    fn duplicate_declared_lengths_are_normalized_and_conflicts_rejected() {
         let mut headers = http::HeaderMap::new();
         headers.append(http::header::CONTENT_LENGTH, HeaderValue::from_static("0007"));
         headers.append(http::header::CONTENT_LENGTH, HeaderValue::from_static("7"));

@@ -314,7 +314,7 @@ enum ListBudgets {
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod field_identifier_tests {
     use serde::de::value::{Error, U32Deserializer};
     use serde::de::{Error as _, Visitor};
     use serde::{Deserialize, Deserializer, forward_to_deserialize_any};
@@ -323,7 +323,7 @@ mod gamma_round2_tests {
     use crate::FieldName;
 
     #[test]
-    fn gamma_round2_serde_field_identifier_error_names_the_supported_fields() {
+    fn serde_field_identifier_error_names_the_supported_fields() {
         let error = super::FieldValueField::deserialize(U32Deserializer::<Error>::new(7)).err().unwrap();
         assert_eq!(error.to_string(), "invalid type: integer `7`, expected `bytes` or `sensitivity`");
     }
@@ -353,7 +353,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_serde_field_value_passes_its_struct_name_to_the_format() {
+    fn serde_field_value_passes_its_struct_name_to_the_format() {
         assert_eq!(
             crate::FieldValue::deserialize(StructName).unwrap_err().to_string(),
             "FieldValueRepr"
@@ -361,7 +361,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_serde_budget_grammar_flags_and_counts_match_each_header() {
+    fn serde_budget_grammar_flags_and_counts_match_each_header() {
         for (name, delimiter, skip_empty, escapes, wire, expected) in [
             (&FieldName::CacheControl, b',', true, true, b"\"a\\\",b,c".as_slice(), 1),
             (&FieldName::ContentLength, b',', false, true, b",1,", 3),
@@ -1023,7 +1023,7 @@ mod tests {
 
     #[cfg(feature = "headers-negotiation")]
     #[test]
-    fn gamma_afternoon_public_deserialization_propagates_aggregate_size_overflow() {
+    fn public_deserialization_propagates_aggregate_size_overflow() {
         let value = crate::sink::EncodedValues::single(crate::FieldValue::from_static("text/plain"));
         let json = serde_json::to_string(&value).unwrap();
         FAIL_NEXT_TOTAL_BYTES.set(true);

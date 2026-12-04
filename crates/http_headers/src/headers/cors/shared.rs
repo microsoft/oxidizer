@@ -1152,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_afternoon_cors_source_reserves_the_announced_initial_capacity() {
+    fn cors_source_reserves_the_announced_initial_capacity() {
         let mut items = super::ListItemSourceAdapter(["GET"].into_iter());
         INITIAL_LIST_CAPACITY.set(0);
         let result = super::list_from_source(&crate::FieldName::AccessControlAllowMethods, &mut items, 64, false);

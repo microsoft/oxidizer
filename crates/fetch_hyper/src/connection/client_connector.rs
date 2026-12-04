@@ -410,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_connect_failure_and_timeout_both_emit_errors() {
+    fn connect_failure_and_timeout_both_emit_errors() {
         use seatbelt::{Recovery, RecoveryKind};
 
         let clock = tick::ClockControl::new().auto_advance_timers(true).to_clock();

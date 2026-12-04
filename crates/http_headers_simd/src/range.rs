@@ -309,13 +309,13 @@ pub(super) fn oracle(payload: &[u8]) -> bool {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_nov6_one_member_can_start_at_the_lowest_window_lane() {
+    fn one_member_can_start_at_the_lowest_window_lane() {
         assert!(scan(b"123456789012345-"));
         assert!(!scan(b"123456789012345x"));
     }
 
     #[test]
-    fn gamma_survivor_range_window_padding_and_callback_bounds() {
+    fn range_window_padding_and_callback_bounds() {
         for len in 8..=16 {
             let input: Vec<u8> = (0..len).map(|index| u8::try_from(index).unwrap()).collect();
             let mut window = [super::FILLER; 16];

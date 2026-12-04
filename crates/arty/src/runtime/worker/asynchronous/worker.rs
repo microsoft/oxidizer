@@ -49,7 +49,7 @@ fn can_suspend(cycle_outcome: &CycleOutcome, batch_exhausted: bool) -> bool {
 
 #[cfg(test)]
 #[test]
-fn gamma_survivor_suspend_requires_suspend_outcome_and_unexhausted_batch() {
+fn suspend_requires_suspend_outcome_and_unexhausted_batch() {
     assert!(can_suspend(&CycleOutcome::Suspend, false));
     assert!(!can_suspend(&CycleOutcome::Suspend, true));
     assert!(!can_suspend(&CycleOutcome::Continue, false));
@@ -392,7 +392,7 @@ enum CycleAction {
 // These checks directly drive worker cycles, inject commands, and inspect private task state.
 mod tests {
     #[test]
-    fn gamma_round2_task_context_relocation_preserves_the_original_clock_storage_for_the_return_trip() {
+    fn task_context_relocation_preserves_the_original_clock_storage_for_the_return_trip() {
         use std::sync::Arc as StdArc;
 
         #[derive(Default)]
@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_executor_shutdown_forwarding_rejects_another_runtime_owner() {
+    fn executor_shutdown_forwarding_rejects_another_runtime_owner() {
         let (commands, receiver) = command_channel();
         let blocking = test_blocking_worker();
         let foreign = DispatcherClient::new(DispatcherCore::new(
@@ -478,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_driver_creation_failure_immediately_reaches_the_current_executor() {
+    fn driver_creation_failure_immediately_reaches_the_current_executor() {
         #[derive(Clone)]
         struct FailedContext;
 
@@ -521,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_same_destination_scheduler_relocation_does_not_clone_a_replacement_blocking_binding() {
+    fn same_destination_scheduler_relocation_does_not_clone_a_replacement_blocking_binding() {
         use seismograph::recorder::EventBufferCapacity;
         use seismograph::recorder::event::{EventKind, ObjectId};
         use thread_aware::ThreadAware as _;
@@ -566,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_same_worker_spawn_registers_directly_without_a_remote_command() {
+    fn same_worker_spawn_registers_directly_without_a_remote_command() {
         let (commands, receiver) = command_channel();
         let mut worker = test_worker(
             (commands, receiver),
@@ -587,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_shutdown_from_timer_dispatch_prevents_the_worker_from_parking() {
+    fn shutdown_from_timer_dispatch_prevents_the_worker_from_parking() {
         use std::sync::Arc as Shared;
 
         struct TriggerShutdown(Shutdown);
@@ -617,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_shutdown_published_only_after_clock_driver_advance_hits_the_second_shutdown_check() {
+    fn shutdown_published_only_after_clock_driver_advance_hits_the_second_shutdown_check() {
         let (commands, receiver) = command_channel();
         let control = ClockControl::new();
         let mut worker = test_worker(
@@ -636,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_worker_io_budget_preserves_the_frozen_deadline_and_consumes_signals() {
+    fn worker_io_budget_preserves_the_frozen_deadline_and_consumes_signals() {
         let (commands, receiver) = command_channel();
         let control = ClockControl::new();
         let signal = Arc::new(Signal::default());
@@ -657,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_command_shutdown_retires_services_and_never_reports_an_exhausted_batch() {
+    fn command_shutdown_retires_services_and_never_reports_an_exhausted_batch() {
         let (commands, receiver) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), receiver),
@@ -674,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_already_published_shutdown_retires_services_before_reading_any_command() {
+    fn already_published_shutdown_retires_services_before_reading_any_command() {
         let (commands, receiver) = command_channel();
         let mut worker = test_worker(
             (commands.clone(), receiver),
@@ -696,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_worker_shutdown_preserves_the_runtime_cause_in_the_executor() {
+    fn worker_shutdown_preserves_the_runtime_cause_in_the_executor() {
         let (commands, receiver) = command_channel();
         let mut worker = test_worker(
             (commands, receiver),
@@ -723,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_executor_shutdown_publishes_the_same_cause_to_the_runtime() {
+    fn executor_shutdown_publishes_the_same_cause_to_the_runtime() {
         let (commands, receiver) = command_channel();
         let mut worker = test_worker(
             (commands, receiver),

@@ -379,7 +379,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_encoder_reserves_clean_length_plus_headroom() {
+    fn encoder_reserves_clean_length_plus_headroom() {
         let input = " abcdefghijklmnopqrst";
         let encoded = percent_encode(input, 0);
         assert_eq!(encoded, "%20abcdefghijklmnopqrst");

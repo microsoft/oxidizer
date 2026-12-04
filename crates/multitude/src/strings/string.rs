@@ -16,11 +16,11 @@ use crate::vec::{FromIteratorIn, Vec};
 use crate::{AllocError, Arc, Arena, Box, FromIn, Rc};
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod capacity_tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_string_character_lower_bound_reserves_exact_target() {
+    fn string_character_lower_bound_reserves_exact_target() {
         let arena = Arena::new();
         let mut text = arena.alloc_string();
         text.extend(['a', 'b', 'c', 'd', 'e']);

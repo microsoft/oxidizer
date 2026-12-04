@@ -183,7 +183,7 @@ mod tests {
     static ALLOCATOR: alloc_tracker::Allocator<std::alloc::System> = alloc_tracker::Allocator::system();
 
     #[test]
-    fn gamma_round2_split_keeps_a_zero_discriminator_at_the_next_nanosecond() {
+    fn split_keeps_a_zero_discriminator_at_the_next_nanosecond() {
         let now = crate::ClockControl::new().to_clock().instant();
         let next = now + Duration::from_nanos(1);
         let mut timers = Timers {
@@ -205,14 +205,14 @@ mod tests {
         miri,
         ignore = "native tests cover allocation counts; timer boundaries retain direct Miri coverage"
     )]
-    fn gamma_survivor_future_only_timer_advance_does_not_allocate_split_storage() {
+    fn future_only_timer_advance_does_not_allocate_split_storage() {
         let now = crate::ClockControl::new().to_clock().instant();
         let next = now + Duration::from_nanos(1);
         let mut timers = Timers::default();
         let key = timers.register(next, Waker::noop().clone());
         let mut ready = ReadyWakers::new();
         let session = alloc_tracker::Session::new().no_stdout().no_file();
-        let operation = session.operation("gamma_future_only");
+        let operation = session.operation("future_only");
         let deadline = {
             let _span = operation.measure_thread().iterations(1);
             timers.advance_timers(now, &mut ready)
@@ -224,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_timer_storage_preserves_alive_count_and_next_nanosecond_boundary() {
+    fn timer_storage_preserves_alive_count_and_next_nanosecond_boundary() {
         let now = crate::ClockControl::new().to_clock().instant();
         let mut timers = Timers::default();
         assert!(!timers.alive());

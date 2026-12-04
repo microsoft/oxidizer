@@ -122,7 +122,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_contiguous_decode_input_borrows_original_backing() {
+    fn contiguous_decode_input_borrows_original_backing() {
         let view = BytesView::from(vec![1, 13, 17]);
         let contiguous = to_contiguous(&view);
         assert!(matches!(contiguous, Cow::Borrowed(_)));

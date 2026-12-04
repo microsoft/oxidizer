@@ -61,7 +61,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_private_joiner_disposes_panicking_payload_and_joins_remaining_worker() {
+    fn private_joiner_disposes_panicking_payload_and_joins_remaining_worker() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 

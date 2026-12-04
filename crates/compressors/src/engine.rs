@@ -620,7 +620,7 @@ fn non_driving_state_reached_the_step_loop() -> ! {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_round2_step_output_budgets_and_flush_return() {
+    fn step_output_budgets_and_flush_return() {
         struct ObservesBudget {
             calls: Vec<(Operation, usize)>,
         }
@@ -650,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_consumed_overreport_is_rejected_before_advancing_input() {
+    fn consumed_overreport_is_rejected_before_advancing_input() {
         struct Overconsumes;
         // SAFETY: the invalid input count does not claim any initialized output or access memory.
         unsafe impl Codec for Overconsumes {
@@ -693,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_pump_protocol_error_diagnostics_and_flushing_stall() {
+    fn pump_protocol_error_diagnostics_and_flushing_stall() {
         let mut pump = Pump::new(MEMORY.clone().into(), chunk(64));
         pump.push(view(b"input")).unwrap();
         assert_eq!(
@@ -721,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_pump_state_errors_and_flush_completion() {
+    fn pump_state_errors_and_flush_completion() {
         let memory = || MEMORY.clone().into();
         let mut maximum = ceiling(Pump::new(memory(), chunk(3)), u64::MAX);
         maximum.push(view(b"ab")).unwrap();
