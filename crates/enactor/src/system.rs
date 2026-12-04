@@ -6,6 +6,7 @@
 //! [`ActorSystem`] owns the default spawn path, the worker choice, and the
 //! actor loop used by Enactor.
 
+use std::fmt;
 use std::num::NonZeroUsize;
 
 use arty::core::{Thread, ThreadAware};
@@ -79,10 +80,20 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).expect("literal is 
 ///     Ok(())
 /// }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ActorSystem {
     cx: TaskContext,
     capacity: NonZeroUsize,
+}
+
+/// Prints the worker and the mailbox capacity, not the whole Arty task context.
+impl fmt::Debug for ActorSystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ActorSystem")
+            .field("thread", self.cx.thread())
+            .field("capacity", &self.capacity)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ActorSystem {

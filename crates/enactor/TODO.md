@@ -82,7 +82,6 @@ history.
 
 ### Style and structure
 
-- [S10](#s10) — Format ActorSystem with a compact Debug representation
 - [S11](#s11) — Name the closed actor inbox in TellError's display text
 - [S12](#s12) — Import Enactor's public types from the crate root
 - [S13](#s13) — Use inbox-root paths for internal inbox imports
@@ -1120,18 +1119,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s10"></a>
-### S10 — Format ActorSystem with a compact Debug representation
-
-**Area:** `enactor/src/system.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784629657)
-
-Give `ActorSystem` a compact formatter that reports worker identity and
-configured mailbox capacity without recursively formatting the Arty task
-context.
-
-- `crates/enactor/src/system.rs:82-86`
 
 <a id="s11"></a>
 ### S11 — Name the closed actor inbox in TellError's display text
