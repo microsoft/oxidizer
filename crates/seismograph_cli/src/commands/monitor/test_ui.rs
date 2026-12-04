@@ -4,6 +4,9 @@
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
+/// Returns terminal dimensions and visible symbols for text-only snapshots.
+///
+/// Cell styles are not included. Tests for focus, color, or selection must inspect the buffer.
 pub(super) fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
     let buffer = terminal.backend().buffer();
     let area = buffer.area;

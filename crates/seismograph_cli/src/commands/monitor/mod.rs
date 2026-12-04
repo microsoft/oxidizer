@@ -457,7 +457,6 @@ mod tests {
     use std::error::Error as _;
     use std::io;
     use std::path::PathBuf;
-    use std::process::{Command, Stdio};
     use std::rc::Rc;
     use std::time::Duration;
 
@@ -921,56 +920,6 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "raw mode failed");
-    }
-
-    #[test]
-    fn native_entry_points_report_redirected_terminal_errors() {
-        const CHILD_MODE: &str = "SEISMOGRAPH_MONITOR_NATIVE_ENTRY_CHILD";
-        const SNAPSHOT_PATH: &str = "SEISMOGRAPH_MONITOR_NATIVE_ENTRY_SNAPSHOT";
-        if std::env::var_os(CHILD_MODE).is_some() {
-            assert_eq!(
-                super::verb(super::VerbArgs).unwrap_err().to_string(),
-                "an interactive terminal is required"
-            );
-            let path = PathBuf::from(std::env::var_os(SNAPSHOT_PATH).unwrap());
-            assert_eq!(
-                super::view(super::ViewArgs { snapshot_file: path }).unwrap_err().to_string(),
-                "an interactive terminal is required"
-            );
-            return;
-        }
-
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!("monitor-view-{}.seismograph", std::process::id()));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, b"invalid snapshot").unwrap();
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "commands::monitor::tests::native_entry_points_report_redirected_terminal_errors",
-            ])
-            .env(CHILD_MODE, "1")
-            .env(SNAPSHOT_PATH, &path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if std::time::Instant::now() >= deadline {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("redirected native entry point did not return");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        std::fs::remove_file(path).unwrap();
-        assert!(status.success(), "redirected native entry child failed with {status}");
     }
 
     #[test]

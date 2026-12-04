@@ -12,7 +12,8 @@
   produces a clear UI state. Snapshot each meaningful state.
 - Keep a direct state assertion after an interaction only when the state is not
   visible in the text buffer.
-- Reuse the shared rendering and buffer helpers.
+- Reuse `test_ui::buffer_text` for text snapshots. See the browser and Help
+  interaction tests in `src/commands/monitor/mod.rs` for a complete example.
 - Keep separate assertions for behavior that a text snapshot cannot show. This
   includes application state, mouse targets, styles, errors, and cache behavior.
 - Do not use opaque fingerprints, large expected-line arrays, or many partial
@@ -25,7 +26,7 @@
 
 - Do not add a suppression before the mutation or coverage tool reports a real
   finding.
-- If a reported UI path is obscure and a reliable test needs disproportionate
+- If a reported UI code path is obscure and a reliable test needs disproportionate
   infrastructure, use the narrowest supported suppression.
 - Place the suppression on the reported expression or line. Do not suppress a
   whole function or file for one finding.

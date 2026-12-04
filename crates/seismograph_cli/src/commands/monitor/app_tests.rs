@@ -75,7 +75,6 @@ fn allocation_address_search_accepts_decimal_and_prefixed_hexadecimal_only() {
         snapshot: Some(capture),
     };
     app.allocation_view.stack_scroll = 9;
-    render(&app);
     app.handle_key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
     assert!(app.task_search_popup.as_ref().unwrap().allocation_address);
 
@@ -105,7 +104,6 @@ fn allocation_address_search_accepts_decimal_and_prefixed_hexadecimal_only() {
     assert_eq!(app.allocation_view.selected, expected);
     assert!(app.task_search_popup.is_none());
 
-    render(&app);
     app.handle_key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
     for character in "0x".chars() {
         app.handle_key(KeyCode::Char(character));

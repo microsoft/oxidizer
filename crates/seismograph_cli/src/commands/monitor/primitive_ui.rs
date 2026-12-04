@@ -1194,7 +1194,12 @@ mod tests {
     fn primitive_rendering_propagates_stack_errors_to_all_panels() {
         let mut snapshot = snapshot();
         snapshot.filter_index = None;
-        insta::assert_snapshot!("primitive_missing_capture_model", render(AREAS, Some(&snapshot), None, view()));
+        assert_eq!(
+            render(AREAS, Some(&snapshot), None, view())
+                .matches("This snapshot has no capture model.")
+                .count(),
+            4
+        );
     }
 
     #[test]

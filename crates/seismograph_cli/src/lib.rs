@@ -151,21 +151,21 @@ mod tests {
     }
 
     #[test]
-    fn invalid_invocations_use_standard_parser_results() {
+    fn informational_and_invalid_invocations_use_standard_parser_results() {
         use clap::error::ErrorKind;
 
-        for (command_line, expected) in [
-            ("--help", ErrorKind::DisplayHelp),
-            ("--version", ErrorKind::DisplayVersion),
-            ("unknown", ErrorKind::InvalidSubcommand),
-            ("view", ErrorKind::MissingRequiredArgument),
-            ("hotspot", ErrorKind::MissingRequiredArgument),
-            ("hotspot capture.seismograph --config", ErrorKind::InvalidValue),
+        for (args, expected) in [
+            (&["--help"][..], ErrorKind::DisplayHelp),
+            (&["--version"][..], ErrorKind::DisplayVersion),
+            (&["unknown"][..], ErrorKind::InvalidSubcommand),
+            (&["view"][..], ErrorKind::MissingRequiredArgument),
+            (&["hotspot"][..], ErrorKind::MissingRequiredArgument),
+            (&["hotspot", "capture.seismograph", "--config"][..], ErrorKind::InvalidValue),
         ] {
-            let error = Cli::try_parse_from(format!("seismograph {command_line}").split_whitespace())
+            let error = Cli::try_parse_from(std::iter::once("seismograph").chain(args.iter().copied()))
                 .err()
                 .unwrap();
-            assert_eq!(error.kind(), expected, "{command_line}");
+            assert_eq!(error.kind(), expected, "{args:?}");
         }
     }
 

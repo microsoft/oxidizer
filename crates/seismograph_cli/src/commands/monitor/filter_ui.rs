@@ -800,6 +800,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
         terminal.draw(|frame| app.draw_filter_popup(frame)).unwrap();
         insta::assert_snapshot!("filter_popup_invalid_rule_error", buffer_text(&terminal));
+        // This is the first visible character of the validation error.
         assert_eq!(terminal.backend().buffer()[(11, 14)].style().fg, Some(Color::Red));
         assert!(!app.handle_key(KeyCode::Esc));
         assert!(app.filters.popup.is_none());

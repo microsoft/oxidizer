@@ -516,7 +516,7 @@ mod tests {
         IoOperationSort::Duration,
     ];
 
-    /// Draws into a 120-column terminal that is exactly as tall as the lowest panel.
+    /// Draws into a fixed-width terminal that extends through the lowest panel boundary.
     fn draw_terminal(
         areas: [Rect; 2],
         snapshot: Option<&CapturedSnapshot>,
@@ -564,13 +564,15 @@ mod tests {
         };
         super::super::snapshot::prepare(DecodedSnapshot {
             events: Events {
-                total_events: 5,
+                total_events: 7,
                 lost_events: 1,
                 events: vec![
                     event(1, 10, EventKind::IoReadStarted, 1, 1, IoOutcome::Pending),
                     event(2, 30, EventKind::IoReadFinished, 1, 1, IoOutcome::Success),
                     event(3, 20, EventKind::IoWriteStarted, 2, 2, IoOutcome::Pending),
                     event(4, 40, EventKind::IoWriteFinished, 2, 2, IoOutcome::Error),
+                    event(5, 50, EventKind::IoWriteStarted, 3, 1, IoOutcome::Pending),
+                    event(6, 80, EventKind::IoWriteFinished, 3, 1, IoOutcome::Error),
                 ],
                 ..Events::default()
             },
@@ -754,9 +756,9 @@ mod tests {
                         ..view(resource_sort, IoOperationSort::Operation)
                     },
                 );
-                matrix.push(format!("resources by {resource_sort:?}, descending={resource_descending}"));
+                matrix.push(format!("resources descending={resource_descending}"));
                 // Skip the size line and the top border; keep the header and both resource rows.
-                matrix.extend(text.lines().skip(2).take(3).map(str::to_owned));
+                matrix.extend(text.lines().skip(usize::from(AREAS[0].y) + 2).take(3).map(str::to_owned));
             }
         }
         for operation_sort in OPERATION_SORTS {
@@ -770,9 +772,9 @@ mod tests {
                         ..view(IoResourceSort::Resource, operation_sort)
                     },
                 );
-                matrix.push(format!("operations by {operation_sort:?}, descending={operation_descending}"));
-                // Skip the size line, the resource panel, and the operation border; keep the header and row.
-                matrix.extend(text.lines().skip(8).take(2).map(str::to_owned));
+                matrix.push(format!("operations descending={operation_descending}"));
+                // Skip the size line and the operation border; keep the header and both rows.
+                matrix.extend(text.lines().skip(usize::from(AREAS[1].y) + 2).take(3).map(str::to_owned));
             }
         }
         insta::assert_snapshot!("io_sort_matrix", matrix.join("\n"));
@@ -786,11 +788,21 @@ mod tests {
             resource_selected: 1,
             ..file_selected
         };
-        for (name, state) in [
-            ("io_file_resource_selected", file_selected),
-            ("io_tcp_resource_selected", tcp_selected),
+        for (name, state, selected_row) in [
+            ("io_file_resource_selected", file_selected, 0),
+            ("io_tcp_resource_selected", tcp_selected, 1),
         ] {
-            insta::assert_snapshot!(name, render(AREAS, Some(&snapshot), None, state));
+            let terminal = draw_terminal(AREAS, Some(&snapshot), None, state);
+            insta::assert_snapshot!(name, super::super::test_ui::buffer_text(&terminal));
+            let selected = super::table_ui::selection_style(true);
+            let buffer = terminal.backend().buffer();
+            for row in 0..2 {
+                assert_eq!(
+                    buffer[(2, u16::try_from(row).unwrap() + 2)].style().bg == selected.bg,
+                    row == selected_row,
+                    "selected row {selected_row}, inspected row {row}"
+                );
+            }
         }
     }
 

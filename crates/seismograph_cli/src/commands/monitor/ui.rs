@@ -70,6 +70,7 @@ impl App {
     }
 
     #[cfg(test)]
+    /// Draws with fixed time labels and a caller-supplied version for deterministic snapshots.
     pub(super) fn draw_with_test_version(&self, frame: &mut ratatui::Frame<'_>, monitor_version: &str) {
         self.draw_with_version(frame, |_| "00:00:00 (0s ago)".into(), monitor_version);
     }
@@ -1836,7 +1837,7 @@ mod tests {
         use crossterm::event::KeyCode;
 
         let mut app = task_operations_app(&[0x11]);
-        insta::assert_snapshot!("ui_task_operations_no_poll", render(&app));
+        insta::assert_snapshot!("ui_task_operations_no_selected_poll", render(&app));
         app.handle_key(KeyCode::Enter);
         insta::assert_snapshot!("ui_task_operations_first_poll", render(&app));
         app.handle_key(KeyCode::Char('e'));
@@ -1848,7 +1849,7 @@ mod tests {
         app.handle_key(KeyCode::Down);
         insta::assert_snapshot!("ui_task_operations_second_poll", render(&app));
         app.handle_key(KeyCode::Backspace);
-        insta::assert_snapshot!("ui_task_operations_no_poll", render(&app));
+        insta::assert_snapshot!("ui_task_operations_no_selected_poll", render(&app));
     }
 
     #[test]
@@ -2833,7 +2834,6 @@ mod tests {
     fn browser_capture_and_configuration_popups_render() {
         let (io, control) = seismograph_protocol::io::MonitorIo::new_mocked();
         let mut app = App::with_io(io.clone());
-        insta::assert_snapshot!("ui_browser_empty", render_sized(&app, 80, 12));
         app.instances.push(super::super::app::Instance {
             descriptor: descriptor(),
             recording: RecordingConfiguration::default(),

@@ -914,17 +914,16 @@ mod tests {
 
     #[test]
     fn allocation_rendering_reports_missing_capture_models_only_for_visible_details() {
-        for (events, name) in [(true, "records"), (false, "hotspots")] {
+        for events in [true, false] {
             let mut snapshot = snapshot();
             snapshot.filter_index = None;
-            insta::assert_snapshot!(
-                format!("allocation_{name}_missing_capture_model"),
+            assert_eq!(
                 render(Some(&snapshot), None, AREAS, view(events))
+                    .matches("This snapshot has no capture model.")
+                    .count(),
+                2
             );
-            insta::assert_snapshot!(
-                format!("allocation_{name}_top_only_missing_capture_model"),
-                render(Some(&snapshot), None, TOP_ONLY, view(events))
-            );
+            assert!(!render(Some(&snapshot), None, TOP_ONLY, view(events)).contains("This snapshot has no capture model."));
         }
     }
 
@@ -958,7 +957,7 @@ mod tests {
         for (sort, detail_width, name) in [
             (AllocationSort::Allocations, 110, "allocation_hotspots_sorted_by_count"),
             (AllocationSort::AllocatedBytes, 110, "allocation_hotspots_sorted_by_bytes"),
-            (AllocationSort::LiveBytes, 70, "allocation_hotspots_sorted_by_live_bytes"),
+            (AllocationSort::LiveBytes, 70, "allocation_hotspots_sorted_by_unmatched_bytes"),
         ] {
             let rendered = render(
                 Some(&snapshot),

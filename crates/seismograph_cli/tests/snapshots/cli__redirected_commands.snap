@@ -19,7 +19,7 @@ Usage: seismograph view <SNAPSHOT-FILE>
 
 For more information, try '--help'.
 
-$ seismograph view <invalid snapshot>
+$ seismograph view <redirected terminal>
 exit code: Some(2)
 stdout: ""
 stderr:

@@ -572,7 +572,7 @@ mod tests {
         let [_, content] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(body);
         let before = app.panels.arrange(MonitorTab::Allocations, content).areas;
         let divider_row = before[1].y;
-        let drag_row = divider_row.saturating_add(4);
+        let drag_row = divider_row + 4;
         app.handle_key(KeyCode::F(1));
         let before_scroll = render(&app, 100, 30);
         for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {

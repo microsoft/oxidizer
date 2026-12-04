@@ -6,6 +6,7 @@
 use crossterm::event::KeyCode;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::style::Color;
 use seismograph::snapshot::SourceSnapshot;
 
 use super::app::{AllocatorBackend, App, MonitorTab, Screen};
@@ -29,10 +30,14 @@ fn app(sources: &[SourceSnapshot]) -> App {
     app
 }
 
-fn render(app: &App, width: u16, height: u16) -> String {
+fn draw_terminal(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| app.draw_with_test_version(frame, "98.76.54")).unwrap();
-    super::test_ui::buffer_text(&terminal)
+    terminal
+}
+
+fn render(app: &App, width: u16, height: u16) -> String {
+    super::test_ui::buffer_text(&draw_terminal(app, width, height))
 }
 
 fn lazy_capture() -> Box<CapturedSnapshot> {
@@ -280,7 +285,7 @@ fn indexed_abandoned_zeroes_preserve_unknown_coverage_for_huge_singleton_and_os_
     app.handle_key(KeyCode::Enter);
     app.handle_key(KeyCode::End);
 
-    insta::assert_snapshot!("backend_mimalloc_zero_abandoned_detail", render(&app, 180, 60));
+    insta::assert_snapshot!("backend_mimalloc_indexed_zero_abandoned_detail", render(&app, 180, 60));
 }
 
 #[test]
@@ -309,7 +314,16 @@ fn mimalloc_explorer_navigates_global_owners_classes_and_help() {
     }
     assert_eq!(app.heap_view.mimalloc.depth, Depth::Root);
     assert!(matches!(app.screen, Screen::Offline { snapshot: Some(_), .. }));
-    insta::assert_snapshot!("backend_mimalloc_returned_to_root", render(&app, 180, 60));
+    let terminal = draw_terminal(&app, 180, 60);
+    let buffer = terminal.backend().buffer();
+    let border_colors = (0..180)
+        .filter(|x| buffer[(*x, 9)].symbol() == "┌")
+        .map(|x| buffer[(x, 9)].style().fg)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        border_colors,
+        [Some(Color::Cyan), Some(Color::DarkGray), Some(Color::DarkGray)]
+    );
 
     for key in [KeyCode::Down, KeyCode::Enter, KeyCode::Enter] {
         assert!(!app.handle_key(key));

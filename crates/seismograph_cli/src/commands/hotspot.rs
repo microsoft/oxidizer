@@ -264,6 +264,7 @@ mod tests {
         }
     }
 
+    /// Runs once to count writes, then injects a failure at every write position.
     fn assert_every_write_failure_is_returned(write: impl Fn(&mut CountingWriter) -> io::Result<()>) {
         let mut complete = CountingWriter { writes: 0, fail_at: None };
         write(&mut complete).unwrap();
@@ -281,7 +282,8 @@ mod tests {
 
     #[test]
     fn every_write_error_is_returned_without_panicking() {
-        assert_every_write_failure_is_returned(|output| write_report(&detailed_report(), output));
+        let report = detailed_report();
+        assert_every_write_failure_is_returned(|output| write_report(&report, output));
         assert_every_write_failure_is_returned(|output| write_report(&Report::default(), output));
         assert_every_write_failure_is_returned(|output| {
             write_report(

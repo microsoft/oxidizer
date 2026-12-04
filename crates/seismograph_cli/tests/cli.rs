@@ -13,6 +13,9 @@ fn seismograph() -> Command {
 }
 
 #[cfg(feature = "monitor")]
+/// Formats stable subprocess output for a stored CLI snapshot.
+///
+/// Only Clap's platform-specific executable suffix is normalized.
 fn transcript(invocation: &str, output: &std::process::Output) -> String {
     // Clap prints the platform executable suffix in usage lines.
     let usage = format!("Usage: seismograph{} ", std::env::consts::EXE_SUFFIX);
@@ -65,7 +68,10 @@ fn monitor_and_view_exit_with_code_two_when_the_terminal_or_snapshot_is_unusable
     let transcripts = [
         transcript("monitor", &seismograph().arg("monitor").output().unwrap()),
         transcript("view", &seismograph().arg("view").output().unwrap()),
-        transcript("view <invalid snapshot>", &seismograph().arg("view").arg(&path).output().unwrap()),
+        transcript(
+            "view <redirected terminal>",
+            &seismograph().arg("view").arg(&path).output().unwrap(),
+        ),
     ];
     fs::remove_dir_all(directory).unwrap();
 

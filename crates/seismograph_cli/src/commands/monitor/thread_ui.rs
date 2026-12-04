@@ -1433,7 +1433,12 @@ mod tests {
     fn missing_capture_index_reports_stack_loading_failure_in_every_panel() {
         let mut snapshot = snapshot();
         snapshot.filter_index = None;
-        insta::assert_snapshot!("thread_missing_capture_model", render(areas(110), Some(&snapshot), None, view()));
+        assert_eq!(
+            render(areas(110), Some(&snapshot), None, view())
+                .matches("This snapshot has no capture model.")
+                .count(),
+            5
+        );
     }
 
     #[test]

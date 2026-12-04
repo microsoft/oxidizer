@@ -2032,6 +2032,7 @@ mod tests {
         prepare(events)
     }
 
+    /// Draws one runtime panel at a controlled width without allocating space to unrelated panels.
     fn draw_panel(
         terminal: &mut Terminal<TestBackend>,
         mouse: &MouseRows,
@@ -2411,7 +2412,15 @@ mod tests {
         for view in [view, task_view] {
             draw_panel(&mut terminal, &MouseRows::default(), 4, &snapshot, view);
             assert!(terminal.backend().buffer().content().iter().all(|cell| cell.symbol() == " "));
-            assert!(snapshot.ui.runtime.lock().unwrap().group_detail.is_none());
+            assert!(
+                snapshot
+                    .ui
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .group_detail
+                    .is_none()
+            );
         }
     }
 

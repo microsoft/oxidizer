@@ -67,7 +67,7 @@ fn attach(view: &mut Snapshot, payload: snapshot::Snapshot) {
 #[cfg(test)]
 mod tests {
     use seismograph::snapshot::SourceSnapshot;
-    use seismograph_rallocator::{snapshot, source};
+    use seismograph_rallocator::{ErrorKind, snapshot, source};
 
     use super::decode;
     use crate::mimalloc_view::fixture;
@@ -124,7 +124,14 @@ mod tests {
 
     #[test]
     fn invalid_allocator_sources_are_rejected_without_being_coerced_into_another_backend() {
-        // The native codec writes a previous-schema payload that a current outer header must not describe.
+        #[derive(Clone, Copy)]
+        enum Expected {
+            Schema(u16),
+            Backend { source: &'static str, payload: &'static str },
+            Decode(ErrorKind),
+        }
+
+        // Change the current encoder's version bytes to simulate an older payload under a current outer header.
         let previous_payload = {
             let native = crate::native_view::fixture::snapshot();
             let mut data = vec![0; seismograph_rallocator::encoded_len(&native).unwrap()];
@@ -136,18 +143,28 @@ mod tests {
             (
                 "mimalloc payload under the snmalloc id",
                 edited(mimalloc_source(), |source| source.id = source::ID),
+                Expected::Backend {
+                    source: "snmalloc",
+                    payload: "mimalloc",
+                },
             ),
             (
                 "snmalloc payload under the mimalloc id",
                 edited(native_source(), |source| source.id = source::MIMALLOC_ID),
+                Expected::Backend {
+                    source: "mimalloc",
+                    payload: "snmalloc",
+                },
             ),
             (
                 "snmalloc source with the previous outer schema",
                 edited(native_source(), |source| source.schema_version = 3),
+                Expected::Schema(3),
             ),
             (
                 "mimalloc source with the previous outer schema",
                 edited(mimalloc_source(), |source| source.schema_version = 3),
+                Expected::Schema(3),
             ),
             (
                 "unknown outer schema without payload bytes",
@@ -155,20 +172,45 @@ mod tests {
                     source.schema_version = 99;
                     source.data.clear();
                 }),
+                Expected::Schema(99),
             ),
-            ("previous payload under the current outer schema", previous_payload),
+            (
+                "previous payload under the current outer schema",
+                previous_payload,
+                Expected::Decode(ErrorKind::UnsupportedSchema(3)),
+            ),
             (
                 "truncated mimalloc payload",
                 edited(mimalloc_source(), |source| {
                     source.data.pop();
                 }),
+                Expected::Decode(ErrorKind::Truncated),
             ),
-            ("unknown backend tag", edited(mimalloc_source(), |source| source.data[10] = u8::MAX)),
+            (
+                "unknown backend tag",
+                edited(mimalloc_source(), |source| source.data[10] = u8::MAX),
+                Expected::Decode(ErrorKind::UnsupportedBackend(u8::MAX)),
+            ),
         ];
 
         let transcript = cases
             .iter()
-            .map(|(case, source)| format!("{case}: {}", decode_container(std::slice::from_ref(source)).unwrap_err()))
+            .map(|(case, source, expected)| {
+                let error = decode_container(std::slice::from_ref(source)).unwrap_err();
+                match (expected, &error) {
+                    (Expected::Schema(expected), Error::UnsupportedSchema(actual)) => assert_eq!(actual, expected),
+                    (
+                        Expected::Backend {
+                            source: expected_source,
+                            payload: expected_payload,
+                        },
+                        Error::SourceBackendMismatch { source, backend },
+                    ) => assert_eq!((source, backend), (expected_source, expected_payload)),
+                    (Expected::Decode(expected), Error::DecodeAllocator(error)) => assert_eq!(error.kind(), *expected),
+                    _ => panic!("unexpected error for {case}: {error:?}"),
+                }
+                format!("{case}: {error}")
+            })
             .collect::<Vec<_>>()
             .join("\n");
 
@@ -188,6 +230,10 @@ mod tests {
 
             let container = seismograph::snapshot::decode(&fixture::container(&sources)).unwrap_err();
             let preparation = decode(&sources).unwrap_err();
+            assert!(matches!(
+                (&preparation, backend),
+                (Error::DuplicateMimallocSource, "mimalloc") | (Error::DuplicateAllocatorSource, "snmalloc")
+            ));
 
             transcript.push(format!(
                 "duplicate {backend} ids: container: {container}; preparation: {preparation}"
