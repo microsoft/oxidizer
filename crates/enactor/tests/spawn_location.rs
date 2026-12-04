@@ -27,11 +27,15 @@ fn record_spawns(cx: &TaskContext) -> flume::Receiver<String> {
 fn assert_location(receiver: &flume::Receiver<String>, line: u32) {
     let events: Vec<_> = receiver.try_iter().collect();
     assert_eq!(events.len(), 1, "{events:?}");
-    let (_, location) = events[0].split_once("location: Location { file: ").unwrap();
-    let (file, location) = location.split_once(", line: ").unwrap();
-    let (actual_line, _) = location.split_once(", column: ").unwrap();
-    assert_eq!(file, format!("{:?}", file!()));
-    assert_eq!(actual_line.parse::<u32>().unwrap(), line);
+    let location = events[0]
+        .split_once("location: Location { file: ")
+        .and_then(|(_, location)| location.split_once(", line: "));
+    let expected_file = format!("{:?}", file!());
+    assert_eq!(location.map(|(file, _)| file), Some(expected_file.as_str()), "{}", events[0]);
+    let actual_line = location
+        .and_then(|(_, location)| location.split_once(", column: "))
+        .map(|(line, _)| line.parse::<u32>());
+    assert_eq!(actual_line, Some(Ok(line)), "{}", events[0]);
 }
 
 #[track_caller]
