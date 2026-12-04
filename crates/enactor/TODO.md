@@ -14,7 +14,6 @@ history.
 ### Documentation
 
 - [D1](#d1) — Explain Enactor's lifecycle guarantees in an implementation guide
-- [D25](#d25) — Explain why benchmark failures must panic
 
 ### Examples
 
@@ -82,22 +81,6 @@ guarantees.
 - `crates/enactor/src/inbox/mod.rs:134-185`
 - `crates/enactor/src/spawn.rs:24-42`
 - `Cargo.toml:130`
-
-<a id="d25"></a>
-### D25 — Explain why benchmark failures must panic
-
-**Area:** `enactor/benches/enactor_overhead.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784633508)
-
-Change only the suppression reason at line 23. State that actor runtime or
-request/reply failures invalidate the benchmark, so the harness must stop
-instead of recover. Keep the lint scope and unwrap calls unchanged; this
-clarification does not change benchmark timing and does not require another
-benchmark run.
-
-- `crates/enactor/benches/enactor_overhead.rs:23`
-- `crates/enactor/benches/enactor_overhead.rs:62-67`
-- `crates/enactor/benches/enactor_overhead.rs:122-123`
 
 ## Examples
 

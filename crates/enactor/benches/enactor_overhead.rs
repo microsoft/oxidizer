@@ -20,7 +20,10 @@
 //! Every mailbox holds 10 messages, as in the kameo benchmark. Each sample
 //! spawns its receiver and sends one request before measurement starts.
 
-#![allow(clippy::unwrap_used, reason = "benchmark code")]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failure of the actor runtime, a request, or a reply makes the measurement invalid, so the benchmark must stop instead of recovering"
+)]
 
 use std::future::poll_fn;
 use std::num::NonZeroUsize;
