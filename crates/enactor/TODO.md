@@ -6,10 +6,6 @@ history.
 
 ## Contents
 
-### Bugs
-
-- [BUG6](#bug6) — Restore recorder state and release the lock before resuming test panics
-
 ### Decisions
 
 - [DEC1](#dec1) — Preserve stop priority across the control-request budget
@@ -126,19 +122,6 @@ history.
 - [S21](#s21) — Add inline hints to thin public Enactor wrappers
 - [S22](#s22) — Give the wrapped Performables channel endpoints distinct names
 - [S23](#s23) — Derive actor spawn debug labels from their types
-
-## Bugs
-
-<a id="bug6"></a>
-### BUG6 — Restore recorder state and release the lock before resuming test panics
-
-**Area:** `performables/tests/gamma_survivor_telemetry.rs` · **Priority:** Medium · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784637183)
-
-The test holds `RECORDING_LOCK` and resets the recorder only on success, so a
-failure poisons the lock. Reset the recorder in a drop guard.
-
-- `crates/performables/tests/gamma_survivor_telemetry.rs:108-131`
 
 ## Decisions
 
