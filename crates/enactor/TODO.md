@@ -14,7 +14,6 @@ history.
 ### Documentation
 
 - [D1](#d1) — Explain Enactor's lifecycle guarantees in an implementation guide
-- [D4](#d4) — Document why relaxed ordering is sufficient for actor ID allocation
 - [D5](#d5) — Explain the ordering contract of the queued-state check
 - [D6](#d6) — Clarify that slow interval handlers delay the next period
 - [D8](#d8) — Remove the real-time wait from the SpawnedActor doctest
@@ -103,19 +102,6 @@ guarantees.
 - `crates/enactor/src/inbox/mod.rs:134-185`
 - `crates/enactor/src/spawn.rs:24-42`
 - `Cargo.toml:130`
-
-<a id="d4"></a>
-### D4 — Document why relaxed ordering is sufficient for actor ID allocation
-
-**Area:** `enactor/src/actor/actor_id.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784618724)
-
-Add a short comment beside `fetch_add` that states that atomic uniqueness is the
-only synchronization required and that the counter does not order or publish
-actor state. Keep the comment specific enough to warn maintainers if they later
-try to use ID allocation as a cross-thread readiness signal.
-
-- `crates/enactor/src/system.rs:253`
 
 <a id="d5"></a>
 ### D5 — Explain the ordering contract of the queued-state check
