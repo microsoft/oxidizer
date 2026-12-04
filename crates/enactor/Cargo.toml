@@ -14,7 +14,18 @@ rust-version = { workspace = true }
 authors = { workspace = true }
 license = { workspace = true }
 homepage = { workspace = true }
-include = { workspace = true }
+# The workspace allowlist without `/tests/**`. The integration tests need
+# path-only development dependencies that publishing removes, so they cannot
+# build from the published crate.
+include = [
+    "/src/**",
+    "!/src/__fuzz__/**",
+    "/build.rs",
+    "/docs/**/*.md",
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE*",
+]
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/enactor"
 autotests = false
 

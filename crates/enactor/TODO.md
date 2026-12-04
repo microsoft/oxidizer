@@ -8,7 +8,6 @@ history.
 
 ### API and packaging
 
-- [API5](#api5) — Exclude Enactor integration tests from the published crate
 - [API6](#api6) — Declare each new Enactor dependency feature in one place
 
 ### Testing
@@ -112,21 +111,6 @@ history.
 - [S23](#s23) — Derive actor spawn debug labels from their types
 
 ## API and packaging
-
-<a id="api5"></a>
-### API5 — Exclude Enactor integration tests from the published crate
-
-**Area:** `enactor/Cargo.toml` · **Priority:** Medium · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784615825)
-
-The integration tests use path-only dev-dependencies that publishing removes, so
-`cargo test` fails on the published crate. Leave `tests/` out of the `enactor`
-package.
-
-- `crates/enactor/Cargo.toml:17-55`
-- `crates/enactor/tests/ask_timeout.rs:12`
-- `crates/enactor/tests/ask_timeout.rs:55-60`
-- `crates/enactor/tests/ask_timeout.rs:81`
 
 <a id="api6"></a>
 ### API6 — Declare each new Enactor dependency feature in one place
