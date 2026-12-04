@@ -590,4 +590,211 @@ mod tests {
         assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
         assert!(matches!(inbox.exit(), LoopExit::Stopped));
     }
+
+    /// Runs Bolero scripts of sends, receives, and stop and drain requests,
+    /// and checks each step against a model of the inbox. The inbox has no
+    /// stream and no timers here. Fixed tests cover those sources.
+    ///
+    /// Miri skips this module, because Bolero's generator does not build under
+    /// Miri. The fixed tests above run the same inbox paths under Miri.
+    #[cfg(not(miri))]
+    mod generated_scripts {
+        use std::collections::VecDeque;
+        use std::num::NonZeroUsize;
+        use std::pin::pin;
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        use std::task::{Context as TaskContext, Poll, Waker};
+        use std::time::Duration;
+
+        use bolero::TypeGenerator;
+
+        use super::super::REQUESTS_PER_RECEIVE;
+        use super::{Inbox, LoopExit, Signal, TrySendError, WakeCount, channel};
+
+        /// The most steps that one script runs. `recv` first yields on its
+        /// 65th call, so a script never gets there, and the model can leave
+        /// the yield out.
+        const MAX_STEPS: usize = 32;
+
+        #[derive(Clone, Debug, TypeGenerator)]
+        struct Script {
+            /// Picks a mailbox capacity from 1 to 4.
+            capacity: u8,
+            steps: Vec<Step>,
+        }
+
+        #[derive(Clone, Copy, Debug, TypeGenerator)]
+        enum Step {
+            /// A sender puts the next value in the mailbox with `try_send`.
+            Send,
+            /// The actor polls a new `recv` future once.
+            Recv,
+            /// The actor calls `try_recv`.
+            TryRecv,
+            /// A handle queues `1 + count % 100` requests, so one step can
+            /// pass the cap of 64 requests per receive. Then it closes the
+            /// mailbox, like `ActorRef::stop` and `ActorRef::drain`. Without
+            /// `close`, it acts like a handle on another thread that did not
+            /// close the mailbox yet.
+            Request { stop: bool, count: u8, close: bool },
+            /// Closes the mailbox without a request, like a handle that ends a
+            /// `Request` step without `close`.
+            CloseMailbox,
+        }
+
+        /// What the inbox should do.
+        struct Model {
+            capacity: usize,
+            /// The values in the mailbox, oldest first.
+            mailbox: VecDeque<u32>,
+            mailbox_closed: bool,
+            /// The requests that the inbox did not read yet, oldest first.
+            requests: VecDeque<Signal>,
+            draining: bool,
+            stopped: bool,
+        }
+
+        impl Model {
+            fn send(&mut self, value: u32) -> Result<(), TrySendError<u32>> {
+                if self.mailbox_closed {
+                    Err(TrySendError::Closed(value))
+                } else if self.mailbox.len() == self.capacity {
+                    Err(TrySendError::Full(value))
+                } else {
+                    self.mailbox.push_back(value);
+                    Ok(())
+                }
+            }
+
+            /// Reads at most 64 requests, like one receive. Each request
+            /// closes the mailbox.
+            fn read_requests(&mut self) {
+                for _ in 0..REQUESTS_PER_RECEIVE {
+                    match self.requests.pop_front() {
+                        Some(Signal::Stop) => self.stopped = true,
+                        Some(Signal::Drain) => self.draining = true,
+                        None => return,
+                    }
+                    self.mailbox_closed = true;
+                }
+            }
+
+            /// Returns the next value, `Ready(None)` if the inbox is closed,
+            /// or `Pending` if the inbox is empty.
+            ///
+            /// A stop wins over a drain. A drain closes the mailbox, so it
+            /// gives the values in the mailbox and then ends.
+            fn receive(&mut self) -> Poll<Option<u32>> {
+                self.read_requests();
+                if self.stopped {
+                    Poll::Ready(None)
+                } else if let Some(value) = self.mailbox.pop_front() {
+                    Poll::Ready(Some(value))
+                } else if self.mailbox_closed {
+                    Poll::Ready(None)
+                } else {
+                    Poll::Pending
+                }
+            }
+
+            /// A receive waits only while no request waits and the mailbox
+            /// is open and empty.
+            fn would_wait(&self) -> bool {
+                self.requests.is_empty() && self.mailbox.is_empty() && !self.mailbox_closed
+            }
+
+            /// A drain that left values in the mailbox did not finish.
+            fn finish(&mut self) -> LoopExit {
+                self.read_requests();
+                if self.draining && !self.stopped && self.mailbox.is_empty() {
+                    LoopExit::Drained
+                } else {
+                    LoopExit::Stopped
+                }
+            }
+        }
+
+        fn run(script: &Script) {
+            let capacity = NonZeroUsize::MIN.saturating_add(usize::from(script.capacity % 4));
+            let (message_tx, message_rx) = channel::bounded(capacity);
+            let (control_tx, control_rx) = channel::unbounded();
+            let mut inbox = Inbox::new(message_rx, control_rx, None);
+            let mut model = Model {
+                capacity: capacity.get(),
+                mailbox: VecDeque::new(),
+                mailbox_closed: false,
+                requests: VecDeque::new(),
+                draining: false,
+                stopped: false,
+            };
+            let wake_count = Arc::new(WakeCount::default());
+            let waker = Waker::from(Arc::clone(&wake_count));
+            let mut cx = TaskContext::from_waker(&waker);
+            let wake_ups = || wake_count.0.load(Ordering::Relaxed);
+            let mut next_value = 0_u32;
+            // The wake count when `recv` last returned `Pending`, while that
+            // receive still waits.
+            let mut waiting_since = None;
+
+            for (index, &step) in script.steps.iter().take(MAX_STEPS).enumerate() {
+                match step {
+                    Step::Send => {
+                        next_value += 1;
+                        assert_eq!(message_tx.try_send(next_value), model.send(next_value), "step {index}");
+                    }
+                    Step::Recv => {
+                        // `recv` returns an error only when the inbox is closed.
+                        let received = pin!(inbox.recv()).poll(&mut cx).map(Result::ok);
+                        assert_eq!(received, model.receive(), "step {index}");
+                        waiting_since = received.is_pending().then(wake_ups);
+                    }
+                    Step::TryRecv => {
+                        let received = match inbox.try_recv() {
+                            Ok(value) => Poll::Ready(Some(value)),
+                            Err(error) if error.is_empty() => Poll::Pending,
+                            Err(_closed) => Poll::Ready(None),
+                        };
+                        assert_eq!(received, model.receive(), "step {index}");
+                    }
+                    Step::Request { stop, count, close } => {
+                        let signal = if stop { Signal::Stop } else { Signal::Drain };
+                        for _ in 0..=count % 100 {
+                            control_tx.try_send(signal).unwrap();
+                            model.requests.push_back(signal);
+                        }
+                        if close {
+                            message_tx.close();
+                            model.mailbox_closed = true;
+                        }
+                    }
+                    Step::CloseMailbox => {
+                        message_tx.close();
+                        model.mailbox_closed = true;
+                    }
+                }
+
+                if let Some(since) = waiting_since
+                    && !model.would_wait()
+                {
+                    assert!(wake_ups() > since, "step {index}: a waiting receive must wake up when it can go on");
+                    waiting_since = None;
+                }
+            }
+
+            assert_eq!(inbox.finish(), model.finish());
+        }
+
+        #[test]
+        #[cfg_attr(miri, ignore = "Bolero reads its corpus from files, which Miri isolation blocks")]
+        fn generated_scripts_match_the_inbox_model() {
+            // `cargo test` runs a bounded number of random scripts. A fuzzer
+            // that `cargo bolero test` starts ignores both limits.
+            bolero::check!()
+                .with_iterations(1_000)
+                .with_test_time(Duration::from_millis(400))
+                .with_type::<Script>()
+                .for_each(run);
+        }
+    }
 }

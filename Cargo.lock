@@ -1704,6 +1704,7 @@ version = "0.1.0"
 dependencies = [
  "arty",
  "benchmarking",
+ "bolero",
  "criterion",
  "futures",
  "ohno 0.5.4",

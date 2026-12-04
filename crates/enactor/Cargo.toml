@@ -16,10 +16,12 @@ license = { workspace = true }
 homepage = { workspace = true }
 # The workspace allowlist without `/tests/**`. The integration tests need
 # path-only development dependencies that publishing removes, so they cannot
-# build from the published crate.
+# build from the published crate. Bolero keeps its corpus in a `__fuzz__`
+# folder next to the source file of a fuzz target, so the list leaves out
+# every such folder under `src/`, not only the top one.
 include = [
     "/src/**",
-    "!/src/__fuzz__/**",
+    "!/src/**/__fuzz__/**",
     "/build.rs",
     "/docs/**/*.md",
     "/Cargo.toml",
@@ -55,6 +57,7 @@ tick = { workspace = true }
 [dev-dependencies]
 arty = { path = "../arty", features = ["rt", "macros", "test-util"] }
 benchmarking = { path = "../benchmarking" }
+bolero = { workspace = true, features = ["std"] }
 criterion = { workspace = true }
 futures = { workspace = true, features = ["std", "executor", "async-await"] }
 static_assertions = { workspace = true }

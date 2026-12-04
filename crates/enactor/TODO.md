@@ -8,7 +8,6 @@ history.
 
 ### Testing
 
-- [T1](#t1) — Add bounded sequence fuzzing for inbox lifecycle transitions
 - [T2](#t2) — Add bounded sequence fuzzing for channel receive registration
 
 ### Style and structure
@@ -18,23 +17,6 @@ history.
 - [S21](#s21) — Add inline hints to thin public Enactor wrappers
 
 ## Testing
-
-<a id="t1"></a>
-### T1 — Add bounded sequence fuzzing for inbox lifecycle transitions
-
-**Area:** `enactor/src/inbox/mod.rs` · **Priority:** Medium · **Effort:** Large
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784622541)
-
-Add a Bolero target that runs random sequences of send, receive, stop, and drain
-against a simple model of the inbox.
-
-- `crates/enactor/src/inbox/mod.rs:150-182`
-- `crates/enactor/src/inbox/mod.rs:329-420`
-- `crates/enactor/src/inbox/control.rs:23-27`
-- `crates/enactor/src/inbox/delivery.rs:30-51`
-- `crates/enactor/tests/timers.rs:116-128`
-- `crates/enactor/src/inbox/mod.rs:150-185`
-- `crates/enactor/src/inbox/mod.rs:389-421`
 
 <a id="t2"></a>
 ### T2 — Add bounded sequence fuzzing for channel receive registration
