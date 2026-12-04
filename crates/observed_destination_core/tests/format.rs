@@ -298,9 +298,10 @@ fn formatting_reports_write_failures_at_every_output_position() {
 
         for config in [LogFormatConfig::default(), LogFormatConfig::minimal()] {
             let output = format(&record, &scope, config);
+            let step = if cfg!(miri) { 16 } else { 1 };
 
             // Fixed slices exercise failures within nested values and at the final newline.
-            for capacity in 0..output.len() {
+            for capacity in (0..output.len()).step_by(step).chain(output.len().checked_sub(1)) {
                 let mut buffer = vec![0; capacity];
 
                 let result = print_log_record(&mut buffer.as_mut_slice(), &record, &scope, config);

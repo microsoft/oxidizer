@@ -315,8 +315,8 @@ mod tests {
 
     #[test]
     fn exact_workers_oversubscribe_fake_processors_with_isolated_worker_state() {
-        const PROCESSORS: usize = 4;
-        const WORKERS: usize = 16;
+        const PROCESSORS: usize = if cfg!(miri) { 2 } else { 4 };
+        const WORKERS: usize = if cfg!(miri) { 4 } else { 16 };
 
         let hardware = fake_hardware(PROCESSORS);
         let runtime = runtime_with_processors(WorkersPolicy::exactly(WORKERS), MonitorPolicy::disabled(), &hardware.processors());
@@ -358,7 +358,9 @@ mod tests {
         );
         assert_eq!(
             outcomes.iter().map(|(_, processor, _, _)| *processor).collect::<Vec<_>>(),
-            vec![0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+            (0..WORKERS)
+                .map(|index| u32::try_from(index % PROCESSORS).unwrap())
+                .collect::<Vec<_>>()
         );
         assert!(
             outcomes

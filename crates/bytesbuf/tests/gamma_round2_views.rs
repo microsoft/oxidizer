@@ -12,16 +12,29 @@ fn segmented(data: &[u8], width: usize) -> BytesView {
 #[test]
 fn gamma_round2_view_equality_checks_every_span_on_both_sides() {
     let data: Vec<u8> = (0..35).collect();
-    for left_width in [1, 3, 7, 35] {
-        for right_width in [1, 2, 5, 35] {
+    let left_widths: &[usize] = if cfg!(miri) { &[1, 7, 35] } else { &[1, 3, 7, 35] };
+    let right_widths: &[usize] = if cfg!(miri) { &[2, 5, 35] } else { &[1, 2, 5, 35] };
+    let changed_indices: &[usize] = if cfg!(miri) { &[0, 1, 6, 7, 17, 34] } else { &[] };
+    for &left_width in left_widths {
+        for &right_width in right_widths {
             let left = segmented(&data, left_width);
             assert_eq!(left, segmented(&data, right_width));
-            for changed in 0..data.len() {
-                let mut different = data.clone();
-                different[changed] ^= 0x80;
-                let right = segmented(&different, right_width);
-                assert_ne!(left, right, "{left_width}/{right_width} byte {changed}");
-                assert_ne!(right, left);
+            if cfg!(miri) {
+                for &changed in changed_indices {
+                    let mut different = data.clone();
+                    different[changed] ^= 0x80;
+                    let right = segmented(&different, right_width);
+                    assert_ne!(left, right, "{left_width}/{right_width} byte {changed}");
+                    assert_ne!(right, left);
+                }
+            } else {
+                for changed in 0..data.len() {
+                    let mut different = data.clone();
+                    different[changed] ^= 0x80;
+                    let right = segmented(&different, right_width);
+                    assert_ne!(left, right, "{left_width}/{right_width} byte {changed}");
+                    assert_ne!(right, left);
+                }
             }
         }
     }
@@ -123,16 +136,31 @@ fn gamma_round2_zero_advance_requires_no_writable_span() {
 #[test]
 fn gamma_round2_every_range_matches_contiguous_bytes_across_unequal_spans() {
     let data: Vec<u8> = (0..19).collect();
-    for width in [1, 2, 5, 19] {
+    let widths: &[usize] = if cfg!(miri) { &[1, 5, 19] } else { &[1, 2, 5, 19] };
+    let bounds: &[usize] = if cfg!(miri) { &[0, 1, 4, 5, 6, 10, 18, 19, 20] } else { &[] };
+    for &width in widths {
         let view = segmented(&data, width);
-        for start in 0..=20 {
-            for end in 0..=20 {
-                let expected = data.get(start..end).map(<[u8]>::to_vec);
-                assert_eq!(
-                    view.range_checked(start..end).map(|range| range.to_vec()),
-                    expected,
-                    "width {width}, {start}..{end}"
-                );
+        if cfg!(miri) {
+            for &start in bounds {
+                for &end in bounds {
+                    let expected = data.get(start..end).map(<[u8]>::to_vec);
+                    assert_eq!(
+                        view.range_checked(start..end).map(|range| range.to_vec()),
+                        expected,
+                        "width {width}, {start}..{end}"
+                    );
+                }
+            }
+        } else {
+            for start in 0..=20 {
+                for end in 0..=20 {
+                    let expected = data.get(start..end).map(<[u8]>::to_vec);
+                    assert_eq!(
+                        view.range_checked(start..end).map(|range| range.to_vec()),
+                        expected,
+                        "width {width}, {start}..{end}"
+                    );
+                }
             }
         }
     }

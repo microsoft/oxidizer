@@ -417,10 +417,12 @@ mod tests {
 
     #[test]
     fn gamma_survivor_descriptor_endpoint_length_and_sid_decode_errors_do_not_panic() {
-        let mut value = descriptor();
-        let directory = PathBuf::from(format!("/{}", "a".repeat(65_536)));
-        value.endpoint = MonitorEndpoint::for_instance(&directory, &value.owner, value.process_id, value.instance_id);
-        assert!(matches!(encode_descriptor(&value), Err(Error::MessageTooLarge)));
+        if !cfg!(miri) {
+            let mut value = descriptor();
+            let directory = PathBuf::from(format!("/{}", "a".repeat(65_536)));
+            value.endpoint = MonitorEndpoint::for_instance(&directory, &value.owner, value.process_id, value.instance_id);
+            assert!(matches!(encode_descriptor(&value), Err(Error::MessageTooLarge)));
+        }
         let header = encode_descriptor(&descriptor()).unwrap();
         let mut missing = header[..26].to_vec();
         missing.push(2);
@@ -527,6 +529,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "allocates 197 KiB descriptor payloads; byte limit and read errors are covered by gamma_round2_descriptor_reader_preserves_post_open_errors_and_the_byte_limit under Miri"
+    )]
     fn descriptor_reads_are_bounded_and_propagate_read_errors() {
         let (io, control) = MonitorIo::new_mocked();
         let directory = crate::discovery::Directory::current(&io).unwrap();

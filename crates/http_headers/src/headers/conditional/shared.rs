@@ -1316,6 +1316,10 @@ mod tests {
     use crate::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef, SingleValueField};
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "sweeps 8030 years and 3650 individual calendar days; date_normalization_matches_canonical_reference_dates covers parse_imf_fixdate under Miri"
+    )]
     fn gamma_round2_imf_calendar_does_not_hide_behind_the_general_parser() {
         for year in 1970_u64..=9999 {
             // March exposes the accumulated leap-day count, including century boundaries.
@@ -1376,10 +1380,20 @@ mod tests {
                 assert_eq!(two_digits(high, low), expected);
             }
         }
+        let months: &[&str] = if cfg!(miri) {
+            &["Jan", "Feb", "Apr"]
+        } else {
+            &["Jan", "Feb", "Apr", "Jun", "Sep", "Nov"]
+        };
+        let weekdays: &[&str] = if cfg!(miri) {
+            &["Thu"]
+        } else {
+            &["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        };
         for year in [2000, 2001, 2100] {
-            for month in ["Jan", "Feb", "Apr", "Jun", "Sep", "Nov"] {
+            for &month in months {
                 for day in [29, 30, 31, 32] {
-                    for weekday in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] {
+                    for &weekday in weekdays {
                         let wire = format!("{weekday}, {day:02} {month} {year} 00:00:00 GMT");
                         let expected = httpdate::parse_http_date(&wire)
                             .ok()

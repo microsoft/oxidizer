@@ -1545,6 +1545,10 @@ mod quoted_items_differential_tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native and cargo-careful runs retain the exhaustive byte-case tail sweep; compact quoted-item cases still enter the accelerated scanner under Miri"
+    )]
     fn scalar_oracle_matches_empty_and_single_byte_tails() {
         for delimiter in *b",;" {
             assert_eq!(scanned(b"", delimiter), scalar(b"", delimiter));
@@ -1615,6 +1619,10 @@ mod quoted_items_differential_tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "native and cargo-careful runs retain the exhaustive vector-boundary byte sweep; compact quoted-item cases still enter the accelerated scanner under Miri"
+    )]
     fn scalar_oracle_matches_each_byte_around_vector_boundaries() {
         for delimiter in *b",;" {
             for boundary in [15, 16, 17, 31, 32, 33, 63, 64, 65] {
@@ -2298,6 +2306,10 @@ mod token_list_tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive byte-substitution and deletion sweep over well-known lines; native and cargo-careful runs retain the full sweep while compact token-list tests run under Miri"
+    )]
     fn the_well_known_table_never_accepts_an_invalid_line() {
         let mut mutated = Vec::new();
         for line in well_known_lines() {

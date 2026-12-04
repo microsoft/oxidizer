@@ -38,6 +38,10 @@ pub(crate) fn case_partners(left: u8) -> impl Iterator<Item = u8> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "test-helper verification for native exhaustive probes; runs natively and under cargo careful"
+)]
 fn native_probes_keep_every_byte_in_every_lane() {
     for length in [16, 17, 31, 32, 33, 48, 49] {
         for lane in 0..length {
@@ -47,6 +51,10 @@ fn native_probes_keep_every_byte_in_every_lane() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "test-helper verification for reduced probe tables; runs natively and under cargo careful"
+)]
 fn reduced_probes_keep_byte_classes_and_vector_boundaries() {
     for length in [16, 17, 31, 32, 33, 48, 49] {
         for lane in 0..length {

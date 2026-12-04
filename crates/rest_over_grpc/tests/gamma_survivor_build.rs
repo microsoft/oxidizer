@@ -3,7 +3,7 @@
 
 //! Build API regression oracles using descriptors assembled entirely in memory.
 
-#![cfg(feature = "build")]
+#![cfg(all(feature = "build", not(miri)))] // safe build-time codegen is covered natively and under cargo careful; runtime transcoding tests remain under Miri.
 
 use http_path_template::{Grammar, PathTemplate};
 use rest_over_grpc::build::{Binding, DescriptorOptions, Generator, HttpRule, RequestBody, ResponseBody, ServiceDefinition};

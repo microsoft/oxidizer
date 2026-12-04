@@ -345,7 +345,7 @@ impl Hasher for ReentrantHasher {
 
 #[test]
 fn threaded_hasher_can_reenter_during_growth() {
-    let growth_attempts = if cfg!(miri) { 8 } else { 64 };
+    let growth_attempts = if cfg!(miri) { 2 } else { 64 };
     for bytes_input in [false, true] {
         let callback = Arc::new(Mutex::new(None::<Box<dyn Fn() + Send + Sync>>));
         let armed = Arc::new(AtomicBool::new(false));

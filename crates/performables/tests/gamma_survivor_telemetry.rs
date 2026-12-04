@@ -18,7 +18,6 @@ use performables::sync::once::OnceLock;
 use performables::sync::{Async, Sync};
 use seismograph::recorder::event::EventKind;
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
-use seismograph::snapshot::{SnapshotOptions, decode};
 
 #[path = "support/waker.rs"]
 mod waker_support;
@@ -87,13 +86,10 @@ fn nov4_barrier_follower_records_access_only_when_its_generation_completes() {
 
 #[cfg(test)]
 fn count(kind: EventKind) -> usize {
-    let thread = seismograph::recorder::thread_id();
-    decode(seismograph::snapshot(SnapshotOptions::default()).unwrap().as_bytes())
+    seismograph::recorder::current_thread_events()
         .unwrap()
-        .events
-        .events
         .iter()
-        .filter(|event| event.thread_id == thread && event.kind == kind)
+        .filter(|event| event.kind == kind)
         .count()
 }
 
@@ -109,7 +105,7 @@ fn gamma_survivor_telemetry_records_one_contention_and_only_actual_state_transit
     let _recording = RECORDING_LOCK.lock().unwrap();
     seismograph::recorder(Configuration {
         general_events: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(1024),
+        event_capacity_per_thread: EventBufferCapacity::new(if cfg!(miri) { 128 } else { 1024 }),
         ..Default::default()
     });
     ready_lock_and_cell_events();

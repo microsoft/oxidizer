@@ -122,7 +122,12 @@ fn gamma_round2_single_branch_failure_restores_parent_depth_and_rest() {
 #[test]
 fn gamma_round2_scan_forbidden_bytes_at_every_vector_and_tail_position() {
     for length in [15, 16, 17, 31, 32, 33, 47, 48, 49] {
-        for index in 0..length {
+        let indices: Vec<usize> = if cfg!(miri) {
+            vec![0, length / 2, length - 1]
+        } else {
+            (0..length).collect()
+        };
+        for index in indices {
             for byte in [b'#', b'?', b'$', b'"', 0] {
                 let mut data = vec![b'a'; length];
                 data[index] = byte;
@@ -209,8 +214,20 @@ fn gamma_round2_failed_literal_restores_affix_and_affix_precedes_single_without_
 
 #[test]
 fn gamma_round2_segment_offsets_cover_every_adjacent_delimiter_in_vector_tails() {
-    for length in 1..=65 {
-        for marker in 0..length {
+    let lengths: Vec<usize> = if cfg!(miri) {
+        vec![1, 2, 15, 16, 17, 31, 32, 33, 64, 65]
+    } else {
+        (1..=65).collect()
+    };
+    for length in lengths {
+        let markers: Vec<usize> = if cfg!(miri) {
+            let mut m = vec![0, length / 2, length - 1];
+            m.dedup();
+            m
+        } else {
+            (0..length).collect()
+        };
+        for marker in markers {
             let mut bytes = vec![b'a'; length];
             bytes[marker] = b'/';
             if marker + 1 < length {

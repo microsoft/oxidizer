@@ -540,6 +540,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive 1-, 2-, and 3-digit differential oracle; native and cargo-careful runs retain the full sweep while compact WebSocket version tests run under Miri"
+    )]
     fn the_version_parser_matches_a_reference_implementation() {
         /// Parses the `version` rule of RFC 6455 section 11.3.5 directly.
         fn reference(bytes: &[u8]) -> Option<u8> {

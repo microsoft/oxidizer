@@ -1144,6 +1144,10 @@ mod tests {
     use crate::{DecodeErrorKind, Field, FieldValue, TestSink};
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive byte-substitution oracle; native and cargo-careful runs retain every substitution while compact WebSocket extension tests exercise parsing under Miri"
+    )]
     fn cached_extension_substitutions_match_structured_parsing() {
         for literal in [
             b"permessage-deflate".as_slice(),

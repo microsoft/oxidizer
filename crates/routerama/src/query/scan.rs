@@ -12,10 +12,16 @@ pub(crate) const SIMD_THRESHOLD: usize = 32;
 #[test]
 fn gamma_round2_scan_hits_each_position_and_first_of_multiple_matches() {
     for len in 0..=65 {
+        if cfg!(miri) && !matches!(len, 0 | 1 | 15 | 16 | 17 | 31 | 32 | 33 | 48 | 64 | 65) {
+            continue;
+        }
         let absent = alloc::vec![b'x'; len];
         assert_eq!(find_byte::<true>(&absent, b'&'), None);
         assert!(!contains_either::<true>(&absent, b'%', b'+'));
         for index in 0..len {
+            if cfg!(miri) && !matches!(index, 0 | 1 | 15 | 16 | 31 | 32 | 48) && index + 2 < len {
+                continue;
+            }
             let mut input = absent.clone();
             input[index] = b'&';
             assert_eq!(find_byte::<true>(&input, b'&'), Some(index));

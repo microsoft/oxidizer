@@ -1228,7 +1228,7 @@ mod tests {
         };
         let mut line = Vec::with_capacity(256);
         let mut accepted = 0_usize;
-        let cases = if cfg!(miri) { 256 } else { 20_000 };
+        let cases = if cfg!(miri) { 24 } else { 20_000 };
         for _ in 0..cases {
             let length = LIST_SCAN_MIN_LEN + usize::try_from(next() % 160).unwrap_or_default();
             line.clear();

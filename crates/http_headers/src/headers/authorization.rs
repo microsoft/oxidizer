@@ -998,6 +998,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "runs a 69696-case base64 quantum matrix; basic_validator_matches_the_decoder_and_colon_oracle covers validate_basic_last under Miri"
+    )]
     fn gamma_round2_basic_last_quantum_matches_independent_base64_decoding() {
         let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=?";
         for first in *b"OYd?" {

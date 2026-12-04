@@ -331,6 +331,10 @@ fn afternoon_delimiters_only_treat_backslash_as_an_escape_inside_quotes() {
 
 #[cfg(feature = "http")]
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "checks 1025-item trusted list budget; trusted http source parsing runs under Miri on smaller inputs"
+)]
 fn afternoon_trusted_http_source_does_not_apply_custom_list_budget() {
     let wire = std::iter::repeat_n("x", 1_025).collect::<Vec<_>>().join(",");
     let mut map = http::HeaderMap::new();
@@ -360,6 +364,10 @@ fn afternoon_location_scheme_search_does_not_match_an_earlier_scheme_character()
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "checks 1024/1025-item parameter limits across multiple headers; list parsing runs under Miri on smaller inputs"
+)]
 fn afternoon_parameter_limits_do_not_accept_a_double_increment() {
     for count in [512, 513, 1024] {
         let wire = std::iter::repeat_n("x", count).collect::<Vec<_>>().join(",");

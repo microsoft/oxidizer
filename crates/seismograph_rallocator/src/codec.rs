@@ -470,6 +470,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive per-byte writer truncation sweep; native and cargo careful cover every byte offset while direct writer truncation tests remain under Miri"
+    )]
     fn gamma_round2_observation_writers_return_truncation_at_each_field() {
         for length in 0..OBSERVATION_LEN {
             let mut output = vec![0xa5; length];

@@ -789,6 +789,10 @@ impl FusedIterator for FieldLinesOwnedIter<'_> {}
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "parses 1024/1025-item comma lists at the list budget; smaller list validation runs under Miri"
+    )]
     fn gamma_round2_field_line_limits_preserve_quote_escapes_and_exact_budget() {
         let wire = format!("\"\\\"{}\"", ",a".repeat(1025));
         let lines = super::FieldLines::single(&crate::FieldName::Vary, wire.as_bytes());
