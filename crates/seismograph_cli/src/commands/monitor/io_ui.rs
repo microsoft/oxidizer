@@ -745,7 +745,7 @@ mod tests {
     fn io_sorting_reorders_cached_resource_and_operation_rows() {
         let snapshot = io_snapshot();
         let mut matrix = Vec::new();
-        for resource_sort in RESOURCE_SORTS {
+        for sort in RESOURCE_SORTS {
             for resource_descending in [false, true] {
                 let text = render(
                     AREAS,
@@ -753,15 +753,16 @@ mod tests {
                     None,
                     IoViewState {
                         resource_descending,
-                        ..view(resource_sort, IoOperationSort::Operation)
+                        ..view(sort, IoOperationSort::Operation)
                     },
                 );
-                matrix.push(format!("resources descending={resource_descending}"));
+                let heading = RESOURCE_COLUMNS[resource_sort(view(sort, IoOperationSort::Operation))].heading;
+                matrix.push(format!("resources by {heading}, descending={resource_descending}"));
                 // Skip the size line and the top border; keep the header and both resource rows.
                 matrix.extend(text.lines().skip(usize::from(AREAS[0].y) + 2).take(3).map(str::to_owned));
             }
         }
-        for operation_sort in OPERATION_SORTS {
+        for sort in OPERATION_SORTS {
             for operation_descending in [false, true] {
                 let text = render(
                     AREAS,
@@ -769,10 +770,11 @@ mod tests {
                     None,
                     IoViewState {
                         operation_descending,
-                        ..view(IoResourceSort::Resource, operation_sort)
+                        ..view(IoResourceSort::Resource, sort)
                     },
                 );
-                matrix.push(format!("operations descending={operation_descending}"));
+                let heading = OPERATION_COLUMNS[operation_sort(view(IoResourceSort::Resource, sort))].heading;
+                matrix.push(format!("operations by {heading}, descending={operation_descending}"));
                 // Skip the size line and the operation border; keep the header and both rows.
                 matrix.extend(text.lines().skip(usize::from(AREAS[1].y) + 2).take(3).map(str::to_owned));
             }

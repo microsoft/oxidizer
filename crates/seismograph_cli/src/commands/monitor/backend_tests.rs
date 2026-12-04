@@ -320,10 +320,7 @@ fn mimalloc_explorer_navigates_global_owners_classes_and_help() {
         .filter(|x| buffer[(*x, 9)].symbol() == "┌")
         .map(|x| buffer[(x, 9)].style().fg)
         .collect::<Vec<_>>();
-    assert_eq!(
-        border_colors,
-        [Some(Color::Cyan), Some(Color::DarkGray), Some(Color::DarkGray)]
-    );
+    assert_eq!(border_colors, [Some(Color::Cyan), Some(Color::DarkGray), Some(Color::DarkGray)]);
 
     for key in [KeyCode::Down, KeyCode::Enter, KeyCode::Enter] {
         assert!(!app.handle_key(key));

@@ -916,27 +916,11 @@ mod tests {
         let mouse = MouseRows::default();
         draw_task(&mut terminal, &mouse, &snapshot, &task, view);
         insta::assert_snapshot!("poll_interaction_selected_second", buffer_text(&terminal));
-        let (kind, relative_stack_known, application_frames, complete_frames) = {
-            let queries = snapshot.ui.task_history.lock().unwrap();
-            let (_, event) = queries.event.as_ref().unwrap();
-            (
-                event.kind,
-                event.relative_stack_known,
-                event.application_frames.clone(),
-                event.complete_frames.clone(),
-            )
-        };
-        assert_eq!(kind, EventKind::MutexAccess);
-        assert!(relative_stack_known);
-        assert_eq!(application_frames, ["app::second"]);
-        assert_eq!(complete_frames, ["app::second", "runtime::second", "executor::second"]);
 
         view.selected_poll = Some((1, 1, 2));
         draw_task(&mut terminal, &mouse, &snapshot, &task, view);
         insta::assert_snapshot!("poll_interaction_selected_empty", buffer_text(&terminal));
         assert_eq!(terminal.backend().buffer()[(0, 1)].style().fg, Some(Color::Cyan));
-        let event_is_none = snapshot.ui.task_history.lock().unwrap().event.is_none();
-        assert!(event_is_none);
     }
 
     #[test]

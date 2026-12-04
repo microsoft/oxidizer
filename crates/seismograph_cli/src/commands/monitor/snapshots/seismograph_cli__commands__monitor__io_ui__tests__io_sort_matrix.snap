@@ -2,115 +2,115 @@
 source: crates/seismograph_cli/src/commands/monitor/io_ui.rs
 expression: "matrix.join(\"\\n\")"
 ---
-resources descending=false
+resources by Resource, descending=false
 │Resource▲             Kind             Reads    Writes            Requested            Completed    Errors            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
-resources descending=true
+resources by Resource, descending=true
 │Resource▼             Kind             Reads    Writes            Requested            Completed    Errors            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
-resources descending=false
+resources by Kind, descending=false
 │Resource              Kind▲            Reads    Writes            Requested            Completed    Errors            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
-resources descending=true
+resources by Kind, descending=true
 │Resource              Kind▼            Reads    Writes            Requested            Completed    Errors            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
-resources descending=false
+resources by Reads, descending=false
 │Resource              Kind            Reads▲    Writes            Requested            Completed    Errors            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
-resources descending=true
+resources by Reads, descending=true
 │Resource              Kind            Reads▼    Writes            Requested            Completed    Errors            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
-resources descending=false
+resources by Writes, descending=false
 │Resource              Kind             Reads   Writes▲            Requested            Completed    Errors            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
-resources descending=true
+resources by Writes, descending=true
 │Resource              Kind             Reads   Writes▼            Requested            Completed    Errors            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
-resources descending=false
+resources by Requested, descending=false
 │Resource              Kind             Reads    Writes           Requested▲            Completed    Errors            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
-resources descending=true
+resources by Requested, descending=true
 │Resource              Kind             Reads    Writes           Requested▼            Completed    Errors            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
-resources descending=false
+resources by Completed, descending=false
 │Resource              Kind             Reads    Writes            Requested           Completed▲    Errors            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
-resources descending=true
+resources by Completed, descending=true
 │Resource              Kind             Reads    Writes            Requested           Completed▼    Errors            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
-resources descending=false
+resources by Errors, descending=false
 │Resource              Kind             Reads    Writes            Requested            Completed   Errors▲            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
-resources descending=true
+resources by Errors, descending=true
 │Resource              Kind             Reads    Writes            Requested            Completed   Errors▼            │
 │#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
 │#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
-operations descending=false
+operations by Operation, descending=false
 │Operation▲    Type   Outcome       Thread                          Requested            Completed             Interval│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=true
+operations by Operation, descending=true
 │Operation▼    Type   Outcome       Thread                          Requested            Completed             Interval│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=false
+operations by Type, descending=false
 │Operation     Type▲  Outcome       Thread                          Requested            Completed             Interval│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=true
+operations by Type, descending=true
 │Operation     Type▼  Outcome       Thread                          Requested            Completed             Interval│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=false
+operations by Outcome, descending=false
 │Operation     Type   Outcome▲      Thread                          Requested            Completed             Interval│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=true
+operations by Outcome, descending=true
 │Operation     Type   Outcome▼      Thread                          Requested            Completed             Interval│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=false
+operations by Thread, descending=false
 │Operation     Type   Outcome       Thread▲                         Requested            Completed             Interval│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=true
+operations by Thread, descending=true
 │Operation     Type   Outcome       Thread▼                         Requested            Completed             Interval│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=false
+operations by Requested, descending=false
 │Operation     Type   Outcome       Thread                         Requested▲            Completed             Interval│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=true
+operations by Requested, descending=true
 │Operation     Type   Outcome       Thread                         Requested▼            Completed             Interval│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=false
+operations by Completed, descending=false
 │Operation     Type   Outcome       Thread                          Requested           Completed▲             Interval│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=true
+operations by Completed, descending=true
 │Operation     Type   Outcome       Thread                          Requested           Completed▼             Interval│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=false
+operations by Interval, descending=false
 │Operation     Type   Outcome       Thread                          Requested            Completed            Interval▲│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
-operations descending=true
+operations by Interval, descending=true
 │Operation     Type   Outcome       Thread                          Requested            Completed            Interval▼│
 │#3            Write  error         #7                               4.00 KiB             2.00 KiB                    -│
 │#1            Read   success       #7                               4.00 KiB             2.00 KiB                    -│
