@@ -82,7 +82,6 @@ history.
 
 ### Style and structure
 
-- [S6](#s6) — Share the receive-wait cancellation rule
 - [S7](#s7) — Use the minimum memory ordering needed by the wake test helper
 - [S8](#s8) — Use direct result discard syntax for ignored reply sends
 - [S9](#s9) — Use direct discard syntax for channel close results
@@ -1125,24 +1124,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s6"></a>
-### S6 — Share the receive-wait cancellation rule
-
-**Area:** `performables/src/sync/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784618283)
-
-Use one private receive-side cancellation rule for both paths. Call
-`QueueShared::cancel_receive_wait` from the receive case in `QueueWait::drop`,
-or extract a small helper if needed. Keep the existing registration lifetimes
-and public APIs. Check readiness only when cancellation did not remove the
-waiter.
-
-- `crates/performables/src/sync/channel.rs:209-214`
-- `crates/performables/src/sync/channel.rs:211-214`
-- `crates/performables/src/sync/channel.rs:683-695`
-- `crates/performables/src/sync/channel.rs:720-726`
-- `crates/performables/src/sync/channel.rs:720-728`
 
 <a id="s7"></a>
 ### S7 — Use the minimum memory ordering needed by the wake test helper

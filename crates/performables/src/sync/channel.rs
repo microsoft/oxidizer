@@ -205,6 +205,14 @@ impl<T> QueueShared<T> {
         !state.values.is_empty() || state.receive_is_closed()
     }
 
+    /// Takes `waiter` out of the send queue. If a receive already woke it,
+    /// and space remains, the wake-up passes to the next waiting sender.
+    fn cancel_send_wait(&self, waiter: &Arc<Waiter>) {
+        if !self.send_waiters.cancel(waiter) && self.send_wait_complete() {
+            self.send_waiters.wake_one();
+        }
+    }
+
     /// Takes `waiter` out of the receive queue. If a send already woke it,
     /// and values remain, the wake-up passes to the next waiting receiver.
     fn cancel_receive_wait(&self, waiter: &Arc<Waiter>) {
@@ -724,9 +732,9 @@ impl<T> Future for QueueWait<'_, T> {
 impl<T> Drop for QueueWait<'_, T> {
     fn drop(&mut self) {
         if let Some(waiter) = &self.waiter {
-            let removed = self.waiters().cancel(waiter);
-            if !removed && self.complete() {
-                self.waiters().wake_one();
+            match self.kind {
+                QueueWaitKind::Send => self.shared.cancel_send_wait(waiter),
+                QueueWaitKind::Receive => self.shared.cancel_receive_wait(waiter),
             }
         }
     }
