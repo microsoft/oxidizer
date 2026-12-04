@@ -355,6 +355,7 @@ unused_lifetimes = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(coverage,coverage_nightly)',
     'cfg(loom)',
+    'cfg(anvil_miri_exhaustive)',
     'cfg(miri_race_coverage)',
     'cfg(miri_strict_provenance)',
     'cfg(miri_tree_borrows)',
