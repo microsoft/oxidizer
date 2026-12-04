@@ -11,9 +11,8 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::thread::{self, ThreadId};
 
-use arty::runtime::Runtime;
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::policy::WorkersPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct DropRecord {
@@ -47,7 +46,7 @@ impl Drop for BorrowingFuture<'_> {
 #[test]
 fn scoped_return_waits_for_borrowed_non_send_future_destructor() {
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(TaskPanic::ignore())
         .build()
         .unwrap();

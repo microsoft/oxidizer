@@ -37,6 +37,7 @@ test-util = ["monitor", "seismograph_protocol/test-util"]
 
 [dependencies]
 backtrace = { workspace = true, features = ["std"] }
+derive_more = { workspace = true, features = ["debug"] }
 seismograph_protocol = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]

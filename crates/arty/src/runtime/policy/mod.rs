@@ -3,16 +3,11 @@
 
 //! Policies for configuring a runtime before it starts.
 //!
-//! Use [`RuntimeBuilder`](crate::runtime::RuntimeBuilder) to select async workers,
-//! configure the blocking pool, or enable or disable monitoring.
+//! [`MonitorPolicy`] enables or disables monitoring. Pass it to
+//! [`RuntimeBuilder::monitor`](crate::runtime::RuntimeBuilder::monitor). Threads come from a
+//! [`Pool`](crate::runtime::threads::Pool) instead of a policy.
 
-mod blocking_pool_policy;
 mod monitor_policy;
-mod workers_policy;
 
-#[doc(inline)]
-pub use blocking_pool_policy::BlockingPoolPolicy;
 #[doc(inline)]
 pub use monitor_policy::MonitorPolicy;
-#[doc(inline)]
-pub use workers_policy::WorkersPolicy;
