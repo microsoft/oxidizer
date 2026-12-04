@@ -2105,22 +2105,6 @@ mod tests {
     }
 
     #[test]
-    fn eager_and_unbounded_queues_keep_their_growth() {
-        let (eager, _eager_receiver) = super::bounded::<u8>(5);
-        let (unbounded_sender, _unbounded_receiver) = super::unbounded::<u8>();
-        assert_eq!(eager.shared.state().values.capacity(), 5);
-
-        for value in 0..5 {
-            eager.shared.try_send(value).unwrap();
-            unbounded_sender.shared.try_send(value).unwrap();
-        }
-
-        assert_eq!(eager.shared.state().values.capacity(), 5);
-        // An unbounded queue grows as `VecDeque` decides, and it is not limited.
-        assert!(unbounded_sender.shared.state().values.capacity() >= 5);
-    }
-
-    #[test]
     fn queue_try_send_stores_values_and_rejects_full_capacity() {
         let (sender, _receiver) = bounded(1);
 

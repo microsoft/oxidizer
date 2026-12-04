@@ -10,8 +10,6 @@ history.
 
 - [T1](#t1) — Add bounded sequence fuzzing for inbox lifecycle transitions
 - [T2](#t2) — Add bounded sequence fuzzing for channel receive registration
-- [T11](#t11) — Test eager and unbounded queue behavior through the public contract
-- [T12](#t12) — Check that the lazy first send allocates without requiring one allocator call
 - [T13](#t13) — Make poll_recv tests independent of wait-queue selection order
 - [T14](#t14) — Add cross-thread coverage for waker replacement during send
 - [T16](#t16) — Make the drop-count test fail without waiting for a blocked receiver
@@ -97,37 +95,6 @@ closes, and receiver drops.
 - `crates/performables/src/sync/channel.rs:482-523`
 - `crates/performables/tests/channel.rs:367-457`
 - `crates/performables/tests/loom_sync_primitives.rs:1202-1288`
-
-<a id="t11"></a>
-### T11 — Test eager and unbounded queue behavior through the public contract
-
-**Area:** `performables/src/sync/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784615049)
-
-Remove the private-capacity assertions from
-`eager_and_unbounded_queues_keep_their_growth`. Use the existing allocation test
-in `crates/performables/tests/ready_blocking_allocations.rs` and the unbounded
-behavior test in `crates/performables/tests/channel.rs`. If the eager path needs
-additional coverage, measure successful ready sends through the public endpoint
-until the configured limit. **References**: - [Existing eager allocation
-coverage](crates/performables/tests/ready_blocking_allocations.rs#L61-L66) -
-[Existing unbounded channel behavior
-coverage](crates/performables/tests/channel.rs#L250)
-
-- `crates/performables/src/sync/channel.rs:2073-2086`
-- `crates/performables/tests/ready_blocking_allocations.rs:61-66`
-- `crates/performables/tests/channel.rs:250`
-
-<a id="t12"></a>
-### T12 — Check that the lazy first send allocates without requiring one allocator call
-
-**Area:** `performables/tests/ready_blocking_allocations.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784615308)
-
-Keep the zero-allocation assertion for the eager queue. Assert that `lazy_send`
-is greater than zero instead of asserting equality with one.
-
-- `crates/performables/tests/ready_blocking_allocations.rs:66`
 
 <a id="t13"></a>
 ### T13 — Make poll_recv tests independent of wait-queue selection order

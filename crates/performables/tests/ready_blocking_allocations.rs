@@ -65,7 +65,16 @@ fn lazy_bounded_queue_allocates_its_buffer_on_the_first_send() {
     let ((), eager_send) = measure_allocations(|| eager.0.try_send(7).unwrap());
     let ((), lazy_send) = measure_allocations(|| lazy.0.try_send(7).unwrap());
 
-    assert_eq!((eager_send, lazy_send), (0, 1));
+    assert_eq!((eager_send, lazy_send > 0), (0, true));
+}
+
+#[test]
+fn eager_bounded_queue_takes_values_up_to_its_capacity_without_allocating() {
+    let (sender, _receiver) = bounded::<u64>(5);
+
+    let accepted = measure_allocations(|| (0..5).filter(|&value| sender.try_send(value).is_ok()).count());
+
+    assert_eq!((accepted, sender.try_send(5).unwrap_err().is_full()), ((5, 0), true));
 }
 
 #[test]
