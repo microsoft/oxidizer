@@ -920,6 +920,7 @@ mod tests {
                 Response::Error("configuration unavailable".into()),
                 "monitor rejected the request: configuration unavailable",
             ),
+            (1, Response::Acknowledged, "monitor returned an unexpected response"),
         ] {
             let (descriptor, requests, worker) = serve(vec![vec![(response_id, response)]]);
             let error = handshake(&MonitorIo::new_native(), &descriptor).unwrap_err().to_string();
