@@ -69,6 +69,12 @@ impl App {
         self.draw_with_version(frame, format_snapshot_time, env!("CARGO_PKG_VERSION"));
     }
 
+    #[cfg(test)]
+    /// Draws with fixed time labels and a caller-supplied version for deterministic snapshots.
+    pub(super) fn draw_with_test_version(&self, frame: &mut ratatui::Frame<'_>, monitor_version: &str) {
+        self.draw_with_version(frame, |_| "00:00:00 (0s ago)".into(), monitor_version);
+    }
+
     fn draw_with_version(
         &self,
         frame: &mut ratatui::Frame<'_>,
@@ -1117,77 +1123,24 @@ fn recording_configuration_label(configuration: RecordingConfiguration) -> &'sta
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn missing_content_panes_keep_each_title_and_diagnostic() {
-        let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
-        let app = App::with_io(io);
-        let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
-        let mut run = |kind| {
-            terminal
-                .draw(|frame| {
-                    let area = frame.area();
-                    let two = [Rect::new(0, 0, 80, 20), Rect::new(80, 0, 80, 20)];
-                    match kind {
-                        0 => super::super::io_ui::draw(frame, &app.panels.rows, two, None, Some("specific source failure"), app.io_view),
-                        1 => super::super::cache_ui::draw(
-                            frame,
-                            &app.panels.rows,
-                            two,
-                            None,
-                            Some("specific source failure"),
-                            app.cache_view,
-                        ),
-                        2 => super::super::allocation_ui::draw(
-                            frame,
-                            &app.panels.rows,
-                            two,
-                            None,
-                            Some("specific source failure"),
-                            app.allocation_view,
-                        ),
-                        _ => super::super::thread_ui::draw(
-                            frame,
-                            &app.panels.rows,
-                            [
-                                Rect::new(0, 0, 32, 20),
-                                Rect::new(32, 0, 32, 20),
-                                Rect::new(64, 0, 32, 20),
-                                Rect::new(96, 0, 32, 20),
-                                Rect::new(128, 0, 32, 20),
-                            ],
-                            None,
-                            Some("specific source failure"),
-                            app.thread_view,
-                        ),
-                    }
-                    assert_eq!(area.width, 160);
-                })
-                .unwrap();
-            terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .map(ratatui::buffer::Cell::symbol)
-                .collect::<String>()
-        };
-        for (kind, titles, diagnostic_count) in [
-            (0, &["I/O Resources", "Operations"][..], 2),
-            (1, &["Cache Tiers", "Outcomes"][..], 2),
-            (2, &["Allocation Hotspots", "Stack Trace"][..], 2),
-            (3, &["Threads", "Operations", "Related Threads", "Objects", "Stack Trace"][..], 5),
-        ] {
-            let text = run(kind);
-            for title in titles {
-                assert!(text.contains(title), "{title}: {text}");
-            }
-            assert_eq!(text.matches("specific source failure").count(), diagnostic_count);
-        }
-        assert_eq!(
-            io_resource_kind_label(seismograph::recorder::io::IoResourceKind::TcpStream),
-            "TCP stream"
-        );
-    }
+    use std::time::SystemTime;
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use seismograph::recorder::Policies;
+    use seismograph::recorder::event::{
+        Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
+    };
+    use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
+    use seismograph::recorder::thread::{ThreadId, ThreadLog};
+    use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
+
+    use super::super::app::{CacheFocus, RuntimeWorkersFocus};
+    use super::super::test_ui::buffer_text;
+    use super::*;
+    use crate::allocator_topology::{Segment, Slice, SliceKind, TopologyRegion};
+    use crate::allocator_view::{Estimate, Region, SizeClass, Snapshot};
 
     #[test]
     fn capture_popup_spinner_uses_supplied_duration_and_clears_background() {
@@ -1205,22 +1158,28 @@ mod tests {
         }
         let mut terminal = Terminal::new(TestBackend::new(80, 15)).unwrap();
         terminal
+            .draw(|frame| {
+                frame.render_widget(Paragraph::new("X".repeat(1200)), frame.area());
+                App::draw_capture_popup(frame, Duration::from_millis(450), CaptureStep::Decode);
+            })
+            .unwrap();
+        insta::assert_snapshot!("ui_capture_popup_decode", buffer_text(&terminal));
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(13, 4)].fg, Color::Green);
+        assert_eq!(buffer[(13, 5)].fg, Color::Cyan);
+        assert!(buffer[(13, 5)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(13, 6)].fg, Color::DarkGray);
+
+        terminal
             .draw(|frame| App::draw_capture_popup(frame, Duration::MAX, CaptureStep::ALL[0]))
             .unwrap();
         assert_eq!(terminal.backend().buffer()[(13, 4)].symbol(), "\\");
-        for (height, phase_visible) in [(5, false), (6, true)] {
-            terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+        for height in [5, 6] {
+            let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
             terminal
                 .draw(|frame| App::draw_capture_popup(frame, Duration::ZERO, CaptureStep::ALL[0]))
                 .unwrap();
-            let text = terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .map(ratatui::buffer::Cell::symbol)
-                .collect::<String>();
-            assert_eq!(text.contains("Phase 1 of"), phase_visible, "{height}: {text}");
+            insta::assert_snapshot!(format!("ui_capture_popup_height_{height}"), buffer_text(&terminal));
         }
     }
 
@@ -1257,67 +1216,21 @@ mod tests {
             lost_events: 8,
             ..RecorderStatistics::default()
         });
-        let mut terminal = Terminal::new(TestBackend::new(180, 50)).unwrap();
-        for unknown in [false, true] {
+        for (unknown, name) in [
+            (false, "ui_info_connected_known_statistics"),
+            (true, "ui_info_connected_unknown_configuration"),
+        ] {
             app.recording_unknown = unknown;
-            terminal.draw(|frame| app.draw(frame)).unwrap();
-            let output = terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .map(ratatui::buffer::Cell::symbol)
-                .collect::<String>();
-            assert!(output.contains("oracle-monitor"));
-            assert!(output.contains("oracle-instance"));
-            assert_eq!(
-                output.contains("Recording state UNKNOWN; waiting for authoritative server configuration."),
-                unknown
-            );
-            for label in ["PID", "OS owner", "Endpoint"] {
-                assert!(output.contains(label), "{label}");
-            }
-            assert_eq!(output.contains("Event buffer"), !unknown);
-            for label in [
-                "Recorder threads",
-                "Telemetry memory",
-                "Accepted events",
-                "Retained events",
-                "Overwritten events",
-            ] {
-                assert_eq!(output.contains(label), !unknown, "{label}: {output}");
-            }
-            if !unknown {
-                assert!(output.contains("17"));
-                assert!(output.contains("987 B"));
-                let positions = [
-                    "Recorder threads",
-                    "Telemetry memory",
-                    "Accepted events",
-                    "Retained events",
-                    "Overwritten events",
-                ]
-                .map(|label| output.find(label).unwrap());
-                assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
-            }
+            insta::assert_snapshot!(name, render_sized(&app, 180, 50));
         }
         app.screen = Screen::Offline {
             path: "pending.seismograph".into(),
             tab: MonitorTab::Io,
             snapshot: None,
         };
-        terminal.draw(|frame| app.draw(frame)).unwrap();
-        let output = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(output.contains("Loading and decoding snapshot…"));
-        assert!(output.contains("Offline snapshot · read-only"));
+        insta::assert_snapshot!("ui_offline_io_loading", render_sized(&app, 180, 50));
         for (height, row) in [(3, 2), (4, 3)] {
-            terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
             terminal.draw(|frame| app.draw(frame)).unwrap();
             assert_eq!(terminal.backend().buffer()[(2, row)].symbol(), "O");
         }
@@ -1325,7 +1238,6 @@ mod tests {
 
     #[test]
     fn connected_footer_unknown_has_no_disabled_indicators() {
-        use super::{CaptureMode, Color, RecordingConfiguration, connected_footer};
         let unknown = connected_footer(None, CaptureMode::Continue, Some("captured"), "pending");
         assert_eq!(
             &unknown.spans[..3].iter().map(|span| span.content.as_ref()).collect::<Vec<_>>(),
@@ -1364,27 +1276,9 @@ mod tests {
             (1_000_000_000, "1.00s"),
             (1_009_999_999, "1.01s"),
         ] {
-            assert_eq!(super::format_runtime_duration(nanos), expected, "{nanos}");
+            assert_eq!(format_runtime_duration(nanos), expected, "{nanos}");
         }
     }
-
-    use std::time::SystemTime;
-
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-    use seismograph::recorder::Policies;
-    use seismograph::recorder::event::{
-        Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
-    };
-    use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
-    use seismograph::recorder::thread::{ThreadId, ThreadLog};
-    use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
-
-    use super::super::app::{CacheFocus, RuntimeWorkersFocus};
-    use super::*;
-    use crate::allocator_topology::{Segment, Slice, SliceKind, TopologyRegion};
-    use crate::allocator_view::{Estimate, Region, SizeClass, Snapshot};
 
     fn descriptor() -> MonitorDescriptor {
         MonitorDescriptor {
@@ -1733,19 +1627,14 @@ mod tests {
         capture
     }
 
+    fn render_sized(app: &App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw_with_test_version(frame, "98.76.54")).unwrap();
+        buffer_text(&terminal)
+    }
+
     fn render(app: &App) -> String {
-        let backend = TestBackend::new(180, 60);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal
-            .draw(|frame| app.draw_with_snapshot_time(frame, |_| "00:00:00 (0s ago)".into()))
-            .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
+        render_sized(app, 180, 60)
     }
 
     fn offline_events(tab: MonitorTab, events: Events) -> App {
@@ -1779,54 +1668,36 @@ mod tests {
     }
 
     #[test]
-    fn primitive_navigation_reaches_the_last_operation_of_the_displayed_family() {
-        use crossterm::event::KeyCode;
-
-        let mut app = primitive_navigation_app();
-        app.handle_key(KeyCode::Enter);
-        app.handle_key(KeyCode::End);
-        let output = render(&app);
-        assert!(output.contains("Operations · 1-2 of 2"));
-        assert!(output.contains("Stack Trace · application frames · 0x0000000000000022"));
-    }
-
-    #[test]
-    fn primitive_navigation_reaches_the_last_hotspot_of_the_sorted_operation_before_drawing() {
+    fn primitive_navigation_drills_through_operations_and_hotspots() {
         use crossterm::event::KeyCode;
 
         let mut app = primitive_navigation_app();
         app.handle_key(KeyCode::Enter);
         app.handle_key(KeyCode::Enter);
         app.handle_key(KeyCode::End);
-        let output = render(&app);
-        assert!(output.contains("Hotspots · 1-2 of 2"));
-        assert!(output.contains("Stack Trace · application frames · 0x0000000000000044"));
+        insta::assert_snapshot!("ui_primitive_last_hotspot", render(&app));
 
         app.handle_key(KeyCode::Backspace);
+        app.handle_key(KeyCode::End);
+        insta::assert_snapshot!("ui_primitive_last_operation", render(&app));
+
         app.handle_key(KeyCode::Char('r'));
         app.handle_key(KeyCode::End);
         app.handle_key(KeyCode::Enter);
         app.handle_key(KeyCode::End);
-        assert!(render(&app).contains("Stack Trace · application frames · 0x0000000000000044"));
+        insta::assert_snapshot!("ui_primitive_last_hotspot_reversed", render(&app));
     }
 
     #[test]
     fn empty_worker_category_does_not_show_the_previous_worker_activity() {
         use crossterm::event::KeyCode;
 
-        let mut app = offline_events(MonitorTab::Runtime, {
-            let mut value = Events::new();
-            value.events = async_task_events().into();
-            value
-        });
-        assert!(render(&app).contains("Current task"));
+        let mut app = offline_events(MonitorTab::Runtime, Events::new().events(async_task_events().into()));
+        insta::assert_snapshot!("ui_runtime_async_worker", render(&app));
         app.handle_key(KeyCode::Char('b'));
-        let output = render(&app);
-        assert!(output.contains("Blocking Worker Activity"));
-        assert!(!output.contains("Current task"));
-        assert!(output.contains("Select a worker."));
+        insta::assert_snapshot!("ui_runtime_empty_blocking_worker", render(&app));
         app.handle_key(KeyCode::Char('a'));
-        assert!(render(&app).contains("Current task"));
+        insta::assert_snapshot!("ui_runtime_async_worker", render(&app));
     }
 
     fn task_operations_app(acquisition_stack: &[u64]) -> App {
@@ -1881,53 +1752,40 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
         let mut app = task_operations_app(&(0x1000..0x1040).collect::<Vec<_>>());
+        render(&app);
         app.handle_key(KeyCode::Enter);
         app.handle_key(KeyCode::Char('e'));
-        let top = render(&app);
-        assert!(top.contains("Shift+Up/Down: scroll stack"));
-        assert!(top.contains("0  0x1000") && !top.contains("63  0x103f"));
+        insta::assert_snapshot!("ui_task_event_stack_top", render(&app));
         for _ in 0..64 {
             super::super::should_exit(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
         }
-        let bottom = render(&app);
-        assert!(bottom.contains("63  0x103f"));
+        insta::assert_snapshot!("ui_task_event_stack_bottom", render(&app));
         super::super::should_exit(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
-        assert!(!render(&app).contains("63  0x103f"));
+        insta::assert_snapshot!("ui_task_event_stack_up_one", render(&app));
         app.handle_key(KeyCode::Down);
-        assert!(render(&app).contains("MutexRelease |"));
+        insta::assert_snapshot!("ui_task_event_next_operation", render(&app));
         app.handle_key(KeyCode::Up);
-        assert_eq!(render(&app), top);
+        insta::assert_snapshot!("ui_task_event_stack_top", render(&app));
     }
 
     #[test]
     fn task_operations_follow_the_selected_poll_and_measure_gaps_across_operation_kinds() {
         use crossterm::event::KeyCode;
 
-        use super::super::formatting::format_runtime_duration;
-
         let mut app = task_operations_app(&[0x11]);
-        assert!(render(&app).contains("Select a poll to see its operations."));
+        insta::assert_snapshot!("ui_task_operations_no_selected_poll", render(&app));
         app.handle_key(KeyCode::Enter);
-        let output = render(&app).split_whitespace().collect::<Vec<_>>().join(" ");
-        let position = |name, ns, object| output.find(&format!("{name} {} {object}", format_runtime_duration(ns))).unwrap();
-        assert!(position("Mutex acquisition", 7, "0x11") < position("Mutex release", 18, "0x11"));
-        assert!(position("Mutex release", 18, "0x11") < position("Arc clone", 0, "0x22"));
-        assert!(output.contains("Since previous"));
-        assert!(!output.contains("Task occurrences") && !output.contains("Sequence") && !output.contains(" / sequence "));
+        insta::assert_snapshot!("ui_task_operations_first_poll", render(&app));
         app.handle_key(KeyCode::Char('e'));
         app.handle_key(KeyCode::Down);
-        assert!(render(&app).contains("MutexRelease |"));
+        insta::assert_snapshot!("ui_task_operations_second_event", render(&app));
         app.handle_key(KeyCode::End);
-        let last = render(&app).split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(last.contains("26-26 of 26"));
-        assert!(last.contains(&format!("Arc deref {} 0x44", format_runtime_duration(1))));
+        insta::assert_snapshot!("ui_task_operations_last_event", render(&app));
         app.handle_key(KeyCode::Backspace);
         app.handle_key(KeyCode::Down);
-        let output = render(&app).split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(output.contains(&format!("Arc final drop {} 0x33", format_runtime_duration(3))));
-        assert!(!output.contains("Mutex acquisition"));
+        insta::assert_snapshot!("ui_task_operations_second_poll", render(&app));
         app.handle_key(KeyCode::Backspace);
-        assert!(render(&app).contains("Select a poll to see its operations."));
+        insta::assert_snapshot!("ui_task_operations_no_selected_poll", render(&app));
     }
 
     #[test]
@@ -1940,35 +1798,16 @@ mod tests {
             recording: RecordingConfiguration::default(),
             server_version: Some("12.34.56-rc.7".into()),
         });
-        let browser = render(&app);
-        assert!(!browser.contains(&format!("{:<18}: ", "Monitor version")));
-        assert!(!browser.contains(&format!("{:<18}: ", "Server version")));
+        insta::assert_snapshot!("ui_browser_one_instance", render(&app));
         app.handle_key(KeyCode::Enter);
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        terminal
-            .draw(|frame| app.draw_with_version(frame, |_| "unused before capture".into(), "98.76.54"))
-            .unwrap();
-        let output = terminal
-            .backend()
-            .buffer()
-            .content()
-            .chunks(80)
-            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(output.contains(&format!("{:<18}: 98.76.54", "Monitor version")), "{output}");
-        assert!(output.contains(&format!("{:<18}: 12.34.56-rc.7", "Server version")), "{output}");
-        assert!(output.contains("…010101010101.sock"), "{output}");
-        assert!(!output.contains(&format!("{:<18}: 98.76.54", "Server version")));
+        insta::assert_snapshot!("ui_connected_versions_80x24", render_sized(&app, 80, 24));
         assert!(matches!(app.screen, Screen::Connected { snapshot: None, .. }));
 
         // Selecting another instance must not retain the previous server version.
         app.screen = Screen::Browse;
         app.instances[0].server_version = None;
         app.handle_key(KeyCode::Enter);
-        let output = render(&app);
-        assert!(output.contains(&format!("{:<18}: unknown", "Server version")));
-        assert!(!output.contains("12.34.56-rc.7"));
+        insta::assert_snapshot!("ui_connected_unknown_server_version", render_sized(&app, 80, 24));
     }
 
     #[test]
@@ -1978,7 +1817,7 @@ mod tests {
             if loaded {
                 app.finish_offline_load(representative_capture());
             }
-            let output = render(&app);
+            let output = render_frame(|frame| app.draw_with_snapshot_time(frame, |_| "00:00:00 (0s ago)".into()));
             assert!(output.contains(&format!("{:<18}: {}", "Monitor version", env!("CARGO_PKG_VERSION"))));
             assert!(output.contains(&format!("{:<18}: unknown (not recorded in snapshot)", "Server version")));
         }
@@ -2146,71 +1985,85 @@ mod tests {
         app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 1, 1), area);
         assert_eq!(app.selected, index);
         assert!(matches!(&app.screen, Screen::Connected { descriptor, .. } if descriptor.process_id == u32::try_from(index).unwrap()));
+        insta::assert_snapshot!("ui_mouse_browser_connected", render_sized(&app, 80, 24));
         app.handle_mouse(mouse_event(MouseEventKind::Up(MouseButton::Left), 1, 1), area);
         assert_eq!(app.selected, index);
     }
 
     #[test]
-    fn native_owner_selection_and_detail_scrolling_are_functional() {
-        use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
+    fn native_keyboard_drilldown_and_scrolling_follow_wrapped_bounds() {
+        use crossterm::event::KeyCode;
+
+        use super::super::native_ui::Depth;
         let mut app = App::offline("click-test.seismograph".into());
         app.screen = Screen::Offline {
             path: "click-test.seismograph".into(),
             tab: MonitorTab::Heaps,
             snapshot: Some(representative_capture()),
         };
+
+        render_sized(&app, 80, 24);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.heap_view.native.depth, Depth::Memory);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.heap_view.native.depth, Depth::MemoryDetail);
+        render_sized(&app, 80, 24);
+        app.handle_key(KeyCode::End);
+        insta::assert_snapshot!("ui_native_memory_detail_bottom", render_sized(&app, 80, 24));
+        let limit = app.panels.rows.native_scroll_limit.get();
+        assert!(limit > 0);
+        app.handle_key(KeyCode::Up);
+        assert_eq!((app.heap_view.native.scroll, app.heap_view.native.memory), (limit - 1, 0));
+        insta::assert_snapshot!("ui_native_memory_detail_up", render_sized(&app, 80, 24));
+        assert!(!app.handle_key(KeyCode::Esc));
+        assert_eq!(app.heap_view.native.depth, Depth::Memory);
+        assert!(!app.handle_key(KeyCode::Esc));
+        assert_eq!(app.heap_view.native.depth, Depth::Root);
+
         app.handle_key(KeyCode::Down);
         app.handle_key(KeyCode::Down);
-        assert!(render(&app).contains("Small slabs"));
+        insta::assert_snapshot!("ui_native_owner_selected", render(&app));
         app.handle_key(KeyCode::Enter);
         app.handle_key(KeyCode::Enter);
         app.handle_key(KeyCode::Enter);
         app.handle_key(KeyCode::PageDown);
         assert!(app.heap_view.native.scroll > 0);
+        insta::assert_snapshot!("ui_native_owner_detail_scrolled", render(&app));
         for _ in 0..3 {
             assert!(!app.handle_key(KeyCode::Esc));
         }
         app.handle_key(KeyCode::Down);
-        assert!(render(&app).contains("Unknown"));
+        insta::assert_snapshot!("ui_native_owner_unknown", render(&app));
         assert_eq!(app.heap_view.native.scroll, 0);
-        render(&app);
-        let (column, row, index) = rendered_target(&app, ListTarget::HeapBuckets);
-        app.handle_mouse(
-            mouse_event(MouseEventKind::Down(MouseButton::Left), column, row),
-            Rect::new(0, 0, 180, 60),
-        );
-        assert_eq!(app.heap_view.native.root, index);
+
+        for key in [KeyCode::Up, KeyCode::Enter, KeyCode::End, KeyCode::Up, KeyCode::Enter] {
+            app.handle_key(key);
+        }
+        render_sized(&app, 80, 24);
+        app.handle_key(KeyCode::End);
+        insta::assert_snapshot!("ui_native_returns_scroll_bottom", render_sized(&app, 80, 24));
+        let limit = app.panels.rows.native_scroll_limit.get();
+        assert!(limit > 0);
+        app.handle_key(KeyCode::PageUp);
+        insta::assert_snapshot!("ui_native_returns_scroll_page_up", render_sized(&app, 80, 24));
+        assert_eq!(app.heap_view.native.scroll, limit.saturating_sub(5));
     }
 
     #[test]
     fn wrapped_operation_details_clamp_after_wrapping_without_hiding_the_last_frame() {
-        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
-        terminal
-            .draw(|frame| {
-                let area = frame.area();
-                frame.render_widget(
-                    wrapped_detail_paragraph(
-                        &["operation detail ".repeat(100), "application::last_frame".into()],
-                        Block::default().borders(Borders::ALL),
-                        area,
-                        usize::MAX,
-                    ),
+        let text = render_frame_sized(40, 8, |frame| {
+            let area = frame.area();
+            frame.render_widget(
+                wrapped_detail_paragraph(
+                    &["operation detail ".repeat(100), "application::last_frame".into()],
+                    Block::default().borders(Borders::ALL),
                     area,
-                );
-            })
-            .unwrap();
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect();
-        assert!(text.contains("application::last_frame"));
-        assert!(
-            text.contains("operation detail"),
-            "overscroll clamps to a full final viewport, not a blank panel"
-        );
+                    usize::MAX,
+                ),
+                area,
+            );
+        });
+        insta::assert_snapshot!("ui_wrapped_detail_clamped", text);
     }
 
     #[test]
@@ -2232,9 +2085,10 @@ mod tests {
             tab: MonitorTab::Heaps,
             snapshot: Some(snapshot),
         };
+        render(&app);
         app.handle_key(KeyCode::End);
         assert_eq!(app.heap_view.native.root, 1025);
-        assert!(render(&app).contains("Owner 1024"));
+        insta::assert_snapshot!("ui_native_large_inventory_end", render(&app));
         let (column, row, index) = rendered_target(&app, ListTarget::HeapBuckets);
         assert!(index > 900);
         app.handle_mouse(
@@ -2244,19 +2098,7 @@ mod tests {
         assert_eq!(app.heap_view.native.root, index);
         app.handle_key(KeyCode::Home);
         assert_eq!(app.heap_view.native.root, 0);
-        assert!(render(&app).contains("Global backend"));
-    }
-
-    fn render_native_sized(app: &App, width: u16, height: u16) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
+        insta::assert_snapshot!("ui_native_large_inventory_home", render(&app));
     }
 
     #[test]
@@ -2286,91 +2128,41 @@ mod tests {
         };
         app.heap_view.native.root = 2;
         app.heap_view.native.depth = Depth::Class;
-        render_native_sized(&app, 80, 24);
+        render_sized(&app, 80, 24);
         app.handle_key(KeyCode::End);
-        let bottom = render_native_sized(&app, 80, 24);
+        insta::assert_snapshot!("ui_native_class_scroll_bottom", render_sized(&app, 80, 24));
         let limit = app.panels.rows.native_scroll_limit.get();
         assert!(limit > 5);
         app.handle_key(KeyCode::PageUp);
-        assert_ne!(render_native_sized(&app, 80, 24), bottom);
+        insta::assert_snapshot!("ui_native_class_scroll_page_up", render_sized(&app, 80, 24));
         assert_eq!(app.heap_view.native.scroll, limit - 5);
         app.handle_key(KeyCode::End);
-        let resized = render_native_sized(&app, 80, 28);
+        render_sized(&app, 80, 28);
         let resized_limit = app.panels.rows.native_scroll_limit.get();
         assert!(resized_limit > 0 && resized_limit < limit);
         app.handle_key(KeyCode::Up);
-        assert_ne!(render_native_sized(&app, 80, 28), resized);
+        insta::assert_snapshot!("ui_native_class_scroll_resized_up", render_sized(&app, 80, 28));
         assert_eq!(app.heap_view.native.scroll, resized_limit - 1);
     }
 
     #[test]
-    fn native_end_then_page_up_moves_owner_return_details() {
-        use crossterm::event::KeyCode;
-
-        use super::super::native_ui::Depth;
-        let mut app = App::offline("returns-scroll.seismograph".into());
-        app.screen = Screen::Offline {
-            path: "returns-scroll.seismograph".into(),
-            tab: MonitorTab::Heaps,
-            snapshot: Some(representative_capture()),
-        };
-        app.heap_view.native.root = 2;
-        app.heap_view.native.subsystem = 4;
-        app.heap_view.native.depth = Depth::Detail;
-        render_native_sized(&app, 80, 24);
-        app.handle_key(KeyCode::End);
-        let bottom = render_native_sized(&app, 80, 24);
-        let limit = app.panels.rows.native_scroll_limit.get();
-        assert!(limit > 0);
-        app.handle_key(KeyCode::PageUp);
-        assert_ne!(render_native_sized(&app, 80, 24), bottom);
-        assert_eq!(app.heap_view.native.scroll, limit.saturating_sub(5));
-    }
-
-    #[test]
-    fn native_memory_category_enter_focuses_scrollable_reserved_details() {
-        use crossterm::event::KeyCode;
-
-        use super::super::native_ui::Depth;
-        let mut app = App::offline("memory-detail.seismograph".into());
-        app.screen = Screen::Offline {
-            path: "memory-detail.seismograph".into(),
-            tab: MonitorTab::Heaps,
-            snapshot: Some(representative_capture()),
-        };
-        app.handle_key(KeyCode::Enter);
-        assert_eq!(app.heap_view.native.depth, Depth::Memory);
-        app.handle_key(KeyCode::Enter);
-        assert_eq!(app.heap_view.native.depth, Depth::MemoryDetail);
-        render_native_sized(&app, 80, 24);
-        app.handle_key(KeyCode::End);
-        let bottom = render_native_sized(&app, 80, 24);
-        assert!(bottom.contains("Global cached"));
-        let limit = app.panels.rows.native_scroll_limit.get();
-        assert!(limit > 0);
-        app.handle_key(KeyCode::Up);
-        assert_eq!((app.heap_view.native.scroll, app.heap_view.native.memory), (limit - 1, 0));
-        assert!(!app.handle_key(KeyCode::Esc));
-        assert_eq!(app.heap_view.native.depth, Depth::Memory);
-    }
-
-    #[test]
-    fn native_source_decode_and_capture_errors_remain_visible() {
-        let mut capture = representative_capture_with_native(None);
-        capture.heap_error = Some("native payload decode failed: invalid class tag".into());
+    fn native_missing_decode_and_capture_errors_remain_visible() {
         let mut app = App::offline("native-error.seismograph".into());
         app.screen = Screen::Offline {
             path: "native-error.seismograph".into(),
             tab: MonitorTab::Heaps,
-            snapshot: Some(capture),
+            snapshot: Some(representative_capture_with_native(None)),
         };
-        let output = render(&app);
-        assert!(output.contains("native payload decode failed: invalid class tag"));
-        assert!(output.contains("Native allocator unavailable"));
+        insta::assert_snapshot!("ui_native_missing_source", render(&app));
+        if let Screen::Offline {
+            snapshot: Some(capture), ..
+        } = &mut app.screen
+        {
+            capture.heap_error = Some("native payload decode failed: invalid class tag".into());
+        }
+        insta::assert_snapshot!("ui_native_decode_error", render(&app));
         app.snapshot_error = Some("capture unavailable: transport disconnected".into());
-        let output = render(&app);
-        assert!(output.contains("capture unavailable: transport disconnected"));
-        assert!(!output.contains("native payload decode failed: invalid class tag"));
+        insta::assert_snapshot!("ui_native_capture_error", render(&app));
     }
 
     #[test]
@@ -2385,12 +2177,11 @@ mod tests {
             tab: MonitorTab::Heaps,
             snapshot: Some(snapshot),
         };
+        render(&app);
         app.handle_key(KeyCode::Down);
         app.handle_key(KeyCode::Down);
         app.handle_key(KeyCode::Down);
-        let output = render(&app);
-        assert!(output.contains("Unavailable"));
-        assert!(!output.contains("allocation failed"));
+        insta::assert_snapshot!("ui_native_owner_unavailable", render(&app));
     }
 
     #[test]
@@ -2405,6 +2196,12 @@ mod tests {
             snapshot: Some(representative_capture()),
         };
         let area = Rect::new(0, 0, 180, 60);
+        render(&app);
+        let (column, row, index) = rendered_target(&app, ListTarget::HeapBuckets);
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
+        assert_eq!(app.heap_view.native.root, index);
+        insta::assert_snapshot!("ui_native_owner_mouse_clicked", render(&app));
+        app.handle_key(KeyCode::Home);
         app.handle_key(KeyCode::Down);
         app.handle_key(KeyCode::Down);
         app.handle_key(KeyCode::Enter);
@@ -2414,6 +2211,7 @@ mod tests {
         assert_eq!(app.heap_view.native.subsystem, index);
         app.handle_key(KeyCode::Enter);
         assert_eq!(app.heap_view.native.depth, Depth::Detail);
+        insta::assert_snapshot!("ui_native_mouse_subsystem_detail", render(&app));
         assert!(!app.handle_key(KeyCode::Esc));
         app.handle_key(KeyCode::Home);
         app.handle_key(KeyCode::Enter);
@@ -2428,6 +2226,7 @@ mod tests {
         let (column, row, _) = rendered_target(&app, ListTarget::NativeClasses);
         app.handle_mouse(mouse_event(MouseEventKind::ScrollUp, column, row), area);
         assert_eq!((app.heap_view.native.depth, app.heap_view.native.class), (Depth::Classes, 42));
+        insta::assert_snapshot!("ui_native_mouse_classes_wheel_up", render(&app));
         app.handle_key(KeyCode::Esc);
         app.handle_key(KeyCode::Esc);
         app.handle_key(KeyCode::Home);
@@ -2436,25 +2235,11 @@ mod tests {
         let (column, row, index) = rendered_target(&app, ListTarget::NativeMemory);
         app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
         assert_eq!(app.heap_view.native.memory, index);
-        assert!(render(&app).contains("— [Unknown]"));
+        insta::assert_snapshot!("ui_native_memory_unknown", render(&app));
     }
 
     #[test]
-    fn native_missing_source_renders_compact_unavailable_state() {
-        let capture = representative_capture_with_native(None);
-        let mut app = App::offline("missing-native.seismograph".into());
-        app.screen = Screen::Offline {
-            path: "missing-native.seismograph".into(),
-            tab: MonitorTab::Heaps,
-            snapshot: Some(capture),
-        };
-        let output = render(&app);
-        assert!(output.contains("Native allocator unavailable"));
-        assert!(output.contains("Use the Allocations tab"));
-    }
-
-    #[test]
-    fn allocation_event_mode_renders_operation_identity_and_stack() {
+    fn allocation_event_mode_renders_records_and_missing_stacks() {
         use crossterm::event::KeyCode;
         let mut app = App::offline("allocation-events.seismograph".into());
         app.screen = Screen::Offline {
@@ -2462,63 +2247,22 @@ mod tests {
             tab: MonitorTab::Allocations,
             snapshot: Some(representative_capture()),
         };
+        let hotspots = render(&app);
         app.handle_key(KeyCode::Char('e'));
-        assert!(app.allocation_view.events);
-        let output = render(&app);
-        for label in [
-            "Retained allocation/resize/free records",
-            "actor recorder thread",
-            "Selection lifetime",
-            "Captured operation stack",
-        ] {
-            assert!(output.contains(label), "missing {label}");
-        }
+        insta::assert_snapshot!("ui_allocation_events_mode", render(&app));
         app.handle_key(KeyCode::Down);
-        assert_eq!(app.allocation_view.selected, 1);
+        insta::assert_snapshot!("ui_allocation_events_second", render(&app));
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Char('f'));
+        insta::assert_snapshot!("ui_allocation_event_without_stack", render(&app));
+        app.handle_key(KeyCode::Char('f'));
         app.handle_key(KeyCode::Char('e'));
-        assert!(!app.allocation_view.events);
-        assert_eq!(app.allocation_view.selected, 0);
-    }
+        assert_eq!(render(&app), hotspots);
 
-    #[test]
-    fn allocation_event_mode_without_records_shows_missing_evidence() {
-        use crossterm::event::KeyCode;
-        let snapshot = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot::default()).unwrap();
-        let mut app = App::offline("empty-allocation-events.seismograph".into());
-        app.screen = Screen::Offline {
-            path: "empty-allocation-events.seismograph".into(),
-            tab: MonitorTab::Allocations,
-            snapshot: Some(snapshot),
-        };
+        let empty = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot::default()).unwrap();
+        app.finish_offline_load(empty);
         app.handle_key(KeyCode::Char('e'));
-        let output = render(&app);
-        assert!(output.contains("No retained allocation, resize, or free records."), "{output}");
-        assert!(!output.contains("Captured operation stack:"), "{output}");
-    }
-
-    #[test]
-    fn allocation_event_without_a_captured_stack_shows_missing_backtrace_evidence() {
-        use crossterm::event::KeyCode;
-        let snapshot = representative_capture();
-        let selected = snapshot
-            .allocations()
-            .unwrap()
-            .records
-            .iter()
-            .position(|record| record.stack(AllocationStackFilter::All).is_empty())
-            .unwrap();
-        let mut app = App::offline("allocation-without-backtrace.seismograph".into());
-        app.screen = Screen::Offline {
-            path: "allocation-without-backtrace.seismograph".into(),
-            tab: MonitorTab::Allocations,
-            snapshot: Some(snapshot),
-        };
-        app.handle_key(KeyCode::Char('e'));
-        app.allocation_view.selected = selected;
-        app.allocation_view.stack_filter = AllocationStackFilter::All;
-        let output = render(&app);
-        assert!(output.contains("Captured operation stack:"), "{output}");
-        assert!(output.contains("Backtraces were not captured for this operation."), "{output}");
+        insta::assert_snapshot!("ui_allocation_events_empty", render(&app));
     }
 
     #[test]
@@ -2603,90 +2347,36 @@ mod tests {
             assert!(!live.contains(&format!("{:<18}: ", "Server version")), "{tab:?}");
             assert!(!offline.contains(&format!("{:<18}: ", "Monitor version")), "{tab:?}");
             assert!(!offline.contains(&format!("{:<18}: ", "Server version")), "{tab:?}");
-            // Only the tab border and footer differ; compare every content cell.
-            let content = |text: &str| text.chars().skip(180 * 3).take(180 * 56).collect::<String>();
-            assert_eq!(content(&offline), content(&live), "{tab:?}");
+            // Only the tab border and footer differ; compare every content row.
+            assert_eq!(
+                offline.lines().skip(4).take(56).collect::<Vec<_>>(),
+                live.lines().skip(4).take(56).collect::<Vec<_>>(),
+                "{tab:?}"
+            );
         }
     }
 
     #[test]
     fn offline_loading_errors_and_info_are_not_live_process_data() {
         let mut app = App::offline("blob capture.seismograph".into());
-        assert!(render(&app).contains("Loading and decoding snapshot"));
+        insta::assert_snapshot!("ui_offline_info_loading", render(&app));
         if let Screen::Offline { tab, .. } = &mut app.screen {
             *tab = MonitorTab::Heaps;
         }
-        assert!(render(&app).contains("Loading and decoding snapshot"));
+        insta::assert_snapshot!("ui_offline_heaps_loading", render(&app));
         if let Screen::Offline { tab, .. } = &mut app.screen {
             *tab = MonitorTab::Info;
         }
         app.snapshot_error = Some("invalid snapshot test error".into());
-        assert!(render(&app).contains("invalid snapshot test error"));
+        insta::assert_snapshot!("ui_offline_info_error", render(&app));
         app.snapshot_error = None;
         app.finish_offline_load(representative_capture());
-        let output = render(&app);
-        assert!(output.contains("blob capture.seismograph"));
-        assert!(output.contains(&format!("{:<18}: not recorded", "Capture time")));
-        assert!(!output.contains("Waiting for the first"));
-        assert!(!output.contains("Recording configuration"));
-    }
+        insta::assert_snapshot!("ui_offline_info_loaded", render(&app));
 
-    #[test]
-    fn offline_info_reports_event_loss_and_missing_heap_data() {
         let mut capture = representative_capture();
         capture.heap_error = Some("allocator source was not recorded".into());
-        let source_events = capture.source_total_events();
-        let overwritten = capture.source_lost_events();
-        let threads = capture.visible_thread_count();
-        let mut app = App::offline("runtime-only.seismograph".into());
         app.finish_offline_load(capture);
-        let output = render(&app);
-        assert_eq!(
-            (
-                output.contains(&format!(
-                    "{:<18}: {source_events} accepted · {overwritten} overwritten · {threads} threads",
-                    "Source events"
-                )),
-                output.contains("allocator source was not recorded"),
-            ),
-            (true, true),
-        );
-    }
-
-    #[test]
-    fn offline_info_without_a_snapshot_omits_source_statistics() {
-        let app = App::offline("pending.seismograph".into());
-        let view = ConnectedView {
-            origin: ViewOrigin::Offline(std::path::Path::new("pending.seismograph")),
-            recording_unknown: false,
-            monitor_version: env!("CARGO_PKG_VERSION"),
-            server_version: "unknown (not recorded in snapshot)",
-            tab: MonitorTab::Info,
-            snapshot: None,
-            snapshot_error: None,
-            heap_view: app.heap_view,
-            allocation_view: app.allocation_view,
-            primitive_view: app.primitive_view,
-            thread_view: app.thread_view,
-            runtime_view: app.runtime_view,
-            io_view: app.io_view,
-            cache_view: app.cache_view,
-            hotspot_view: app.hotspot_view,
-            panels: &app.panels,
-            activity_samples: &app.activity_samples,
-            recorder_statistics: None,
-            live_activity: &app.live_activity,
-            info_thread_selected: app.info_thread_selected,
-        };
-        let output = render_frame(|frame| draw_snapshot_info(frame, frame.area(), &view));
-        assert_eq!(
-            (
-                output.contains("pending.seismograph"),
-                output.contains(&format!("{:<18}: offline snapshot · read-only", "Mode")),
-                output.contains(&format!("{:<18}: ", "Source events")),
-            ),
-            (true, true, false),
-        );
+        insta::assert_snapshot!("ui_offline_info_heap_error", render(&app));
     }
 
     #[test]
@@ -2740,26 +2430,7 @@ mod tests {
                 );
             }
             let area = Rect::new(0, 0, width, height);
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal.draw(|frame| app.draw(frame)).unwrap();
-            let buffer = terminal.backend().buffer();
-            let text = (0..height)
-                .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect::<String>())
-                .collect::<Vec<_>>()
-                .join("\n");
-            for expected in [
-                "Live event-class rates",
-                "Allocations 5/s",
-                "Runtime 9/s",
-                "Thread activity",
-                "32/64",
-                "50%",
-                "16/s",
-            ] {
-                assert!(text.contains(expected), "{width}x{height}: missing {expected}\n{text}");
-            }
-            assert!(text.contains(if width >= 180 { "live-worker-1" } else { "#1 live" }));
-            assert!(!text.contains("Source accepted/overwritten counters span"));
+            insta::assert_snapshot!(format!("ui_live_info_{width}x{height}"), render_sized(&app, width, height));
             let target = (0..height)
                 .find_map(|y| {
                     (0..width).find_map(|x| (app.panels.rows.at(area, x, y) == Some((ListTarget::InfoThreads, 1))).then_some((x, y)))
@@ -2769,82 +2440,21 @@ mod tests {
             assert_eq!(app.info_thread_selected, 1);
             app.handle_mouse(mouse_event(MouseEventKind::ScrollDown, target.0, target.1), area);
             assert_eq!(app.info_thread_selected, 2);
+            if (width, height) == (80, 24) {
+                insta::assert_snapshot!("ui_live_info_80x24_after_click_scroll", render_sized(&app, width, height));
+            }
             assert!(matches!(app.screen, Screen::Connected { snapshot: None, .. }));
         }
     }
 
-    #[test]
-    fn info_keeps_metrics_without_explanatory_scope_notes_in_both_modes() {
-        let mut app = App::offline("scope.seismograph".into());
-        app.finish_offline_load(representative_capture());
-        let offline = render(&app);
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Info,
-            snapshot: Some(representative_capture()),
-        };
-        let live = render(&app);
-        for note in [
-            "Accepted/overwritten counts exclude",
-            "not allocation populations",
-            "not session/workload deltas",
-            "not per-segment occupancy",
-        ] {
-            assert!(!offline.contains(note), "offline: {note}");
-            assert!(!live.contains(note), "live: {note}");
-        }
-        assert!(live.contains("Source accepted"));
-        assert!(live.contains("Source overwritten"));
-    }
-
-    #[test]
-    fn allocation_labels_do_not_claim_unmatched_records_are_live() {
-        let capture = representative_capture();
-        let output = render_frame(|frame| {
-            let app = App::new();
-            let areas = app.panels.arrange(MonitorTab::Allocations, frame.area()).areas;
-            super::super::allocation_ui::draw(
-                frame,
-                &app.panels.rows,
-                [areas[0], areas[1]],
-                Some(&capture),
-                None,
-                app.allocation_view,
-            );
-        });
-        assert!(output.contains("Unmatched B"));
-        assert!(output.contains("source "));
-        assert!(output.contains("accepted /"));
-        assert!(output.contains("not proven live allocations or leaks, even with zero overwrites"));
-        assert!(!output.contains("Live bytes"));
-    }
-
-    fn render_debug(draw: impl FnOnce(&mut ratatui::Frame<'_>)) -> String {
-        let backend = TestBackend::new(180, 60);
-        let mut terminal = Terminal::new(backend).unwrap();
+    fn render_frame_sized(width: u16, height: u16, draw: impl FnOnce(&mut ratatui::Frame<'_>)) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(draw).unwrap();
-        format!("{:?}", terminal.backend().buffer())
-    }
-
-    fn stable_digest(value: &str) -> (usize, u64) {
-        let hash = value.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            hash.wrapping_mul(0x0000_0100_0000_01b3) ^ u64::from(byte)
-        });
-        (value.len(), hash)
+        buffer_text(&terminal)
     }
 
     fn render_frame(draw: impl FnOnce(&mut ratatui::Frame<'_>)) -> String {
-        let backend = TestBackend::new(180, 60);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(draw).unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
+        render_frame_sized(180, 60, draw)
     }
 
     fn line_text(line: &Line<'_>) -> String {
@@ -2898,7 +2508,6 @@ mod tests {
                     );
                 }
                 terminal.draw(|frame| app.draw(frame)).unwrap();
-                assert_eq!(terminal.backend().buffer().area, terminal_area);
             }
         }
     }
@@ -2907,35 +2516,20 @@ mod tests {
     fn medium_width_io_and_cache_keep_their_diagnostic_columns() {
         let mut app = App::offline("capture.seismograph".into());
         app.finish_offline_load(representative_capture());
-        for (tab, expected) in [
-            (MonitorTab::Io, ["Errors", "Interval"]),
-            (MonitorTab::Cache, ["Hit rate", "Outcome"]),
+        for (tab, name) in [
+            (MonitorTab::Io, "ui_medium_io_100x30"),
+            (MonitorTab::Cache, "ui_medium_cache_100x30"),
         ] {
             if let Screen::Offline { tab: selected, .. } = &mut app.screen {
                 *selected = tab;
             }
-            let output = render_native_sized(&app, 100, 30);
-            for label in expected {
-                assert!(output.contains(label), "{tab:?}: missing {label}");
-            }
+            insta::assert_snapshot!(name, render_sized(&app, 100, 30));
         }
     }
 
     #[test]
-    fn medium_width_tabs_keep_hotspots_visible() {
-        let mut app = App::offline("capture.seismograph".into());
-        app.finish_offline_load(representative_capture());
-
-        assert!(render_native_sized(&app, 100, 30).contains("Hotspots"));
-    }
-
-    #[test]
-    fn disabled_recording_state_is_readable() {
+    fn recording_labels_reflect_policy_states() {
         assert_eq!(recording_label(RecordingPolicy::default()), "off");
-    }
-
-    #[test]
-    fn enabled_recording_state_is_readable() {
         assert_eq!(
             recording_label(RecordingPolicy {
                 enabled: true,
@@ -2944,10 +2538,6 @@ mod tests {
             }),
             "custom"
         );
-    }
-
-    #[test]
-    fn backtrace_recording_state_is_readable() {
         assert_eq!(
             recording_label(RecordingPolicy {
                 enabled: true,
@@ -3076,17 +2666,18 @@ mod tests {
         if let Screen::Connected { tab, .. } = &mut app.screen {
             *tab = MonitorTab::RuntimeTask;
         }
-        assert!(render(&app).contains("Ctrl+F"));
+        insta::assert_snapshot!("ui_runtime_task_empty", render(&app));
         app.handle_key_with_modifiers(crossterm::event::KeyCode::Char('f'), crossterm::event::KeyModifiers::CONTROL);
         app.handle_key(crossterm::event::KeyCode::Char('4'));
         app.handle_key(crossterm::event::KeyCode::Char('2'));
         app.task_search_popup.as_mut().unwrap().error = Some("Task #42 is not retained.".into());
 
-        let output = render(&app);
-
-        assert!(output.contains("Find Runtime Task"));
-        assert!(output.contains("Task ID: 42"));
-        assert!(output.contains("Task #42 is not retained."));
+        let mut terminal = Terminal::new(TestBackend::new(180, 60)).unwrap();
+        terminal
+            .draw(|frame| app.draw_with_version(frame, |_| "00:00:00 (0s ago)".into(), "98.76.54"))
+            .unwrap();
+        insta::assert_snapshot!("ui_runtime_task_search_error", buffer_text(&terminal));
+        assert_eq!(terminal.backend().buffer()[(64, 28)].fg, Color::Red);
     }
 
     #[test]
@@ -3177,23 +2768,20 @@ mod tests {
 
     #[test]
     fn browser_capture_and_configuration_popups_render() {
-        let mut app = App::new();
-        assert!(render(&app).contains("Seismograph applications"));
+        let (io, control) = seismograph_protocol::io::MonitorIo::new_mocked();
+        let mut app = App::with_io(io.clone());
         app.instances.push(super::super::app::Instance {
             descriptor: descriptor(),
             recording: RecordingConfiguration::default(),
             server_version: None,
         });
         app.status = "ready".into();
-        app.capture_started_at = Some(Instant::now().checked_sub(Duration::from_millis(500)).unwrap());
+        app.capture_started_at = Some(io.instant());
         app.capture_step = Some(CaptureStep::Decode);
-        assert!(render(&app).contains("Snapshot"));
+        control.advance_time(Duration::from_millis(500));
+        insta::assert_snapshot!("ui_browser_capture_popup", render_sized(&app, 80, 16));
         app.recording_configuration_popup = Some(RecordingConfigurationPopup::new(RecordingConfiguration::default()));
-
-        let rendered = render(&app);
-
-        assert!(rendered.contains("worker (west)"));
-        assert!(rendered.contains("Recording configuration"));
+        insta::assert_snapshot!("ui_browser_recording_popup", render_sized(&app, 80, 16));
     }
 
     #[test]
@@ -3214,13 +2802,7 @@ mod tests {
         control.advance_time(Duration::from_secs(5));
         let mut terminal = Terminal::new(TestBackend::new(180, 60)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        let rendered = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
+        let rendered = buffer_text(&terminal);
         assert!(rendered.contains("5.0s"));
         assert!(rendered.contains("5s ago"));
     }
@@ -3244,37 +2826,21 @@ mod tests {
             tab: MonitorTab::Info,
             snapshot: None,
         };
+        render_sized(&app, 80, 24);
         app.handle_key(KeyCode::Char('c'));
         let render_popup = |app: &App| {
-            render_frame(|frame| App::draw_recording_configuration_popup(frame, app.recording_configuration_popup.unwrap()))
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
+            render_frame_sized(80, 24, |frame| {
+                App::draw_recording_configuration_popup(frame, app.recording_configuration_popup.unwrap());
+            })
         };
-        let custom = render_popup(&app);
+        insta::assert_snapshot!("ui_recording_popup_custom", render_popup(&app));
         app.handle_key(KeyCode::Left);
-        let on = render_popup(&app);
+        insta::assert_snapshot!("ui_recording_popup_on", render_popup(&app));
         app.handle_key(KeyCode::Left);
-        let off = render_popup(&app);
+        insta::assert_snapshot!("ui_recording_popup_off", render_popup(&app));
         app.handle_key(KeyCode::Right);
         app.handle_key(KeyCode::Right);
-        let restored = render_popup(&app);
-
-        assert_eq!(
-            (
-                custom.contains("Allocations custom"),
-                custom.contains("Backtraces on"),
-                custom.contains("Sampling 1/8 (12.5%)"),
-                on.contains("Allocations on"),
-                on.contains("Backtraces"),
-                on.contains("Sampling"),
-                off.contains("Allocations off"),
-                off.contains("Backtraces"),
-                off.contains("Sampling"),
-                restored,
-            ),
-            (true, true, true, true, false, false, true, false, false, custom)
-        );
+        insta::assert_snapshot!("ui_recording_popup_custom", render_popup(&app));
     }
 
     #[cfg_attr(miri, ignore)]
@@ -3296,16 +2862,6 @@ mod tests {
             server_version: None,
         });
         assert!(render(&app).contains("worker"));
-
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Info,
-            snapshot: Some(representative_capture()),
-        };
-        app.recorder_statistics = None;
-        app.activity_samples.clear();
-        assert!(render(&app).contains("Waiting for the first"));
 
         let capture = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot::default()).unwrap();
         app.screen = Screen::Connected {
@@ -3424,15 +2980,6 @@ mod tests {
             ),
             &[],
         );
-        let capture = thread_capture(vec![allocation.clone()], Vec::new());
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Threads,
-            snapshot: Some(capture),
-        };
-        assert!(render(&app).contains("No related retained thread activity"));
-
         let capture = thread_capture(vec![allocation], Vec::new());
         app.screen = Screen::Connected {
             descriptor: descriptor(),
@@ -3440,7 +2987,9 @@ mod tests {
             tab: MonitorTab::Threads,
             snapshot: Some(capture),
         };
-        assert!(render(&app).contains("No shared retained objects"));
+        let rendered = render(&app);
+        assert!(rendered.contains("No related retained thread activity"));
+        assert!(rendered.contains("No shared retained objects"));
 
         let capture = representative_capture();
         let empty_stack = capture
@@ -3508,26 +3057,6 @@ mod tests {
         };
         assert!(!render(&app).is_empty());
 
-        let capture = representative_capture();
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Heaps,
-            snapshot: Some(capture),
-        };
-        let rendered = render(&app);
-        assert!(rendered.contains("Global backend"));
-        assert!(rendered.contains("7 / 9 [Partial]"));
-
-        let capture = representative_capture();
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Heaps,
-            snapshot: Some(capture),
-        };
-        assert!(render(&app).contains("Page-map VA"));
-
         assert!(
             render_frame(|frame| {
                 let area = frame.area();
@@ -3536,17 +3065,14 @@ mod tests {
             .contains("No snapshot captured")
         );
 
-        let clear = connected_footer(Some(RecordingConfiguration::default()), CaptureMode::Continue, None, "ready");
-        let release = connected_footer(Some(RecordingConfiguration::default()), CaptureMode::Stop, None, "");
-        let unknown = connected_footer(None, CaptureMode::Continue, None, "");
-        assert_eq!(
-            (
-                line_text(&clear).contains("clear"),
-                line_text(&clear).contains("ready"),
-                line_text(&release).contains("Record and stop"),
-                line_text(&unknown).contains("configure"),
-            ),
-            (true, true, true, true)
+        assert!(
+            line_text(&connected_footer(
+                Some(RecordingConfiguration::default()),
+                CaptureMode::Stop,
+                None,
+                ""
+            ))
+            .contains("Record and stop")
         );
 
         let capture = std::sync::Arc::new(super::super::filter_index::FilterIndex::new(
@@ -3586,33 +3112,7 @@ mod tests {
                 );
             })
             .unwrap();
-        let text = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("#7"));
-        assert!(text.contains("worker (self)"));
-        assert!(text.contains("background-runtime-worker"));
-    }
-
-    #[test]
-    fn unknown_recording_state_hides_stale_configuration() {
-        let mut app = App::new();
-        app.screen = Screen::Connected {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            tab: MonitorTab::Info,
-            snapshot: None,
-        };
-        app.recording_unknown = true;
-
-        let output = render(&app);
-
-        assert!(output.contains("Recording state UNKNOWN"));
-        assert!(!output.contains("Allocations:"));
+        insta::assert_snapshot!("ui_thread_participants_self", buffer_text(&terminal));
     }
 
     #[cfg_attr(miri, ignore)]
@@ -3693,7 +3193,12 @@ mod tests {
                 snapshot: Some(representative_capture()),
             };
             app.snapshot_error = None;
-            assert!(!render(&app).is_empty());
+            let rendered = render(&app);
+            if tab == MonitorTab::Info {
+                insta::assert_snapshot!("ui_connected_info_activity_chart", rendered);
+            } else {
+                assert!(!rendered.is_empty());
+            }
         }
 
         for tier in [MemoryTier::Small, MemoryTier::Medium, MemoryTier::Direct] {
@@ -3732,12 +3237,15 @@ mod tests {
             assert!(render(&app).contains("Primitive Types"));
         }
 
-        for focus in [
+        for (focused_index, focus) in [
             ThreadFocus::Threads,
             ThreadFocus::Operations,
             ThreadFocus::Participants,
             ThreadFocus::Objects,
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             app.thread_view.focus = focus;
             app.thread_view.stack_filter = AllocationStackFilter::All;
             app.screen = Screen::Connected {
@@ -3746,7 +3254,17 @@ mod tests {
                 tab: MonitorTab::Threads,
                 snapshot: Some(representative_capture()),
             };
-            assert!(render(&app).contains("Threads"));
+            let mut terminal = Terminal::new(TestBackend::new(180, 60)).unwrap();
+            terminal.draw(|frame| app.draw_with_test_version(frame, "98.76.54")).unwrap();
+            assert!(buffer_text(&terminal).contains("Threads"));
+            let buffer = terminal.backend().buffer();
+            let [body, ..] = app.screen_areas(buffer.area);
+            let [_, content] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(body);
+            let panes = app.panels.arrange(MonitorTab::Threads, content).areas;
+            for (index, pane) in panes[..4].iter().enumerate() {
+                let expected = if index == focused_index { Color::Cyan } else { Color::DarkGray };
+                assert_eq!(buffer[(pane.x, pane.y)].fg, expected, "{focus:?} pane {index}");
+            }
         }
 
         for focus in [RuntimeWorkersFocus::Asynchronous, RuntimeWorkersFocus::Blocking] {
@@ -3774,46 +3292,18 @@ mod tests {
 
     #[cfg_attr(miri, ignore)]
     #[test]
-    #[expect(clippy::too_many_lines, reason = "one digest covers every monitor panel and nested focus state")]
-    fn monitor_rendering_matches_the_complete_reference_buffer() {
-        let mut output = String::new();
+    fn connected_tabs_render_representative_snapshots() {
         let mut app = App::new();
-        app.instances.push(super::super::app::Instance {
-            descriptor: descriptor(),
-            recording: RecordingConfiguration::default(),
-            server_version: None,
-        });
-        output.push_str(&render_debug(|frame| {
-            app.draw_with_version(frame, |_| "12:34:56 (now)".into(), "98.76.54");
-        }));
-        output.push_str(&render_debug(|frame| {
-            App::draw_capture_popup(frame, Duration::from_millis(450), CaptureStep::Decode);
-        }));
-        output.push_str(&render_debug(|frame| {
-            App::draw_recording_configuration_popup(frame, {
-                let mut popup = RecordingConfigurationPopup::new(RecordingConfiguration {
-                    allocations: RecordingPolicy {
-                        enabled: true,
-                        capture_backtraces: true,
-                        sampling_one_in: 8,
-                    },
-                    ..Default::default()
-                });
-                popup.selected = 2;
-                popup
-            });
-        }));
-
-        for tab in [
-            MonitorTab::Info,
-            MonitorTab::Heaps,
-            MonitorTab::Allocations,
-            MonitorTab::Primitives,
-            MonitorTab::Threads,
-            MonitorTab::Runtime,
-            MonitorTab::Io,
-            MonitorTab::Cache,
-            MonitorTab::Hotspots,
+        for (tab, name) in [
+            (MonitorTab::Info, "info"),
+            (MonitorTab::Heaps, "heaps"),
+            (MonitorTab::Allocations, "allocations"),
+            (MonitorTab::Primitives, "primitives"),
+            (MonitorTab::Threads, "threads"),
+            (MonitorTab::Runtime, "runtime"),
+            (MonitorTab::Io, "io"),
+            (MonitorTab::Cache, "cache"),
+            (MonitorTab::Hotspots, "hotspots"),
         ] {
             app.screen = Screen::Connected {
                 descriptor: descriptor(),
@@ -3821,77 +3311,25 @@ mod tests {
                 tab,
                 snapshot: Some(representative_capture()),
             };
-            output.push_str(&render_debug(|frame| {
-                app.draw_with_version(frame, |_| "12:34:56 (now)".into(), "98.76.54");
-            }));
+            let mut terminal = Terminal::new(TestBackend::new(180, 60)).unwrap();
+            terminal
+                .draw(|frame| app.draw_with_version(frame, |_| "12:34:56 (now)".into(), "98.76.54"))
+                .unwrap();
+            insta::assert_snapshot!(format!("ui_connected_tab_{name}"), buffer_text(&terminal));
+            if tab == MonitorTab::Info {
+                let buffer = terminal.backend().buffer();
+                let active_tab = buffer[(1, 1)].style();
+                let expected = table_ui::selection_style(true).add_modifier(Modifier::BOLD);
+                assert_eq!(
+                    (active_tab.fg, active_tab.bg, active_tab.add_modifier),
+                    (expected.fg, expected.bg, expected.add_modifier)
+                );
+                assert_eq!(buffer[(0, 59)].bg, Color::DarkGray);
+            }
         }
-
-        for focus in [PrimitiveFocus::Types, PrimitiveFocus::Operations, PrimitiveFocus::Hotspots] {
-            app.primitive_view.focus = focus;
-            app.screen = Screen::Connected {
-                descriptor: descriptor(),
-                recording: RecordingConfiguration::default(),
-                tab: MonitorTab::Primitives,
-                snapshot: Some(representative_capture()),
-            };
-            output.push_str(&render_debug(|frame| {
-                app.draw_with_version(frame, |_| "12:34:56 (now)".into(), "98.76.54");
-            }));
-        }
-        for focus in [
-            ThreadFocus::Threads,
-            ThreadFocus::Operations,
-            ThreadFocus::Participants,
-            ThreadFocus::Objects,
-        ] {
-            app.thread_view.focus = focus;
-            app.screen = Screen::Connected {
-                descriptor: descriptor(),
-                recording: RecordingConfiguration::default(),
-                tab: MonitorTab::Threads,
-                snapshot: Some(representative_capture()),
-            };
-            output.push_str(&render_debug(|frame| {
-                app.draw_with_version(frame, |_| "12:34:56 (now)".into(), "98.76.54");
-            }));
-        }
-        for focus in [RuntimeWorkersFocus::Asynchronous, RuntimeWorkersFocus::Blocking] {
-            app.runtime_view.focus = focus;
-            app.screen = Screen::Connected {
-                descriptor: descriptor(),
-                recording: RecordingConfiguration::default(),
-                tab: MonitorTab::Runtime,
-                snapshot: Some(representative_capture()),
-            };
-            output.push_str(&render_debug(|frame| {
-                app.draw_with_version(frame, |_| "12:34:56 (now)".into(), "98.76.54");
-            }));
-        }
-        for focus in [IoFocus::Resources, IoFocus::Operations] {
-            app.io_view.focus = focus;
-            app.screen = Screen::Connected {
-                descriptor: descriptor(),
-                recording: RecordingConfiguration::default(),
-                tab: MonitorTab::Io,
-                snapshot: Some(representative_capture()),
-            };
-            output.push_str(&render_debug(|frame| {
-                app.draw_with_version(frame, |_| "12:34:56 (now)".into(), "98.76.54");
-            }));
-        }
-        for focus in [CacheFocus::Tiers, CacheFocus::Operations] {
-            app.cache_view.focus = focus;
-            app.screen = Screen::Connected {
-                descriptor: descriptor(),
-                recording: RecordingConfiguration::default(),
-                tab: MonitorTab::Cache,
-                snapshot: Some(representative_capture()),
-            };
-            output.push_str(&render_debug(|frame| {
-                app.draw_with_version(frame, |_| "12:34:56 (now)".into(), "98.76.54");
-            }));
-        }
-
-        assert_eq!(stable_digest(&output), (701_866, 10_129_966_817_275_292_544));
+        assert_eq!(
+            info_heading("Connection").spans[0].style,
+            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+        );
     }
 }

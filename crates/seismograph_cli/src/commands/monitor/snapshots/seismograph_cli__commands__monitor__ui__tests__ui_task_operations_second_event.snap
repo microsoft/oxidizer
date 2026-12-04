@@ -1,0 +1,65 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: render(&app)
+---
+180x60
+┌ capture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Task Details · #1 ─────────────────────────────────────────────────────────────────────┐┌ Stack Trace ───────────────────────────────────────────────────────────────────────────┐
+│Spawn hierarchy                                                                         ││Backtrace unavailable for this task.                                                    │
+│  0  #1  location not retained  [selected]                                              ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+│                                                                                        ││                                                                                        │
+└────────────────────────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Polls ─────────────────────────────────┐┌ Poll duration ────────────────────────────────────────────────────┐┌ Scheduling delay ─────────────────────────────────────────────────┐
+│Order▲  Duration   Scheduling delay     ││█████ █████                                                        ││No completed duration samples.                                     │
+│1       60ns       -                    ││█████ █████                                                        ││                                                                   │
+│2       10ns       -                    ││█████ █████                                                        ││                                                                   │
+│                                        ││█████ █████                                                        ││                                                                   │
+│                                        ││█████ █████                                                        ││                                                                   │
+│                                        ││█████ █████                                                        ││                                                                   │
+│                                        ││█████ █████                                                        ││                                                                   │
+│                                        ││█████ █████                                                        ││                                                                   │
+│                                        ││█████ █████                                                        ││                                                                   │
+│                                        ││█████ █████                                                        ││                                                                   │
+│                                        ││█████ █████                                                        ││                                                                   │
+│                                        ││██1██ ██1██                                                        ││                                                                   │
+│                                        ││10ns  53ns                                                         ││                                                                   │
+└────────────────────────────────────────┘└ n=2 · min 10ns · mean 35ns · max 60ns ────────────────────────────┘└ n=0 · min - · mean - · max - ─────────────────────────────────────┘
+Task #1 | poll 1 | capture: 0 unassigned, 0 ambiguous | Shift+Up/Down: scroll stack | F1: details
+┌ Poll operations · 1-25 of 26 ──────────────────────────────────────────────────────────┐┌ Event stack ───────────────────────────────────────────────────────────────────────────┐
+│Operation                  Since previous             Object                            ││MutexRelease | address observation (lifetime not recorded)                              │
+│Mutex acquisition                     7ns               0x11                            ││Same-family address observations, not a guaranteed single object lifetime; address reuse│
+│Mutex release                        18ns               0x11                            ││Application stack; task boundary unknown (untrimmed)                                    │
+│Arc clone                             0ns               0x22                            ││  0  0x11                                                                               │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+│Arc deref                             1ns               0x44                            ││                                                                                        │
+└────────────────────────────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

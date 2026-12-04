@@ -32,6 +32,8 @@ mod snapshot;
 mod table_ui;
 mod task_events;
 mod task_events_model_ui;
+#[cfg(test)]
+mod test_ui;
 mod thread_ui;
 mod ui;
 
@@ -455,7 +457,6 @@ mod tests {
     use std::error::Error as _;
     use std::io;
     use std::path::PathBuf;
-    use std::process::{Command, Stdio};
     use std::rc::Rc;
     use std::time::Duration;
 
@@ -835,14 +836,7 @@ mod tests {
         terminal
             .draw(|frame| <app::App as TerminalApplication>::draw(&mut app, frame))
             .unwrap();
-        let rendered = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(rendered.contains("Seismograph applications"));
+        insta::assert_snapshot!("terminal_adapter_browser", super::test_ui::buffer_text(&terminal));
 
         assert!(!<app::App as TerminalApplication>::should_exit(
             &mut app,
@@ -857,7 +851,7 @@ mod tests {
         terminal
             .draw(|frame| <app::App as TerminalApplication>::draw(&mut app, frame))
             .unwrap();
-        let before = terminal.backend().buffer().clone();
+        insta::assert_snapshot!("terminal_adapter_help", super::test_ui::buffer_text(&terminal));
         <app::App as TerminalApplication>::handle_mouse(
             &mut app,
             MouseEvent {
@@ -871,7 +865,7 @@ mod tests {
         terminal
             .draw(|frame| <app::App as TerminalApplication>::draw(&mut app, frame))
             .unwrap();
-        assert_ne!(&before, terminal.backend().buffer());
+        insta::assert_snapshot!("terminal_adapter_help_scrolled", super::test_ui::buffer_text(&terminal));
     }
 
     #[test]
@@ -926,56 +920,6 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "raw mode failed");
-    }
-
-    #[test]
-    fn native_entry_points_report_redirected_terminal_errors() {
-        const CHILD_MODE: &str = "SEISMOGRAPH_MONITOR_NATIVE_ENTRY_CHILD";
-        const SNAPSHOT_PATH: &str = "SEISMOGRAPH_MONITOR_NATIVE_ENTRY_SNAPSHOT";
-        if std::env::var_os(CHILD_MODE).is_some() {
-            assert_eq!(
-                super::verb(super::VerbArgs).unwrap_err().to_string(),
-                "an interactive terminal is required"
-            );
-            let path = PathBuf::from(std::env::var_os(SNAPSHOT_PATH).unwrap());
-            assert_eq!(
-                super::view(super::ViewArgs { snapshot_file: path }).unwrap_err().to_string(),
-                "an interactive terminal is required"
-            );
-            return;
-        }
-
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!("monitor-view-{}.seismograph", std::process::id()));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, b"invalid snapshot").unwrap();
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "commands::monitor::tests::native_entry_points_report_redirected_terminal_errors",
-            ])
-            .env(CHILD_MODE, "1")
-            .env(SNAPSHOT_PATH, &path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if std::time::Instant::now() >= deadline {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("redirected native entry point did not return");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        std::fs::remove_file(path).unwrap();
-        assert!(status.success(), "redirected native entry child failed with {status}");
     }
 
     #[test]

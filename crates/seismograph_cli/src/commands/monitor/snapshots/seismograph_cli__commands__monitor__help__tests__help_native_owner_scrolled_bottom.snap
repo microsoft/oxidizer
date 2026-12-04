@@ -1,0 +1,55 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/help.rs
+expression: resized
+---
+110x50
+┌ help-test.seismograph · offline · read-only ───────────────────────────────────────────────────────────────┐
+┌ F1 Help: Native owner frontends ───────────────────────────────────────────────────────────────────────────┐
+│  * Polling                                                                                                 │
+│    Capture requests the next observation round after collection. No timers or background publication       │
+│    threads are added; quiet owners can retain older evidence.                                              │
+│                                                                                                            │
+│                                                                                                            │
+│Navigation                                                                                                  │
+│                                                                                                            │
+│  * Enter                                                                                                   │
+│    Focus the selected subsystem, class list, class detail or memory category detail. Cyan borders identify │
+│    keyboard focus; Escape from memory detail returns to the category selector.                             │
+│                                                                                                            │
+│  * Escape / Backspace                                                                                      │
+│    Move up one level. Escape disconnects or leaves an offline capture only at the allocator root.          │
+│                                                                                                            │
+│  * Up/Down / Home/End                                                                                      │
+│    Select list rows; in focused details, scroll text. Lists retain global indices when longer than the     │
+│    viewport.                                                                                               │
+│                                                                                                            │
+│  * PgUp / PgDn                                                                                             │
+│    Move five rows in lists or scroll focused details by five rendered lines. Mouse rows select and focus   │
+│    their list; Enter opens the selection.                                                                  │
+│                                                                                                            │
+│  * b                                                                                                       │
+│    If both allocator sources are present, switch between snmalloc and mimalloc. Each backend keeps its own │
+│    selection.                                                                                              │
+│                                                                                                            │
+│                                                                                                            │
+│HELP CONTROLS                                                                                               │
+│                                                                                                            │
+│  * F1 / Esc / q                                                                                            │
+│    Close only help; preserve underlying dialog drafts and selections.                                      │
+│                                                                                                            │
+│  * Up/Down / mouse wheel                                                                                   │
+│    Scroll one visual line.                                                                                 │
+│                                                                                                            │
+│  * PgUp/PgDn                                                                                               │
+│    Scroll one page.                                                                                        │
+│                                                                                                            │
+│  * Home/End                                                                                                │
+│    Reach the beginning/end, including wrapped text.                                                        │
+│                                                                                                            │
+│  * Resize                                                                                                  │
+│    Rewrap text and clamp scroll position.                                                                  │
+│                                                                                                            │
+│  * Background work                                                                                         │
+│    Capture/filter completion does not switch this help topic.                                              │
+└ F1/Esc/q close | Up/Down PgUp/PgDn Home/End | 52-97 / 97 ──────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit · Native all

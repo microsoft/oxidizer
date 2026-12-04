@@ -229,17 +229,8 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
+    use super::super::test_ui::buffer_text;
     use super::*;
-
-    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
-    }
 
     #[test]
     fn navigation_crosses_pages_and_clamps_exactly() {
@@ -436,12 +427,7 @@ mod tests {
             })
             .unwrap();
 
-        let text = buffer_text(&terminal);
-        assert!(text.contains("Items · 1-2 of 2 · cached"), "{text}");
-        assert!(text.contains("Name▼"), "{text}");
-        assert!(text.contains("alpha"), "{text}");
-        assert!(text.contains("beta"), "{text}");
-        assert!(text.contains("details"), "{text}");
+        insta::assert_snapshot!("grid_table_focused", buffer_text(&terminal));
         let selected = terminal.backend().buffer()[(2, 3)].style();
         let expected = table_ui::selection_style(true);
         assert_eq!((selected.fg, selected.bg), (expected.fg, expected.bg));
@@ -473,9 +459,7 @@ mod tests {
                 );
             })
             .unwrap();
-        let text = buffer_text(&terminal);
-        assert!(!text.contains("Count▲"), "{text}");
-        assert!(!text.contains("Name▲"), "{text}");
+        insta::assert_snapshot!("grid_table_unsortable_unfocused", buffer_text(&terminal));
     }
 
     #[test]
@@ -516,6 +500,7 @@ mod tests {
                 );
             })
             .unwrap();
+        insta::assert_snapshot!("grid_table_scrolled", buffer_text(&terminal));
         assert_eq!(mouse.at(frame_area, 2, 2), Some((ListTarget::Applications, 47)));
         assert_eq!(mouse.at(frame_area, 2, 4), Some((ListTarget::Applications, 49)));
     }
@@ -617,24 +602,17 @@ mod tests {
                 );
             })
             .unwrap();
-        let text = buffer_text(&terminal);
-        assert!(text.contains("Empty · 0 of 0"), "{text}");
-        assert!(text.contains("no retained rows"), "{text}");
+        insta::assert_snapshot!("grid_empty", buffer_text(&terminal));
         assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(ratatui::style::Color::Cyan));
 
         terminal
             .draw(|frame| draw_message(frame, frame.area(), " Message ".into(), "  one two three four five", false))
             .unwrap();
-        let text = buffer_text(&terminal);
-        assert!(text.contains("Message"), "{text}");
-        assert!(text.contains("one two three four"), "{text}");
-        assert!(text.contains("five"), "{text}");
+        insta::assert_snapshot!("grid_message_wrapped", buffer_text(&terminal));
         assert_eq!(
             terminal.backend().buffer()[(0, 0)].style().fg,
             Some(ratatui::style::Color::DarkGray)
         );
-        assert_eq!(terminal.backend().buffer()[(1, 1)].symbol(), " ");
-        assert_eq!(terminal.backend().buffer()[(2, 1)].symbol(), " ");
     }
 
     #[test]

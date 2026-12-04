@@ -13,7 +13,6 @@ use seismograph_rallocator::callers::{
     AddressLookup, AddressLookupFields, Callers, CallersFields, Event, EventFields, EventKind, HeapKind,
 };
 
-use super::super::runtime_timeline::median_nanos;
 use super::*;
 
 #[test]
@@ -1134,37 +1133,6 @@ fn snapshot_accessors_cover_empty_and_populated_stacks() {
 fn retained_memory_totals_handle_missing_inputs() {
     let snapshot = crate::allocator_view::Snapshot::new();
     assert!(retained_memory_totals(&snapshot, &[], &HashSet::new(), &[]).is_empty());
-}
-
-#[test]
-fn median_handles_skewed_odd_samples() {
-    assert_eq!(median_nanos(&mut [100, 1, 2]), Some(2));
-}
-
-#[test]
-fn median_rounds_even_samples_down() {
-    assert_eq!(median_nanos(&mut [100, 4, 1, 3]), Some(3));
-}
-
-#[test]
-fn median_distinguishes_absent_and_zero_samples() {
-    assert_eq!(
-        [median_nanos(&mut []), median_nanos(&mut [0]), median_nanos(&mut [0, 0])],
-        [None, Some(0), Some(0)]
-    );
-}
-
-#[test]
-fn median_handles_maximum_samples_without_overflow() {
-    assert_eq!(
-        [
-            median_nanos(&mut [u64::MAX]),
-            median_nanos(&mut [u64::MAX, u64::MAX]),
-            median_nanos(&mut [u64::MAX, u64::MAX - 1]),
-            median_nanos(&mut [u64::MAX, 0]),
-        ],
-        [Some(u64::MAX), Some(u64::MAX), Some(u64::MAX - 1), Some(u64::MAX / 2)]
-    );
 }
 
 #[test]

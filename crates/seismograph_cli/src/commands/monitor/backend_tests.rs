@@ -6,6 +6,7 @@
 use crossterm::event::KeyCode;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::style::Color;
 use seismograph::snapshot::SourceSnapshot;
 
 use super::app::{AllocatorBackend, App, MonitorTab, Screen};
@@ -29,17 +30,14 @@ fn app(sources: &[SourceSnapshot]) -> App {
     app
 }
 
-fn render(app: &App, width: u16, height: u16) -> String {
+fn draw_terminal(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal.draw(|frame| app.draw(frame)).unwrap();
+    terminal.draw(|frame| app.draw_with_test_version(frame, "98.76.54")).unwrap();
     terminal
-        .backend()
-        .buffer()
-        .content
-        .chunks(usize::from(width))
-        .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect::<String>())
-        .collect::<Vec<_>>()
-        .join("\n")
+}
+
+fn render(app: &App, width: u16, height: u16) -> String {
+    super::test_ui::buffer_text(&draw_terminal(app, width, height))
 }
 
 fn lazy_capture() -> Box<CapturedSnapshot> {
@@ -112,34 +110,32 @@ fn preparation_and_info_leave_legacy_analyses_uninitialized() {
     app.finish_offline_load(capture);
     assert_eq!(analyses(loaded(&app)), [false; 6]);
     let info = render(&app, 180, 60);
-    assert!(info.contains("9 accepted · 6 overwritten · 1 threads"), "{info}");
+    insta::assert_snapshot!("backend_lazy_info", info);
     assert_eq!(analyses(loaded(&app)), [false; 6]);
 
     app.handle_key(KeyCode::Char('9'));
-    let cache = render(&app, 180, 60);
-    assert!(cache.contains("1 retained cache events"), "{cache}");
-    assert!(cache.contains("9 accepted, 6 overwritten"), "{cache}");
+    insta::assert_snapshot!("backend_lazy_cache", render(&app, 180, 60));
     assert_eq!(analyses(loaded(&app)), [false; 6]);
     assert_eq!(loaded(&app).model().cache().tiers().len(), 1);
-    assert_eq!(render(&app, 180, 60), cache);
+    insta::assert_snapshot!("backend_lazy_cache", render(&app, 180, 60));
     assert_eq!(analyses(loaded(&app)), [false; 6]);
 }
 
 #[test]
 fn visible_views_initialize_only_their_own_analysis_and_reuse_it_on_redraw() {
-    for (key, slots, text) in [
-        ('3', &[][..], "Allocations"),
-        ('4', &[][..], "Arc"),
-        ('5', &[][..], "Threads"),
-        ('6', &[][..], "Runtime"),
-        ('8', &[][..], "I/O"),
-        ('0', &[5][..], "Hotspots"),
+    for (key, slots, snapshot) in [
+        ('3', &[][..], "backend_lazy_allocations"),
+        ('4', &[][..], "backend_lazy_primitives"),
+        ('5', &[][..], "backend_lazy_threads"),
+        ('6', &[][..], "backend_lazy_runtime"),
+        ('8', &[][..], "backend_lazy_io"),
+        ('0', &[5][..], "backend_lazy_hotspots"),
     ] {
         let mut app = App::offline("lazy.seismograph".into());
         app.finish_offline_load(lazy_capture());
+        render(&app, 180, 60);
         app.handle_key(KeyCode::Char(key));
-        let first = render(&app, 180, 60);
-        assert!(first.contains(text), "{key}: {first}");
+        insta::assert_snapshot!(snapshot, render(&app, 180, 60));
         let mut expected = [false; 6];
         for &slot in slots {
             expected[slot] = true;
@@ -154,7 +150,7 @@ fn visible_views_initialize_only_their_own_analysis_and_reuse_it_on_redraw() {
         if key == '3' {
             assert_eq!(super::allocation_ui::total(loaded(&app), false), 0);
         }
-        assert_eq!(render(&app, 180, 60), first, "{key}");
+        insta::assert_snapshot!(snapshot, render(&app, 180, 60));
         assert_eq!(analyses(loaded(&app)), expected, "{key}");
     }
 }
@@ -180,17 +176,17 @@ fn filters_and_new_captures_get_independent_views_and_demand_caches() {
     );
     let mut app = App::offline("filtered.seismograph".into());
     app.finish_offline_load(filtered);
+    render(&app, 180, 60);
     app.handle_key(KeyCode::Char('9'));
-    assert!(render(&app, 180, 60).contains("1 retained cache events"));
+    insta::assert_snapshot!("backend_filtered_cache", render(&app, 180, 60));
     assert_eq!(analyses(loaded(&app)), [false; 6]);
     app.handle_key(KeyCode::Char('4'));
-    let first = render(&app, 180, 60);
-    assert!(first.contains("Arc"));
+    insta::assert_snapshot!("backend_filtered_primitives", render(&app, 180, 60));
     assert_eq!(analyses(loaded(&app)), [false; 6]);
     assert_eq!(loaded(&app).model().primitives().families().len(), 1);
     let primitives = std::ptr::from_ref(loaded(&app).primitives());
     assert_eq!(loaded(&app).primitives().groups.len(), 1);
-    assert_eq!(render(&app, 180, 60), first);
+    insta::assert_snapshot!("backend_filtered_primitives", render(&app, 180, 60));
     assert_eq!(std::ptr::from_ref(loaded(&app).primitives()), primitives);
 
     let other = index.render(&noise_filter);
@@ -276,19 +272,7 @@ fn filtered_mimalloc_capture_renders_the_same_global_measurements() {
         *tab = MonitorTab::Heaps;
     }
 
-    let text = render(&app, 180, 60);
-
-    for expected in [
-        "Mimalloc",
-        "OS reservation: 10240 B",
-        "Arena bitmap commitment: 4096 B",
-        "Direct OS data committed: 1024 B",
-        "Total OS commitment: UNKNOWN",
-        "class 60: 2 INDEXED regular abandoned pages",
-    ] {
-        assert!(text.contains(expected), "missing {expected}\n{text}");
-    }
-    assert!(!text.contains("Native allocator source unavailable"));
+    insta::assert_snapshot!("backend_mimalloc_filtered_global", render(&app, 180, 60));
 }
 
 #[test]
@@ -299,55 +283,57 @@ fn indexed_abandoned_zeroes_preserve_unknown_coverage_for_huge_singleton_and_os_
     };
     state.global.abandoned_pages.fill(0);
     let mut app = app(&[fixture::source(&payload)]);
+    render(&app, 180, 60);
     app.handle_key(KeyCode::Enter);
     app.handle_key(KeyCode::End);
 
-    let text = render(&app, 180, 60);
-
-    for expected in [
-        "INDEXED regular abandoned pages by class (bins 0..60",
-        "All INDEXED regular abandoned-page counts (bins 0..60) are zero",
-        "Unindexed abandoned pages: UNKNOWN (huge/singleton pages and some OS-backed pages)",
-        "Zeros do not prove their absence.",
-    ] {
-        assert!(text.contains(expected), "missing {expected}\n{text}");
-    }
-    assert!(!text.contains("All abandoned-index counts are zero"));
+    insta::assert_snapshot!("backend_mimalloc_indexed_zero_abandoned_detail", render(&app, 180, 60));
 }
 
 #[test]
-fn narrow_global_details_expose_the_full_header_instead_of_only_clipped_summary_rows() {
+fn mimalloc_explorer_navigates_global_owners_classes_and_help() {
     let mut app = app(&[fixture::source(&fixture::snapshot())]);
+    render(&app, 180, 60);
+
     app.handle_key(KeyCode::Enter);
+    insta::assert_snapshot!("backend_mimalloc_narrow_global_detail", render(&app, 70, 32));
+    assert!(!app.handle_key(KeyCode::Esc));
 
-    let text = render(&app, 70, 32);
-
-    for expected in ["publication", "\n│enabled ", "capture 100 ns", "session 7", "round 5"] {
-        assert!(text.contains(expected), "missing {expected}\n{text}");
-    }
-}
-
-#[test]
-fn keyboard_reaches_all_mimalloc_bins_and_returns_to_the_capture_root() {
-    let mut app = app(&[fixture::source(&fixture::snapshot())]);
-    for key in [KeyCode::Down, KeyCode::Enter, KeyCode::End, KeyCode::Enter] {
+    for key in [KeyCode::Down, KeyCode::Enter, KeyCode::F(1)] {
         assert!(!app.handle_key(key));
     }
-    let details = render(&app, 180, 60);
-    assert_eq!(
-        (
-            app.heap_view.mimalloc.selected_owner,
-            app.heap_view.mimalloc.class,
-            app.heap_view.mimalloc.depth
-        ),
-        (Some(11), 73, Depth::Detail),
-    );
-    assert!(details.contains("Heap #11") && details.contains("Class 73") && details.contains("Initialized capacity blocks: 2"));
+    insta::assert_snapshot!("backend_mimalloc_classes_help", render(&app, 180, 60));
+    assert!(!app.handle_key(KeyCode::Esc));
+
+    for key in [KeyCode::End, KeyCode::Enter] {
+        assert!(!app.handle_key(key));
+    }
+    assert_eq!(app.heap_view.mimalloc.depth, Depth::Detail);
+    insta::assert_snapshot!("backend_mimalloc_class_73_detail", render(&app, 180, 60));
+
     for key in [KeyCode::Backspace, KeyCode::Esc] {
         assert!(!app.handle_key(key));
     }
     assert_eq!(app.heap_view.mimalloc.depth, Depth::Root);
     assert!(matches!(app.screen, Screen::Offline { snapshot: Some(_), .. }));
+    let terminal = draw_terminal(&app, 180, 60);
+    let buffer = terminal.backend().buffer();
+    let border_colors = (0..180)
+        .filter(|x| buffer[(*x, 9)].symbol() == "┌")
+        .map(|x| buffer[(x, 9)].style().fg)
+        .collect::<Vec<_>>();
+    assert_eq!(border_colors, [Some(Color::Cyan), Some(Color::DarkGray), Some(Color::DarkGray)]);
+
+    for key in [KeyCode::Down, KeyCode::Enter, KeyCode::Enter] {
+        assert!(!app.handle_key(key));
+    }
+    insta::assert_snapshot!("backend_mimalloc_unobserved_heap_detail", render(&app, 180, 60));
+
+    app.activate_mouse_row(ListTarget::HeapBuckets, 6);
+    app.handle_key(KeyCode::Enter);
+    app.activate_mouse_row(ListTarget::NativeClasses, 1);
+    app.handle_key(KeyCode::Enter);
+    insta::assert_snapshot!("backend_mimalloc_exited_heap_detail", render(&app, 180, 60));
 }
 
 #[test]
@@ -360,9 +346,10 @@ fn class_details_scroll_to_actual_wrapped_bounds_and_survive_resize() {
     app.handle_key(KeyCode::End);
     let bottom = render(&app, 80, 24);
     let limit = app.panels.rows.native_scroll_limit.get();
-    assert!(limit > 5 && bottom.contains("Retired pages: 1"));
+    assert!(limit > 5);
+    insta::assert_snapshot!("backend_mimalloc_class_detail_scrolled_bottom", bottom);
     app.handle_key(KeyCode::PageUp);
-    assert_ne!(render(&app, 80, 24), bottom);
+    insta::assert_snapshot!("backend_mimalloc_class_detail_scrolled_page_up", render(&app, 80, 24));
     assert_eq!(app.heap_view.mimalloc.scroll, limit - 5);
     app.handle_key(KeyCode::End);
     render(&app, 80, 32);
@@ -370,35 +357,7 @@ fn class_details_scroll_to_actual_wrapped_bounds_and_survive_resize() {
     app.handle_key(KeyCode::Up);
     assert_eq!(app.heap_view.mimalloc.scroll, resized_limit.saturating_sub(1));
     app.handle_key(KeyCode::Home);
-    let top = render(&app, 80, 32);
-    assert!(top.contains("Heap #11") && top.contains("Page walk: PARTIAL"));
-}
-
-#[test]
-fn unknown_heap_class_details_never_invent_measured_zeroes() {
-    let mut app = app(&[fixture::source(&fixture::snapshot())]);
-    for key in [KeyCode::Down, KeyCode::Down, KeyCode::Enter, KeyCode::Enter] {
-        app.handle_key(key);
-    }
-
-    let text = render(&app, 180, 60);
-
-    assert!(text.contains("Heap #12") && text.contains("UNOBSERVED") && text.contains("UNKNOWN, not zero"));
-    assert!(!text.contains("Used blocks:") && !text.contains("Initialized capacity blocks:"));
-}
-
-#[test]
-fn exited_heaps_show_historical_copies_and_never_a_current_lease() {
-    let mut app = app(&[fixture::source(&fixture::snapshot())]);
-    app.activate_mouse_row(ListTarget::HeapBuckets, 6);
-    app.handle_key(KeyCode::Enter);
-    app.activate_mouse_row(ListTarget::NativeClasses, 1);
-    app.handle_key(KeyCode::Enter);
-
-    let text = render(&app, 180, 60);
-
-    assert!(text.contains("Heap #16") && text.contains("EXITED / historical observation") && text.contains("Used blocks: 40"));
-    assert!(!text.contains("stale lease") && !text.contains("current lease"));
+    insta::assert_snapshot!("backend_mimalloc_class_detail_scrolled_top", render(&app, 80, 32));
 }
 
 #[test]
@@ -407,6 +366,7 @@ fn backend_switching_keeps_both_explorers_and_their_independent_selections() {
         fixture::source(&crate::native_view::fixture::snapshot().into()),
         fixture::source(&fixture::snapshot()),
     ]);
+    render(&app, 180, 60);
     app.handle_key(KeyCode::Down);
     app.handle_key(KeyCode::Down);
     app.handle_key(KeyCode::Enter);
@@ -416,12 +376,11 @@ fn backend_switching_keeps_both_explorers_and_their_independent_selections() {
         app.handle_key(key);
     }
     let mimalloc_selection = app.heap_view.mimalloc;
-    let mimalloc_text = render(&app, 180, 60);
-    assert!(mimalloc_text.contains("Backend: mimalloc") && mimalloc_text.contains("Heap #11"));
+    insta::assert_snapshot!("backend_switch_mimalloc", render(&app, 180, 60));
     app.handle_key(KeyCode::Char('b'));
-    let native_text = render(&app, 180, 60);
-    assert!(native_text.contains("Backend: snmalloc") && native_text.contains("Small classes"));
+    insta::assert_snapshot!("backend_switch_snmalloc", render(&app, 180, 60));
     app.handle_key(KeyCode::Char('b'));
+    insta::assert_snapshot!("backend_switch_mimalloc", render(&app, 180, 60));
 
     assert_eq!(
         (app.heap_view.backend, app.heap_view.native, app.heap_view.mimalloc),
@@ -438,19 +397,4 @@ fn snmalloc_capture_replaces_a_remembered_mimalloc_backend_selection() {
     app.finish_offline_load(capture(&[native]));
 
     assert_eq!(app.heap_view.backend, AllocatorBackend::Snmalloc);
-}
-
-#[test]
-fn mimalloc_context_help_explains_bins_without_snmalloc_slab_semantics() {
-    let mut app = app(&[fixture::source(&fixture::snapshot())]);
-    for key in [KeyCode::Down, KeyCode::Enter, KeyCode::F(1)] {
-        app.handle_key(key);
-    }
-
-    let text = render(&app, 180, 60);
-
-    for expected in ["Mimalloc page classes", "pending remote frees", "Reserved / Capacity blocks"] {
-        assert!(text.contains(expected), "missing {expected}\n{text}");
-    }
-    assert!(!text.contains("Small classes and slab geometry"));
 }

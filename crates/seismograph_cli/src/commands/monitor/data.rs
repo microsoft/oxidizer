@@ -2216,10 +2216,6 @@ mod boundary_tests {
         let empty = super::super::snapshot::prepare(DecodedSnapshot::default()).unwrap();
         assert_eq!(empty.source_total_events(), 0);
         assert_eq!(empty.source_lost_events(), 0);
-    }
-
-    #[test]
-    fn monitor_thread_filter_is_a_prefix_rule() {
         let visible = |name: &str| {
             super::super::snapshot::prepare({
                 let mut value = DecodedSnapshot::new();
