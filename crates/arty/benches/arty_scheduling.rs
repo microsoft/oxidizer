@@ -18,6 +18,13 @@
 //! that almost never expire. It measures the cost of registering timers when all
 //! workers use them at the same time. Tokio chooses each task's worker, so it does not
 //! guarantee one task per worker.
+//!
+//! The `block_on` workload runs `count` tasks one after another with the
+//! runtime's `block_on` from a thread outside the runtime. The
+//! `nested_cross` workload starts tasks from a task and lets Arty choose their
+//! workers, so with more than one worker most tasks start on another worker.
+//! Tokio has no equivalent placement choice and spawns from the task. The
+//! `nested_blocking` workload submits blocking functions from a task.
 
 use std::future::poll_fn;
 use std::hint::black_box;
@@ -28,8 +35,7 @@ use std::task::{Context as PollContext, Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use arty::runtime::Runtime;
-use arty::runtime::policy::{BlockingPoolPolicy, WorkersPolicy};
+use arty::runtime::{Runtime, ThreadPool};
 use arty::task::{Context, JoinHandle};
 use criterion::{BenchmarkId, Criterion, Throughput};
 #[cfg(target_os = "linux")]
@@ -56,10 +62,13 @@ enum Workload {
     Timeout,
     FromTask,
     Blocking,
+    BlockOn,
+    FromTaskCross,
+    FromTaskBlocking,
 }
 
 impl Workload {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 10] = [
         Self::Spawn,
         Self::Yield,
         Self::RemoteWake,
@@ -67,6 +76,9 @@ impl Workload {
         Self::Timeout,
         Self::FromTask,
         Self::Blocking,
+        Self::BlockOn,
+        Self::FromTaskCross,
+        Self::FromTaskBlocking,
     ];
 
     const fn name(self) -> &'static str {
@@ -78,6 +90,9 @@ impl Workload {
             Self::Timeout => "timeout",
             Self::FromTask => "nested",
             Self::Blocking => "blocking",
+            Self::BlockOn => "block_on",
+            Self::FromTaskCross => "nested_cross",
+            Self::FromTaskBlocking => "nested_blocking",
         }
     }
 }
@@ -95,8 +110,7 @@ struct ArtyCase {
 impl ArtyCase {
     fn new(workers: usize, count: usize, workload: Workload) -> Self {
         let runtime = Runtime::builder()
-            .workers(WorkersPolicy::exactly(workers))
-            .blocking_pool(BlockingPoolPolicy::shared().max(BLOCKING_THREADS))
+            .thread_pool(ThreadPool::new().async_workers(workers).max_blocking_threads(BLOCKING_THREADS))
             .build()
             .expect("benchmark requires the selected number of available processors");
         let mut case = Self {
@@ -172,22 +186,7 @@ impl ArtyCase {
                 }
                 start.elapsed()
             }
-            Workload::FromTask => futures::executor::block_on(self.runtime.scheduler().spawn_anywhere(
-                (iterations, count),
-                |cx, (iterations, count)| async move {
-                    let mut handles = Vec::with_capacity(count);
-                    let start = Instant::now();
-                    for _ in 0..iterations {
-                        handles.clear();
-                        handles.extend((0..count).map(|_| cx.scheduler().spawn(async |_| black_box(()))));
-                        for handle in &mut handles {
-                            black_box(handle).await.expect("benchmark tasks finish before shutdown");
-                        }
-                    }
-                    start.elapsed()
-                },
-            ))
-            .expect("benchmark parent finishes before shutdown"),
+            Workload::FromTask => self.local_spawn_in_task(iterations),
             Workload::Blocking => {
                 let start = Instant::now();
                 for _ in 0..iterations {
@@ -200,7 +199,81 @@ impl ArtyCase {
                 }
                 start.elapsed()
             }
+            Workload::BlockOn => {
+                let scheduler = self.runtime.scheduler();
+                let start = Instant::now();
+                for _ in 0..iterations {
+                    for _ in 0..count {
+                        scheduler
+                            .block_on(async |_| black_box(()))
+                            .expect("benchmark tasks finish before shutdown");
+                    }
+                }
+                start.elapsed()
+            }
+            Workload::FromTaskCross => self.cross_spawn_in_task(iterations),
+            Workload::FromTaskBlocking => self.blocking_in_task(iterations),
         }
+    }
+
+    /// Spawns tasks from a task onto its own worker.
+    fn local_spawn_in_task(&self, iterations: u64) -> Duration {
+        futures::executor::block_on(self.runtime.scheduler().spawn_anywhere(
+            (iterations, self.count),
+            |cx, (iterations, count)| async move {
+                let mut handles = Vec::with_capacity(count);
+                let start = Instant::now();
+                for _ in 0..iterations {
+                    handles.clear();
+                    handles.extend((0..count).map(|_| cx.scheduler().spawn(async |_| black_box(()))));
+                    for handle in &mut handles {
+                        black_box(handle).await.expect("benchmark tasks finish before shutdown");
+                    }
+                }
+                start.elapsed()
+            },
+        ))
+        .expect("benchmark parent finishes before shutdown")
+    }
+
+    /// Spawns tasks from a task onto workers that the runtime selects.
+    fn cross_spawn_in_task(&self, iterations: u64) -> Duration {
+        futures::executor::block_on(self.runtime.scheduler().spawn_anywhere(
+            (iterations, self.count),
+            |cx, (iterations, count)| async move {
+                let mut handles = Vec::with_capacity(count);
+                let start = Instant::now();
+                for _ in 0..iterations {
+                    handles.clear();
+                    handles.extend((0..count).map(|_| cx.scheduler().spawn_anywhere((), |()| async { black_box(()) })));
+                    for handle in &mut handles {
+                        black_box(handle).await.expect("benchmark tasks finish before shutdown");
+                    }
+                }
+                start.elapsed()
+            },
+        ))
+        .expect("benchmark parent finishes before shutdown")
+    }
+
+    /// Submits blocking functions from a task.
+    fn blocking_in_task(&self, iterations: u64) -> Duration {
+        futures::executor::block_on(self.runtime.scheduler().spawn_anywhere(
+            (iterations, self.count),
+            |cx, (iterations, count)| async move {
+                let mut handles = Vec::with_capacity(count);
+                let start = Instant::now();
+                for _ in 0..iterations {
+                    handles.clear();
+                    handles.extend((0..count).map(|_| cx.scheduler().spawn_blocking(|| black_box(()))));
+                    for handle in &mut handles {
+                        black_box(handle).await.expect("benchmark tasks finish before shutdown");
+                    }
+                }
+                start.elapsed()
+            },
+        ))
+        .expect("benchmark parent finishes before shutdown")
     }
 }
 
@@ -303,6 +376,41 @@ impl TokioCase {
                 }
                 start.elapsed()
             }
+            Workload::BlockOn => {
+                let start = Instant::now();
+                for _ in 0..iterations {
+                    for _ in 0..count {
+                        self.runtime.block_on(async { black_box(()) });
+                    }
+                }
+                start.elapsed()
+            }
+            Workload::FromTaskCross => futures::executor::block_on(self.runtime.spawn(async move {
+                let mut handles = Vec::with_capacity(count);
+                let start = Instant::now();
+                for _ in 0..iterations {
+                    handles.clear();
+                    handles.extend((0..count).map(|_| tokio::spawn(async { black_box(()) })));
+                    for handle in &mut handles {
+                        black_box(handle).await.expect("benchmark tasks do not panic");
+                    }
+                }
+                start.elapsed()
+            }))
+            .expect("benchmark parent task does not panic"),
+            Workload::FromTaskBlocking => futures::executor::block_on(self.runtime.spawn(async move {
+                let mut handles = Vec::with_capacity(count);
+                let start = Instant::now();
+                for _ in 0..iterations {
+                    handles.clear();
+                    handles.extend((0..count).map(|_| tokio::task::spawn_blocking(|| black_box(()))));
+                    for handle in &mut handles {
+                        black_box(handle).await.expect("benchmark tasks do not panic");
+                    }
+                }
+                start.elapsed()
+            }))
+            .expect("benchmark parent task does not panic"),
         }
     }
 }
@@ -493,6 +601,18 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
 #[bench::blocking_w1_n20(Box::new(ArtyCase::new(1, 20, Workload::Blocking)), 1)]
 #[bench::blocking_w4_n1(Box::new(ArtyCase::new(4, 1, Workload::Blocking)), 1)]
 #[bench::blocking_w4_n20(Box::new(ArtyCase::new(4, 20, Workload::Blocking)), 1)]
+#[bench::block_on_w1_n1(Box::new(ArtyCase::new(1, 1, Workload::BlockOn)), 1)]
+#[bench::block_on_w1_n20(Box::new(ArtyCase::new(1, 20, Workload::BlockOn)), 1)]
+#[bench::block_on_w4_n1(Box::new(ArtyCase::new(4, 1, Workload::BlockOn)), 1)]
+#[bench::block_on_w4_n20(Box::new(ArtyCase::new(4, 20, Workload::BlockOn)), 1)]
+#[bench::nested_cross_w1_n1(Box::new(ArtyCase::new(1, 1, Workload::FromTaskCross)), 1)]
+#[bench::nested_cross_w1_n20(Box::new(ArtyCase::new(1, 20, Workload::FromTaskCross)), 1)]
+#[bench::nested_cross_w4_n1(Box::new(ArtyCase::new(4, 1, Workload::FromTaskCross)), 1)]
+#[bench::nested_cross_w4_n20(Box::new(ArtyCase::new(4, 20, Workload::FromTaskCross)), 1)]
+#[bench::nested_blocking_w1_n1(Box::new(ArtyCase::new(1, 1, Workload::FromTaskBlocking)), 1)]
+#[bench::nested_blocking_w1_n20(Box::new(ArtyCase::new(1, 20, Workload::FromTaskBlocking)), 1)]
+#[bench::nested_blocking_w4_n1(Box::new(ArtyCase::new(4, 1, Workload::FromTaskBlocking)), 1)]
+#[bench::nested_blocking_w4_n20(Box::new(ArtyCase::new(4, 20, Workload::FromTaskBlocking)), 1)]
 fn arty_workload<S: std::borrow::BorrowMut<ArtyCase>>(mut owned_input: S, iterations: u64) -> (Duration, S) {
     let result = {
         let state = owned_input.borrow_mut();
@@ -530,6 +650,18 @@ fn arty_workload<S: std::borrow::BorrowMut<ArtyCase>>(mut owned_input: S, iterat
 #[bench::blocking_w1_n20(Box::new(TokioCase::new(1, 20, Workload::Blocking)), 1)]
 #[bench::blocking_w4_n1(Box::new(TokioCase::new(4, 1, Workload::Blocking)), 1)]
 #[bench::blocking_w4_n20(Box::new(TokioCase::new(4, 20, Workload::Blocking)), 1)]
+#[bench::block_on_w1_n1(Box::new(TokioCase::new(1, 1, Workload::BlockOn)), 1)]
+#[bench::block_on_w1_n20(Box::new(TokioCase::new(1, 20, Workload::BlockOn)), 1)]
+#[bench::block_on_w4_n1(Box::new(TokioCase::new(4, 1, Workload::BlockOn)), 1)]
+#[bench::block_on_w4_n20(Box::new(TokioCase::new(4, 20, Workload::BlockOn)), 1)]
+#[bench::nested_cross_w1_n1(Box::new(TokioCase::new(1, 1, Workload::FromTaskCross)), 1)]
+#[bench::nested_cross_w1_n20(Box::new(TokioCase::new(1, 20, Workload::FromTaskCross)), 1)]
+#[bench::nested_cross_w4_n1(Box::new(TokioCase::new(4, 1, Workload::FromTaskCross)), 1)]
+#[bench::nested_cross_w4_n20(Box::new(TokioCase::new(4, 20, Workload::FromTaskCross)), 1)]
+#[bench::nested_blocking_w1_n1(Box::new(TokioCase::new(1, 1, Workload::FromTaskBlocking)), 1)]
+#[bench::nested_blocking_w1_n20(Box::new(TokioCase::new(1, 20, Workload::FromTaskBlocking)), 1)]
+#[bench::nested_blocking_w4_n1(Box::new(TokioCase::new(4, 1, Workload::FromTaskBlocking)), 1)]
+#[bench::nested_blocking_w4_n20(Box::new(TokioCase::new(4, 20, Workload::FromTaskBlocking)), 1)]
 fn tokio_workload<S: std::borrow::BorrowMut<TokioCase>>(mut owned_input: S, iterations: u64) -> (Duration, S) {
     let result = {
         let state = owned_input.borrow_mut();

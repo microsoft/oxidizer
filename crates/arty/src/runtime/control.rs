@@ -5,14 +5,12 @@ use crate::runtime::Workers;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::{Hook, HookFn, RegisterHook, registration};
 
-/// Requests runtime shutdown from any thread.
+/// Gives control over a runtime to any thread: workers, hooks, and shutdown.
 ///
-/// Obtain runtime control through [`Context::control`](crate::task::Context::control).
-/// You can clone it and use it from any thread.
-/// It does not keep the runtime alive and is not tied to the task's worker.
-///
-/// [`workers`](Self::workers) lists the runtime's workers.
-/// [`shutdown`](Self::shutdown) starts shutdown without waiting.
+/// Obtain it through [`Context::control`](crate::task::Context::control) or
+/// [`Runtime::control`](crate::runtime::Runtime::control). You can clone it and use it from any
+/// thread. It does not keep the runtime alive and is not tied to the worker of a task. To add
+/// threads to the runtime, use [`ThreadRegistry`](crate::runtime::threads::ThreadRegistry).
 #[derive(Debug, Clone)]
 pub struct RuntimeControl {
     dispatcher: DispatcherClient,
@@ -23,40 +21,19 @@ impl RuntimeControl {
         Self { dispatcher }
     }
 
-    /// Returns an owned iterator over a snapshot of this runtime's worker identities.
+    /// Returns an owned iterator over a snapshot of this runtime's async workers.
     ///
-    /// Each call creates a fresh snapshot of the identities at that point.
-    /// Later runtime changes do not update it. The snapshot does not track
-    /// whether workers are still running or keep the runtime running.
-    ///
-    /// Use `control.workers().len()` to get the worker count at the time of the call.
-    /// A fresh snapshot contains at least one worker. Its
-    /// [`len`](ExactSizeIterator::len) decreases as you consume it.
-    /// Pass an item by reference to [`Scheduler::spawn_at`](crate::task::Scheduler::spawn_at)
-    /// to select a specific worker.
+    /// Each call creates a new [`Workers`] snapshot, with the workers in the order in which they
+    /// attached. The snapshot is empty if no worker is attached. Pass an item by reference to
+    /// [`Scheduler::spawn_at`](crate::task::Scheduler::spawn_at) to select a specific worker.
     ///
     /// # Examples
     ///
     /// ```
-    /// # #[cfg(all(feature = "macros", feature = "rt"))]
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
-    /// let worker_count = cx.control().workers().len();
-    /// let tasks: Vec<_> = cx
-    ///     .control()
-    ///     .workers()
-    ///     .map(|worker| {
-    ///         cx.scheduler()
-    ///             .spawn_at(&worker, (), |()| async { std::thread::current().id() })
-    ///     })
-    ///     .collect();
-    /// assert_eq!(tasks.len(), worker_count);
-    /// for task in tasks {
-    ///     let _worker_id = task.await?;
-    /// }
-    /// # Ok(())
-    /// # }
-    /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
+    /// # let runtime = arty::runtime::Runtime::new()?;
+    /// let workers = runtime.control().workers();
+    /// assert_eq!(workers.len(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
     pub fn workers(&self) -> Workers {
@@ -65,33 +42,19 @@ impl RuntimeControl {
 
     /// Registers a runtime hook on every live async worker.
     ///
-    /// Arty clones the hook data for each worker and relocates it before a
-    /// callback can run there. Task-spawn hooks also keep a worker-neutral instance.
-    /// On a runtime worker, Arty applies the hook before this method returns.
-    /// Arty sends registration to other workers through their normal command
-    /// queues. A worker applies the hook when it processes that command. If
-    /// runtime shutdown has started, Arty ignores the registration.
-    ///
-    /// [`WorkerSpawn`](crate::runtime::hook::WorkerSpawn) runs once on each live
-    /// worker. The runtime keeps that registration for workers that start
-    /// later and releases it during shutdown. Each worker discards its
-    /// callback after it runs.
-    ///
-    /// Arty does not catch a panic from the callback. You must make sure that
-    /// the callback completes without a panic.
+    /// Arty clones the hook data for each worker and relocates it there before a callback runs.
+    /// If you call this method on a runtime worker, that worker applies the hook before the method
+    /// returns. Other workers apply it when they process their command queues. After runtime
+    /// shutdown starts, Arty ignores the registration. If the callback returns an error, the runtime
+    /// stops, and [`Runtime::stop`](crate::runtime::Runtime::stop) returns that error. The callback
+    /// must not panic, because Arty does not catch its panics.
     ///
     /// # Examples
     ///
     /// ```
-    /// use arty::runtime::Runtime;
-    /// use arty::runtime::hook::TaskPanic;
-    ///
-    /// let runtime = Runtime::new()?;
-    /// let control = runtime
-    ///     .scheduler()
-    ///     .block_on(async |cx| cx.control().clone())?;
-    /// control.on(TaskPanic::ignore());
-    /// runtime.stop()?;
+    /// # use arty::runtime::hook::TaskPanic;
+    /// # let runtime = arty::runtime::Runtime::new()?;
+    /// runtime.control().on(TaskPanic::ignore());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[expect(
@@ -109,25 +72,21 @@ impl RuntimeControl {
 
     /// Requests shutdown without blocking the calling thread.
     ///
-    /// You can call this method repeatedly from any thread.
-    /// Arty cancels pending async tasks and discards queued blocking functions.
-    /// New tasks receive [`JoinError`](crate::task::JoinError).
-    /// Blocking functions that already started can finish.
-    /// Call [`Runtime::stop`](crate::runtime::Runtime::stop) or drop the runtime
-    /// to wait for shutdown to finish.
+    /// You can call this method repeatedly and from any thread. See
+    /// [Shutdown](crate::runtime#shutdown) for what shutdown cancels. To wait for shutdown to
+    /// finish, call [`Runtime::stop`](crate::runtime::Runtime::stop) or drop the runtime.
     ///
     /// # Examples
     ///
     /// ```
-    /// use arty::runtime::Runtime;
-    ///
-    /// let runtime = Runtime::builder().build()?;
-    /// let control = runtime
-    ///     .scheduler()
-    ///     .block_on(async |cx| cx.control().clone())?;
-    /// control.shutdown();
-    /// runtime.stop()?;
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// # #[cfg(all(feature = "macros", feature = "rt"))]
+    /// # #[arty::main]
+    /// # async fn main(cx: arty::task::Context) {
+    /// cx.control().shutdown();
+    /// let error = cx.scheduler().spawn(async |_| 42).await.unwrap_err();
+    /// assert!(error.is_shutdown());
+    /// # }
+    /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
     /// ```
     pub fn shutdown(&self) {
         let cause = self.dispatcher.stop(arty_executor::ShutdownCause::default());
