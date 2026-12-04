@@ -188,7 +188,7 @@ required-features = ["stats"]
 
 [[test]]
 name = "chunk_footprint"
-required-features = ["std", "stats"]
+required-features = ["std"]
 
 [[test]]
 name = "dst"

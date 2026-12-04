@@ -116,7 +116,6 @@ required-features = ["std", "serde"]
 
 [[test]]
 name = "no_std_api"
-required-features = ["serde"]
 
 [[test]]
 name = "bolero_internity"
