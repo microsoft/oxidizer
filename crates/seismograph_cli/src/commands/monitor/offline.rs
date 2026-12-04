@@ -156,8 +156,7 @@ mod tests {
             .unwrap()
             .to_string();
 
-        assert!(error.contains("cannot-start.seismograph"), "{error}");
-        assert!(error.contains("worker unavailable"), "{error}");
+        assert_eq!(error, "failed to load snapshot 'cannot-start.seismograph': worker unavailable");
     }
 
     #[test]
@@ -175,8 +174,7 @@ mod tests {
 
         assert_eq!(phases.len(), 1);
         assert!(matches!(phases[0], super::super::snapshot::Phase::Read));
-        assert!(error.contains("cannot-measure.seismograph"), "{error}");
-        assert!(error.contains("metadata unavailable"), "{error}");
+        assert_eq!(error, "failed to load snapshot 'cannot-measure.seismograph': metadata unavailable");
     }
 
     #[test]

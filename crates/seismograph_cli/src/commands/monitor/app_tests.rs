@@ -3106,21 +3106,28 @@ fn live_capture_surfaces_persistence_failure_without_losing_the_stopped_capture(
     );
     let result = script_live_capture(&io, CaptureMode::Stop, &bytes).unwrap();
     assert_eq!(result.snapshot.test.mimalloc.as_deref(), Some(&payload));
-    assert!(result.status.contains("snapshot destination unavailable"), "{}", result.status);
+    assert_eq!(result.status, "snapshot destination unavailable");
 }
 
 #[test]
 fn live_capture_reports_invalid_container_and_invalid_source() {
     let (io, _) = MonitorIo::new_mocked();
     let malformed = script_live_capture(&io, CaptureMode::Continue, b"not a snapshot").err().unwrap();
-    assert!(malformed.contains("invalid Seismograph snapshot"), "{malformed}");
+    assert_eq!(
+        malformed,
+        "invalid Seismograph snapshot: the seismograph snapshot is malformed or unsupported"
+    );
 
     let (io, _) = MonitorIo::new_mocked();
     let mut source = crate::mimalloc_view::fixture::source(&crate::mimalloc_view::fixture::snapshot());
     source.data.clear();
     let bytes = crate::mimalloc_view::fixture::container(&[source]);
     let invalid = script_live_capture(&io, CaptureMode::Continue, &bytes).err().unwrap();
-    assert!(invalid.contains("invalid allocator source payload"), "{invalid}");
+    // The model error appends a backtrace when backtrace capture is enabled.
+    assert_eq!(
+        invalid.lines().next().unwrap(),
+        "invalid allocator source payload: native allocator payload: the payload ended before all fields were available"
+    );
 }
 
 fn script_live_capture(io: &MonitorIo, mode: CaptureMode, bytes: &[u8]) -> Result<CaptureOutcome, String> {
@@ -3300,7 +3307,10 @@ fn live_capture_reports_when_retained_filters_cannot_be_applied() {
         status: "saved".into(),
     }));
 
-    assert!(app.status.contains("This snapshot has no filter index"));
+    assert_eq!(
+        app.status,
+        "This snapshot has no filter index; capture a new snapshot or reopen the native file."
+    );
     assert!(app.filters.applied.is_active());
     assert!(connected_fields(&app.screen).unwrap().3);
 }

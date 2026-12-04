@@ -748,17 +748,18 @@ mod tests {
 
     #[test]
     fn missing_index_errors_propagate_through_popup_snapshot_and_queue_paths() {
+        let expected = "This snapshot has no filter index; capture a new snapshot or reopen the native file.";
         let mut app = offline();
         offline_snapshot_mut(&mut app).as_mut().unwrap().filter_index = None;
         app.filters.popup = Some(FilterPopup::new(&include_app()));
         app.handle_filter_key(KeyCode::Enter);
-        assert!(app.filters.popup.as_ref().unwrap().error.is_some());
-        assert!(app.status.contains("no filter index"));
+        assert_eq!(app.filters.popup.as_ref().unwrap().error.as_deref(), Some(expected));
+        assert_eq!(app.status, expected);
 
         app.filters.applied = include_app();
         app.status.clear();
         app.filter_snapshot_arrived();
-        assert!(app.status.contains("no filter index"));
+        assert_eq!(app.status, expected);
 
         let (sender, receiver) = unbounded::<FilterCompletion>();
         drop(sender);
@@ -767,7 +768,7 @@ mod tests {
         app.filters.queued = true;
         app.filters.pending = Some(include_app());
         app.poll_filter();
-        assert!(app.status.contains("no filter index"));
+        assert_eq!(app.status, expected);
     }
 
     #[test]
@@ -968,7 +969,10 @@ mod tests {
         wait_for_filter(&mut app);
         assert_eq!(app.filters.applied, latest);
         assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
-        assert!(app.status.starts_with("Stack filters applied"));
+        assert_eq!(
+            app.status,
+            "Stack filters applied; source accepted/overwritten and global counters, and heap topology are unfiltered."
+        );
     }
 
     #[test]
