@@ -165,6 +165,10 @@ required-features = ["macros"]
 name = "arty_monitoring"
 required-features = ["macros"]
 
+[[example]]
+name = "arty_worker_pool"
+required-features = ["rt"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true
