@@ -12,17 +12,15 @@ use crate::runtime::shutdown::Shutdown;
 
 /// An error while creating, running, or stopping a runtime.
 ///
-/// This error can report invalid runtime configuration, a rejected `block_on`
-/// call, or a worker or I/O driver failure. I/O driver failures come from
-/// startup or normal operation. Driver shutdown failures are not returned.
+/// It reports invalid runtime configuration, a rejected `block_on` call, an error of a hook
+/// callback, or a failure of a worker or of an I/O driver during startup or normal operation. I/O
+/// driver shutdown failures are not returned. If
+/// [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on) fails because a task
+/// panicked or was cancelled, the source is a [`JoinError`](crate::task::JoinError). Awaiting a
+/// task returns its `JoinError` directly.
 ///
-/// When [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on)
-/// fails because a task panicked or was cancelled, its source is a
-/// [`JoinError`](crate::task::JoinError).
-///
-/// Format the error with [`Display`] and inspect [`StdError::source`] for
-/// details. Do not depend on specific messages or source types to identify
-/// failures while creating a runtime. Awaiting a task reports `JoinError` directly.
+/// Use [`Display`] and [`StdError::source`] for details. Do not identify failures while creating a
+/// runtime by their messages or source types.
 #[derive(Debug)]
 pub struct Error {
     source: Box<dyn StdError + Send + Sync>,
@@ -33,20 +31,16 @@ impl Error {
         Self { source: source.into() }
     }
 
-    pub(crate) fn invalid_worker_count() -> Self {
-        Self::new(RuntimeValidation::InvalidWorkerCount)
-    }
-
     pub(crate) fn invalid_name() -> Self {
         Self::new(RuntimeValidation::InvalidName)
     }
 
-    pub(crate) fn invalid_blocking_pool_limit() -> Self {
-        Self::new(RuntimeValidation::InvalidBlockingPoolLimit)
-    }
-
     pub(crate) fn block_on_from_worker() -> Self {
         Self::new(RuntimeValidation::BlockOnFromWorker)
+    }
+
+    pub(crate) fn thread_already_attached() -> Self {
+        Self::new(RuntimeValidation::ThreadAlreadyAttached)
     }
 
     pub(crate) fn io_outside_worker() -> Self {
@@ -100,18 +94,16 @@ impl StdError for Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimeValidation {
     InvalidName,
-    InvalidWorkerCount,
-    InvalidBlockingPoolLimit,
     BlockOnFromWorker,
+    ThreadAlreadyAttached,
 }
 
 impl Display for RuntimeValidation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidName => "runtime name must not contain a null character",
-            Self::InvalidWorkerCount => "worker count must be greater than zero",
-            Self::InvalidBlockingPoolLimit => "blocking pool max_workers must be greater than zero",
             Self::BlockOnFromWorker => "block_on cannot be called from an Arty worker",
+            Self::ThreadAlreadyAttached => "the thread is already an Arty worker or runs a blocking function",
         })
     }
 }
@@ -191,16 +183,6 @@ mod tests {
                 Error::invalid_name(),
                 RuntimeValidation::InvalidName,
                 "runtime name must not contain a null character",
-            ),
-            (
-                Error::invalid_worker_count(),
-                RuntimeValidation::InvalidWorkerCount,
-                "worker count must be greater than zero",
-            ),
-            (
-                Error::invalid_blocking_pool_limit(),
-                RuntimeValidation::InvalidBlockingPoolLimit,
-                "blocking pool max_workers must be greater than zero",
             ),
             (
                 Error::block_on_from_worker(),

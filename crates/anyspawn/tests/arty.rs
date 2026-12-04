@@ -8,13 +8,14 @@ testing_aids::init_tracing!();
 
 use std::error::Error as _;
 use std::future;
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use anyspawn::{JoinHandle, Spawner};
-use arty::runtime::Runtime;
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::policy::WorkersPolicy;
+use arty::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
+use arty::runtime::{Runtime, ThreadPool};
 use futures::future::join_all;
 use thread_aware::{Thread, ThreadAware};
 
@@ -32,7 +33,7 @@ impl ThreadAware for RelocationProbe {
 }
 
 fn runtime_and_spawner() -> (Runtime, Spawner) {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
     let spawner = Spawner::new_arty(scheduler);
     (runtime, spawner)
@@ -84,7 +85,7 @@ fn arty_relocation_round_trip_rebinds_to_destination_worker() {
     if many_cpus::SystemHardware::current().processors().len() < 2 {
         return;
     }
-    let runtime_a = Runtime::builder().workers(WorkersPolicy::exactly(2)).build().unwrap();
+    let runtime_a = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
     let (mut spawner, source, destination) = runtime_a
         .scheduler()
         .block_on(async |cx| {
@@ -98,7 +99,7 @@ fn arty_relocation_round_trip_rebinds_to_destination_worker() {
         .unwrap();
     let original = spawner.clone();
 
-    let runtime_b = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime_b = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let foreign = runtime_b.scheduler().block_on(async |cx| cx.thread().clone()).unwrap();
 
     spawner.relocate(Some(&source), &foreign);
@@ -113,7 +114,7 @@ fn arty_relocation_round_trip_rebinds_to_destination_worker() {
 
 #[test]
 fn arty_spawn_anywhere_relocates_payload_before_factory() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
     let spawner = Spawner::new_arty(scheduler);
 
@@ -139,7 +140,7 @@ fn arty_spawn_blocking_returns_output() {
 #[test]
 fn arty_task_panics_return_join_errors() {
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(TaskPanic::ignore())
         .build()
         .unwrap();
@@ -185,6 +186,50 @@ fn arty_shutdown_cancels_pending_task() {
     );
 }
 
+/// A `ThreadPool` that also gives its registry to the test, so that the test thread can attach.
+struct Attachable(ThreadPool, Arc<OnceLock<ThreadRegistry>>);
+
+impl Pool for Attachable {
+    fn start(&self, registry: &ThreadRegistry) -> Result<(), ThreadError> {
+        _ = self.1.set(registry.clone());
+        self.0.start(registry)
+    }
+
+    fn submit_remote(&self, task: RemoteTask) {
+        self.0.submit_remote(task);
+    }
+
+    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+        self.0.request_remote(request)
+    }
+
+    fn execute_blocking(&self, task: BlockingTask) {
+        self.0.execute_blocking(task);
+    }
+}
+
+#[test]
+fn arty_worker_detach_cancels_pending_task() {
+    let registry = Arc::new(OnceLock::new());
+    let runtime = Runtime::builder()
+        .thread_pool(Attachable(ThreadPool::new(), Arc::clone(&registry)))
+        .build()
+        .unwrap();
+    let worker = registry.get().unwrap().attach_worker().unwrap();
+    let spawner = Spawner::new_arty(worker.context().scheduler().clone());
+    let handle = spawner.spawn(future::pending::<()>());
+
+    drop(worker);
+
+    let error = futures::executor::block_on(handle).unwrap_err();
+    assert!(error.is_cancelled());
+    assert!(!error.is_panic());
+    let source = error.source().unwrap().downcast_ref::<arty::task::JoinError>().unwrap();
+    assert!(source.is_cancelled());
+    assert!(!source.is_shutdown());
+    runtime.stop().unwrap();
+}
+
 #[test]
 fn arty_scheduler_does_not_keep_runtime_alive() {
     let (runtime, spawner) = runtime_and_spawner();
@@ -210,7 +255,7 @@ fn arty_spawner_debug_names_the_runtime() {
 
 #[test]
 fn arty_builder_preserves_the_worker_association() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let (scheduler, expected) = runtime
         .scheduler()
         .block_on(async |cx| (cx.scheduler().clone(), thread::current().id()))

@@ -19,17 +19,17 @@ where
     R: Send + 'static,
 {
     let (handle, result_tx) = result_pool.handle();
-    let task = BlockingTask {
+    let task = BlockingFunction {
         pending: Some((body, result_tx)),
     };
     (BlockingJob::prepare(task, monitoring), handle)
 }
 
-pub(crate) struct BlockingTask<F, R: Send + 'static> {
+pub(crate) struct BlockingFunction<F, R: Send + 'static> {
     pub(crate) pending: Option<(F, Sender<R>)>,
 }
 
-impl<F, R> BlockingTask<F, R>
+impl<F, R> BlockingFunction<F, R>
 where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
@@ -49,7 +49,7 @@ where
     }
 }
 
-impl<F, R: Send + 'static> Drop for BlockingTask<F, R> {
+impl<F, R: Send + 'static> Drop for BlockingFunction<F, R> {
     fn drop(&mut self) {
         let Some((body, result_tx)) = self.pending.take() else {
             return;
