@@ -466,18 +466,15 @@ fn optional_timestamp(value: u64) -> Option<EventTimestamp> {
     (value != u64::MAX).then(|| EventTimestamp::from_ticks(value))
 }
 
-const fn backtrace_wire_value(value: BacktraceCapture) -> Option<u8> {
-    match value {
-        BacktraceCapture::Configured => Some(1),
-        BacktraceCapture::Never => Some(2),
-        BacktraceCapture::Always => Some(3),
-        _ => unsupported_backtrace_capture(),
-    }
-}
-
-#[cfg_attr(coverage_nightly, coverage(off))] // BacktraceCapture is #[non_exhaustive] and every constructible variant is matched above.
-const fn unsupported_backtrace_capture() -> Option<u8> {
-    None
+fn backtrace_wire_value(value: BacktraceCapture) -> Option<u8> {
+    const WIRE_VALUES: [(BacktraceCapture, u8); 3] = [
+        (BacktraceCapture::Configured, 1),
+        (BacktraceCapture::Never, 2),
+        (BacktraceCapture::Always, 3),
+    ];
+    WIRE_VALUES
+        .into_iter()
+        .find_map(|(capture, wire)| (capture == value).then_some(wire))
 }
 
 const fn backtrace_from_wire_value(value: u8) -> Option<BacktraceCapture> {
