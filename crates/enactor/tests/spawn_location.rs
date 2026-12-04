@@ -22,6 +22,7 @@ fn record_spawns(cx: &TaskContext) -> Receiver<String> {
     let (sender, receiver) = unbounded();
     cx.control().on(HookFn::<TaskSpawn, _>::new(unaware(sender), |event, sender| {
         let _ = sender.clone().into_inner().send(format!("{event:?}"));
+        Ok(())
     }));
     receiver
 }

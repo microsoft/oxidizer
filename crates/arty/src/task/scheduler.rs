@@ -3,55 +3,27 @@
 
 use std::panic::Location;
 
-use performables::arc::Arc;
 use seismograph_runtime::TaskIdentity;
 use thread_aware::{Thread, ThreadAware};
 
-use crate::runtime::dispatch::{DispatcherClient, WorkerIndex};
+use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
 use crate::runtime::worker::asynchronous;
-use crate::runtime::worker::blocking::Worker;
 use crate::task::Context;
 use crate::task::handle::JoinHandle;
 
 /// Submits async tasks and blocking functions for one worker.
 ///
 /// Get it from [`Context::scheduler`] to keep child tasks on the same worker.
-/// Clones use the same worker but do not keep the runtime running. Use
-/// [`RuntimeScheduler`](crate::task::RuntimeScheduler) to submit tasks from
-/// synchronous code.
+/// Clones use the same worker but do not keep the runtime running. To submit
+/// tasks from synchronous code, use [`RuntimeScheduler`](crate::task::RuntimeScheduler).
 ///
-/// [`spawn`](Self::spawn) creates its future on the worker, so the future can
-/// keep non-[`Send`] state across awaits.
-/// A task factory is a function that creates a future.
-/// The factory's captured values and the task's result must still be `Send`,
-/// even on the same worker.
-///
-/// Relocation updates a value's state for a selected worker.
-/// [`spawn_anywhere`](Self::spawn_anywhere) lets the runtime choose a worker and
-/// relocates a [`ThreadAware`] value there.
-/// Relocating this scheduler changes its worker only to a ready worker in the same runtime.
-///
-/// Once shutdown starts, awaiting a new task returns
-/// [`JoinError`](crate::task::JoinError) immediately.
-/// Await required results before shutdown.
-/// Dropping a [`JoinHandle`] does not cancel its task.
+/// Relocating a scheduler changes its worker only to a ready worker of the same
+/// runtime. After shutdown starts, awaiting a new task returns a
+/// [`JoinError`](crate::task::JoinError) immediately. Await required results
+/// before shutdown.
 ///
 /// To preserve the caller's source location in a spawn wrapper, see
 /// [Task source locations](crate::task#task-source-locations).
-///
-/// # Examples
-///
-/// ```
-/// # #[cfg(all(feature = "macros", feature = "rt"))]
-/// # #[arty::main]
-/// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
-/// let scheduler = cx.scheduler().clone();
-/// let task = scheduler.spawn(async |_| 42);
-/// assert_eq!(task.await?, 42);
-/// # Ok(())
-/// # }
-/// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
-/// ```
 #[derive(Debug, Clone)]
 pub struct Scheduler {
     pub(crate) dispatcher: DispatcherClient,
@@ -61,78 +33,59 @@ pub struct Scheduler {
 #[derive(Debug, Clone)]
 struct Binding {
     thread: Thread,
-    worker_index: WorkerIndex,
-    blocking_worker: Arc<Worker>,
+    worker: WorkerRef,
 }
 
 impl Scheduler {
     pub(crate) fn new(dispatcher: DispatcherClient, current: Thread) -> Self {
-        let worker_index = dispatcher
-            .worker_index(current.id())
+        let worker = dispatcher
+            .worker(current.id())
             .expect("scheduler thread must be registered with its dispatcher");
-        let blocking_worker = dispatcher.blocking_worker(worker_index);
         Self {
             dispatcher,
-            binding: Binding {
-                thread: current,
-                worker_index,
-                blocking_worker,
-            },
+            binding: Binding { thread: current, worker },
         }
     }
 
-    pub(crate) fn resolve_worker_index(&self, thread: &Thread) -> Option<WorkerIndex> {
-        self.dispatcher
-            .owns(thread)
-            .then(|| self.dispatcher.worker_index(thread.id()))
-            .flatten()
+    pub(crate) fn resolve_worker(&self, thread: &Thread) -> Option<WorkerRef> {
+        self.dispatcher.owns(thread).then(|| self.dispatcher.worker(thread.id())).flatten()
     }
 
-    pub(crate) fn relocate_to_worker(&mut self, destination: &Thread, worker_index: WorkerIndex) {
+    pub(crate) fn relocate_to_worker(&mut self, destination: &Thread, worker: WorkerRef) {
         self.binding = Binding {
             thread: destination.clone(),
-            worker_index,
-            blocking_worker: self.dispatcher.blocking_worker(worker_index),
+            worker,
         };
+    }
+
+    pub(crate) const fn worker(&self) -> &WorkerRef {
+        &self.binding.worker
     }
 
     /// Submits an async task to this scheduler's worker.
     ///
-    /// The factory receives [`Context`] and creates the future on that worker,
-    /// so the future need not be [`Send`]. Pass a factory, not an already-created
-    /// future.
+    /// The factory receives a [`Context`] and creates the future on that worker,
+    /// so the future need not be [`Send`]. The factory and the result must be
+    /// `Send + 'static`, and the future must be `'static`. Arty does not relocate
+    /// captured values or the result. To relocate data, use
+    /// [`spawn_anywhere`](Self::spawn_anywhere). The [`JoinHandle`] reports panics
+    /// in the factory or the future.
     ///
-    /// The factory and the task's result must implement `Send + 'static`.
-    /// The future must be `'static`. Captured values and returned results are not
-    /// automatically relocated.
-    /// Use [`spawn_anywhere`](Self::spawn_anywhere) to relocate data you pass to a task.
-    /// Factory and future panics are reported through the [`JoinHandle`].
-    ///
-    /// Tasks must not block their async worker. Use
-    /// [`spawn_blocking`](Self::spawn_blocking) for synchronous blocking calls.
+    /// Tasks must not block their worker. Use [`spawn_blocking`](Self::spawn_blocking)
+    /// for synchronous blocking calls.
     ///
     /// # Examples
-    ///
-    /// Create non-`Send` state on the worker and keep it across a delay:
     ///
     /// ```
     /// # #[cfg(all(feature = "macros", feature = "rt"))]
     /// # #[arty::main]
     /// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
-    /// use std::rc::Rc;
-    /// use std::time::Duration;
-    ///
-    /// let answer = cx
-    ///     .scheduler()
-    ///     .spawn(|child| {
-    ///         let value = Rc::new(42);
-    ///         async move {
-    ///             child.clock().delay(Duration::from_millis(1)).await;
-    ///             *value
-    ///         }
-    ///     })
-    ///     .await?;
-    /// assert_eq!(answer, 42);
+    /// # use std::rc::Rc;
+    /// let task = cx.scheduler().spawn(|_| {
+    ///     let value = Rc::new(42);
+    ///     async move { *value }
+    /// });
+    /// assert_eq!(task.await?, 42);
     /// # Ok(())
     /// # }
     /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
@@ -152,7 +105,7 @@ impl Scheduler {
             Ok(join_handle) => return join_handle,
             Err(future_factory) => future_factory,
         };
-        self.dispatcher.spawn_on_worker(self.binding.worker_index, future_factory, identity)
+        self.dispatcher.spawn_on_worker(&self.binding.worker, future_factory, identity)
     }
 
     fn spawn_on_current_worker<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> Result<JoinHandle<F::Output>, FF>
@@ -165,7 +118,8 @@ impl Scheduler {
             let Some(current) = current else {
                 return Err(future_factory);
             };
-            if current.thread() != &self.binding.thread {
+            if !performables::arc::Arc::ptr_eq(current.worker(), &self.binding.worker) {
+                // Another worker, or a later attachment of the same thread.
                 return Err(future_factory);
             }
             let options = crate::task::preparation::SpawnOptions::new(self.dispatcher.monitoring(), identity, || {
@@ -173,53 +127,39 @@ impl Scheduler {
             });
             let handle = current.spawn(future_factory, options);
             if !current.tasks().is_executing() {
-                self.dispatcher.wake_worker(self.binding.worker_index);
+                self.binding.worker.waker.wake_by_ref();
             }
             Ok(handle)
         })
     }
 
-    /// Submits a task to a worker chosen by the runtime and relocates its data.
+    /// Submits a task to a worker that the thread pool chooses, and relocates its data.
     ///
-    /// Arty relocates `data` from this scheduler's worker before calling `f` on
-    /// the chosen worker. The runtime can choose the same worker.
+    /// Arty gives the task to [`Pool::submit_remote`](crate::runtime::threads::Pool::submit_remote),
+    /// and the pool chooses the worker. It can choose this scheduler's worker. Arty
+    /// relocates `data` from this scheduler's worker to the chosen worker before it
+    /// calls `f` there. `f` is a function pointer, so pass values in `data`, for
+    /// example as a tuple, instead of capturing them.
     ///
-    /// `f` is a function pointer: pass values as `data` instead of capturing
-    /// them. The data and result must implement [`ThreadAware`] and `'static`.
-    /// The future must be `'static` and does not need to implement `Send`.
-    /// If you await the result on an Arty async worker, Arty relocates it to that
-    /// worker. Awaiting outside an Arty async worker does not relocate the result.
+    /// The data and the result must implement [`ThreadAware`] and be `'static`. The
+    /// future must be `'static` but need not be `Send`. If an Arty async worker
+    /// awaits the result, Arty relocates the result to that worker. Otherwise, Arty
+    /// does not relocate it.
     ///
     /// # Examples
-    ///
-    /// Relocate a context to the selected worker:
     ///
     /// ```
     /// # #[cfg(all(feature = "macros", feature = "rt"))]
     /// # #[arty::main]
     /// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
-    /// let answer = cx
-    ///     .scheduler()
+    /// cx.scheduler()
     ///     .spawn_anywhere(cx.clone(), |moved| async move {
     ///         assert_eq!(moved.thread().id(), std::thread::current().id());
-    ///         42
     ///     })
     ///     .await?;
-    /// assert_eq!(answer, 42);
     /// # Ok(())
     /// # }
     /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
-    /// ```
-    ///
-    /// A `Send` result without `ThreadAware` is not accepted:
-    ///
-    /// ```compile_fail
-    /// use arty::runtime::Runtime;
-    ///
-    /// struct SendOnly;
-    /// let runtime = Runtime::new().unwrap();
-    /// let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
-    /// scheduler.spawn_anywhere((), |()| async { SendOnly });
     /// ```
     #[track_caller]
     pub fn spawn_anywhere<D, F, R>(&self, data: D, f: fn(D) -> F) -> JoinHandle<R>
@@ -229,8 +169,7 @@ impl Scheduler {
         R: ThreadAware + 'static,
     {
         let source = self.binding.thread.clone();
-        self.dispatcher.spawn_relocating(
-            &self.binding.thread,
+        self.dispatcher.place_relocating(
             move |cx| {
                 let mut data = data;
                 data.relocate(Some(&source), cx.thread());
@@ -242,61 +181,31 @@ impl Scheduler {
 
     /// Submits a task to `destination` and relocates its data there.
     ///
-    /// The destination must be a worker returned by this runtime's
+    /// `destination` must be a worker from this runtime's
     /// [`RuntimeControl::workers`](crate::runtime::RuntimeControl::workers).
-    /// Before calling `f`, Arty relocates `data` from this scheduler's worker to
-    /// the destination.
+    /// Arty relocates `data` from this scheduler's worker to `destination` before
+    /// it calls `f`. During shutdown, or if `destination` is invalid, Arty rejects
+    /// the task.
     ///
-    /// The data and result must implement [`ThreadAware`] and `'static`.
-    /// The future must be `'static` and does not need to implement `Send`.
-    /// If you await the result on an Arty async worker, Arty relocates it from
-    /// `destination` to that worker.
-    /// Awaiting outside an Arty async worker does not relocate the result.
-    /// During shutdown, or if the destination is invalid, Arty rejects the task.
+    /// The data and the result must implement [`ThreadAware`] and be `'static`. The
+    /// future must be `'static` but need not be `Send`. If an Arty async worker
+    /// awaits the result, Arty relocates the result from `destination` to that
+    /// worker. Otherwise, Arty does not relocate it.
     ///
     /// # Examples
     ///
     /// ```
     /// # #[cfg(all(feature = "macros", feature = "rt"))]
     /// # #[arty::main]
-    /// # async fn main(
-    /// #     cx: arty::task::Context,
-    /// # ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    /// let destination = cx
-    ///     .control()
-    ///     .workers()
-    ///     .next()
-    ///     .ok_or_else(|| std::io::Error::other("runtime has no workers"))?;
+    /// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
+    /// let destination = cx.control().workers().next().unwrap();
     /// let task = cx
     ///     .scheduler()
-    ///     .spawn_at(&destination, cx.clone(), |worker| async move {
-    ///         worker.thread().id()
-    ///     });
+    ///     .spawn_at(&destination, (), |()| async { std::thread::current().id() });
     /// assert_eq!(task.await?, destination.id());
     /// # Ok(())
     /// # }
     /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
-    /// ```
-    ///
-    /// Every result must implement `ThreadAware`:
-    ///
-    /// ```compile_fail
-    /// use arty::runtime::Runtime;
-    ///
-    /// struct SendOnly;
-    ///
-    /// fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    ///     let runtime = Runtime::new()?;
-    ///     let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone())?;
-    ///     let destination = runtime.scheduler().block_on(async |cx| {
-    ///         cx.control()
-    ///             .workers()
-    ///             .next()
-    ///             .ok_or_else(|| std::io::Error::other("runtime has no workers"))
-    ///     })??;
-    ///     scheduler.spawn_at(&destination, (), |()| async { SendOnly });
-    ///     Ok(())
-    /// }
     /// ```
     #[track_caller]
     pub fn spawn_at<D, F, R>(&self, destination: &Thread, data: D, f: fn(D) -> F) -> JoinHandle<R>
@@ -308,46 +217,38 @@ impl Scheduler {
         if let Some(join_handle) = JoinHandle::try_from_shutdown(self.dispatcher.shutdown()) {
             return join_handle;
         }
-        let Some(worker_index) = self.resolve_worker_index(destination) else {
-            return JoinHandle::invalid_destination();
-        };
         let source = self.binding.thread.clone();
-        self.dispatcher.spawn_at_worker_relocating(
-            worker_index,
-            move |cx| {
-                let mut data = data;
-                data.relocate(Some(&source), cx.thread());
-                f(data)
-            },
-            TaskIdentity::from_location(Location::caller()),
-        )
+        let identity = TaskIdentity::from_location(Location::caller());
+        let future_factory = move |cx: Context| {
+            let mut data = data;
+            data.relocate(Some(&source), cx.thread());
+            f(data)
+        };
+        self.dispatcher.with_worker(destination, |worker| match worker {
+            Some(worker) => self.dispatcher.spawn_at_worker_relocating(worker, future_factory, identity),
+            None => JoinHandle::invalid_destination(),
+        })
     }
 
     /// Runs a function on a thread from a blocking pool.
     ///
-    /// Use this for synchronous I/O or blocking library calls.
-    /// These calls can prevent an async worker from running other tasks and
-    /// processing timers. The function runs on a separate pool thread.
-    /// A panic in this function returns an error through [`JoinHandle`].
-    /// It does not invoke the configured [`TaskPanic`](crate::runtime::hook::TaskPanic)
-    /// hook or stop the runtime.
-    /// The function and its result must implement `Send + 'static`.
+    /// Use it for synchronous I/O and other calls that can stop an async worker
+    /// from running tasks and timers. The function and its result must be
+    /// `Send + 'static`. The runtime's blocking pool runs the function. Configure it
+    /// with [`RuntimeBuilder::thread_pool`](crate::runtime::RuntimeBuilder::thread_pool).
+    /// Its limits suit blocking calls, not long computations on multiple processors.
     ///
-    /// Uses this scheduler's worker pool. Configure sharing and limits with
-    /// [`BlockingPoolPolicy`](crate::runtime::policy::BlockingPoolPolicy).
+    /// The [`JoinHandle`] reports a panic in the function. The panic does not invoke
+    /// the [`TaskPanic`](crate::runtime::hook::TaskPanic) hook or stop the runtime.
+    /// Shutdown rejects new functions and cancels queued ones. Running functions
+    /// cannot be interrupted and can finish.
     ///
-    /// Shutdown rejects new blocking functions and cancels queued ones before they start.
-    /// Functions that already run cannot be interrupted and can finish.
-    /// Pool limits are intended for blocking calls, not long-running computations on multiple processors.
-    ///
-    /// A blocking function must not synchronously poll a [`JoinHandle`] for another task in its
-    /// own pool. Direct attempts panic.
+    /// The function must not synchronously poll a [`JoinHandle`] of another task in
+    /// its pool. This panics in the blocking pool of a [`ThreadPool`](crate::runtime::ThreadPool).
     /// [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on)
-    /// also rejects calls from blocking functions before starting any task.
+    /// also returns an error when a blocking function calls it.
     ///
     /// # Examples
-    ///
-    /// Read a file without blocking the async worker:
     ///
     /// ```no_run
     /// # #[cfg(all(feature = "macros", feature = "rt"))]
@@ -359,7 +260,6 @@ impl Scheduler {
     ///     .scheduler()
     ///     .spawn_blocking(|| std::fs::read_to_string("settings.toml"))
     ///     .await??;
-    /// println!("{contents}");
     /// # Ok(())
     /// # }
     /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
@@ -372,13 +272,15 @@ impl Scheduler {
         B: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.dispatcher
-            .spawn_blocking(&self.binding.blocking_worker, body, TaskIdentity::from_location(Location::caller()))
+        self.binding
+            .worker
+            .blocking_worker
+            .spawn_blocking(body, TaskIdentity::from_location(Location::caller()))
     }
 
     #[cfg(test)]
-    pub(crate) fn blocking_worker(&self) -> &Arc<Worker> {
-        &self.binding.blocking_worker
+    pub(crate) fn blocking_worker(&self) -> &performables::arc::Arc<crate::runtime::worker::blocking::Worker> {
+        &self.binding.worker.blocking_worker
     }
 }
 
@@ -388,8 +290,8 @@ impl ThreadAware for Scheduler {
         if self.binding.thread == *destination {
             return;
         }
-        if let Some(index) = self.resolve_worker_index(destination) {
-            self.relocate_to_worker(destination, index);
+        if let Some(worker) = self.resolve_worker(destination) {
+            self.relocate_to_worker(destination, worker);
         }
     }
 }
@@ -399,6 +301,39 @@ impl AsRef<Self> for Scheduler {
         self
     }
 }
+
+/// Compile-time checks that [`Scheduler::spawn_anywhere`] and [`Scheduler::spawn_at`] reject
+/// results without `ThreadAware`.
+///
+/// ```compile_fail
+/// use arty::runtime::Runtime;
+///
+/// struct SendOnly;
+/// let runtime = Runtime::new().unwrap();
+/// let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
+/// scheduler.spawn_anywhere((), |()| async { SendOnly });
+/// ```
+///
+/// ```compile_fail
+/// use arty::runtime::Runtime;
+///
+/// struct SendOnly;
+///
+/// fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+///     let runtime = Runtime::new()?;
+///     let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone())?;
+///     let destination = runtime.scheduler().block_on(async |cx| {
+///         cx.control()
+///             .workers()
+///             .next()
+///             .ok_or_else(|| std::io::Error::other("runtime has no workers"))
+///     })??;
+///     scheduler.spawn_at(&destination, (), |()| async { SendOnly });
+///     Ok(())
+/// }
+/// ```
+#[cfg(doctest)]
+struct ResultsMustBeThreadAware;
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
@@ -412,7 +347,7 @@ mod tests {
     #[test]
     fn worker_execution_registers_the_current_scheduler() {
         let runtime = crate::runtime::Runtime::builder()
-            .workers(crate::runtime::policy::WorkersPolicy::exactly(1))
+            .thread_pool(crate::runtime::ThreadPool::new().async_workers(1))
             .build()
             .unwrap();
         let registered = runtime
@@ -443,7 +378,7 @@ mod tests {
         }
 
         let runtime = crate::runtime::Runtime::builder()
-            .workers(crate::runtime::policy::WorkersPolicy::exactly(1))
+            .thread_pool(crate::runtime::ThreadPool::new().async_workers(1))
             .build()
             .unwrap();
         let (started_tx, started_rx) = mpsc::channel();
