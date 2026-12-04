@@ -13,13 +13,9 @@ history.
 
 ### Examples
 
-- [EX1](#ex1) — Clarify that the router sends work to two actors on one Arty worker
 - [EX2](#ex2) — Move the focal actors before the supporting workers in the examples
-- [EX3](#ex3) — Show whether worker-pool actors run on distinct Arty workers
-- [EX4](#ex4) — Place the worker pool actors on distinct runtime workers
 - [EX6](#ex6) — Import channel types and constructors in the Enactor examples
 - [EX7](#ex7) — Alias the Arty task context in the Enactor examples
-- [EX9](#ex9) — Use a two-element array for the example router's workers
 - [EX10](#ex10) — Use the handler context to restart the supervised worker
 
 ### Style and structure
@@ -62,26 +58,6 @@ closes, and receiver drops.
 
 ## Examples
 
-<a id="ex1"></a>
-### EX1 — Clarify that the router sends work to two actors on one Arty worker
-
-**Area:** `enactor/examples/enactor_worker_pool.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784616207)
-
-Change the opening comment to say that the router takes turns sending work to
-two worker actors on the same Arty worker thread. Leave routing and placement
-unchanged. **References**: - Actor placement in
-crates/enactor/src/lib.rs:144-153 - Worker-pool example index in
-crates/enactor/src/lib.rs:243-244 - Default placement in
-crates/enactor/src/runtime.rs:137-148 and 327-344
-
-- `crates/enactor/examples/enactor_worker_pool.rs:4`
-- `crates/enactor/examples/enactor_worker_pool.rs:56-79`
-- `crates/enactor/examples/enactor_worker_pool.rs:58-79`
-- `crates/enactor/src/system.rs:172-195`
-- `crates/enactor/src/system.rs:322-330`
-- `crates/enactor/src/lib.rs:300-301`
-
 <a id="ex2"></a>
 ### EX2 — Move the focal actors before the supporting workers in the examples
 
@@ -97,35 +73,6 @@ roles](https://github.com/microsoft/oxidizer/pull/1023#pullrequestreview-6074429
 
 - `crates/enactor/examples/enactor_supervisor.rs:19-58`
 - `crates/enactor/examples/enactor_worker_pool.rs:12-54`
-
-<a id="ex3"></a>
-### EX3 — Show whether worker-pool actors run on distinct Arty workers
-
-**Area:** `enactor/examples/enactor_worker_pool.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784624124)
-
-If the example shows routing only, call them two worker actors on the same Arty
-worker. If it shows placement, choose distinct workers from
-`RuntimeControl::workers`, pass each to `ActorBuilder::thread`, and verify the
-actual thread IDs independently of the actor IDs.
-
-- `crates/enactor/examples/enactor_worker_pool.rs:4`
-- `crates/enactor/examples/enactor_worker_pool.rs:60-62`
-- `crates/enactor/src/lib.rs:151-160`
-
-<a id="ex4"></a>
-### EX4 — Place the worker pool actors on distinct runtime workers
-
-**Area:** `enactor/examples/enactor_worker_pool.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784627231)
-
-If the example is meant to show cross-worker routing, configure two Arty
-workers, select them from `RuntimeControl::workers`, and set a distinct thread
-for each actor with `ActorBuilder::thread`. If same-thread routing is
-intentional, describe the two values as actor instances on one worker.
-
-- `crates/enactor/examples/enactor_worker_pool.rs:4`
-- `crates/enactor/examples/enactor_worker_pool.rs:60-62`
 
 <a id="ex6"></a>
 ### EX6 — Import channel types and constructors in the Enactor examples
@@ -163,21 +110,6 @@ extend to macros.
 - `crates/enactor/examples/enactor_ping_pong.rs:26`
 - `crates/enactor/examples/enactor_supervisor.rs:72`
 - `crates/enactor/examples/enactor_worker_pool.rs:57`
-
-<a id="ex9"></a>
-### EX9 — Use a two-element array for the example router's workers
-
-**Area:** `enactor/examples/enactor_worker_pool.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784637460)
-
-Use `[ActorRef<WorkerMessage>; 2]` for the worker field and initialize it with
-an array literal. This keeps the example's two-worker round-robin behavior
-without adding a runtime check.
-
-- `crates/enactor/examples/enactor_worker_pool.rs:32-34`
-- `crates/enactor/examples/enactor_worker_pool.rs:33-43`
-- `crates/enactor/examples/enactor_worker_pool.rs:43`
-- `crates/enactor/examples/enactor_worker_pool.rs:60-65`
 
 <a id="ex10"></a>
 ### EX10 — Use the handler context to restart the supervised worker
