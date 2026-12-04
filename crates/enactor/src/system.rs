@@ -242,6 +242,9 @@ impl ActorSystem {
         self.dispatch_task(thread, capacity, stream, body, run_with::<M, F>)
     }
 
+    // Actor submissions pass through here; monitors join at spawn_internal_task.
+    // Each synchronous forwarding call must keep #[track_caller] until either
+    // Arty scheduler branch captures the location. See arty::task's source-location guide.
     #[track_caller]
     fn dispatch_task<M, B, Fut>(
         &self,

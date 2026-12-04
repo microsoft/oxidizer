@@ -6,6 +6,8 @@
 use arty::runtime::hook::{HookFn, TaskSpawn};
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox};
+use flume::{Receiver, unbounded};
+use futures::stream::empty;
 use thread_aware::unaware;
 
 struct Idle;
@@ -16,29 +18,34 @@ impl Actor for Idle {
     async fn handle(&mut self, (): (), _ctx: &mut Context<()>) {}
 }
 
-fn record_spawns(cx: &TaskContext) -> flume::Receiver<String> {
-    let (sender, receiver) = flume::unbounded();
+fn record_spawns(cx: &TaskContext) -> Receiver<String> {
+    let (sender, receiver) = unbounded();
     cx.control().on(HookFn::<TaskSpawn, _>::new(unaware(sender), |event, sender| {
         let _ = sender.clone().into_inner().send(format!("{event:?}"));
     }));
     receiver
 }
 
-fn assert_location(receiver: &flume::Receiver<String>, line: u32, column: u32) {
-    let events: Vec<_> = receiver.try_iter().collect();
-    assert_eq!(events.len(), 1, "{events:?}");
-    let location = events[0]
-        .split_once("location: Location { file: ")
+fn assert_location(receiver: &Receiver<String>, line: u32, column: u32) {
+    // Spawn hooks run before spawn returns, so a missing event is not a worker race.
+    let mut events = receiver.try_iter();
+    let event = events.next();
+    assert!(event.is_some(), "missing spawn event");
+    let extra = events.next();
+    assert!(extra.is_none(), "unexpected extra spawn event: {extra:?}");
+    let location = event
+        .as_deref()
+        .and_then(|event| event.split_once("location: Location { file: "))
         .and_then(|(_, location)| location.split_once(", line: "));
     let expected_file = format!("{:?}", file!());
-    assert_eq!(location.map(|(file, _)| file), Some(expected_file.as_str()), "{}", events[0]);
+    assert_eq!(location.map(|(file, _)| file), Some(expected_file.as_str()), "{event:?}");
     let coordinates = location.and_then(|(_, location)| location.split_once(", column: "));
     let actual_line = coordinates.map(|(line, _)| line.parse::<u32>());
-    assert_eq!(actual_line, Some(Ok(line)), "{}", events[0]);
+    assert_eq!(actual_line, Some(Ok(line)), "{event:?}");
     let actual_column = coordinates
         .and_then(|(_, column)| column.split_once(" }"))
         .map(|(column, _)| column.parse::<u32>());
-    assert_eq!(actual_column, Some(Ok(column)), "{}", events[0]);
+    assert_eq!(actual_column, Some(Ok(column)), "{event:?}");
 }
 
 #[track_caller]
@@ -82,14 +89,14 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
         actor.stop().await.unwrap();
         actor.exit().await;
 
-        let builder = system.builder().thread(worker.clone()).stream(futures::stream::empty());
+        let builder = system.builder().thread(worker.clone()).stream(empty());
         let line = line!() + 1;
         let actor = builder.spawn(Idle);
         assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
 
-        let builder = system.builder().thread(worker).stream(futures::stream::empty());
+        let builder = system.builder().thread(worker).stream(empty());
         let line = line!() + 1;
         let actor = builder.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
         assert_location(&locations, line, 29);

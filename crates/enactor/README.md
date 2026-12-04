@@ -171,9 +171,9 @@ spawned without a thread runs on the worker of its parent.
 
 Arty records the source location of each `spawn` or `spawn_with` call for
 the actor task, including calls through a builder or to another worker.
-The location appears in Arty’s task diagnostics, not an internal Enactor location.
+The debug output of [`TaskSpawn`][__link42] shows the
+spawn call site, not an internal Enactor line.
 Wrappers around these methods must use `#[track_caller]` to preserve their caller’s location.
-[`ActorSystem::monitor`][__link42] also passes its caller’s location to the monitor task.
 
 An actor value moves to its worker as it is: Enactor relocates only its own
 context. Create state that belongs to a worker, such as Arty I/O, on that
@@ -237,6 +237,7 @@ To wait for the end, use [`SpawnedActor::wait_for_completion`][__link49] or
 [`ActorSystem::monitor`][__link51] sends the [`ActorExit`][__link52] of one actor to another
 actor as a message. A supervisor actor uses it to start a new actor after a
 panic.
+The monitor task records the source location of the `monitor` call.
 
 ## Waits that never end
 
@@ -315,7 +316,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQba5se3u4ASkkbzvEtDBz1j4wbGCUr1wnuNMYbSG3q1KjVcrRhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbjhj9h304flwbFmDD5L8LArkb45QmBCUN0YsbqSKmCxGF9RFhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
  [__link0]: https://crates.io/crates/arty/0.7.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
@@ -353,7 +354,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link4]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor
  [__link40]: https://docs.rs/arty/0.7.0/arty/?search=runtime::RuntimeControl::workers
  [__link41]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::system
- [__link42]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem::monitor
+ [__link42]: https://docs.rs/arty/0.7.0/arty/?search=runtime::hook::TaskSpawn
  [__link43]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem
  [__link44]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::stop
  [__link45]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::stop
