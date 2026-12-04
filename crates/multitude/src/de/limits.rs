@@ -16,11 +16,11 @@ use serde::de::{DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess,
 
 use super::{DeserializationResource, LimitExceeded};
 
-mod deserialization_limits;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // Test-only fixture callbacks.
-#[path = "limits/gamma_survivor.rs"]
-mod gamma_survivor;
+#[path = "limits/boundary_tests.rs"]
+mod boundary_tests;
+mod deserialization_limits;
 #[cfg(test)]
 mod tests;
 

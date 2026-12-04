@@ -79,9 +79,9 @@ impl std::fmt::Debug for DispatchMode {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod dispatch_debug_tests {
     #[test]
-    fn gamma_survivor_single_dispatch_debug_preserves_variant_name() {
+    fn single_dispatch_debug_preserves_variant_name() {
         let mode = super::DispatchMode::single(super::TransportHandler::new(http_extensions::FakeHandler::from(
             http::StatusCode::OK,
         )));

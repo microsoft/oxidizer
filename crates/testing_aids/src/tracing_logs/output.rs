@@ -638,7 +638,7 @@ impl<W: Write> Write for LogWriter<W> {
 mod tests {
     #[test]
     #[serial_test::serial]
-    fn nov4_public_stdout_switch_obeys_both_injected_modes_even_in_a_mutation_runner() {
+    fn public_stdout_switch_obeys_both_injected_modes_even_in_a_mutation_runner() {
         for mode in [false, true] {
             crate::test_hooks::with_mode(mode, || {
                 let original = super::STDOUT_ENABLED.swap(false, super::Ordering::Relaxed);
@@ -651,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_log_writer_flush_forwards_the_in_memory_failure_instead_of_reporting_success() {
+    fn log_writer_flush_forwards_the_in_memory_failure_instead_of_reporting_success() {
         struct Fails(std::rc::Rc<std::cell::Cell<usize>>);
         impl std::io::Write for Fails {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -677,7 +677,7 @@ mod tests {
     }
     #[test]
     #[serial_test::serial]
-    fn nov4_public_stdout_switch_matches_the_current_mutation_mode_without_writing() {
+    fn public_stdout_switch_matches_the_current_mutation_mode_without_writing() {
         let original = super::STDOUT_ENABLED.swap(false, super::Ordering::Relaxed);
         let outcome = std::panic::catch_unwind(super::write_to_stdout);
         let enabled = super::STDOUT_ENABLED.swap(original, super::Ordering::Relaxed);
@@ -687,7 +687,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn nov4_mutation_stdout_mode_does_not_require_initialization_or_enable_output() {
+    fn mutation_stdout_mode_does_not_require_initialization_or_enable_output() {
         let initializer = super::Once::new();
         let original = super::STDOUT_ENABLED.swap(false, super::Ordering::Relaxed);
         let outcome = std::panic::catch_unwind(|| super::write_to_stdout_initialized(true, &initializer));
@@ -699,13 +699,11 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_uninitialized_stdout_and_file_modes_reject_before_publishing_or_writing() {
+    fn uninitialized_stdout_and_file_modes_reject_before_publishing_or_writing() {
         let initializer = super::Once::new();
         let before = super::STDOUT_ENABLED.load(super::Ordering::Relaxed);
         let stdout = std::panic::catch_unwind(|| super::write_to_stdout_initialized(false, &initializer)).unwrap_err();
-        let file = std::panic::catch_unwind(|| {
-            super::write_to_stdout_and_file_initialized("gamma_round2_must_not_be_written", false, &initializer)
-        });
+        let file = std::panic::catch_unwind(|| super::write_to_stdout_and_file_initialized("must_not_be_written", false, &initializer));
         let Err(file) = file else {
             panic!("uninitialized file output must be rejected before creating a guard");
         };
@@ -726,7 +724,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_workspace_search_checks_each_ancestor_for_the_exact_marker() {
+    fn workspace_search_checks_each_ancestor_for_the_exact_marker() {
         let root = std::path::PathBuf::from("workspace");
         let member = root.join("member");
         let nested = member.join("nested");
@@ -745,13 +743,13 @@ mod tests {
     #[test]
     #[serial_test::serial]
     #[should_panic(expected = "No Cargo workspace found in ancestors of the working directory")]
-    fn gamma_round2_workspace_search_reports_exhausted_ancestors() {
+    fn workspace_search_reports_exhausted_ancestors() {
         find_workspace_directory(std::path::PathBuf::from("workspace"), |_| false);
     }
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_log_directory_creation_is_conditional_and_receives_the_exact_path() {
+    fn log_directory_creation_is_conditional_and_receives_the_exact_path() {
         for present in [false, true] {
             let created = RefCell::new(Vec::new());
             let path = ensure_logs_directory(
@@ -780,13 +778,13 @@ mod tests {
     #[test]
     #[serial_test::serial]
     #[should_panic(expected = "owned creation failure")]
-    fn gamma_round2_log_directory_creation_propagates_the_injected_error() {
+    fn log_directory_creation_propagates_the_injected_error() {
         ensure_logs_directory("workspace", |_| false, |_| Err(io::Error::other("owned creation failure")));
     }
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_stdout_decision_enables_only_nonmutation_diagnostics() {
+    fn stdout_decision_enables_only_nonmutation_diagnostics() {
         let previous = STDOUT_ENABLED.swap(false, Ordering::AcqRel);
         write_to_stdout_mode(true);
         let mutation = STDOUT_ENABLED.load(Ordering::Acquire);
@@ -803,7 +801,7 @@ mod tests {
         miri,
         ignore = "native tests cover workspace discovery; controlled directory fixtures retain Miri coverage"
     )]
-    fn gamma_round2_workspace_and_log_paths_use_the_actual_workspace_root() {
+    fn workspace_and_log_paths_use_the_actual_workspace_root() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let root = manifest.parent().unwrap().parent().unwrap();
         assert_eq!(std::path::Path::new(&workspace_directory()), root);
@@ -816,7 +814,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_buffer_guard_drop_and_consumption_clear_the_published_flag() {
+    fn buffer_guard_drop_and_consumption_clear_the_published_flag() {
         assert!(!buffer_active());
         let previous = STDOUT_ENABLED.swap(false, Ordering::AcqRel);
         let guard = start_buffer_scope(|| false);
@@ -840,7 +838,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_round2_consumed_guard_drop_does_not_detach_a_replacement_buffer() {
+    fn consumed_guard_drop_does_not_detach_a_replacement_buffer() {
         let guard = write_to_stdout_and_buffer();
         // Model a consumed guard finishing Drop after a replacement scope has attached.
         drop(BufferGuard { buffer: None });
@@ -856,10 +854,10 @@ mod tests {
     #[test]
     #[serial_test::serial]
     #[cfg_attr(miri, ignore = "native tests cover file scopes; in-memory buffer ownership retains Miri coverage")]
-    fn gamma_round2_file_scope_preserves_active_output_and_detaches_all_published_state() {
+    fn file_scope_preserves_active_output_and_detaches_all_published_state() {
         assert!(!file_active());
         let previous_stdout = STDOUT_ENABLED.swap(false, Ordering::AcqRel);
-        let filename = format!("gamma_round2_owned_output_{}.log", std::process::id());
+        let filename = format!("owned_output_{}.log", std::process::id());
         let path = log_file(&filename);
         let guard = write_to_stdout_and_file_mode(&filename, false);
         let normal_stdout = STDOUT_ENABLED.load(Ordering::Acquire);
@@ -899,8 +897,8 @@ mod tests {
     #[serial_test::serial]
     #[should_panic(expected = "called `Result::unwrap()` on an `Err` value")]
     #[cfg_attr(miri, ignore = "native tests cover file creation errors; buffer output retains Miri coverage")]
-    fn gamma_round2_file_creation_error_is_reported_before_returning_a_guard() {
-        let missing = std::path::PathBuf::from(format!("gamma_round2_missing_parent_{}", std::process::id())).join("output.log");
+    fn file_creation_error_is_reported_before_returning_a_guard() {
+        let missing = std::path::PathBuf::from(format!("missing_parent_{}", std::process::id())).join("output.log");
         let missing = missing.to_str().unwrap();
         assert!(!std::path::Path::new(&log_file(missing)).parent().unwrap().exists());
         let _guard = start_log_file_scope(missing);
@@ -908,7 +906,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_survivor_buffer_commit_consumes_final_newline_and_partial_tail_exactly_once() {
+    fn buffer_commit_consumes_final_newline_and_partial_tail_exactly_once() {
         let (mut writer, buffer) = new_writer();
         writer.write_all(b"first\n\npartial").unwrap();
         writer.flush().unwrap();
@@ -922,7 +920,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_survivor_absent_buffer_discards_bytes_and_reports_full_write_length() {
+    fn absent_buffer_discards_bytes_and_reports_full_write_length() {
         let mut writer = BufferWriter {
             buffer: None,
             pending: b"stale".to_vec(),
@@ -940,7 +938,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn gamma_survivor_fake_file_guard_drop_never_requires_an_active_file() {
+    fn fake_file_guard_drop_never_requires_an_active_file() {
         assert!(LOG_FILE.lock().unwrap().is_none());
         let fake = FileGuard::fake();
         assert!(fake.fake);

@@ -482,10 +482,10 @@ mod tests {
     use crate::{HttpClient, HttpClientBuilder};
 
     #[test]
-    fn gamma_round2_name_is_forwarded_to_resilience_context() {
-        let builder = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default()).name("gamma_round2_pipeline");
+    fn name_is_forwarded_to_resilience_context() {
+        let builder = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default()).name("pipeline");
         let debug = format!("{:?}", builder.resilience_context);
-        assert!(debug.contains("name: \"gamma_round2_pipeline\""), "{debug}");
+        assert!(debug.contains("name: \"pipeline\""), "{debug}");
     }
 
     static_assertions::assert_impl_all!(HttpClientBuilder: Send, Sync, Clone);

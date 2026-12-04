@@ -1467,7 +1467,7 @@ impl<T: fmt::Display> fmt::Display for WatchRef<'_, T> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov4_ready_queue_wait_skips_registration_at_its_initial_readiness_check() {
+    fn ready_queue_wait_skips_registration_at_its_initial_readiness_check() {
         let (sender, _receiver) = super::bounded::<u32>(1);
         let mut waiting = std::pin::pin!(super::QueueWait::send(&sender.shared));
         crate::sync::effects::take();
@@ -1481,7 +1481,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_closed_watch_changed_skips_shard_registration_at_its_initial_check() {
+    fn closed_watch_changed_skips_shard_registration_at_its_initial_check() {
         let (sender, receiver) = super::watch(7_u32);
         drop(sender);
         let mut waiting = std::pin::pin!(super::WatchChanged {
@@ -1526,15 +1526,15 @@ mod tests {
     fn blocking_send_records_contention_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedEventKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         let (sender, receiver) = bounded(1);
         sender.try_send(7).unwrap();
-        let before = crate::gamma_round2_telemetry::recorded_test_events(RecordedEventKind::ChannelSendContention);
+        let before = crate::telemetry_test_util::recorded_test_events(RecordedEventKind::ChannelSendContention);
 
         sender
             .send_with(11, |value| {
                 assert_eq!(
-                    crate::gamma_round2_telemetry::recorded_test_events(RecordedEventKind::ChannelSendContention),
+                    crate::telemetry_test_util::recorded_test_events(RecordedEventKind::ChannelSendContention),
                     before + 1
                 );
                 assert_eq!(receiver.try_recv().unwrap(), 7);
@@ -1593,16 +1593,16 @@ mod tests {
 
     #[test]
     #[cfg(feature = "seismograph")]
-    fn gamma_round2_synchronous_watch_records_contention_before_the_native_wait_without_double_counting() {
+    fn synchronous_watch_records_contention_before_the_native_wait_without_double_counting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         let (sender, receiver) = watch(23);
-        let before = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention);
+        let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention);
         receiver
             .changed_before_wait(|| {
                 assert_eq!(
-                    crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention),
+                    crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention),
                     before + 1
                 );
                 sender.send_replace(31);
@@ -1610,24 +1610,24 @@ mod tests {
             .unwrap();
         assert_eq!(*receiver.borrow(), 31);
         assert_eq!(
-            crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention),
+            crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention),
             before + 1
         );
     }
 
     #[test]
     #[cfg(feature = "seismograph")]
-    fn gamma_round2_channel_retries_record_contention_once_after_readiness_is_stolen() {
+    fn channel_retries_record_contention_once_after_readiness_is_stolen() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         let hook = |callback| Waker::from(Arc::new(DropHook(std::sync::Mutex::new(Some(callback)))));
         {
             let (sender, receiver) = bounded(1);
             sender.try_send(7).unwrap();
             let filler = sender.clone();
             let waker = hook(Box::new(move || filler.try_send(99).unwrap()));
-            let before = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelSendContention);
+            let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelSendContention);
             let mut future = Box::pin(sender.send_async(11));
             assert!(future.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
             drop(waker);
@@ -1635,7 +1635,7 @@ mod tests {
             assert_eq!(sender.shared.state().values.pop_front(), Some(7));
             assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelSendContention),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelSendContention),
                 before + 1
             );
             assert_eq!(receiver.try_recv().unwrap(), 99);
@@ -1649,14 +1649,14 @@ mod tests {
             let (sender, receiver) = bounded(1);
             let stealer = receiver.clone();
             let waker = hook(Box::new(move || assert_eq!(stealer.try_recv().unwrap(), 17)));
-            let before = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention);
+            let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention);
             let mut future = Box::pin(receiver.recv_async());
             assert!(future.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
             drop(waker);
             sender.shared.state().values.push_back(17);
             assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention),
                 before + 1
             );
             sender.try_send(19).unwrap();
@@ -1670,7 +1670,7 @@ mod tests {
             let receiver = Arc::new(receiver);
             let stealer = Arc::clone(&receiver);
             let waker = hook(Box::new(move || drop(stealer.borrow_and_update())));
-            let before = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention);
+            let before = crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention);
             let mut future = Box::pin(receiver.changed_async());
             assert!(future.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
             drop(waker);
@@ -1678,7 +1678,7 @@ mod tests {
             sender.shared.status.0.fetch_add(super::WATCH_CHANGED, Ordering::Release);
             assert!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::ChannelReceiveContention),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention),
                 before + 1
             );
             sender.send_replace(31);
@@ -1691,7 +1691,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_cancelled_dequeued_waiter_does_not_handoff_without_readiness() {
+    fn cancelled_dequeued_waiter_does_not_handoff_without_readiness() {
         let (sender, receiver) = bounded(1);
         sender.try_send(7).unwrap();
         let counter = Arc::new(WakeCounter::default());
@@ -1708,7 +1708,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_last_receiver_publishes_the_closed_bit() {
+    fn last_receiver_publishes_the_closed_bit() {
         let (sender, receiver) = super::bounded::<u32>(1);
         drop(receiver);
         let state = sender.shared.state();
@@ -1718,7 +1718,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_ready_queue_wait_does_not_materialize_waiter_storage() {
+    fn ready_queue_wait_does_not_materialize_waiter_storage() {
         let (sender, _receiver) = super::bounded::<u32>(1);
         let before = format!("{:?}", sender.shared.send_waiters);
         let mut wait = super::QueueWait::send(&sender.shared);
@@ -1731,7 +1731,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_ready_watch_wait_does_not_materialize_registration_slots() {
+    fn ready_watch_wait_does_not_materialize_registration_slots() {
         let (sender, receiver) = super::watch(1);
         sender.send_replace(2);
         let before = format!("{:?}", receiver.shared.receiver_waiters);
@@ -1750,7 +1750,7 @@ mod tests {
     use std::pin::Pin;
 
     #[test]
-    fn gamma_round2_oneshot_contention_is_marked_by_poll_and_try_recv() {
+    fn oneshot_contention_is_marked_by_poll_and_try_recv() {
         let (_sender, mut receiver) = super::oneshot::<u32>();
         let mut context = Context::from_waker(Waker::noop());
         assert!(Pin::new(&mut receiver).poll(&mut context).is_pending());
@@ -1763,7 +1763,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_oneshot_terminal_paths_unlink_a_still_queued_registration() {
+    fn oneshot_terminal_paths_unlink_a_still_queued_registration() {
         for sent in [false, true] {
             let (_sender, mut receiver) = super::oneshot::<u32>();
             assert!(Pin::new(&mut receiver).poll(&mut Context::from_waker(Waker::noop())).is_pending());
@@ -1789,7 +1789,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_ready_queue_registration_releases_waiter_before_wait_drop() {
+    fn ready_queue_registration_releases_waiter_before_wait_drop() {
         for receiving in [false, true] {
             let (sender, receiver) = super::bounded::<u32>(1);
             let mut wait = if receiving {
@@ -1815,7 +1815,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_ready_oneshot_registration_releases_waiter_before_receiver_drop() {
+    fn ready_oneshot_registration_releases_waiter_before_receiver_drop() {
         for sent in [false, true] {
             let (sender, mut receiver) = super::oneshot::<u32>();
             let observer = std::sync::Arc::new(super::Waiter::new());
@@ -1838,7 +1838,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_oneshot_terminal_receive_marks_shared_receiver_dead_before_future_drop() {
+    fn oneshot_terminal_receive_marks_shared_receiver_dead_before_future_drop() {
         use std::future::Future;
         use std::pin::Pin;
         use std::task::{Context, Waker};

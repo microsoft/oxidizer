@@ -425,7 +425,7 @@ impl EagerWaitQueue {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn nov4_blocking_poll_dispatches_exactly_one_injected_park_per_pending_result() {
+    fn blocking_poll_dispatches_exactly_one_injected_park_per_pending_result() {
         let parks = std::rc::Rc::new(std::cell::Cell::new(0));
         let observed = std::rc::Rc::clone(&parks);
         crate::sync::effects::with_park(
@@ -447,14 +447,14 @@ mod tests {
         assert_eq!(parks.get(), 1);
     }
     #[test]
-    fn nov4_empty_eager_queue_skips_locking_at_the_wake_one_hint() {
+    fn empty_eager_queue_skips_locking_at_the_wake_one_hint() {
         let queue = super::EagerWaitQueue::new();
         crate::sync::effects::take();
         queue.wake_one();
         assert_eq!(crate::sync::effects::take().locks, 0);
     }
     #[test]
-    fn nov4_ready_recheck_of_one_waiter_preserves_the_other_waiters_wake_hint() {
+    fn ready_recheck_of_one_waiter_preserves_the_other_waiters_wake_hint() {
         let queue = super::EagerWaitQueue::new();
         let first = Arc::new(Waiter::new());
         let ready = Arc::new(Waiter::new());
@@ -474,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_park_budget_reserves_exactly_one_infinite_timeout_sentinel() {
+    fn park_budget_reserves_exactly_one_infinite_timeout_sentinel() {
         let infinite = super::Timeout::new(std::time::Duration::MAX);
         assert_eq!(
             infinite.remaining_after(std::time::Duration::ZERO),
@@ -489,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_cancel_distinguishes_membership_and_clears_the_empty_queue_flag() {
+    fn cancel_distinguishes_membership_and_clears_the_empty_queue_flag() {
         let queue = super::EagerWaitQueue::new();
         let first = Arc::new(Waiter::new());
         let absent = Arc::new(Waiter::new());
@@ -505,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_ready_recheck_clears_previously_enqueued_waiter_membership() {
+    fn ready_recheck_clears_previously_enqueued_waiter_membership() {
         let queue = super::EagerWaitQueue::new();
         let waiter = std::sync::Arc::new(super::Waiter::new());
         waiter.register(std::task::Waker::noop());
@@ -539,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_wait_queue_cancellation_and_draining_reset_registration_metadata() {
+    fn wait_queue_cancellation_and_draining_reset_registration_metadata() {
         let queue = super::EagerWaitQueue::new();
         let first = Arc::new(Waiter::new());
         let second = Arc::new(Waiter::new());

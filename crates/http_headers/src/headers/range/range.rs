@@ -1045,7 +1045,7 @@ fn valid_extension_payload(bytes: &[u8]) -> bool {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_word_range_scanner_preserves_prefix_lengths_and_rejects_inversions() {
+    fn word_range_scanner_preserves_prefix_lengths_and_rejects_inversions() {
         for (wire, expected) in [
             (b"1-1,\0\0\0\0".as_slice(), Some(3)),
             (b"12-34,\0\0", Some(5)),

@@ -618,7 +618,7 @@ static OUTSIDE_RANGE_MESSAGE: &str =
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_round2_explicit_auto_advance_overrides_the_configured_increment() {
+    fn explicit_auto_advance_overrides_the_configured_increment() {
         let mut state = super::State {
             auto_advance: std::time::Duration::from_millis(3),
             ..super::State::default()
@@ -635,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_delay_and_periodic_timer_complete_at_a_deadline_before_driver_dispatch() {
+    fn delay_and_periodic_timer_complete_at_a_deadline_before_driver_dispatch() {
         use std::pin::pin;
         use std::task::{Context, Waker};
         use std::time::Duration;
@@ -662,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_exact_delay_deadline_does_not_clone_a_replacement_waker() {
+    fn exact_delay_deadline_does_not_clone_a_replacement_waker() {
         use std::pin::Pin;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::task::{Context, RawWaker, RawWakerVTable, Waker};
@@ -695,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn nov4_exact_periodic_deadline_uses_the_first_precise_observation() {
+    fn exact_periodic_deadline_uses_the_first_precise_observation() {
         use std::pin::pin;
         use std::task::{Context, Poll, Waker};
         use std::time::Duration;

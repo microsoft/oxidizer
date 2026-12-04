@@ -120,7 +120,7 @@ trait Materializer<T: ?Sized>: Send + Sync {
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod relocation_tests {
     use super::*;
 
     #[derive(Clone, Default)]
@@ -137,7 +137,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_unrecorded_factory_forwards_the_supplied_source() {
+    fn unrecorded_factory_forwards_the_supplied_source() {
         let (source, destination) = thread_aware::Relocator::between_threads().relocate(&mut ());
         let (current, factory) = Factory::from_data(Probe::default(), std::convert::identity);
         assert!(factory.source.is_none());

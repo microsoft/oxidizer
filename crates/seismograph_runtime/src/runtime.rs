@@ -603,7 +603,7 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
-    fn november_duration_nanos_preserves_the_full_timestamp_range_without_a_clock() {
+    fn duration_nanos_preserves_the_full_timestamp_range_without_a_clock() {
         for (finished, started, expected) in [(0, 0, 0), (0, u64::MAX, 0), (u64::MAX, 0, u64::MAX), (u64::MAX, 1, u64::MAX - 1)] {
             assert_eq!(
                 duration_nanos(EventTimestamp::from_ticks(finished), EventTimestamp::from_ticks(started)),
@@ -613,7 +613,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn november_stopping_records_the_successful_transition_not_a_later_repeated_call() {
+    fn stopping_records_the_successful_transition_not_a_later_repeated_call() {
         let state = AtomicU8::new(RuntimeState::Running.wire_value());
         let recorded = std::cell::Cell::new(0);
         stopping_with(&state, || {
@@ -629,7 +629,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gamma_round2_source_encoding_preserves_exact_length_allocation_and_encoder_errors() {
+    fn source_encoding_preserves_exact_length_allocation_and_encoder_errors() {
         let snapshot = Snapshot::default();
         let error = encode_source_with(
             &snapshot,
@@ -679,7 +679,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gamma_survivor_worker_snapshot_preserves_absent_and_present_thread_identity() {
+    fn worker_snapshot_preserves_absent_and_present_thread_identity() {
         let worker = WorkerControl {
             id: WorkerId::from_raw(13).unwrap(),
             role: WorkerRole::Core,
@@ -698,7 +698,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gamma_survivor_identity_counter_advances_once_without_wrapping() {
+    fn identity_counter_advances_once_without_wrapping() {
         let counter = AtomicU64::new(13);
         assert_eq!(next_id(&counter).get(), 13);
         assert_eq!(next_id(&counter).get(), 14);
@@ -717,7 +717,7 @@ pub(crate) mod tests {
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn gamma_round2_retirement_uses_exact_frozen_boundaries_and_is_idempotent() {
+    fn retirement_uses_exact_frozen_boundaries_and_is_idempotent() {
         let _test = test_lock();
         for (at, expected) in [(0, 1), (1, 1), (37, 37)] {
             let runtime = Runtime::builder("retirement-boundaries").build();

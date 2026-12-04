@@ -34,8 +34,8 @@ use crate::AllocError;
 use crate::sync_fence::fence;
 
 #[cfg(test)]
-#[path = "gamma_survivor_chunk.rs"]
-mod gamma_survivor;
+#[path = "chunk_lifecycle_tests.rs"]
+mod chunk_lifecycle_tests;
 
 /// A bump-allocation chunk whose allocations can outlive the arena.
 ///
@@ -70,7 +70,7 @@ fn credited_refcount(previous: usize, additional: usize) -> Option<usize> {
 }
 
 #[test]
-fn gamma_round2_refcount_credit_accepts_the_exact_maximum_and_rejects_overflow() {
+fn refcount_credit_accepts_the_exact_maximum_and_rejects_overflow() {
     assert_eq!(credited_refcount(1, 0), Some(1));
     assert_eq!(credited_refcount(1, 7), Some(8));
     assert_eq!(credited_refcount(usize::MAX - 7, 7), Some(usize::MAX));
@@ -654,7 +654,7 @@ mod tests {
 
     // The test configuration turns pre-credit overflow into a panic.
     #[test]
-    fn gamma_nov4_precredit_accepts_the_exact_maximum_through_its_overflow_check() {
+    fn precredit_accepts_the_exact_maximum_through_its_overflow_check() {
         let chunk = Chunk::<Global>::allocate(Arc::new(Global), Weak::new(), 64).expect("a 64-byte test chunk must fit");
         // SAFETY: This test owns the fresh chunk's only reference.
         let header = unsafe { chunk.as_ref() };
