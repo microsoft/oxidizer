@@ -10,9 +10,7 @@ history.
 
 - [T1](#t1) — Add bounded sequence fuzzing for inbox lifecycle transitions
 - [T2](#t2) — Add bounded sequence fuzzing for channel receive registration
-- [T8](#t8) — Remove the unequal-hash assertion for distinct actor handles
 - [T9](#t9) — Stop testing undocumented Debug text
-- [T10](#t10) — Remove the retained-handle future-size equality test
 - [T11](#t11) — Test eager and unbounded queue behavior through the public contract
 - [T12](#t12) — Check that the lazy first send allocates without requiring one allocator call
 - [T13](#t13) — Make poll_recv tests independent of wait-queue selection order
@@ -112,24 +110,6 @@ closes, and receiver drops.
 - `crates/performables/tests/channel.rs:367-457`
 - `crates/performables/tests/loom_sync_primitives.rs:1202-1288`
 
-<a id="t8"></a>
-### T8 — Remove the unequal-hash assertion for distinct actor handles
-
-**Area:** `enactor/tests/basic.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784614348)
-
-Remove the unequal-hash assertion and rename the test to describe the
-distinct-handle equality and equal-clone hash checks that remain. Keep the
-existing set test. **References**: - [ActorRef equality and hashing
-contract](https://github.com/microsoft/oxidizer/blob/dbc811d388287a4be79ddf788b88651b94405317/crates/enactor/src/actor/actor_ref.rs#L113-L117)
-- ActorRef hash implementation at crates/enactor/src/actor/actor_ref.rs:162-165
-- [Rust Hash and Eq
-contract](https://doc.rust-lang.org/std/hash/trait.Hash.html#hash-and-eq)
-
-- `crates/enactor/tests/basic.rs:282-291`
-- `crates/enactor/tests/basic.rs:291`
-- `crates/enactor/tests/basic.rs:302-314`
-
 <a id="t9"></a>
 ### T9 — Stop testing undocumented Debug text
 
@@ -144,20 +124,6 @@ compile-time trait check.
 
 - `crates/enactor/tests/pinning.rs:93-101`
 - `crates/enactor/tests/lifecycle.rs:400-403`
-
-<a id="t10"></a>
-### T10 — Remove the retained-handle future-size equality test
-
-**Area:** `enactor/tests/basic.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784614793)
-
-Remove `retained_handle_futures_match_actor_ref_sizes` and its `future_size`
-helper from the behavior suite. Keep the forwarding and laziness tests. If the
-overhead merits a performance guarantee, measure it separately.
-
-- `crates/enactor/tests/basic.rs:173-175`
-- `crates/enactor/tests/basic.rs:201-239`
-- `crates/enactor/src/spawn.rs:134-258`
 
 <a id="t11"></a>
 ### T11 — Test eager and unbounded queue behavior through the public contract

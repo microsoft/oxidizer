@@ -170,10 +170,6 @@ async fn ask_takes_a_closure_that_captures_data(cx: arty::task::Context) {
     acked.await.unwrap();
 }
 
-fn future_size<A: 'static, F>(_: impl FnOnce(&'static A) -> F) -> usize {
-    size_of::<F>()
-}
-
 /// A message type with no `Debug` impl.
 struct Opaque;
 
@@ -196,47 +192,6 @@ async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
     assert_eq!(ctx, format!("Context {{ id: {id:?}, .. }}"));
     assert_eq!(inbox, "Inbox { state: Running, .. }");
     assert_eq!(format!("{:?}", Reply::<Opaque>::channel().0), "Reply { .. }");
-}
-
-#[test]
-fn retained_handle_futures_match_actor_ref_sizes() {
-    type Payload = [u8; 1024];
-    type Request = (Payload, Reply<()>);
-
-    for (method, reference, retained) in [
-        (
-            "tell",
-            future_size(|actor: &'static ActorRef<Payload>| actor.tell([0; 1024])),
-            future_size(|actor: &'static SpawnedActor<Payload>| actor.tell([0; 1024])),
-        ),
-        (
-            "tell_owned",
-            future_size(|actor: &'static ActorRef<Payload>| actor.tell_owned([0; 1024])),
-            future_size(|actor: &'static SpawnedActor<Payload>| actor.tell_owned([0; 1024])),
-        ),
-        (
-            "ask",
-            future_size(|actor: &'static ActorRef<Reply<()>>| actor.ask(std::convert::identity)),
-            future_size(|actor: &'static SpawnedActor<Reply<()>>| actor.ask(std::convert::identity)),
-        ),
-        (
-            "ask_with",
-            future_size(|actor: &'static ActorRef<Request>| actor.ask_with([0; 1024], |payload, reply| (payload, reply))),
-            future_size(|actor: &'static SpawnedActor<Request>| actor.ask_with([0; 1024], |payload, reply| (payload, reply))),
-        ),
-        (
-            "stop",
-            future_size(|actor: &'static ActorRef<Payload>| actor.stop()),
-            future_size(|actor: &'static SpawnedActor<Payload>| actor.stop()),
-        ),
-        (
-            "drain",
-            future_size(|actor: &'static ActorRef<Payload>| actor.drain()),
-            future_size(|actor: &'static SpawnedActor<Payload>| actor.drain()),
-        ),
-    ] {
-        assert_eq!(retained, reference, "{method} must not add another future state machine");
-    }
 }
 
 #[arty::test]
@@ -280,15 +235,14 @@ async fn clones_of_a_handle_are_equal(cx: arty::task::Context) {
 }
 
 #[arty::test]
-async fn handles_of_different_actors_are_not_equal_and_hash_differently(cx: arty::task::Context) {
+async fn handles_of_different_actors_are_not_equal_and_clones_hash_alike(cx: arty::task::Context) {
     let system = ActorSystem::new(&cx);
     let first: ActorRef<Identify> = system.spawn(IdActor);
     let second: ActorRef<Identify> = system.spawn(IdActor);
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
 
-    assert_ne!(first, second);
     assert_eq!(hasher.hash_one(&first), hasher.hash_one(first.clone()));
-    assert_ne!(hasher.hash_one(&first), hasher.hash_one(&second));
+    assert_ne!(first, second);
 }
 
 #[arty::test]
