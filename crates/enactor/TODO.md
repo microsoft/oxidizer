@@ -82,7 +82,6 @@ history.
 
 ### Style and structure
 
-- [S15](#s15) — Import the Reply channel transport symbols at module scope
 - [S16](#s16) — Import shutdown test dependencies explicitly
 - [S17](#s17) — Import oneshot gate types in Enactor integration tests
 - [S18](#s18) — Import the standard-library names used by the new tests
@@ -1115,23 +1114,6 @@ intended context API.
 - `crates/enactor/src/actor/context.rs:131-162`
 
 ## Style and structure
-
-<a id="s15"></a>
-### S15 — Import the Reply channel transport symbols at module scope
-
-**Area:** `enactor/src/reply.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784632411)
-
-Import `Sender`, `Receiver`, `SendError`, and the channel constructor from
-`oneshot` at module scope, then use the short imported names throughout
-`Reply<T>`. Use a constructor alias such as `reply_channel` if that makes the
-call distinct from `Reply::channel`. Preserve the existing field, parameter,
-return, and error types and their public identities. This is an
-import-organization change only.
-
-- `crates/enactor/src/reply.rs:36`
-- `crates/enactor/src/reply.rs:69-70`
-- `crates/enactor/src/reply.rs:81`
 
 <a id="s16"></a>
 ### S16 — Import shutdown test dependencies explicitly

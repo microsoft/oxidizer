@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+use oneshot::{Receiver, SendError, Sender, channel as reply_channel};
+
 /// Sends one answer back to the caller of an ask.
 ///
 /// An ask variant of a message enum ends with a `Reply<T>` field. The caller
@@ -33,7 +35,7 @@ use std::fmt;
 ///     }
 /// }
 /// ```
-pub struct Reply<T>(oneshot::Sender<T>);
+pub struct Reply<T>(Sender<T>);
 
 /// Prints no value, so the answer type needs no `Debug` impl.
 impl<T> fmt::Debug for Reply<T> {
@@ -66,8 +68,8 @@ impl<T> Reply<T> {
     /// }
     /// ```
     #[must_use]
-    pub fn channel() -> (Self, oneshot::Receiver<T>) {
-        let (tx, rx) = oneshot::channel();
+    pub fn channel() -> (Self, Receiver<T>) {
+        let (tx, rx) = reply_channel();
         (Self(tx), rx)
     }
 
@@ -78,7 +80,7 @@ impl<T> Reply<T> {
     /// Returns the value inside [`oneshot::SendError`] if the caller no longer
     /// waits, for example because its ask timed out. Most handlers ignore this
     /// error.
-    pub fn send(self, value: T) -> Result<(), oneshot::SendError<T>> {
+    pub fn send(self, value: T) -> Result<(), SendError<T>> {
         self.0.send(value)
     }
 }
