@@ -412,9 +412,11 @@ fn poll_recv_waits_again_after_each_value() {
 #[test]
 fn poll_recv_takes_a_value_that_arrives_while_it_registers() {
     let (sender, mut receiver) = bounded(1);
-    let hook_sender = sender.clone();
     // A registration clones the waker, and this clone sends a value.
-    let waker = clone_hook_waker(move || hook_sender.try_send(7).unwrap());
+    let waker = clone_hook_waker({
+        let sender = sender.clone();
+        move || sender.try_send(7).unwrap()
+    });
 
     assert_eq!(receiver.poll_recv(&mut Context::from_waker(&waker)), Poll::Ready(Ok(7)));
 
@@ -428,59 +430,104 @@ fn poll_recv_takes_a_value_that_arrives_while_it_registers() {
     assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(8)));
 }
 
+/// A receiver that waits with a waker that counts its wake-ups.
+struct Waiting {
+    receiver: Receiver<u32>,
+    counter: Arc<WakeCounter>,
+    waker: Waker,
+}
+
+impl Waiting {
+    /// Polls `receiver` with a new counting waker. The channel must be empty.
+    fn start(mut receiver: Receiver<u32>) -> Self {
+        let counter = Arc::new(WakeCounter::default());
+        let waker = test_waker(&counter);
+        assert!(receiver.poll_recv(&mut Context::from_waker(&waker)).is_pending());
+        Self { receiver, counter, waker }
+    }
+
+    fn poll(&mut self) -> Poll<Result<u32, performables::Error>> {
+        self.receiver.poll_recv(&mut Context::from_waker(&self.waker))
+    }
+
+    fn wakes(&self) -> usize {
+        self.counter.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Returns the waiting receiver that a send woke, and then the other one.
+///
+/// The channel can wake either receiver, so the tests take their roles from
+/// the wake-up instead of from the order in which the receivers started.
+fn split_by_wake([first, second]: [Waiting; 2]) -> (Waiting, Waiting) {
+    match (first.wakes(), second.wakes()) {
+        (1, 0) => (first, second),
+        (0, 1) => (second, first),
+        wakes => panic!("a send must wake exactly one waiting receiver, but the wake counts are {wakes:?}"),
+    }
+}
+
 #[test]
 fn poll_recv_takes_back_its_registration_when_it_gets_a_value_without_a_wake_up() {
-    let (sender, mut first) = bounded(2);
-    let mut second = first.clone();
-    let first_counter = Arc::new(WakeCounter::default());
-    let first_waker = test_waker(&first_counter);
-    let mut first_context = Context::from_waker(&first_waker);
-    let second_counter = Arc::new(WakeCounter::default());
-    let second_waker = test_waker(&second_counter);
-    let mut second_context = Context::from_waker(&second_waker);
-    // `second` waits first, so the next send wakes it, not `first`.
-    assert!(second.poll_recv(&mut second_context).is_pending());
-    assert!(first.poll_recv(&mut first_context).is_pending());
+    let (sender, receiver) = bounded(2);
+    let waiting = [Waiting::start(receiver.clone()), Waiting::start(receiver)];
     sender.try_send(1).unwrap();
+    let (mut woken, mut other) = split_by_wake(waiting);
 
-    // `first` takes the value before `second` runs, and stops waiting.
-    assert_eq!(first.poll_recv(&mut first_context), Poll::Ready(Ok(1)));
-    assert!(second.poll_recv(&mut second_context).is_pending());
+    // The receiver that was not woken takes the value, and stops waiting.
+    assert_eq!(other.poll(), Poll::Ready(Ok(1)));
+    assert!(woken.poll().is_pending());
     sender.try_send(2).unwrap();
 
-    assert_eq!(
-        (first_counter.0.load(Ordering::Relaxed), second_counter.0.load(Ordering::Relaxed)),
-        (0, 2)
-    );
-    assert_eq!(second.poll_recv(&mut second_context), Poll::Ready(Ok(2)));
+    assert_eq!((woken.wakes(), other.wakes()), (2, 0));
+    assert_eq!(woken.poll(), Poll::Ready(Ok(2)));
 }
 
 #[test]
 fn dropping_a_receiver_passes_on_only_a_wake_up_that_it_did_not_use() {
-    let (sender, mut first) = bounded(1);
-    let mut second = first.clone();
-    let mut noop_context = Context::from_waker(Waker::noop());
-    let counter = Arc::new(WakeCounter::default());
-    let waker = test_waker(&counter);
-    let mut second_context = Context::from_waker(&waker);
-    assert!(first.poll_recv(&mut noop_context).is_pending());
-    assert!(second.poll_recv(&mut second_context).is_pending());
+    let (sender, receiver) = bounded(1);
+    let waiting = [Waiting::start(receiver.clone()), Waiting::start(receiver)];
     sender.try_send(1).unwrap();
+    let (woken, mut other) = split_by_wake(waiting);
 
-    // The send woke `first`, which drops without taking the value.
-    drop(first);
-    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
-    assert_eq!(second.poll_recv(&mut second_context), Poll::Ready(Ok(1)));
+    // The woken receiver drops without taking the value, so the other one wakes.
+    drop(woken);
+    assert_eq!(other.wakes(), 1);
+    assert_eq!(other.poll(), Poll::Ready(Ok(1)));
 
-    let mut third = second.clone();
-    assert!(third.poll_recv(&mut noop_context).is_pending());
-    assert!(second.poll_recv(&mut second_context).is_pending());
+    let waiting = [Waiting::start(other.receiver.clone()), Waiting::start(other.receiver)];
     sender.try_send(2).unwrap();
+    let (mut woken, other) = split_by_wake(waiting);
 
-    // The send woke `third`, which takes the value before it drops.
-    assert_eq!(third.poll_recv(&mut noop_context), Poll::Ready(Ok(2)));
-    drop(third);
-    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    // The woken receiver takes the value before it drops, so the other one does not wake.
+    assert_eq!(woken.poll(), Poll::Ready(Ok(2)));
+    drop(woken);
+    assert_eq!(other.wakes(), 0);
+}
+
+#[test]
+fn poll_recv_with_a_new_waker_gets_a_value_that_another_thread_sends_meanwhile() {
+    let (sender, receiver) = bounded(1);
+    let mut waiting = Waiting::start(receiver);
+    let new_counter = Arc::new(WakeCounter::default());
+    // The end of the thread must not close the channel, because a close would
+    // also wake the receiver.
+    let _keep_open = sender.clone();
+    let sending = std::thread::spawn(move || sender.try_send(7).unwrap());
+
+    // The send can come before, during, or after this poll replaces the waker.
+    let polled = waiting.receiver.poll_recv(&mut Context::from_waker(&test_waker(&new_counter)));
+    join_with_timeout(sending);
+    let woke = waiting.wakes() + new_counter.0.load(Ordering::Relaxed) > 0;
+
+    match polled {
+        Poll::Ready(value) => assert_eq!(value, Ok(7)),
+        Poll::Pending => {
+            // Either waker may get the wake-up, but one of them must.
+            assert!(woke, "a poll that waits must leave a wake-up for the sent value");
+            assert_eq!(waiting.poll(), Poll::Ready(Ok(7)));
+        }
+    }
 }
 
 /// A waker that panics when its last handle drops.

@@ -10,9 +10,6 @@ history.
 
 - [T1](#t1) — Add bounded sequence fuzzing for inbox lifecycle transitions
 - [T2](#t2) — Add bounded sequence fuzzing for channel receive registration
-- [T13](#t13) — Make poll_recv tests independent of wait-queue selection order
-- [T14](#t14) — Add cross-thread coverage for waker replacement during send
-- [T20](#t20) — Keep channel endpoint clones next to their closures
 
 ### Documentation
 
@@ -93,59 +90,6 @@ closes, and receiver drops.
 - `crates/performables/src/sync/channel.rs:482-523`
 - `crates/performables/tests/channel.rs:367-457`
 - `crates/performables/tests/loom_sync_primitives.rs:1202-1288`
-
-<a id="t13"></a>
-### T13 — Make poll_recv tests independent of wait-queue selection order
-
-**Area:** `performables/tests/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784615574)
-
-Record wake-ups for both receivers and choose each test role from the receiver
-that was actually woken. For the value case, poll the unwoken receiver to
-consume the value, then send another value and verify that the remaining woken
-receiver progresses. For the drop case, drop the woken receiver without
-consuming the value and verify that the other receiver wakes and receives it. In
-the consumed-value case, consume through the woken receiver and verify that
-dropping that receiver produces no additional wake. This tests the handoff and
-cleanup behavior without requiring a particular registration order.
-
-- `crates/performables/tests/channel.rs:439-452`
-- `crates/performables/tests/channel.rs:464-481`
-
-<a id="t14"></a>
-### T14 — Add cross-thread coverage for waker replacement during send
-
-**Area:** `performables/src/sync/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784619255)
-
-Add one bounded cross-thread case to `crates/performables/tests/channel.rs`.
-First establish a pending poll. Then send from another thread while the receiver
-polls with a replacement waker. Verify that the poll returns the value or that
-the receiving task receives a wake notification and can retrieve the value on
-its next poll. Accept either waker outcome when the send wins before
-replacement, rather than requiring a particular waker to win. Run this case
-through the existing scheduled Miri coverage so different thread schedules are
-sampled. Reuse the existing drain validation rather than asking for it to be
-repeated.
-
-- `crates/performables/tests/channel.rs:381-481`
-- `crates/enactor/tests/exit.rs:283-311`
-
-<a id="t20"></a>
-### T20 — Keep channel endpoint clones next to their closures
-
-**Area:** `performables/tests/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784626182)
-
-Wrap each cloned endpoint in a block at the closure argument and shadow the
-original name inside that block. For the wake hook, use: ```rust
-clone_hook_waker({ let sender = sender.clone(); move ||
-sender.try_send(7).unwrap() }) ``` Use the same form for the
-`std::thread::spawn` argument with `receiver` and keep the clones, timing, and
-all test behavior unchanged.
-
-- `crates/performables/tests/channel.rs:413-415`
-- `crates/performables/tests/channel.rs:1042-1047`
 
 ## Documentation
 
