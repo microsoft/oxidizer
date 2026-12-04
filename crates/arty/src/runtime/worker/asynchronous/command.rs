@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn queued_factory_into_inner_returns_the_factory() {
         let runtime = crate::runtime::Runtime::builder()
-            .workers(crate::runtime::policy::WorkersPolicy::exactly(1))
+            .thread_pool(crate::runtime::ThreadPool::new().async_workers(1))
             .build()
             .unwrap();
         let context = runtime.scheduler().block_on(async |context| context).unwrap();
@@ -244,9 +244,9 @@ mod tests {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(QueuedFactory::new(factory)))).unwrap();
 
         let Poll::Ready(Err(error)) = join.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
-            panic!("discarded queued task must report shutdown");
+            panic!("discarded queued task must report cancellation");
         };
-        assert!(error.is_shutdown());
+        assert!(error.is_cancelled());
         assert!(wake.0.load(Ordering::Acquire));
     }
 

@@ -13,49 +13,33 @@ use crate::runtime::ShutdownCause;
 
 /// A task failed to return its result.
 ///
-/// Returned by [`JoinHandle`](super::JoinHandle) and as the underlying error of
-/// [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on).
-/// [`is_panic`](Self::is_panic) identifies a task panic.
-/// [`is_shutdown`](Self::is_shutdown) identifies cancellation or
-/// a task rejected during shutdown.
-/// [`is_invalid_destination`](Self::is_invalid_destination)
-/// identifies a requested worker that does not belong to this runtime.
+/// [`JoinHandle`](super::JoinHandle) returns it. It is also the underlying error
+/// of [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on).
+/// The `is_*` methods identify the failure.
 ///
-/// This is separate from an error returned by the task's own code. Awaiting a
-/// task that returns `Result<T, E>` produces `Result<Result<T, E>, JoinError>`.
-/// Receiving a panic error does not restart the panic or repair application data.
-/// By default, a panic from async task creation or polling starts runtime shutdown.
-/// [`TaskPanic::ignore`](crate::runtime::hook::TaskPanic::ignore) keeps the
-/// runtime running while `JoinHandle` still reports the panic.
-/// A blocking function panic does not invoke the hook or stop the runtime.
+/// A panic error does not restart the panic or repair application data. By
+/// default, a panic in the creation or polling of an async task starts runtime
+/// shutdown. [`TaskPanic::ignore`](crate::runtime::hook::TaskPanic::ignore) keeps
+/// the runtime running, and `JoinHandle` still reports the panic. A panic in a
+/// blocking function does not invoke the `TaskPanic` hook or stop the runtime.
 /// With `panic = "abort"`, a task panic terminates the process instead.
 ///
-/// [`shutdown_cause`](Self::shutdown_cause) identifies requested shutdown
-/// and shutdown caused by a contained task panic. Other runtime failures return
-/// no classification, but [`is_shutdown`](Self::is_shutdown) still returns `true`.
-/// For abnormal shutdown,
-/// [`Error::source`] returns the detailed cause. Its [`Display`] output includes
-/// the panic message when the panic payload is a string.
-/// If shutdown was requested without an error, `source()` returns `None`.
+/// For abnormal shutdown, [`Error::source`] returns the detailed cause. Its
+/// [`Display`] output includes the panic message if the panic payload is a
+/// string. A requested shutdown has no source.
 ///
 /// # Examples
 ///
-/// Starting a task after shutdown returns a task error:
+/// A task submitted after shutdown fails:
 ///
 /// ```
-/// use arty::runtime::Runtime;
-///
-/// let runtime = Runtime::builder().build()?;
+/// # let runtime = arty::runtime::Runtime::new()?;
 /// let error = runtime.scheduler().block_on(async |cx| {
 ///     cx.control().shutdown();
-///     cx.scheduler()
-///         .spawn(async |_| 42)
-///         .await
-///         .expect_err("submission follows shutdown")
+///     cx.scheduler().spawn(async |_| 42).await.unwrap_err()
 /// })?;
 /// assert!(error.is_shutdown());
-/// assert!(!error.is_panic());
-/// runtime.stop()?;
+/// # runtime.stop()?;
 /// # Ok::<(), arty::runtime::Error>(())
 /// ```
 #[derive(ThreadAware)]
@@ -69,26 +53,23 @@ enum Kind {
     Panic(Mutex<Box<dyn Any + Send + 'static>>),
     Shutdown(Option<ShutdownError>),
     InvalidDestination,
+    Cancelled,
 }
 
 impl JoinError {
     /// Returns `true` if the task panicked.
     ///
-    /// With `panic = "unwind"`, Arty can catch panics instead of terminating
-    /// the process. This includes panics in a task factory, an async future,
-    /// or a blocking function.
+    /// With `panic = "unwind"`, Arty catches panics in a task factory, an async
+    /// future, or a blocking function instead of terminating the process.
     ///
     /// # Examples
     ///
     /// ```
     /// # #[cfg(all(feature = "macros", feature = "rt"))]
     /// # #[arty::main(panic = ignore)]
-    /// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
-    /// let result: Result<(), arty::task::JoinError> =
-    ///     cx.scheduler().spawn(async |_| panic!("task failed")).await;
-    /// let error = result.expect_err("the task deliberately panics");
-    /// assert!(error.is_panic());
-    /// # Ok(())
+    /// # async fn main(cx: arty::task::Context) {
+    /// let task = cx.scheduler().spawn(async |_| panic!("task failed"));
+    /// assert!(task.await.unwrap_err().is_panic());
     /// # }
     /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
     /// ```
@@ -98,24 +79,6 @@ impl JoinError {
     }
 
     /// Returns `true` if shutdown cancelled the task or prevented it from starting.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use arty::runtime::Runtime;
-    ///
-    /// let runtime = Runtime::builder().build()?;
-    /// let error = runtime.scheduler().block_on(async |cx| {
-    ///     cx.control().shutdown();
-    ///     cx.scheduler()
-    ///         .spawn(async |_| 42)
-    ///         .await
-    ///         .expect_err("submission follows shutdown")
-    /// })?;
-    /// assert!(error.is_shutdown());
-    /// runtime.stop()?;
-    /// # Ok::<(), arty::runtime::Error>(())
-    /// ```
     #[must_use]
     pub const fn is_shutdown(&self) -> bool {
         matches!(&self.kind, Kind::Shutdown(_))
@@ -123,35 +86,27 @@ impl JoinError {
 
     /// Identifies shutdown caused by a request or a contained task panic.
     ///
-    /// Returns `None` for other runtime failures, direct task panics, and invalid
-    /// destinations. Use [`is_shutdown`](Self::is_shutdown) to distinguish runtime
-    /// failures from errors that are not shutdown cancellations or rejections.
-    /// [`ShutdownCause::Requested`] has no error source.
-    /// [`ShutdownCause::Panic`] retains the original panic message through
-    /// [`Error::source`]. Other runtime failures also retain their source.
+    /// Returns `None` for all other errors. If another runtime failure caused the
+    /// shutdown, [`is_shutdown`](Self::is_shutdown) still returns `true`.
     ///
     /// # Examples
     ///
     /// ```
-    /// use arty::runtime::ShutdownCause;
-    /// use arty::task::JoinError;
-    ///
-    /// fn report(error: &JoinError) {
-    ///     match error.shutdown_cause() {
-    ///         Some(ShutdownCause::Requested) => println!("shutdown was requested"),
-    ///         Some(ShutdownCause::Panic) => println!("another task panicked"),
-    ///         Some(_) => println!("another shutdown cause"),
-    ///         None if error.is_shutdown() => println!("the runtime failed"),
-    ///         None => println!("the task failed without shutdown cancellation"),
-    ///     }
+    /// # use arty::runtime::ShutdownCause;
+    /// # fn report(error: &arty::task::JoinError) {
+    /// match error.shutdown_cause() {
+    ///     Some(ShutdownCause::Requested) => println!("shutdown was requested"),
+    ///     Some(ShutdownCause::Panic) => println!("another task panicked"),
+    ///     _ => println!("another failure"),
     /// }
+    /// # }
     /// ```
     #[must_use]
     pub fn shutdown_cause(&self) -> Option<ShutdownCause> {
         match &self.kind {
             Kind::Shutdown(None) => Some(ShutdownCause::Requested),
             Kind::Shutdown(Some(error)) if error.is_panic() => Some(ShutdownCause::Panic),
-            Kind::Shutdown(Some(_)) | Kind::Panic(_) | Kind::InvalidDestination => None,
+            Kind::Shutdown(Some(_)) | Kind::Panic(_) | Kind::InvalidDestination | Kind::Cancelled => None,
         }
     }
 
@@ -159,6 +114,17 @@ impl JoinError {
     #[must_use]
     pub const fn is_invalid_destination(&self) -> bool {
         matches!(&self.kind, Kind::InvalidDestination)
+    }
+
+    /// Returns `true` if the task or blocking function ended while the runtime kept running.
+    ///
+    /// This happens when the thread of the task's async worker detached, which
+    /// cancels the worker's remaining tasks on that thread. It also happens when a
+    /// [`Pool`](crate::runtime::threads::Pool) drops a blocking function
+    /// without running it.
+    #[must_use]
+    pub const fn is_cancelled(&self) -> bool {
+        matches!(&self.kind, Kind::Cancelled)
     }
 
     pub(crate) fn panicked(payload: Box<dyn Any + Send + 'static>) -> Self {
@@ -179,12 +145,16 @@ impl JoinError {
         }
     }
 
+    pub(crate) const fn cancelled() -> Self {
+        Self { kind: Kind::Cancelled }
+    }
+
     /// Returns the value carried by the panic, or `None` for other failures.
     #[must_use]
     pub fn into_panic(self) -> Option<Box<dyn Any + Send + 'static>> {
         match self.kind {
             Kind::Panic(payload) => Some(payload.into_inner()),
-            Kind::Shutdown(_) | Kind::InvalidDestination => None,
+            Kind::Shutdown(_) | Kind::InvalidDestination | Kind::Cancelled => None,
         }
     }
 }
@@ -195,6 +165,7 @@ impl Debug for JoinError {
             .field("is_panic", &self.is_panic())
             .field("is_shutdown", &self.is_shutdown())
             .field("is_invalid_destination", &self.is_invalid_destination())
+            .field("is_cancelled", &self.is_cancelled())
             .finish()
     }
 }
@@ -205,6 +176,7 @@ impl Display for JoinError {
             Kind::Panic(_) => "task panicked",
             Kind::Shutdown(_) => "runtime is shutting down",
             Kind::InvalidDestination => "target thread is not a worker of this runtime",
+            Kind::Cancelled => "task was cancelled while the runtime kept running",
         })
     }
 }
@@ -213,7 +185,7 @@ impl Error for JoinError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match &self.kind {
             Kind::Shutdown(Some(error)) => Some(error),
-            Kind::Panic(_) | Kind::Shutdown(None) | Kind::InvalidDestination => None,
+            Kind::Panic(_) | Kind::Shutdown(None) | Kind::InvalidDestination | Kind::Cancelled => None,
         }
     }
 }

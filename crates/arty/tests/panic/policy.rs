@@ -12,8 +12,7 @@ use std::sync::{Arc, Barrier, mpsc};
 use std::task::{Context as PollContext, Wake, Waker};
 
 use arty::runtime::hook::{HookFn, TaskPanic};
-use arty::runtime::policy::{BlockingPoolPolicy, WorkersPolicy};
-use arty::runtime::{Runtime, RuntimeBuilder, RuntimeControl, ShutdownCause};
+use arty::runtime::{Runtime, RuntimeBuilder, RuntimeControl, ShutdownCause, ThreadPool};
 use arty::task::Context;
 use testing_aids::TEST_TIMEOUT;
 use thread_aware::Unaware;
@@ -29,10 +28,9 @@ enum PanicResponse {
 
 fn runtime_builder(workers: usize, response: PanicResponse) -> RuntimeBuilder {
     let builder = Runtime::builder()
-        .workers(WorkersPolicy::exactly(workers))
-        // Two threads keep blocking-work scenarios bounded without serializing
+        // Two blocking threads keep blocking-work scenarios bounded without serializing
         // callbacks whose completion or cancellation the test observes.
-        .blocking_pool(BlockingPoolPolicy::shared().max(2));
+        .thread_pool(ThreadPool::new().async_workers(workers).max_blocking_threads(2));
     match response {
         PanicResponse::Shutdown => builder.on(TaskPanic::shutdown()),
         PanicResponse::Ignore => builder.on(TaskPanic::ignore()),
@@ -241,10 +239,11 @@ fn assert_panic_cause_precedes_join_notification(observe_panic: bool) {
 fn blocking_panics_do_not_run_hooks_or_start_shutdown() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
+        .thread_pool(ThreadPool::new().async_workers(1))
         .on(HookFn::<TaskPanic, _>::new(Unaware(Arc::clone(&calls)), |event, data| {
             data.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             event.set_shutdown();
+            Ok(())
         }))
         .build()
         .unwrap();
@@ -420,7 +419,7 @@ fn detached_async_panic_cascades_its_shutdown_cause_to_every_worker() {
 #[test]
 fn detached_blocking_panic_keeps_runtime_running() {
     let runtime = runtime_builder(2, PanicResponse::Shutdown)
-        .blocking_pool(BlockingPoolPolicy::shared().max(1))
+        .thread_pool(ThreadPool::new().async_workers(2).max_blocking_threads(1))
         .build()
         .unwrap();
     let control = support::runtime_control(&runtime);

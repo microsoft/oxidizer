@@ -3,83 +3,46 @@
 
 //! Starting tasks, choosing workers, and receiving results.
 //!
-//! Choose how Arty places a new task:
+//! Choose the worker of a new task:
 //!
-//! - [`RuntimeScheduler`] submits work from outside the runtime and lets the
-//!   runtime select a worker.
-//! - [`Scheduler::spawn`] starts an ordinary child task on the scheduler's
-//!   worker.
-//! - [`Scheduler::spawn_anywhere`] lets the runtime select a worker.
+//! - [`RuntimeScheduler`] submits tasks from outside the runtime and lets the
+//!   runtime choose a worker.
+//! - [`Scheduler::spawn`] uses the worker of the scheduler.
+//! - [`Scheduler::spawn_anywhere`] lets the thread pool choose a worker.
 //! - [`Scheduler::spawn_at`] uses a worker from
 //!   [`RuntimeControl::workers`](crate::runtime::RuntimeControl::workers).
 //!
-//! After a task starts, it stays on its assigned worker. If it awaits an
-//! operation that is not ready, that worker can poll another ready task
-//! assigned to it.
-//!
-//! Task APIs accept a factory, a function that creates a future.
-//! Arty runs the factory on the selected worker, so the future can keep
+//! After a task starts, it stays on its worker. While the task awaits an
+//! operation that is not ready, the worker can poll other ready tasks.
+//! Methods that start async tasks take a factory, a function that creates the
+//! future. The factory runs on the selected worker, so the future can keep
 //! non-[`Send`] state across awaits.
 //!
-//! Relocation updates a value's state for a selected worker.
-//! [`Scheduler::spawn_anywhere`] and [`Scheduler::spawn_at`] relocate the
-//! [`ThreadAware`](crate::core::ThreadAware) data passed to their factories
-//! before the factories run. The data and result must implement `ThreadAware`.
-//! When an Arty worker awaits the result, Arty relocates it to that worker.
-//! [`RuntimeScheduler::spawn_anywhere`] does not relocate its result.
+//! Relocation updates the state of a [`ThreadAware`](crate::core::ThreadAware)
+//! value for a selected worker. [`Scheduler::spawn_anywhere`] and
+//! [`Scheduler::spawn_at`] relocate their data before the factory runs, and
+//! relocate the result to the Arty worker that awaits it. Their data and result
+//! must implement `ThreadAware`. [`RuntimeScheduler::spawn_anywhere`] does not
+//! relocate its result.
 //!
-//! Use [`Scheduler::spawn_blocking`] or [`RuntimeScheduler::spawn_blocking`] for
+//! [`Scheduler::spawn_blocking`] and [`RuntimeScheduler::spawn_blocking`] run
 //! synchronous calls that can stop an async worker from running other tasks.
-//! Blocking functions run on separate threads in
-//! pools configured by [`BlockingPoolPolicy`](crate::runtime::policy::BlockingPoolPolicy).
+//! These calls run on the threads of the runtime's
+//! [`Pool`](crate::runtime::threads::Pool).
 //!
-//! Await [`JoinHandle`] to receive a result or [`JoinError`]. Dropping a
+//! Await a [`JoinHandle`] to receive the result or a [`JoinError`]. Dropping a
 //! `JoinHandle` does not cancel its task.
 //!
 //! # Examples
 //!
-//! Let Arty choose a worker and send it a clock and a number. The task waits
-//! for 1 ms, then returns the number:
-//!
-//! ```no_run
+//! ```
 //! # #[cfg(all(feature = "macros", feature = "rt"))]
 //! # #[arty::main]
 //! # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
-//! let answer = cx
-//!     .scheduler()
-//!     .spawn_anywhere((cx.clock().clone(), 42_u32), |(clock, answer)| async move {
-//!         clock.delay(std::time::Duration::from_millis(1)).await;
-//!         answer
-//!     })
-//!     .await?;
-//! assert_eq!(answer, 42);
-//! # Ok(())
-//! # }
-//! # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
-//! ```
-//!
-//! Tuples implement `ThreadAware` when every element does. [`Clock`](crate::time::Clock)
-//! and `u32` implement it here. Arty relocates the clock before the factory
-//! runs.
-//!
-//! Create state on an async worker and run a blocking function
-//! outside the async worker. This example requires `macros`, which enables
-//! `rt`:
-//!
-//! ```
-//! use std::rc::Rc;
-//!
-//! # #[cfg(all(feature = "macros", feature = "rt"))]
-//! # #[arty::main]
-//! # async fn main(
-//! #     cx: arty::task::Context,
-//! # ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//! let local = cx.scheduler().spawn(|_| {
-//!     let value = Rc::new(40);
-//!     async move { *value }
-//! });
+//! let local = cx.scheduler().spawn(async |_| 20);
+//! let anywhere = cx.scheduler().spawn_anywhere(20, |n| async move { n });
 //! let blocking = cx.scheduler().spawn_blocking(|| 2);
-//! assert_eq!(local.await? + blocking.await?, 42);
+//! assert_eq!(local.await? + anywhere.await? + blocking.await?, 42);
 //! # Ok(())
 //! # }
 //! # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
