@@ -28,23 +28,63 @@ const ERROR_TIMEOUT: ErrorKind = ErrorKind::Timeout;
 
 /// Creates a bounded multi-producer, multi-consumer queue channel.
 ///
+/// The channel allocates room for `capacity` values when you create it, so
+/// putting a value in the buffer never allocates. A send that has to wait for
+/// room still allocates the record of its wait. To allocate room only as
+/// values queue up, use [`bounded_lazy`].
+///
 /// # Panics
 ///
 /// Panics if `capacity` is zero.
 #[must_use]
 pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     assert!(capacity > 0, "bounded channel capacity must be nonzero");
-    queue(Some(capacity))
+    queue(Some(capacity), VecDeque::with_capacity(capacity))
+}
+
+/// Creates a bounded queue channel that allocates its buffer on demand.
+///
+/// The channel has many producers and many consumers. It starts with no
+/// buffer. When a send finds the buffer full, the
+/// buffer doubles in size, but it never grows past `capacity`. The buffer does
+/// not shrink. So after the channel has held as many values as it ever will,
+/// putting a value in the buffer does not allocate, as with [`bounded`].
+///
+/// Use it when you create many channels that usually hold few values, for
+/// example the mailboxes of many actors. In every other way it works like
+/// [`bounded`].
+///
+/// # Panics
+///
+/// Panics if `capacity` is zero.
+///
+/// # Examples
+///
+/// ```
+/// use performables::sync::channel;
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let (sender, receiver) = channel::bounded_lazy::<u64>(1024);
+///
+/// // The channel has no buffer yet. This send allocates room for one value.
+/// sender.try_send(7)?;
+/// assert_eq!(receiver.try_recv()?, 7);
+/// # Ok(())
+/// # }
+/// ```
+#[must_use]
+pub fn bounded_lazy<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    assert!(capacity > 0, "bounded channel capacity must be nonzero");
+    queue(Some(capacity), VecDeque::new())
 }
 
 /// Creates an unbounded multi-producer, multi-consumer queue channel.
 #[must_use]
 pub fn unbounded<T>() -> (Sender<T>, Receiver<T>) {
-    queue(None)
+    queue(None, VecDeque::new())
 }
 
-fn queue<T>(capacity: Option<usize>) -> (Sender<T>, Receiver<T>) {
-    let values = capacity.map_or_else(VecDeque::new, VecDeque::with_capacity);
+fn queue<T>(capacity: Option<usize>, values: VecDeque<T>) -> (Sender<T>, Receiver<T>) {
     let shared = Arc::new(QueueShared {
         state: StateMutex::new(QueueState {
             values,
@@ -61,7 +101,7 @@ fn queue<T>(capacity: Option<usize>) -> (Sender<T>, Receiver<T>) {
         Sender {
             shared: Arc::clone(&shared),
         },
-        Receiver { shared },
+        Receiver { shared, waiter: None },
     )
 }
 
@@ -87,6 +127,17 @@ impl<T> QueueState<T> {
 
     fn has_send_capacity(&self) -> bool {
         self.capacity.is_none_or(|capacity| self.values.len() < capacity)
+    }
+
+    /// Makes room for one more value. A full bounded buffer doubles, but it
+    /// never grows past the capacity of the channel.
+    fn reserve_one(&mut self) {
+        let len = self.values.len();
+        if let Some(capacity) = self.capacity
+            && len == self.values.capacity()
+        {
+            self.values.reserve_exact(len.max(1).min(capacity.saturating_sub(len)));
+        }
     }
 }
 
@@ -114,6 +165,7 @@ impl<T> QueueShared<T> {
         if !state.has_send_capacity() {
             return Err((ERROR_FULL, value));
         }
+        state.reserve_one();
         state.values.push_back(value);
         let len = state.values.len();
         let new_high_watermark = (len > state.high_watermark).then(|| {
@@ -152,6 +204,14 @@ impl<T> QueueShared<T> {
     fn receive_wait_complete(&self) -> bool {
         let state = self.state();
         !state.values.is_empty() || state.receive_is_closed()
+    }
+
+    /// Takes `waiter` out of the receive queue. If a send already woke it,
+    /// and values remain, the wake-up passes to the next waiting receiver.
+    fn cancel_receive_wait(&self, waiter: &Arc<Waiter>) {
+        if !self.receive_waiters.cancel(waiter) && self.receive_wait_complete() {
+            self.receive_waiters.wake_one();
+        }
     }
 
     fn close(&self) -> bool {
@@ -335,6 +395,9 @@ impl<T> fmt::Debug for Sender<T> {
 /// Receiving endpoint of a queue channel.
 pub struct Receiver<T> {
     shared: Arc<QueueShared<T>>,
+    /// The registration of [`Self::poll_recv`]. It stays between calls, so
+    /// that a receiver that waits again does not allocate.
+    waiter: Option<Arc<Waiter>>,
 }
 
 impl<T> Receiver<T> {
@@ -371,6 +434,94 @@ impl<T> Receiver<T> {
                     QueueWait::receive(&self.shared).await;
                 }
             }
+        }
+    }
+
+    /// Polls for the next value. While the channel is empty, the task of `cx`
+    /// gets a wake-up when a value arrives or the channel closes.
+    ///
+    /// Use it in your own `poll` function, for example to check this channel
+    /// and other sources in a fixed order. The receiver keeps its registration
+    /// between calls, so repeated polls of an empty channel do not allocate.
+    /// When a value arrives during a wait without waking this receiver, for
+    /// example while it registers or while another receiver has the wake-up,
+    /// the receiver gives up its registration, and its next wait allocates a
+    /// new one. Only the waker from the most recent call gets the wake-up.
+    ///
+    /// With more than one receiver, a receiver that returned
+    /// [`Poll::Pending`] can take the wake-up for the next value. Poll it
+    /// again or drop it, so that the value can reach another receiver. Until
+    /// then, do not let another task wait on this receiver with
+    /// [`recv_async`](Self::recv_async) or [`recv`](Self::recv): the next
+    /// wake-up goes to the waker of the last `poll_recv` call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] after the channel closes and all buffered values
+    /// have been received.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::task::{Context, Poll, Waker};
+    ///
+    /// use performables::sync::channel;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let (sender, mut receiver) = channel::bounded::<u32>(4);
+    /// let mut cx = Context::from_waker(Waker::noop());
+    ///
+    /// assert!(receiver.poll_recv(&mut cx).is_pending());
+    /// sender.try_send(7)?;
+    /// assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Ok(7)));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "poll functions take `&mut Context` like `Future::poll`, so a caller passes on the context it got"
+    )]
+    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, Error>> {
+        loop {
+            match self.shared.try_receive() {
+                Ok(value) => {
+                    self.cancel_wait();
+                    return Poll::Ready(Ok(value));
+                }
+                // A close wakes every queued receiver, so no registration is
+                // left to take back.
+                // #[gamma::skip(match_guard.always_false, tag = "timeout", reason = "A closed channel then looks empty. Its registration is retired at once, so poll_recv retries forever.")]
+                Err(error) if error.is_closed() => return Poll::Ready(Err(error)),
+                Err(_empty) => {}
+            }
+            let waiter = self.waiter.get_or_insert_with(|| Arc::new(Waiter::new()));
+            waiter.register(cx.waker());
+            // A queued waiter still gets the next wake-up, now with the new waker.
+            if waiter.is_queued() {
+                return Poll::Pending;
+            }
+            self.shared.record(EventKind::ChannelReceiveContention);
+            // #[gamma::skip(cond.always_false, tag = "timeout", reason = "A queued waiter then never returns Pending. poll_recv drops it and queues a new one on every turn of the loop, without end.")]
+            // #[gamma::skip(cond.negate, unary.remove_not, tag = "outofmem", reason = "A queued waiter then never returns Pending. poll_recv drops it and queues a new one on every turn of the loop, without end.")]
+            if !self
+                .shared
+                .receive_waiters
+                .enqueue_if_needed(waiter, || self.shared.receive_wait_complete())
+            {
+                return Poll::Pending;
+            }
+            // A value or a close arrived during the registration, so the queue
+            // retired the waiter. Read the channel again, and use a new waiter
+            // for the next wait.
+            self.waiter = None;
+        }
+    }
+
+    /// Takes back a registration that a value made unneeded, so that it cannot
+    /// take the wake-up for a value that another receiver waits for.
+    fn cancel_wait(&mut self) {
+        if let Some(waiter) = self.waiter.take_if(|waiter| waiter.is_queued()) {
+            self.shared.cancel_receive_wait(&waiter);
         }
     }
 
@@ -462,12 +613,16 @@ impl<T> Clone for Receiver<T> {
         self.shared.state().receivers += 1;
         Self {
             shared: Arc::clone(&self.shared),
+            waiter: None,
         }
     }
 }
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
+        if let Some(waiter) = self.waiter.take() {
+            self.shared.cancel_receive_wait(&waiter);
+        }
         let (final_receiver, buffered) = {
             let mut state = self.shared.state();
             state.receivers -= 1;
@@ -1898,6 +2053,39 @@ mod tests {
 
         assert!(explicitly_closed.receive_is_closed());
         assert!(no_senders.receive_is_closed());
+    }
+
+    #[test]
+    fn lazy_queue_doubles_its_buffer_up_to_its_capacity() {
+        let (sender, _receiver) = super::bounded_lazy(5);
+        let buffer_size = || sender.shared.state().values.capacity();
+        assert_eq!(buffer_size(), 0);
+
+        let mut sizes = Vec::new();
+        for value in 0..5 {
+            sender.shared.try_send(value).unwrap();
+            sizes.push(buffer_size());
+        }
+
+        assert_eq!(sizes, [1, 2, 4, 4, 5]);
+        assert_eq!(sender.shared.try_send(5), Err((ERROR_FULL, 5)));
+        assert_eq!(buffer_size(), 5);
+    }
+
+    #[test]
+    fn eager_and_unbounded_queues_keep_their_growth() {
+        let (eager, _eager_receiver) = super::bounded::<u8>(5);
+        let (unbounded_sender, _unbounded_receiver) = super::unbounded::<u8>();
+        assert_eq!(eager.shared.state().values.capacity(), 5);
+
+        for value in 0..5 {
+            eager.shared.try_send(value).unwrap();
+            unbounded_sender.shared.try_send(value).unwrap();
+        }
+
+        assert_eq!(eager.shared.state().values.capacity(), 5);
+        // An unbounded queue grows as `VecDeque` decides, and it is not limited.
+        assert!(unbounded_sender.shared.state().values.capacity() >= 5);
     }
 
     #[test]
