@@ -1025,10 +1025,12 @@ fn bounded_queues_deliver_each_value_to_exactly_one_of_many_receivers() {
         let (sender, receiver) = make(3);
         #[expect(clippy::needless_collect, reason = "every thread must start before the test joins any of them")]
         let producers: Vec<_> = (0..THREADS)
-            .map(|_| {
+            .map(|producer| {
                 let sender = sender.clone();
+                // Each producer sends its own range, so every sent value is different.
+                let first = producer * CHANNEL_ITEMS_PER_PRODUCER;
                 std::thread::spawn(move || {
-                    for value in 0..CHANNEL_ITEMS_PER_PRODUCER {
+                    for value in first..first + CHANNEL_ITEMS_PER_PRODUCER {
                         sender.send(value).unwrap();
                     }
                 })
@@ -1043,12 +1045,12 @@ fn bounded_queues_deliver_each_value_to_exactly_one_of_many_receivers() {
         drop((sender, receiver));
         producers.into_iter().for_each(join_with_timeout);
 
-        let mut deliveries = vec![0; CHANNEL_ITEMS_PER_PRODUCER];
+        let mut deliveries = vec![0; THREADS * CHANNEL_ITEMS_PER_PRODUCER];
         for value in consumers.into_iter().flat_map(join_with_timeout) {
             deliveries[value] += 1;
         }
 
-        assert_eq!(deliveries, vec![THREADS; CHANNEL_ITEMS_PER_PRODUCER], "{name}");
+        assert_eq!(deliveries, vec![1; THREADS * CHANNEL_ITEMS_PER_PRODUCER], "{name}");
     }
 }
 
@@ -1073,16 +1075,10 @@ fn bounded_queues_drop_each_value_exactly_once() {
         ] {
             let drops = Arc::new(AtomicUsize::new(0));
             let (sender, receiver) = make(50);
-            let consumer_receiver = receiver.clone();
-            let consumer = std::thread::spawn(move || {
-                for _ in 0..handed_over {
-                    drop(consumer_receiver.recv().unwrap());
-                }
-            });
             for _ in 0..handed_over {
-                sender.send(DropCounter(Arc::clone(&drops))).unwrap();
+                sender.try_send(DropCounter(Arc::clone(&drops))).unwrap();
+                drop(receiver.try_recv().unwrap());
             }
-            join_with_timeout(consumer);
             for _ in 0..left_queued {
                 sender.try_send(DropCounter(Arc::clone(&drops))).unwrap();
             }

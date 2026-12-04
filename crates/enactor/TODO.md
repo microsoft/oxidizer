@@ -12,8 +12,6 @@ history.
 - [T2](#t2) — Add bounded sequence fuzzing for channel receive registration
 - [T13](#t13) — Make poll_recv tests independent of wait-queue selection order
 - [T14](#t14) — Add cross-thread coverage for waker replacement during send
-- [T16](#t16) — Make the drop-count test fail without waiting for a blocked receiver
-- [T18](#t18) — Give each producer send a distinct test value
 - [T20](#t20) — Keep channel endpoint clones next to their closures
 
 ### Documentation
@@ -132,39 +130,6 @@ repeated.
 
 - `crates/performables/tests/channel.rs:381-481`
 - `crates/enactor/tests/exit.rs:283-311`
-
-<a id="t16"></a>
-### T16 — Make the drop-count test fail without waiting for a blocked receiver
-
-**Area:** `performables/tests/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784622309)
-
-Exercise the drop-count contract with `try_send` and `try_recv` in the same
-thread. For every handed-over value, send it, receive it with `try_recv`, and
-drop it. Then use the same-thread sender to queue the leftover values and retain
-the existing assertions before and after dropping the endpoints. Keep both
-constructor variants. Leave concurrent delivery to adjacent tests that
-specifically cover multiple threads.
-
-- `crates/performables/tests/channel.rs:1047-1051`
-- `crates/performables/tests/channel.rs:80-88`
-- `crates/performables/src/sync/channel.rs:169`
-- `justfiles/anvil/checks/mutants-full.just:19`
-
-<a id="t18"></a>
-### T18 — Give each producer send a distinct test value
-
-**Area:** `performables/tests/channel.rs` · **Priority:** Low · **Effort:** Small
-**Review:** [thread](https://github.com/microsoft/oxidizer/pull/1023#discussion_r4784624948)
-
-Give every send a unique payload that encodes both its producer and its sequence
-position. For example, assign each producer a disjoint value range, then require
-every sent value to appear exactly once across all consumers. Keep the existing
-producer and consumer counts and the comparison of eager and lazy bounded
-constructors. The test should still avoid assumptions about which consumer
-receives any value.
-
-- `crates/performables/tests/channel.rs:994-1017`
 
 <a id="t20"></a>
 ### T20 — Keep channel endpoint clones next to their closures
