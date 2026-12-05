@@ -380,7 +380,8 @@ fn layer_uses_injected_resource_memory() {
     block_on(async {
         let resources = Resources::new(bytesbuf::mem::OpaqueMemory::new(CallbackMemory::new(MEMORY.clone(), reserve)));
         let before = RESERVATIONS.load(Ordering::Relaxed);
-        let handler = Compression::server(resources.clone())
+        let handler = Compression::server(RESOURCES.clone())
+            .resources(resources)
             .compress_responses(&[Format::Gzip])
             .layer(FakeHandler::from_fn(|_| {
                 HttpResponseBuilder::new_fake().status(StatusCode::OK).text("payload").build()
@@ -389,7 +390,7 @@ fn layer_uses_injected_resource_memory() {
         let compressed = response.into_body().into_bytes().await.unwrap();
         assert!(RESERVATIONS.load(Ordering::Relaxed) > before);
         assert_eq!(
-            compressors::format::decompress(Format::Gzip, compressed, &resources)
+            compressors::format::decompress(Format::Gzip, compressed, &RESOURCES)
                 .unwrap()
                 .to_vec(),
             b"payload"

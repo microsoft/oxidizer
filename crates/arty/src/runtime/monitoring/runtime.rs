@@ -210,6 +210,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn monitoring_reports_the_configured_worker_count() {
+        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
+        let monitoring = Monitoring::from_config(&config("workers"), 3).unwrap();
+
+        assert_eq!(monitoring.runtime().capture().configured_workers, 3);
+        monitoring.finish();
+    }
+
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn an_unrepresentable_worker_count_returns_an_error() {

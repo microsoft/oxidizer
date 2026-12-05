@@ -110,6 +110,19 @@ fn a_failed_handshake_connection_preserves_the_io_error() {
 }
 
 #[test]
+fn a_failed_handshake_write_preserves_the_protocol_io_error() {
+    let (io, control) = MonitorIo::new_mocked();
+    let (_, descriptor) = descriptor(&io);
+    let _listener = Listener::bind(&io, &descriptor).unwrap();
+    control.fail_next(IoOperation::Write, io::ErrorKind::PermissionDenied.into());
+
+    assert!(matches!(
+        handshake(&io, &descriptor),
+        Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::PermissionDenied
+    ));
+}
+
+#[test]
 fn truncated_handshake_is_not_mistaken_for_an_optional_capability() {
     let (io, _) = MonitorIo::new_mocked();
     let (_, descriptor) = descriptor(&io);
@@ -213,6 +226,70 @@ fn connection_setup_and_frame_failures_do_not_fall_back_to_native_io() {
 }
 
 #[test]
+fn snapshot_capture_rejects_transport_failures_and_unexpected_replies() {
+    let (io, control) = MonitorIo::new_mocked();
+    let (_, descriptor) = descriptor(&io);
+    let listener = Listener::bind(&io, &descriptor).unwrap();
+    let capture = || capture_snapshot(&io, &descriptor, SnapshotOptions::default());
+
+    control.fail_next(IoOperation::Connect, io::ErrorKind::ConnectionRefused.into());
+    assert!(matches!(capture(), Err(Error::Io(error)) if error.kind() == io::ErrorKind::ConnectionRefused));
+
+    for operation in [IoOperation::Read, IoOperation::Write] {
+        control.fail_next(operation, io::ErrorKind::PermissionDenied.into());
+        assert!(matches!(
+            capture(),
+            Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::PermissionDenied
+        ));
+    }
+
+    drop(listener);
+    let worker = serve(
+        &io,
+        &descriptor,
+        vec![vec![
+            (Request::Hello, hello(&descriptor)),
+            (Request::CaptureSnapshot(SnapshotOptions::default()), Response::Acknowledged),
+        ]],
+    );
+    assert!(matches!(capture(), Err(Error::UnexpectedResponse)));
+    worker.join().unwrap();
+}
+
+#[test]
+fn version_probe_preserves_connection_failure() {
+    let (io, control) = MonitorIo::new_mocked();
+    let (_, descriptor) = descriptor(&io);
+    control.fail_next(IoOperation::Connect, io::ErrorKind::PermissionDenied.into());
+
+    assert!(matches!(
+        server_version(&io, &descriptor),
+        Err(Error::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied
+    ));
+}
+
+#[test]
+fn version_probe_preserves_a_failed_request_after_handshake() {
+    let (io, control) = MonitorIo::new_mocked();
+    let (_, descriptor) = descriptor(&io);
+    let listener = Listener::bind(&io, &descriptor).unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    thread::scope(|scope| {
+        let client = scope.spawn(|| server_version(&io, &descriptor));
+        let mut stream = accept(&listener);
+        assert_eq!(read_request(&stream).unwrap(), (1, Request::Hello));
+        control.fail_next(IoOperation::WriteTimeout, io::ErrorKind::PermissionDenied.into());
+        write_response(&mut stream, 1, &hello(&descriptor)).unwrap();
+
+        assert!(matches!(
+            client.join().unwrap(),
+            Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::PermissionDenied
+        ));
+    });
+}
+
+#[test]
 fn discovery_reports_invalid_entries_and_ignores_only_stale_endpoints() {
     let (io, control) = MonitorIo::new_mocked();
     let (directory, live) = descriptor(&io);
@@ -245,6 +322,41 @@ fn discovery_reports_invalid_entries_and_ignores_only_stale_endpoints() {
 
     control.fail_next(IoOperation::DiscoverDirectories, io::Error::other("registry unavailable"));
     assert!(discover(&io).err().unwrap().to_string().contains("registry unavailable"));
+
+    control.fail_next(IoOperation::Enumerate, io::Error::other("cannot enumerate registry"));
+    let discovery = discover(&io).unwrap();
+    assert!(discovery.instances.is_empty());
+    assert!(
+        discovery
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("cannot enumerate registry"))
+    );
+}
+
+#[test]
+fn discovery_sorts_reachable_monitors_by_name_not_descriptor_order() {
+    let (io, _) = MonitorIo::new_mocked();
+    let (directory, mut first) = descriptor(&io);
+    let (_, mut second) = descriptor(&io);
+    first.name = "zeta".into();
+    second.name = "alpha".into();
+    let first_path = io.publish_descriptor(&directory, &first).unwrap();
+    let second_path = io.publish_descriptor(&directory, &second).unwrap();
+    assert!(first_path < second_path);
+    let first_worker = serve_discoverable(&io, &first);
+    let second_worker = serve_discoverable(&io, &second);
+
+    let discovery = discover(&io).unwrap();
+    assert!(discovery.warnings.is_empty());
+    let names = discovery
+        .instances
+        .iter()
+        .map(|instance| instance.descriptor.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["alpha", "zeta"]);
+    first_worker.join().unwrap();
+    second_worker.join().unwrap();
 }
 
 #[test]
@@ -319,15 +431,29 @@ fn partial_progress_does_not_restart_a_probe_deadline() {
     assert_eq!(connection.read(&mut bytes).unwrap(), 2);
     assert_eq!(&bytes, b"ab");
     control.advance_time(Duration::from_secs(1));
-    assert_eq!(connection.read(&mut bytes).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    let error = connection.read(&mut bytes).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(error.to_string(), "monitor response timed out");
     assert_eq!(connection.write(b"request").unwrap_err().kind(), io::ErrorKind::TimedOut);
     connection.set_read_timeout(None).unwrap();
     assert_eq!(connection.read(&mut bytes).unwrap(), 2);
     assert_eq!(&bytes, b"cd");
-    assert_eq!(
-        connection.set_read_timeout(Some(Duration::MAX)).unwrap_err().kind(),
-        io::ErrorKind::InvalidInput
-    );
+    let error = connection.set_read_timeout(Some(Duration::MAX)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(error.to_string(), "monitor response deadline is too large");
+}
+
+#[test]
+fn connection_preserves_deadline_update_errors_during_io() {
+    let (io, control) = MonitorIo::new_mocked();
+    let (mut peer, connection) = control.connected_pair();
+    let mut connection = ClientConnection::new(&io, connection).unwrap();
+    peer.write_all(b"reply").unwrap();
+
+    control.fail_next(IoOperation::ReadTimeout, io::ErrorKind::PermissionDenied.into());
+    assert_eq!(connection.read(&mut [0; 5]).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    control.fail_next(IoOperation::WriteTimeout, io::ErrorKind::PermissionDenied.into());
+    assert_eq!(connection.write(b"request").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
 }
 
 #[test]
@@ -452,10 +578,11 @@ fn monitor_order_uses_owner_then_name_instance_and_process_not_discovery_order()
 #[test]
 fn snapshot_saving_uses_mocked_wall_time_and_preserves_write_errors() {
     let (io, control) = MonitorIo::new_mocked();
-    let (_, descriptor) = descriptor(&io);
+    let (_, mut descriptor) = descriptor(&io);
+    descriptor.name = "worker-west/europe_1".into();
     control.advance_time(Duration::from_secs(5));
     let path = save_snapshot(&io, &descriptor, &[1, 2, 3]).unwrap();
-    assert_eq!(path, Path::new(".").join("worker-west-europe-42-5000000000.seismograph"));
+    assert_eq!(path, Path::new(".").join("worker-west-europe_1-42-5000000000.seismograph"));
     assert_eq!(control.file_bytes(&path).unwrap(), [1, 2, 3]);
     control.fail_next(
         IoOperation::WriteSnapshot,
@@ -468,6 +595,18 @@ fn snapshot_saving_uses_mocked_wall_time_and_preserves_write_errors() {
             .contains("output is read-only")
     );
     assert_eq!(control.file_bytes(&path).unwrap(), [1, 2, 3]);
+}
+
+#[test]
+fn snapshot_saving_rejects_a_wall_time_before_the_unix_epoch() {
+    let (io, control) = MonitorIo::new_mocked();
+    let (_, descriptor) = descriptor(&io);
+    let before_epoch = UNIX_EPOCH - Duration::from_secs(1);
+
+    let result = save_snapshot_to(&io, Path::new("."), &descriptor, &[1, 2, 3], before_epoch);
+
+    assert!(matches!(result, Err(Error::Clock(_))));
+    assert!(!control.operations().contains(&IoOperation::WriteSnapshot));
 }
 
 #[test]
