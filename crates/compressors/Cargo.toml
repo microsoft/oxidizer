@@ -108,9 +108,6 @@ required-features = ["deflate", "gzip", "brotli", "zstd", "futures-stream"]
 name = "gzip"
 required-features = ["gzip"]
 
-[[test]]
-name = "public_api"
-
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true
