@@ -574,8 +574,6 @@ fn io_debug_snapshot() {
         .spawn_anywhere((), |cx, ()| async move { cx.io().clone() })
         .join()
         .unwrap();
-    runtime.stop().unwrap();
-
     insta::with_settings!({filters => [
         (r"0x[0-9a-fA-F]+", "[address]"),
         (r"ThreadId\(\s*\d+,?\s*\)", "ThreadId([id])"),
@@ -584,6 +582,7 @@ fn io_debug_snapshot() {
     ]}, {
         insta::assert_debug_snapshot!("io_debug_snapshot", io);
     });
+    runtime.stop().unwrap();
 }
 
 fn worker_schedulers(runtime: &Runtime, workers: usize) -> Vec<Scheduler> {
