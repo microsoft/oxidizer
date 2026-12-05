@@ -2,35 +2,44 @@
 // Licensed under the MIT License.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
 use super::Error;
 use super::data::CapturedSnapshot;
 
+type LoadResult = Result<Box<CapturedSnapshot>, Error>;
+
 pub(super) struct Loader {
     path: PathBuf,
-    receiver: Receiver<Result<Box<CapturedSnapshot>, Error>>,
+    receiver: Receiver<LoadResult>,
 }
 
 impl Loader {
     pub(super) fn start(path: PathBuf, file: File) -> Result<Self, Error> {
-        let (sender, receiver) = mpsc::sync_channel(1);
         let worker_path = path.clone();
-        thread::Builder::new()
-            .name("seismograph-file".into())
-            .spawn(move || {
-                let result = load(&worker_path, file);
-                // Quitting the viewer deliberately disconnects the receiver.
-                let _receiver_closed = sender.send(result);
-            })
-            .map_err(|error| Error::snapshot_file(&path, error))?;
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
+        let worker = thread::Builder::new().name("seismograph-file".into());
+        Self::start_with(path, |sender| {
+            worker
+                .spawn(move || {
+                    let result = load(&worker_path, file);
+                    // Quitting the viewer deliberately disconnects the receiver.
+                    let _receiver_closed = sender.send(result);
+                })
+                .map(|_worker| ())
+        })
+    }
+
+    fn start_with(path: PathBuf, spawn: impl FnOnce(Sender<LoadResult>) -> io::Result<()>) -> Result<Self, Error> {
+        let (sender, receiver) = mpsc::channel();
+        spawn(sender).map_err(|error| Error::snapshot_file(&path, error))?;
         Ok(Self { path, receiver })
     }
 
-    pub(super) fn poll(&self) -> Option<Result<Box<CapturedSnapshot>, Error>> {
+    pub(super) fn poll(&self) -> Option<LoadResult> {
         match self.receiver.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
@@ -44,11 +53,18 @@ fn load(path: &Path, file: File) -> Result<Box<CapturedSnapshot>, Error> {
 }
 
 fn load_with_progress(path: &Path, file: File, progress: &mut impl FnMut(super::snapshot::Phase)) -> Result<Box<CapturedSnapshot>, Error> {
-    use super::snapshot::Phase;
-    progress(Phase::Read);
-    let length = file.metadata().map_err(|error| Error::snapshot_file(path, error))?.len();
-    let length = usize::try_from(length).map_err(|error| Error::snapshot_file(path, error))?;
-    load_reader_with_progress(path, file, length, progress)
+    load_sized_reader(path, file, |file| file.metadata().map(|metadata| metadata.len()), progress)
+}
+
+fn load_sized_reader<R: Read>(
+    path: &Path,
+    reader: R,
+    length: impl FnOnce(&R) -> io::Result<u64>,
+    progress: &mut impl FnMut(super::snapshot::Phase),
+) -> LoadResult {
+    progress(super::snapshot::Phase::Read);
+    let length = length(&reader).map_err(|error| Error::snapshot_file(path, error))?;
+    load_reader_with_progress(path, reader, length, progress)
 }
 
 // The length parameter is only a capacity hint; read_to_end grows the buffer.
@@ -56,12 +72,14 @@ fn load_with_progress(path: &Path, file: File, progress: &mut impl FnMut(super::
 fn load_reader_with_progress(
     path: &Path,
     mut reader: impl Read,
-    length: usize,
+    length: u64,
     progress: &mut impl FnMut(super::snapshot::Phase),
 ) -> Result<Box<CapturedSnapshot>, Error> {
     use super::snapshot::Phase;
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(length).map_err(|error| Error::snapshot_file(path, error))?;
+    usize::try_from(length)
+        .map_err(|error| Error::snapshot_file(path, error))
+        .and_then(|length| bytes.try_reserve_exact(length).map_err(|error| Error::snapshot_file(path, error)))?;
     reader.read_to_end(&mut bytes).map_err(|error| Error::snapshot_file(path, error))?;
     progress(Phase::DecodeContainer);
     let decoded = seismograph::snapshot::decode(&bytes).map_err(|error| Error::snapshot_file(path, error))?;
@@ -74,6 +92,14 @@ fn load_reader_with_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct UnexpectedRead;
+
+    impl Read for UnexpectedRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("the loader must reject this input before reading");
+        }
+    }
 
     fn path(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -123,13 +149,59 @@ mod tests {
     }
 
     #[test]
+    fn a_loader_spawn_failure_names_the_file() {
+        let path = PathBuf::from("cannot-start.seismograph");
+        let error = Loader::start_with(path, |_| Err(io::Error::other("worker unavailable")))
+            .err()
+            .unwrap()
+            .to_string();
+
+        assert_eq!(error, "failed to load snapshot 'cannot-start.seismograph': worker unavailable");
+    }
+
+    #[test]
+    fn a_metadata_failure_names_the_file_without_reading_it() {
+        let mut phases = Vec::new();
+        let error = load_sized_reader(
+            Path::new("cannot-measure.seismograph"),
+            UnexpectedRead,
+            |_| Err(io::Error::other("metadata unavailable")),
+            &mut |phase| phases.push(phase),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+
+        assert_eq!(phases.len(), 1);
+        assert!(matches!(phases[0], super::super::snapshot::Phase::Read));
+        assert_eq!(error, "failed to load snapshot 'cannot-measure.seismograph': metadata unavailable");
+    }
+
+    #[test]
+    fn an_unrepresentable_file_length_is_reported_before_reading() {
+        let path = Path::new("oversized.seismograph");
+        let error = load_reader_with_progress(path, UnexpectedRead, u64::MAX, &mut |_| {
+            panic!("an unrepresentable capacity must not start decoding");
+        })
+        .err()
+        .unwrap();
+
+        assert!(error.to_string().contains("oversized.seismograph"));
+        assert!(
+            error
+                .to_string()
+                .contains(if usize::BITS == 64 { "capacity" } else { "out of range" })
+        );
+    }
+
+    #[test]
     fn loads_mimalloc_container_without_changing_backend_state_or_capture_time() {
         let payload = crate::mimalloc_view::fixture::snapshot();
         let bytes = crate::mimalloc_view::fixture::container(&[crate::mimalloc_view::fixture::source(&payload)]);
         let snapshot = load_reader_with_progress(
             Path::new("mimalloc.seismograph"),
             std::io::Cursor::new(&bytes),
-            bytes.len(),
+            u64::try_from(bytes.len()).unwrap(),
             &mut |_| {},
         )
         .unwrap();
