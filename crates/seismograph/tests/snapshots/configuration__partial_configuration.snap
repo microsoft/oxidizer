@@ -1,0 +1,37 @@
+---
+source: crates/seismograph/tests/configuration.rs
+expression: configuration
+---
+{
+  "allocations": {
+    "enabled": false,
+    "capture_backtraces": false,
+    "event_sampling": 1
+  },
+  "general_events": {
+    "enabled": true,
+    "capture_backtraces": true,
+    "event_sampling": 100
+  },
+  "arc_dereferences": {
+    "enabled": false,
+    "capture_backtraces": false,
+    "event_sampling": 1
+  },
+  "runtime_tasks": {
+    "enabled": false,
+    "capture_backtraces": false,
+    "event_sampling": 1
+  },
+  "io": {
+    "enabled": true,
+    "capture_backtraces": false,
+    "event_sampling": 1
+  },
+  "cache": {
+    "enabled": false,
+    "capture_backtraces": false,
+    "event_sampling": 1
+  },
+  "event_capacity_per_thread": 128
+}

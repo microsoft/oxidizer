@@ -3,10 +3,10 @@ source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
 expression: buffer_text(&terminal)
 ---
 120x10
-┌ Async Task Types · unassigned · 1-1 of 1 · 1 spawned ────────────────────────────────────────────────────────────────┐
+┌ Async Task Types · #1 · 1-2 of 2 · 2 spawned ────────────────────────────────────────────────────────────────────────┐
 │Spawned at                                   Future B    Total     Live     Polls▼     Max poll                       │
 │src/task.rs:4:5                                     -        1        1          1          1ns                       │
-│                                                                                                                      │
+│#18                                                 -        1        1          1          1ns                       │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

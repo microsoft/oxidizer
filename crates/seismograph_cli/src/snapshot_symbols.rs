@@ -51,12 +51,13 @@ mod tests {
             line: None,
             column: None,
         });
-        let shared = Symbol {
-            address: Address::new(16),
-            name: Some("application::allocate".into()),
-            filename: Some("old.rs".into()),
-            line: Some(100),
-            column: Some(4),
+        let shared = {
+            let mut updated = Symbol::new(Address::new(16));
+            updated.name = Some("application::allocate".into());
+            updated.filename = Some("old.rs".into());
+            updated.line = Some(100);
+            updated.column = Some(4);
+            updated
         };
 
         assert_eq!(

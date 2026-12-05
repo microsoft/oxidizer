@@ -143,7 +143,7 @@ fn headers_and_sources_preserve_distinct_fields() {
     source(&mut bytes, 23, b"second", &[2, 4]);
     let bytes = finish(bytes);
     let decoded = decode(&bytes).unwrap();
-    assert_eq!(decoded.capture_duration_nanos, 0x0807_0605_0403_0201);
+    assert_eq!(decoded.capture_duration, std::time::Duration::from_nanos(0x0807_0605_0403_0201));
     assert_eq!((decoded.events.total_events, decoded.events.lost_events), (29, 11));
     assert_eq!(decoded.events.threads[0].thread_id.get(), 0x102);
     assert_eq!(decoded.events.threads[0].name, "λab");
@@ -244,14 +244,7 @@ fn payloads_decode_every_nonzero_field() {
     );
     assert_eq!(value.call_stack.iter().map(|frame| frame.get()).collect::<Vec<_>>(), [0x708, 0x90a]);
     let payload = value.runtime().unwrap();
-    assert_eq!(
-        (
-            payload.runtime_id.get(),
-            payload.worker_id.unwrap().get(),
-            payload.type_id.unwrap().get()
-        ),
-        (13, 17, 37)
-    );
+    assert_eq!((payload.runtime_id.get(), payload.type_id.unwrap().get()), (13, 37));
     assert_eq!(
         (payload.subject_id, payload.related_id, payload.value_0, payload.value_1),
         (19, 23, 29, 31)

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use arty_executor::{ExecutorBuilder, PanicPolicy, ShutdownCause, TaskBuilder, TaskObserver, TaskSet, discard_task_panic_payload};
-use seismograph::recorder::event::{BacktraceCapture, EventKind};
+use seismograph::recorder::event::EventKind;
 use seismograph_runtime::TaskIdentity;
 use static_assertions::assert_not_impl_any;
 
@@ -99,15 +99,27 @@ fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
     let _recording = RECORDING.lock().unwrap();
     seismograph::recorder(seismograph::recorder::Configuration::default());
     let runtime = seismograph_runtime::Runtime::builder("late-recording").build();
-    let worker = runtime.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
-    let mut executor = ExecutorBuilder::new().monitoring(worker).build();
-    executor.tasks().task(identity, std::future::ready(())).register(DiscardCompletion);
-    seismograph::recorder(seismograph::recorder::Configuration {
-        runtime_tasks: seismograph::recorder::Policy::all(false),
-        ..seismograph::recorder::Configuration::default()
-    });
+    let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
+    let first = Rc::new(Cell::new(true));
+    let first_poll = Rc::clone(&first);
+    executor
+        .tasks()
+        .task(
+            identity,
+            poll_fn(move |cx| {
+                if first_poll.replace(false) {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            }),
+        )
+        .register(DiscardCompletion);
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
 
+    let _ = executor.execute_cycle();
     let _ = executor.execute_cycle();
 
     let kinds = seismograph::recorder::current_thread_events()
@@ -122,27 +134,179 @@ fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
         [
             seismograph::recorder::event::EventKind::TaskPollStarted,
             seismograph::recorder::event::EventKind::TaskPollFinished,
+            seismograph::recorder::event::EventKind::TaskReady,
+            seismograph::recorder::event::EventKind::TaskPollStarted,
+            seismograph::recorder::event::EventKind::TaskPollFinished,
             seismograph::recorder::event::EventKind::TaskCompleted,
         ]
     );
 }
 
 #[test]
-fn task_created_without_monitoring_emits_cancellation_after_a_recorded_pending_poll() {
+fn executor_monitoring_stays_inert_while_recording_is_off() {
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    let runtime = seismograph_runtime::Runtime::builder("disabled-executor-monitoring").build();
+    let identity = TaskIdentity::from_location(std::panic::Location::caller());
+    let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
+    executor.tasks().task(identity, std::future::ready(())).register(DiscardCompletion);
+
+    let _ = executor.execute_cycle();
+
+    assert!(!executor.has_tasks());
+}
+
+#[test]
+fn rejected_monitored_task_records_cancellation() {
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder({
+        let mut updated = seismograph::recorder::Configuration::default();
+        updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
+        updated
+    });
+    let runtime = seismograph_runtime::Runtime::builder("rejected-monitoring").build();
+    let identity = TaskIdentity::from_location(std::panic::Location::caller());
+    let mut monitoring = runtime.async_task(identity).unwrap();
+    monitoring.spawned(seismograph_runtime::TaskProperties::default);
+    let unspawned_identity = TaskIdentity::from_location(std::panic::Location::caller());
+    let unspawned = runtime.async_task(unspawned_identity).unwrap();
+    let executor = ExecutorBuilder::new().monitoring(runtime).build();
+    executor.shutdown().trigger(ShutdownCause::default());
+
+    executor
+        .tasks()
+        .task(identity, std::future::pending::<()>())
+        .monitor(monitoring)
+        .register(DiscardCompletion);
+    executor
+        .tasks()
+        .task(unspawned_identity, std::future::pending::<()>())
+        .monitor(unspawned)
+        .register(DiscardCompletion);
+
+    let canceled = seismograph::recorder::current_thread_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == EventKind::TaskCanceled)
+        .filter_map(|event| event.runtime().map(|payload| payload.subject_id))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(canceled, [identity.id().get(), unspawned_identity.id().get()].into());
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+}
+
+#[test]
+fn explicitly_monitored_task_materializes_at_registration_and_records_each_poll_transition() {
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder({
+        let mut updated = seismograph::recorder::Configuration::default();
+        updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
+        updated
+    });
+    let runtime = seismograph_runtime::Runtime::builder("explicit-monitoring").build();
+    let identity = TaskIdentity::from_location(std::panic::Location::caller());
+    let mut monitoring = runtime.async_task(identity).unwrap();
+    monitoring.spawned(|| seismograph_runtime::TaskProperties::new().body_size(17));
+    monitoring.enqueued(3);
+    let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
+    let first = Rc::new(Cell::new(true));
+    let first_poll = Rc::clone(&first);
+    executor
+        .tasks()
+        .task(
+            identity,
+            poll_fn(move |cx| {
+                if first_poll.replace(false) {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            }),
+        )
+        .monitor(monitoring)
+        .register(DiscardCompletion);
+
+    let before_poll = seismograph::recorder::current_thread_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+        .map(|event| event.kind)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        before_poll,
+        [EventKind::TaskSpawned, EventKind::TaskEnqueued, EventKind::TaskMaterialized]
+    );
+
+    let _ = executor.execute_cycle();
+    let _ = executor.execute_cycle();
+
+    let kinds = seismograph::recorder::current_thread_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+        .map(|event| event.kind)
+        .collect::<Vec<_>>();
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    assert_eq!(
+        kinds,
+        [
+            EventKind::TaskSpawned,
+            EventKind::TaskEnqueued,
+            EventKind::TaskMaterialized,
+            EventKind::TaskPollStarted,
+            EventKind::TaskPollFinished,
+            EventKind::TaskReady,
+            EventKind::TaskPollStarted,
+            EventKind::TaskPollFinished,
+            EventKind::TaskCompleted,
+        ]
+    );
+}
+
+#[test]
+fn unspawned_monitored_task_records_shutdown_cancellation() {
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder({
+        let mut updated = seismograph::recorder::Configuration::default();
+        updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
+        updated
+    });
+    let runtime = seismograph_runtime::Runtime::builder("unspawned-monitoring").build();
+    let identity = TaskIdentity::from_location(std::panic::Location::caller());
+    let monitoring = runtime.async_task(identity).unwrap();
+    let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
+    executor
+        .tasks()
+        .task(identity, std::future::pending::<()>())
+        .monitor(monitoring)
+        .register(DiscardCompletion);
+    let _ = executor.execute_cycle();
+
+    executor.shutdown().trigger(ShutdownCause::default());
+    let _ = executor.execute_cycle();
+
+    assert!(
+        seismograph::recorder::current_thread_events()
+            .unwrap()
+            .into_iter()
+            .any(|event| event.kind == EventKind::TaskCanceled
+                && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+    );
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+}
+
+#[test]
+fn task_created_without_monitoring_records_cancellation_after_a_recorded_pending_poll() {
     let _recording = RECORDING.lock().unwrap();
     seismograph::recorder(seismograph::recorder::Configuration::default());
     let runtime = seismograph_runtime::Runtime::builder("late-recorded-cancellation").build();
-    let worker = runtime.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
-    let mut executor = ExecutorBuilder::new().monitoring(worker).build();
+    let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
     executor
         .tasks()
         .task(identity, std::future::pending::<()>())
         .register(DiscardCompletion);
-    seismograph::recorder(seismograph::recorder::Configuration {
-        runtime_tasks: seismograph::recorder::Policy::all(false),
-        ..seismograph::recorder::Configuration::default()
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
 
     let _ = executor.execute_cycle();
     executor.shutdown().trigger(ShutdownCause::default());
@@ -168,14 +332,10 @@ fn task_created_without_monitoring_emits_cancellation_after_a_recorded_pending_p
 #[test]
 fn silent_poll_discards_ready_timestamp_before_recording_resumes() {
     let _recording = RECORDING.lock().unwrap();
-    seismograph::recorder(seismograph::recorder::Configuration {
-        runtime_tasks: seismograph::recorder::Policy::all(false),
-        ..seismograph::recorder::Configuration::default()
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let runtime = seismograph_runtime::Runtime::builder("silent-ready-discard").build();
-    let worker = runtime.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
-    let mut executor = ExecutorBuilder::new().monitoring(worker).build();
+    let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
     let polls = Rc::new(Cell::new(0));
     let observed_polls = Rc::clone(&polls);
     let captured = Rc::new(RefCell::new(None));
@@ -206,10 +366,7 @@ fn silent_poll_discards_ready_timestamp_before_recording_resumes() {
     captured.borrow().as_ref().unwrap().wake_by_ref();
     seismograph::recorder(seismograph::recorder::Configuration::default());
     let _ = executor.execute_cycle();
-    seismograph::recorder(seismograph::recorder::Configuration {
-        runtime_tasks: seismograph::recorder::Policy::all(false),
-        ..seismograph::recorder::Configuration::default()
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let _ = executor.execute_cycle();
 
     let ready_events = seismograph::recorder::current_thread_events()
@@ -227,18 +384,13 @@ fn silent_poll_discards_ready_timestamp_before_recording_resumes() {
 #[test]
 fn monitored_task_emits_cancellation_after_recording_stops_and_resumes() {
     let _recording = RECORDING.lock().unwrap();
-    seismograph::recorder(seismograph::recorder::Configuration {
-        runtime_tasks: seismograph::recorder::Policy::all(false),
-        ..seismograph::recorder::Configuration::default()
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let runtime = seismograph_runtime::Runtime::builder("recording-toggle-cancellation").build();
-    let worker = runtime.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
-    let queued = runtime
-        .async_task(identity, seismograph_runtime::TaskProperties::default)
-        .unwrap()
-        .enqueued(0);
-    let mut executor = ExecutorBuilder::new().monitoring(worker).build();
+    let mut task = runtime.async_task(identity).unwrap();
+    task.spawned(seismograph_runtime::TaskProperties::default);
+    task.enqueued(0);
+    let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
     executor
         .tasks()
         .task(
@@ -248,7 +400,7 @@ fn monitored_task_emits_cancellation_after_recording_stops_and_resumes() {
                 Poll::<()>::Pending
             }),
         )
-        .monitor(queued)
+        .monitor(task)
         .register(DiscardCompletion);
     assert_eq!(executor.tasks().len(), 1);
     assert_eq!(executor.tasks().queue_len(), 1);
@@ -262,10 +414,7 @@ fn monitored_task_emits_cancellation_after_recording_stops_and_resumes() {
 
     seismograph::recorder(seismograph::recorder::Configuration::default());
     let _ = executor.execute_cycle();
-    seismograph::recorder(seismograph::recorder::Configuration {
-        runtime_tasks: seismograph::recorder::Policy::all(false),
-        ..seismograph::recorder::Configuration::default()
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let _ = executor.execute_cycle();
     executor.shutdown().trigger(ShutdownCause::default());
     let _ = executor.execute_cycle();
@@ -281,24 +430,21 @@ fn monitored_task_emits_cancellation_after_recording_stops_and_resumes() {
 
 #[test]
 #[cfg_attr(miri, ignore = "native tests cover backtrace capture, which Miri does not provide")]
-fn late_recorded_task_panics_use_the_runtime_backtrace_policy() {
+fn late_recorded_task_panics_follow_the_recorder_backtrace_policy() {
     let _recording = RECORDING.lock().unwrap();
-    for (backtrace, expected_stack) in [(BacktraceCapture::Always, true), (BacktraceCapture::Never, false)] {
+    for (policy, expected_stack) in [
+        (seismograph::recorder::Policy::enabled().capture_backtraces(true), true),
+        (seismograph::recorder::Policy::enabled(), false),
+    ] {
         seismograph::recorder(seismograph::recorder::Configuration::default());
-        let runtime = seismograph_runtime::Runtime::builder("late-recorded-panic")
-            .lifecycle_backtraces(backtrace)
-            .build();
-        let worker = runtime.async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core));
+        let runtime = seismograph_runtime::Runtime::builder("late-recorded-panic").build();
         let identity = TaskIdentity::from_location(std::panic::Location::caller());
-        let mut executor = ExecutorBuilder::new().monitoring(worker).panic_policy(PanicPolicy::IGNORE).build();
+        let mut executor = ExecutorBuilder::new().monitoring(runtime).panic_policy(PanicPolicy::IGNORE).build();
         executor
             .tasks()
             .task(identity, async { panic!("late recorded panic") })
             .register(DiscardCompletion);
-        seismograph::recorder(seismograph::recorder::Configuration {
-            runtime_tasks: seismograph::recorder::Policy::all(false),
-            ..seismograph::recorder::Configuration::default()
-        });
+        seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(policy));
 
         let _ = executor.execute_cycle();
 

@@ -16,6 +16,7 @@ use super::super::runtime::RuntimeTaskKind;
 use super::super::table_ui;
 use super::draw_empty_panel_with_message;
 use super::runtime_group_ui::{draw_details, draw_histogram, draw_histogram_pair, draw_summary, statistics_heading};
+use super::task_events_ui::draw_stack_frames;
 
 pub(super) fn draw(
     frame: &mut ratatui::Frame<'_>,
@@ -56,7 +57,10 @@ pub(super) fn draw_resizable(
 ) {
     let title = format!(" Task Details · #{} ", task.task_id);
     let focused = view.detail_mode == RuntimeDetailMode::Task;
-    draw_details(frame, areas[0], detail_lines(task, ancestors), title, focused, view.activity_scroll);
+    // #[gamma::skip(literal.int_decrement,literal.int_increment, tag = "equivalent", reason = "The repeated Fill weight applies equally to both columns, so every uniform weight produces the same equal split")]
+    let [details, stack] = ratatui::layout::Layout::horizontal([Constraint::Fill(1); 2]).areas(areas[0]);
+    draw_details(frame, details, detail_lines(task, ancestors), title, focused, view.activity_scroll);
+    draw_stack_frames(frame, stack, " Stack Trace ", &task.spawn_stack, view.activity_scroll);
     if task.kind != RuntimeTaskKind::Asynchronous {
         draw_empty_panel_with_message(frame, areas[1], " Polls ", Some("This is not an asynchronous task."));
         draw_empty_panel_with_message(frame, areas[2], " Poll duration ", Some("This is not an asynchronous task."));
@@ -342,6 +346,11 @@ mod tests {
     fn clicking_a_poll_header_sorts_and_registers_exact_rows() {
         let asynchronous = RuntimeTaskSummary {
             spawned_at: Some("async.rs:10:2".into()),
+            spawn_stack: vec![
+                "app::requests::handle (src/requests.rs:42:9)".into(),
+                "app::server::dispatch (src/server.rs:117:5)".into(),
+                "arty::runtime::spawn".into(),
+            ],
             metrics: ExecutionMetrics {
                 poll_executions: vec![
                     PollExecution {
@@ -445,5 +454,21 @@ mod tests {
         mouse.begin(frame_area);
         draw_panels(&mut terminal, &mouse, &asynchronous, view);
         insta::assert_snapshot!("poll_table_selection_cleared", buffer_text(&terminal));
+    }
+
+    #[test]
+    fn overflowing_spawn_stack_shows_wrapped_line_indicator() {
+        let asynchronous = RuntimeTaskSummary {
+            spawned_at: Some("async.rs:10:2".into()),
+            spawn_stack: (0..12)
+                .map(|index| format!("app::worker::long_frame_name_{index} (src/worker.rs:{index}:1)"))
+                .collect(),
+            ..task(11, 7, None, RuntimeTaskKind::Asynchronous)
+        };
+        let mut view = RuntimeViewState::new();
+        view.activity_scroll = 2;
+        let mut terminal = Terminal::new(TestBackend::new(160, 10)).unwrap();
+        draw_panels(&mut terminal, &MouseRows::default(), &asynchronous, view);
+        insta::assert_snapshot!("overflowing_spawn_stack_wrapped_line_indicator", buffer_text(&terminal));
     }
 }

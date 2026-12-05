@@ -22,6 +22,8 @@ all-features = true
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
+    "serde_core::de::*",
+    "serde_core::ser::*",
     "seismograph_protocol::Error",
     "seismograph_protocol::io::MonitorIo",
     "seismograph_protocol::monitor::MonitorDescriptor",
@@ -30,12 +32,14 @@ allowed_external_types = [
 
 [features]
 monitor = ["dep:seismograph_protocol"]
+serde = ["dep:serde"]
 test-util = ["monitor", "seismograph_protocol/test-util"]
 
 [dependencies]
 backtrace = { workspace = true, features = ["std"] }
 derive_more = { workspace = true, features = ["debug"] }
 seismograph_protocol = { workspace = true, optional = true }
+serde = { workspace = true, features = ["alloc", "derive"], optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = { workspace = true }
@@ -44,7 +48,10 @@ libc = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug"] }
 
 [dev-dependencies]
+insta = { workspace = true, features = ["json"] }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde_json = { workspace = true, features = ["std"] }
 tempfile = { workspace = true }
 
 [[test]]

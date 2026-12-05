@@ -20,12 +20,7 @@ fn source_payload_survives_capture() {
         .unwrap();
     assert_eq!(
         decoded.sources,
-        vec![SourceSnapshot {
-            id: SourceId::new(1),
-            name: "source".to_owned(),
-            schema_version: 1,
-            data: b"captured".to_vec(),
-        }]
+        vec![SourceSnapshot::new(SourceId::new(1), "source", 1).data(b"captured".to_vec())]
     );
 }
 
@@ -58,18 +53,15 @@ fn invalid_utf8_source_name_is_rejected() {
     use seismograph::recorder::event::{EventClock, Events};
     use seismograph::snapshot::{DecodedSnapshot, test_util};
 
-    let fixture = DecodedSnapshot {
-        events: Events {
-            clock: EventClock::CURRENT,
-            ..Events::default()
-        },
-        sources: vec![SourceSnapshot {
-            id: SourceId::new(1),
-            name: "source".to_owned(),
-            schema_version: 1,
-            data: b"captured".to_vec(),
-        }],
-        ..DecodedSnapshot::default()
+    let fixture = {
+        let mut updated = DecodedSnapshot::default();
+        updated.events = {
+            let mut updated = Events::default();
+            updated.clock = EventClock::CURRENT;
+            updated
+        };
+        updated.sources = vec![SourceSnapshot::new(SourceId::new(1), "source", 1).data(b"captured".to_vec())];
+        updated
     };
     let encoded = test_util::encode(&fixture).unwrap();
     let mut bytes = encoded.as_bytes().to_vec();

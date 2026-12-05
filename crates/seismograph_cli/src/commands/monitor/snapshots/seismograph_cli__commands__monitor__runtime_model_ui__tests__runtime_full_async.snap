@@ -5,8 +5,8 @@ expression: buffer_text(&terminal)
 180x50
 Runtime: runtime #1 (#1) | Async workers | Blocking workers
 ┌ Async Workers · 1-1 of 1 · 30 live tasks ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│Worker ID▲ State     Types  Tasks    Polls   Parks   Unparks  Median poll     Max poll    Avg sched    Max sched                                                                  │
-│#1         Running       1     30       30       0         0          1ns          1ns            -            -                                                                  │
+│Thread▲            State     Types  Tasks    Polls   Parks   Unparks  Median poll     Max poll    Avg sched    Max sched                                                          │
+│#1                 Running       1     30       30       0         0          1ns          1ns            -            -                                                          │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
@@ -32,14 +32,14 @@ Runtime: runtime #1 (#1) | Async workers | Blocking workers
 │                                                                                                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Tasks · 1-25 of 30 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│Task▲                 State       Spawn                        Ops        Polls     Max poll                                                                                      │
-│#1                    Waiting     not retained                   0            1          1ns                                                                                      │
-│#2                    Waiting     not retained                   0            1          1ns                                                                                      │
-│#3                    Waiting     not retained                   0            1          1ns                                                                                      │
-│#4                    Waiting     not retained                   0            1          1ns                                                                                      │
-│#5                    Waiting     not retained                   0            1          1ns                                                                                      │
-│#6                    Waiting     not retained                   0            1          1ns                                                                                      │
-│#7                    Waiting     not retained                   0            1          1ns                                                                                      │
+│Task▲                 State           Ops        Polls     Max poll                                                                                                               │
+│#1                    Waiting           0            1          1ns                                                                                                               │
+│#2                    Waiting           0            1          1ns                                                                                                               │
+│#3                    Waiting           0            1          1ns                                                                                                               │
+│#4                    Waiting           0            1          1ns                                                                                                               │
+│#5                    Waiting           0            1          1ns                                                                                                               │
+│#6                    Waiting           0            1          1ns                                                                                                               │
+│#7                    Waiting           0            1          1ns                                                                                                               │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Task Type Details ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │Identity                                                                                                                                                                          │

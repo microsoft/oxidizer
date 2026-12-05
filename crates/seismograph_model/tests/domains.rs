@@ -16,8 +16,7 @@ use seismograph_model::hotspot::{Analyzer, Category, FindingKind, Severity};
 use seismograph_model::operations::{Family as FamilyKind, Operation};
 use seismograph_model::runtime::{DiagnosticKind, TaskKind, TaskState, WorkerKind};
 use seismograph_model::{Label, Model, ObjectIdentity};
-use seismograph_runtime::WorkerRole;
-use seismograph_runtime::snapshot::{RuntimeState, WorkerState};
+use seismograph_runtime::snapshot::RuntimeState;
 
 #[test]
 fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
@@ -105,14 +104,6 @@ fn producer_labels_cover_the_complete_supported_catalog() {
         ["pending", "success", "end of stream", "canceled", "error"]
     );
     assert_eq!(
-        labels(&[WorkerRole::Core, WorkerRole::Blocking, WorkerRole::Io]),
-        ["Core", "Blocking", "Io"]
-    );
-    assert_eq!(
-        labels(&[WorkerState::Running, WorkerState::Parked, WorkerState::Stopped]),
-        ["Running", "Parked", "Stopped"]
-    );
-    assert_eq!(
         labels(&[RuntimeState::Running, RuntimeState::Stopping, RuntimeState::Stopped]),
         ["Running", "Stopping", "Stopped"]
     );
@@ -193,7 +184,6 @@ fn diagnostic_labels_cover_every_rejection_reason() {
             DiagnosticKind::ConflictingPoll,
             DiagnosticKind::DiscontinuousPoll,
             DiagnosticKind::ReversedPollTimestamp,
-            DiagnosticKind::PollDurationMismatch,
             DiagnosticKind::RuntimeEventsDisabled,
             DiagnosticKind::RuntimeEventsSampled,
             DiagnosticKind::ConcurrentPoll,
@@ -214,7 +204,6 @@ fn diagnostic_labels_cover_every_rejection_reason() {
             "Conflicting poll",
             "Discontinuous poll",
             "Reversed poll timestamp",
-            "Poll duration mismatch",
             "Runtime events disabled",
             "Runtime events sampled",
             "Concurrent poll",
@@ -273,60 +262,50 @@ fn hotspot_labels_cover_the_complete_supported_catalog() {
 }
 
 fn event(thread: u64, sequence: u64, timestamp: u64, kind: EventKind, payload: EventPayload, stack: &[u64]) -> Event {
-    Event {
-        thread_id: ThreadId::new(thread),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(timestamp),
-        kind,
-        payload,
-        call_stack: stack.iter().copied().map(Address::new).collect(),
-    }
+    Event::new(ThreadId::new(thread), EventSequence::new(sequence), kind, payload)
+        .timestamp(EventTimestamp::from_ticks(timestamp))
+        .call_stack(stack.iter().copied().map(Address::new).collect())
 }
 
 fn allocation(id: u64, actor: u64, address: u64, size: u64) -> EventPayload {
-    EventPayload::Allocation(Allocation {
-        allocation_id: AllocationId::new(id),
-        event_thread_id: EventThreadId::new(actor),
-        heap_id: HeapId::new(u64::MAX),
-        heap_kind: HeapKind::General,
-        freed_after_heap_release: false,
-        address: Address::new(address),
-        size,
-        alignment: 64,
-    })
+    EventPayload::Allocation(
+        Allocation::new(
+            AllocationId::new(id),
+            EventThreadId::new(actor),
+            HeapId::new(u64::MAX),
+            HeapKind::General,
+            Address::new(address),
+        )
+        .size(size)
+        .alignment(64),
+    )
 }
 
 fn resize(id: u64, old_address: u64, new_address: u64, old_size: u64, new_size: u64) -> EventPayload {
-    EventPayload::Reallocation(Reallocation {
-        allocation_id: AllocationId::new(id),
-        heap_id: HeapId::new(u64::MAX),
-        heap_kind: HeapKind::General,
-        old_address: Address::new(old_address),
-        new_address: Address::new(new_address),
-        old_size,
-        new_size,
-        alignment: 64,
-    })
+    EventPayload::Reallocation(
+        Reallocation::new(
+            AllocationId::new(id),
+            HeapId::new(u64::MAX),
+            HeapKind::General,
+            Address::new(old_address),
+            Address::new(new_address),
+        )
+        .old_size(old_size)
+        .new_size(new_size)
+        .alignment(64),
+    )
 }
 
 fn allocation_lifetime_snapshot() -> DecodedSnapshot {
-    DecodedSnapshot {
-        events: Events {
-            threads: vec![
-                ThreadLog {
-                    thread_id: ThreadId::new(7),
-                    total_events: 10,
-                    lost_events: 1,
-                    name: "owner".into(),
-                },
-                ThreadLog {
-                    thread_id: ThreadId::new(8),
-                    total_events: 2,
-                    lost_events: 0,
-                    name: "resizer".into(),
-                },
-            ],
-            events: vec![
+    {
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.threads = vec![
+                ThreadLog::new(ThreadId::new(7)).total_events(10).lost_events(1).name("owner"),
+                ThreadLog::new(ThreadId::new(8)).total_events(2).name("resizer"),
+            ];
+            value.events = vec![
                 event(
                     7,
                     1,
@@ -357,33 +336,31 @@ fn allocation_lifetime_snapshot() -> DecodedSnapshot {
                 event(10, 1, 60, EventKind::Reallocation, resize(99, 99, 100, 4, 32), &[]),
                 event(11, 1, 70, EventKind::Deallocation, allocation(100, 0, 100, 32), &[]),
                 event(12, 1, 80, EventKind::Allocation, allocation(200, 0, 200, 1), &[]),
-            ],
-            ..Events::default()
-        },
-        symbols: vec![
-            Symbol {
-                address: Address::new(10),
-                name: Some("std::alloc::alloc".into()),
-                filename: None,
-                line: None,
-                column: None,
+            ];
+            value
+        };
+        value.symbols = vec![
+            {
+                let mut value = Symbol::new(Address::new(10));
+                value.name = Some("std::alloc::alloc".into());
+                value
             },
-            Symbol {
-                address: Address::new(11),
-                name: Some("app::allocate".into()),
-                filename: Some("app.rs".into()),
-                line: Some(12),
-                column: None,
+            {
+                let mut value = Symbol::new(Address::new(11));
+                value.name = Some("app::allocate".into());
+                value.filename = Some("app.rs".into());
+                value.line = Some(12);
+                value
             },
-            Symbol {
-                address: Address::new(20),
-                name: Some("app::allocate".into()),
-                filename: Some("app.rs".into()),
-                line: Some(12),
-                column: None,
+            {
+                let mut value = Symbol::new(Address::new(20));
+                value.name = Some("app::allocate".into());
+                value.filename = Some("app.rs".into());
+                value.line = Some(12);
+                value
             },
-        ],
-        ..DecodedSnapshot::default()
+        ];
+        value
     }
 }
 
@@ -491,12 +468,14 @@ fn zero_sized_released_allocations_keep_flags_and_owner_buckets() {
         unreachable!("the fixture creates an allocation payload")
     };
     allocation.freed_after_heap_release = true;
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![event(4, 1, 1, EventKind::Allocation, payload, &[1])],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![event(4, 1, 1, EventKind::Allocation, payload, &[1])];
+            value
+        };
+        value
     })
     .unwrap();
 
@@ -518,15 +497,17 @@ fn zero_sized_released_allocations_keep_flags_and_owner_buckets() {
 
 #[test]
 fn malformed_allocation_payloads_do_not_hide_later_valid_records() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 event(1, 1, 1, EventKind::Allocation, EventPayload::Object(ObjectId::new(1)), &[]),
                 event(1, 2, 2, EventKind::Allocation, allocation(2, 1, 2, 8), &[]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     assert_eq!(model.capture().events().len(), 2);
@@ -538,15 +519,17 @@ fn malformed_allocation_payloads_do_not_hide_later_valid_records() {
 
 #[test]
 fn allocation_origins_do_not_gain_resize_address_aliases() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 event(1, 1, 1, EventKind::Allocation, allocation(10, 1, 100, 8), &[]),
                 event(1, 2, 2, EventKind::Deallocation, allocation(100, 1, 100, 8), &[]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     assert_eq!(model.allocations().summary().lifetimes(), 2);
@@ -556,15 +539,17 @@ fn allocation_origins_do_not_gain_resize_address_aliases() {
 
 #[test]
 fn repeated_allocation_origins_remain_distinct_lifetimes() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 event(1, 1, 1, EventKind::Allocation, allocation(1, 1, 100, 8), &[]),
                 event(1, 2, 2, EventKind::Allocation, allocation(1, 1, 100, 16), &[]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     assert_eq!(model.allocations().summary().lifetimes(), 2);
@@ -581,18 +566,20 @@ fn repeated_allocation_origins_remain_distinct_lifetimes() {
 
 #[test]
 fn stale_lifetime_cleanup_does_not_remove_a_reused_alias() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 event(1, 1, 1, EventKind::Allocation, allocation(1, 1, 100, 8), &[]),
                 event(1, 2, 2, EventKind::Reallocation, resize(1, 100, 200, 8, 16), &[]),
                 event(2, 1, 3, EventKind::Allocation, allocation(200, 2, 200, 32), &[]),
                 event(1, 3, 4, EventKind::Deallocation, allocation(1, 1, 200, 16), &[]),
                 event(2, 2, 5, EventKind::Deallocation, allocation(200, 2, 200, 32), &[]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     assert_eq!(model.allocations().summary().lifetimes(), 2);
@@ -607,29 +594,21 @@ fn stale_lifetime_cleanup_does_not_remove_a_reused_alias() {
 
 #[test]
 fn actor_names_follow_the_latest_distinct_recorder_name() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            threads: vec![
-                ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 1,
-                    lost_events: 0,
-                    name: "first".into(),
-                },
-                ThreadLog {
-                    thread_id: ThreadId::new(2),
-                    total_events: 1,
-                    lost_events: 0,
-                    name: "second".into(),
-                },
-            ],
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.threads = vec![
+                ThreadLog::new(ThreadId::new(1)).total_events(1).name("first"),
+                ThreadLog::new(ThreadId::new(2)).total_events(1).name("second"),
+            ];
+            value.events = vec![
                 event(1, 1, 1, EventKind::Allocation, allocation(1, 99, 1, 8), &[]),
                 event(2, 1, 2, EventKind::Allocation, allocation(2, 99, 2, 8), &[]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     assert!(model.allocations().records().all(|record| record.actor_name() == Some("second")));
@@ -637,26 +616,26 @@ fn actor_names_follow_the_latest_distinct_recorder_name() {
 
 #[test]
 fn a_stale_free_at_a_reused_address_does_not_close_the_replacement() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 event(1, 1, 1, EventKind::Allocation, allocation(10, 0, 100, 8), &[]),
                 event(1, 2, 2, EventKind::Reallocation, resize(10, 100, 200, 8, 64), &[]),
                 event(2, 1, 3, EventKind::Allocation, allocation(11, 0, 100, 32), &[42]),
                 event(1, 3, 4, EventKind::Deallocation, allocation(10, 0, 100, 8), &[]),
                 event(1, 4, 5, EventKind::Deallocation, allocation(200, 0, 200, 64), &[]),
                 event(2, 2, 6, EventKind::Deallocation, EventPayload::Object(ObjectId::new(100)), &[42]),
-            ],
-            ..Events::default()
-        },
-        symbols: vec![Symbol {
-            address: Address::new(42),
-            name: Some("app::replacement".into()),
-            filename: None,
-            line: None,
-            column: None,
-        }],
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value.symbols = vec![{
+            let mut value = Symbol::new(Address::new(42));
+            value.name = Some("app::replacement".into());
+            value
+        }];
+        value
     })
     .unwrap();
     let allocations = model.allocations();
@@ -688,22 +667,19 @@ fn a_stale_free_at_a_reused_address_does_not_close_the_replacement() {
 
 #[test]
 fn allocation_summaries_and_owner_scans_keep_simple_exact_counts() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            threads: vec![ThreadLog {
-                thread_id: ThreadId::new(1),
-                total_events: 3,
-                lost_events: 0,
-                name: "owner".into(),
-            }],
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.threads = vec![ThreadLog::new(ThreadId::new(1)).total_events(3).name("owner")];
+            value.events = vec![
                 event(1, 1, 1, EventKind::Deallocation, allocation(9, 1, 9, 4), &[]),
                 event(1, 2, 2, EventKind::Allocation, allocation(1, 1, 1, 8), &[1]),
                 event(1, 3, 3, EventKind::Allocation, allocation(2, 1, 2, 16), &[1]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     let summary = model.allocations().summary();
@@ -749,15 +725,17 @@ fn allocation_summaries_and_owner_scans_keep_simple_exact_counts() {
 
 #[test]
 fn lifetimes_are_sorted_by_source_identity_not_chronology() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 event(1, 1, 20, EventKind::Allocation, allocation(1, 1, 1, 8), &[]),
                 event(1, 2, 10, EventKind::Allocation, allocation(2, 1, 2, 8), &[]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     assert_eq!(
@@ -812,12 +790,14 @@ fn primitives_classify_poison_by_selected_object_and_keep_raw_stack_groups() {
             &[],
         ),
     ]);
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events,
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = events;
+            value
+        };
+        value
     })
     .unwrap();
 
@@ -890,15 +870,17 @@ fn empty_captures_have_no_primitive_families() {
 
 #[test]
 fn allocation_and_unrelated_events_do_not_enter_primitive_summaries() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 event(1, 1, 1, EventKind::Allocation, allocation(1, 1, 1, 8), &[1]),
                 event(1, 2, 2, EventKind::CacheHit, EventPayload::Object(ObjectId::new(1)), &[1]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     assert_eq!(model.primitives().summary(), &seismograph_model::primitives::Summary::default());
@@ -907,27 +889,26 @@ fn allocation_and_unrelated_events_do_not_enter_primitive_summaries() {
 
 #[test]
 fn numeric_primitive_samples_join_by_object_not_by_the_measured_value() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 event(
                     1,
                     1,
                     1,
                     EventKind::MutexContention,
-                    EventPayload::Numeric(NumericEvent {
-                        object_id: ObjectId::new(77),
-                        value: 99,
-                    }),
+                    EventPayload::Numeric(NumericEvent::new(ObjectId::new(77)).value(99)),
                     &[1],
                 ),
                 event(2, 1, 2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(77)), &[2]),
                 event(3, 1, 3, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(99)), &[]),
                 event(4, 1, 4, EventKind::MutexContention, allocation(77, 0, 77, 16), &[]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     let summary = model.primitives().summary();
@@ -973,15 +954,7 @@ fn participant_events() -> Option<Vec<Event>> {
             4,
             8,
             EventKind::TaskReady,
-            EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1)?,
-                worker_id: None,
-                type_id: None,
-                subject_id: 1,
-                related_id: 0,
-                value_0: 0,
-                value_1: 0,
-            }),
+            EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1)?).subject_id(1)),
             &[],
         ),
         event(
@@ -989,17 +962,18 @@ fn participant_events() -> Option<Vec<Event>> {
             5,
             9,
             EventKind::IoReadFinished,
-            EventPayload::Io(IoEvent {
-                operation_id: IoOperationId::from_raw(1)?,
-                resource_id: IoResourceId::from_raw(1)?,
-                buffer_id: None,
-                requested_bytes: 1,
-                completed_bytes: 1,
-                buffer_len: 1,
-                buffer_span_count: 1,
-                resource_kind: IoResourceKind::File,
-                outcome: IoOutcome::Success,
-            }),
+            EventPayload::Io(
+                IoEvent::new(
+                    IoOperationId::from_raw(1)?,
+                    IoResourceId::from_raw(1)?,
+                    IoResourceKind::File,
+                    IoOutcome::Success,
+                )
+                .requested_bytes(1)
+                .completed_bytes(1)
+                .buffer_len(1)
+                .buffer_span_count(1),
+            ),
             &[],
         ),
         event(88, 1, 8, EventKind::CacheHit, EventPayload::Object(ObjectId::new(1)), &[]),
@@ -1008,26 +982,18 @@ fn participant_events() -> Option<Vec<Event>> {
 
 #[test]
 fn threads_own_pre_resolved_operation_participants_objects_and_stacks() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            threads: vec![
-                ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 5,
-                    lost_events: 0,
-                    name: "seismograph-monitor-worker".into(),
-                },
-                ThreadLog {
-                    thread_id: ThreadId::new(99),
-                    total_events: 0,
-                    lost_events: 0,
-                    name: "metadata only".into(),
-                },
-            ],
-            events: participant_events().unwrap(),
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.threads = vec![
+                ThreadLog::new(ThreadId::new(1)).total_events(5).name("seismograph-monitor-worker"),
+                ThreadLog::new(ThreadId::new(99)).name("metadata only"),
+            ];
+            value.events = participant_events().unwrap();
+            value
+        };
+        value
     })
     .unwrap();
 
@@ -1103,12 +1069,14 @@ fn thread_relationship_objects_are_returned_in_identity_order() {
             &[],
         ));
     }
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events,
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = events;
+            value
+        };
+        value
     })
     .unwrap();
     let operation = model
@@ -1139,45 +1107,25 @@ fn thread_relationship_objects_are_returned_in_identity_order() {
 
 #[test]
 fn thread_names_use_the_first_nonempty_metadata_record_in_full_and_selected_models() {
-    let snapshot = DecodedSnapshot {
-        events: Events {
-            threads: vec![
-                ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 1,
-                    lost_events: 1,
-                    name: String::new(),
-                },
-                ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 5,
-                    lost_events: 3,
-                    name: "first".into(),
-                },
-                ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 3,
-                    lost_events: 2,
-                    name: "second".into(),
-                },
-                ThreadLog {
-                    thread_id: ThreadId::new(2),
-                    total_events: 0,
-                    lost_events: 0,
-                    name: "metadata only".into(),
-                },
-            ],
-            events: vec![event(1, 1, 1, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(1)), &[1])],
-            ..Events::default()
-        },
-        symbols: vec![Symbol {
-            address: Address::new(1),
-            name: Some("app::lock".into()),
-            filename: None,
-            line: None,
-            column: None,
-        }],
-        ..DecodedSnapshot::default()
+    let snapshot = {
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.threads = vec![
+                ThreadLog::new(ThreadId::new(1)).total_events(1).lost_events(1),
+                ThreadLog::new(ThreadId::new(1)).total_events(5).lost_events(3).name("first"),
+                ThreadLog::new(ThreadId::new(1)).total_events(3).lost_events(2).name("second"),
+                ThreadLog::new(ThreadId::new(2)).name("metadata only"),
+            ];
+            value.events = vec![event(1, 1, 1, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(1)), &[1])];
+            value
+        };
+        value.symbols = vec![{
+            let mut value = Symbol::new(Address::new(1));
+            value.name = Some("app::lock".into());
+            value
+        }];
+        value
     };
     let model = Model::from_snapshot(snapshot).unwrap();
     let full = model.threads().get(ThreadId::new(1)).unwrap();
@@ -1201,12 +1149,14 @@ fn domain_diagnostics_summarize_collections_without_printing_their_children() {
         assert!(!format!("{parent:?}").contains(&format!("{child:?}")), "expanded child: {child:?}");
     }
 
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: participant_events().unwrap(),
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = participant_events().unwrap();
+            value
+        };
+        value
     })
     .unwrap();
     let allocations = model.allocations();
@@ -1231,23 +1181,15 @@ fn domain_diagnostics_summarize_collections_without_printing_their_children() {
 }
 
 fn lock_relationship_snapshot() -> DecodedSnapshot {
-    DecodedSnapshot {
-        events: Events {
-            threads: vec![
-                ThreadLog {
-                    thread_id: ThreadId::new(5),
-                    total_events: 1,
-                    lost_events: 0,
-                    name: "seismograph-monitor-worker".into(),
-                },
-                ThreadLog {
-                    thread_id: ThreadId::new(99),
-                    total_events: 0,
-                    lost_events: 0,
-                    name: "metadata only".into(),
-                },
-            ],
-            events: vec![
+    {
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.threads = vec![
+                ThreadLog::new(ThreadId::new(5)).total_events(1).name("seismograph-monitor-worker"),
+                ThreadLog::new(ThreadId::new(99)).name("metadata only"),
+            ];
+            value.events = vec![
                 event(2, 1, 1, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(10)), &[5]),
                 event(1, 1, 2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(10)), &[5]),
                 event(1, 2, 3, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(10)), &[5]),
@@ -1264,10 +1206,10 @@ fn lock_relationship_snapshot() -> DecodedSnapshot {
                 event(6, 1, 7, EventKind::LockPoisonObserved, EventPayload::Object(ObjectId::new(99)), &[]),
                 event(1, 3, 8, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(11)), &[8]),
                 event(7, 1, 9, EventKind::MutexRelease, EventPayload::Object(ObjectId::new(11)), &[9]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     }
 }
 
@@ -1360,28 +1302,28 @@ fn standard_hotspots_use_model_allocation_groups_and_allocation_frame_policy() {
             )
         })
         .collect();
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events,
-            ..Events::default()
-        },
-        symbols: vec![
-            Symbol {
-                address: Address::new(10),
-                name: Some("seismograph_rallocator::record".into()),
-                filename: None,
-                line: None,
-                column: None,
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = events;
+            value
+        };
+        value.symbols = vec![
+            {
+                let mut value = Symbol::new(Address::new(10));
+                value.name = Some("seismograph_rallocator::record".into());
+                value
             },
-            Symbol {
-                address: Address::new(11),
-                name: Some("app::allocate".into()),
-                filename: Some("worker.rs".into()),
-                line: Some(44),
-                column: None,
+            {
+                let mut value = Symbol::new(Address::new(11));
+                value.name = Some("app::allocate".into());
+                value.filename = Some("worker.rs".into());
+                value.line = Some(44);
+                value
             },
-        ],
-        ..DecodedSnapshot::default()
+        ];
+        value
     })
     .unwrap();
 
@@ -1402,22 +1344,22 @@ fn standard_hotspots_use_model_allocation_groups_and_allocation_frame_policy() {
 
 #[test]
 fn allocation_hotspots_with_equal_text_keep_distinct_source_stacks() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 event(1, 1, 1, EventKind::Allocation, allocation(1, 1, 1, 1 << 20), &[10, 11]),
                 event(1, 2, 2, EventKind::Allocation, allocation(2, 1, 2, 1 << 20), &[10, 12]),
-            ],
-            ..Events::default()
-        },
-        symbols: vec![Symbol {
-            address: Address::new(10),
-            name: Some("app::allocate".into()),
-            filename: None,
-            line: None,
-            column: None,
-        }],
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value.symbols = vec![{
+            let mut value = Symbol::new(Address::new(10));
+            value.name = Some("app::allocate".into());
+            value
+        }];
+        value
     })
     .unwrap();
 
@@ -1437,15 +1379,17 @@ fn allocation_hotspots_with_equal_text_keep_distinct_source_stacks() {
 
 #[test]
 fn large_allocations_without_a_usable_stack_request_attribution_not_a_code_change() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 event(1, 1, 1, EventKind::Allocation, allocation(1, 1, 1, 1 << 30), &[]),
                 event(1, 2, 2, EventKind::Allocation, allocation(2, 1, 2, 1 << 20), &[20]),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     let report = Analyzer::default().analyze(&model);

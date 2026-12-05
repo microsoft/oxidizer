@@ -5,8 +5,8 @@ expression: buffer_text(&terminal)
 120x20
 Runtime: runtime #1 (#1) | Async workers | Blocking workers
 ┌ Blocking Workers · 1-1 of 1 · 0 live tasks ──────────────────────────────────────────────────────────────────────────┐
-│Worker ID▲   Types     Runs  Succeeded    Max queue     Max exec                                                      │
-│#1               2        1          1          1ns          1ns                                                      │
+│Thread▲              Types     Runs  Succeeded    Max queue     Max exec                                              │
+│#1                       2        1          1          1ns          1ns                                              │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

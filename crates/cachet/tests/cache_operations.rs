@@ -39,11 +39,11 @@ mod cache {
     fn compute_paths_record_exact_success_failure_and_none_events() {
         use seismograph::recorder::event::EventKind;
 
-        seismograph::recorder(seismograph::recorder::Configuration {
-            cache: seismograph::recorder::Policy::all(false),
-            event_capacity_per_thread: seismograph::recorder::EventBufferCapacity::new(1024),
-            ..Default::default()
-        });
+        seismograph::recorder(
+            seismograph::recorder::Configuration::default()
+                .cache(seismograph::recorder::Policy::enabled())
+                .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(1024)),
+        );
         let count = |kind| {
             let thread = seismograph::recorder::thread_id();
             seismograph::snapshot::decode(

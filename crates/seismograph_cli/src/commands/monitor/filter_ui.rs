@@ -500,13 +500,15 @@ mod tests {
 
     fn capture() -> Box<CapturedSnapshot> {
         let events = (1..=2)
-            .map(|id| Event {
-                thread_id: ThreadId::new(id),
-                sequence: EventSequence::new(id),
-                timestamp: EventTimestamp::from_ticks(id),
-                kind: EventKind::ArcClone,
-                payload: EventPayload::Object(ObjectId::new(id)),
-                call_stack: vec![Address::new(id)],
+            .map(|id| {
+                Event::new(
+                    ThreadId::new(id),
+                    EventSequence::new(id),
+                    EventKind::ArcClone,
+                    EventPayload::Object(ObjectId::new(id)),
+                )
+                .timestamp(EventTimestamp::from_ticks(id))
+                .call_stack(vec![Address::new(id)])
             })
             .collect();
         let addresses = [(1, "app::work"), (2, "noise::work")]
@@ -522,13 +524,15 @@ mod tests {
             })
             .collect();
         let index = Arc::new(FilterIndex::new(
-            DecodedSnapshot {
-                events: Events {
-                    total_events: 2,
-                    events,
-                    ..Events::default()
-                },
-                ..DecodedSnapshot::default()
+            {
+                let mut updated = DecodedSnapshot::default();
+                updated.events = {
+                    let mut updated = Events::default();
+                    updated.total_events = 2;
+                    updated.events = events;
+                    updated
+                };
+                updated
             },
             None,
             None,

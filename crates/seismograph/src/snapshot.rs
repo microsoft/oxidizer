@@ -25,7 +25,7 @@ use crate::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use crate::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
+use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
 use crate::recorder::thread::{ThreadId, ThreadLog};
 use crate::recorder::{self, EventSampling, MAX_EVENT_SAMPLING_ONE_IN, MAX_STACK_FRAMES, Policies, Policy, SuppressionGuard};
 use crate::system::SystemSlice;
@@ -45,6 +45,7 @@ fn write_snapshot_count(value: usize, write: impl FnOnce(u32) -> Result<(), Erro
 
 /// Treatment of recorder event buffers after a snapshot captures them.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum EventBufferDisposition {
     /// Keeps retained events and active-thread backing buffers.
     ///
@@ -69,15 +70,40 @@ pub enum EventBufferDisposition {
 ///
 /// Destructive buffer dispositions take effect after runtime events are copied.
 /// A later source-capture or encoding error does not restore discarded buffers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct SnapshotOptions {
     /// Treatment applied to event buffers after their contents are captured.
     pub event_buffers: EventBufferDisposition,
 }
 
+impl SnapshotOptions {
+    /// Creates default options that retain events and active-thread buffers.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            event_buffers: EventBufferDisposition::Retain,
+        }
+    }
+
+    /// Sets the event-buffer disposition.
+    #[must_use]
+    pub const fn event_buffers(mut self, disposition: EventBufferDisposition) -> Self {
+        self.event_buffers = disposition;
+        self
+    }
+}
+
+impl Default for SnapshotOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Stable identity of a snapshot source.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[repr(transparent)]
+#[non_exhaustive]
 pub struct SourceId(u64);
 
 impl SourceId {
@@ -107,6 +133,7 @@ impl SourceId {
 
 /// A process-lifetime source of point-in-time snapshot data.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Source {
     id: SourceId,
     name: &'static str,
@@ -142,6 +169,7 @@ impl Source {
 
 /// Recorder data available while a registered source contributes its payload.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct SnapshotContext<'a> {
     events: &'a Events,
 }
@@ -176,6 +204,7 @@ pub fn register_source(source: &'static Source) {
 }
 
 /// Owned bytes returned by a snapshot source.
+#[non_exhaustive]
 pub struct SourceData {
     bytes: SystemBytes,
 }
@@ -223,6 +252,7 @@ impl fmt::Debug for SourceData {
 
 /// One decoded source section.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct SourceSnapshot {
     /// Stable source identity.
     pub id: SourceId,
@@ -234,16 +264,41 @@ pub struct SourceSnapshot {
     pub data: Vec<u8>,
 }
 
+impl SourceSnapshot {
+    /// Creates an empty decoded source section for an identity, name, and schema.
+    #[must_use]
+    pub fn new(id: SourceId, name: impl Into<String>, schema_version: u16) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            schema_version,
+            data: Vec::new(),
+        }
+    }
+
+    /// Sets the source-owned encoded payload.
+    #[must_use]
+    pub fn data(mut self, data: impl Into<Vec<u8>>) -> Self {
+        self.data = data.into();
+        self
+    }
+}
+
 /// A decoded seismograph snapshot.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct DecodedSnapshot {
     /// Time spent collecting recorder data and preparing source payloads.
     ///
-    /// This partial duration ends before final container sizing, encoding and
-    /// destruction of intermediate data. It excludes file I/O and any caller-side
-    /// prewarming before collection starts; work inside source callbacks is included.
-    /// It is not an end-to-end capture duration.
-    pub capture_duration_nanos: u64,
+    /// This partial duration includes recorder collection, source callbacks,
+    /// and symbol resolution. It ends before final container sizing, encoding,
+    /// destruction of intermediate data, and writing the snapshot file. It
+    /// excludes caller-side prewarming before collection starts and is not an
+    /// end-to-end capture duration.
+    ///
+    /// Snapshot files store nanoseconds in a `u64`. Encoding saturates durations
+    /// that exceed this range.
+    pub capture_duration: Duration,
     /// Retained general-purpose runtime events.
     pub events: Events,
     /// Point-in-time data contributed by registered sources.
@@ -255,7 +310,57 @@ pub struct DecodedSnapshot {
     pub symbols: Vec<Symbol>,
 }
 
+impl DecodedSnapshot {
+    /// Creates an empty snapshot with zero capture duration and an unspecified event clock.
+    ///
+    /// Set [`Events::clock`] to [`EventClock::CURRENT`] before encoding.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            capture_duration: Duration::ZERO,
+            events: Events::new(),
+            sources: Vec::new(),
+            symbols: Vec::new(),
+        }
+    }
+
+    /// Sets the capture duration.
+    #[must_use]
+    pub const fn capture_duration(mut self, capture_duration: Duration) -> Self {
+        self.capture_duration = capture_duration;
+        self
+    }
+
+    /// Sets the retained runtime events.
+    #[must_use]
+    pub fn events(mut self, events: Events) -> Self {
+        self.events = events;
+        self
+    }
+
+    /// Sets the point-in-time source payloads.
+    #[must_use]
+    pub fn sources(mut self, sources: Vec<SourceSnapshot>) -> Self {
+        self.sources = sources;
+        self
+    }
+
+    /// Sets the resolved instruction-frame symbols.
+    #[must_use]
+    pub fn symbols(mut self, symbols: Vec<Symbol>) -> Self {
+        self.symbols = symbols;
+        self
+    }
+}
+
+impl Default for DecodedSnapshot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// An opaque encoded seismograph snapshot.
+#[non_exhaustive]
 pub struct Snapshot {
     bytes: Vec<u8>,
 }
@@ -344,7 +449,7 @@ fn prepare_snapshot_with(
         },
         resolve,
     );
-    snapshot.capture_duration_nanos = snapshot_duration(elapsed);
+    snapshot.capture_duration = elapsed();
     Ok(snapshot)
 }
 
@@ -353,8 +458,8 @@ fn with_symbols(mut snapshot: DecodedSnapshot, resolve: impl FnMut(&mut Symbol))
     snapshot
 }
 
-fn snapshot_duration(elapsed: impl FnOnce() -> Duration) -> u64 {
-    u64::try_from(elapsed().as_nanos()).unwrap_or(u64::MAX)
+fn snapshot_duration_nanos(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Decodes a seismograph snapshot.
@@ -374,7 +479,7 @@ fn decode_reader(reader: &mut Reader<'_>) -> Result<DecodedSnapshot, Error> {
     if format_version != FORMAT_VERSION || reader.u16()? != 0 {
         return Err(Error::invalid_format());
     }
-    let capture_duration_nanos = reader.u64()?;
+    let capture_duration = Duration::from_nanos(reader.u64()?);
     let thread_count = reader.u32()? as usize;
     let event_count = reader.u32()? as usize;
     let source_count = reader.u32()? as usize;
@@ -445,7 +550,7 @@ fn decode_reader(reader: &mut Reader<'_>) -> Result<DecodedSnapshot, Error> {
         total.checked_add(thread.lost_events).ok_or_else(Error::invalid_format)
     })?;
     Ok(DecodedSnapshot {
-        capture_duration_nanos,
+        capture_duration,
         events: Events {
             clock,
             total_events,
@@ -555,15 +660,8 @@ fn decode_payload(tag: u8, fields: [u64; 8]) -> Result<EventPayload, Error> {
         })),
         4 if fields[7] == 0 => {
             let runtime_id = RuntimeId::from_raw(fields[0]).ok_or_else(Error::invalid_format)?;
-            let worker_id = if fields[1] == 0 {
-                None
-            } else {
-                // #[gamma::skip(try.propagate_to_unwrap, reason = "the zero branch was excluded and WorkerId::from_raw accepts every nonzero u64")]
-                Some(WorkerId::from_raw(fields[1]).ok_or_else(Error::invalid_format)?)
-            };
             Ok(EventPayload::Runtime(RuntimeEvent {
                 runtime_id,
-                worker_id,
                 type_id: TypeDescriptorId::from_raw(fields[6]),
                 subject_id: fields[2],
                 related_id: fields[3],
@@ -608,20 +706,11 @@ fn decode_payload(tag: u8, fields: [u64; 8]) -> Result<EventPayload, Error> {
 }
 
 fn validate_payload(kind: EventKind, payload: EventPayload) -> Result<(), Error> {
-    let valid = if kind == EventKind::Reallocation {
-        matches!(payload, EventPayload::Reallocation(_))
-    } else if matches!(kind, EventKind::Allocation | EventKind::Deallocation) {
-        matches!(payload, EventPayload::Allocation(_))
-    } else if kind == EventKind::ChannelHighWatermark || kind.class() == crate::recorder::event::EventClass::Cache {
-        matches!(payload, EventPayload::Numeric(_))
-    } else if kind.is_runtime() {
-        matches!(payload, EventPayload::Runtime(_))
-    } else if kind.is_io() {
-        matches!(payload, EventPayload::Io(_))
+    if payload.is_valid_for(kind) {
+        Ok(())
     } else {
-        matches!(payload, EventPayload::Object(_))
-    };
-    if valid { Ok(()) } else { Err(Error::invalid_format()) }
+        Err(Error::invalid_format())
+    }
 }
 
 fn validated_sampling(value: u64) -> Result<u32, Error> {
@@ -754,7 +843,7 @@ fn encode_snapshot_with_counts(
     // #[gamma::skip(try.propagate_to_unwrap, reason = "the exact encoded length includes this fixed reserved field")]
     writer.u16(0)?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "the exact encoded length includes this fixed duration field")]
-    writer.u64(snapshot.capture_duration_nanos)?;
+    writer.u64(snapshot_duration_nanos(snapshot.capture_duration))?;
     write_count(&mut writer, snapshot.events.threads.len())?;
     write_count(&mut writer, snapshot.events.events.len())?;
     write_count(&mut writer, snapshot.sources.len())?;
@@ -895,10 +984,7 @@ const fn encode_payload(payload: EventPayload) -> [u64; 8] {
         ],
         EventPayload::Runtime(runtime) => [
             runtime.runtime_id.get(),
-            match runtime.worker_id {
-                Some(worker_id) => worker_id.get(),
-                None => 0,
-            },
+            0,
             runtime.subject_id,
             runtime.related_id,
             runtime.value_0,
@@ -1114,12 +1200,10 @@ mod tests {
 
     #[test]
     fn snapshot_preparation_preserves_injected_duration_and_source_context_without_clock_or_global_state() {
-        for (duration, expected) in [(Duration::ZERO, 0), (Duration::from_nanos(37), 37), (Duration::MAX, u64::MAX)] {
+        for duration in [Duration::ZERO, Duration::from_nanos(37), Duration::MAX] {
             let calls = std::cell::RefCell::new(Vec::new());
             let decoded = prepare_snapshot_with(
-                SnapshotOptions {
-                    event_buffers: EventBufferDisposition::Clear,
-                },
+                SnapshotOptions::new().event_buffers(EventBufferDisposition::Clear),
                 |disposition| {
                     assert_eq!(disposition, EventBufferDisposition::Clear);
                     calls.borrow_mut().push("record");
@@ -1140,7 +1224,7 @@ mod tests {
                 },
             )
             .unwrap();
-            assert_eq!(decoded.capture_duration_nanos, expected);
+            assert_eq!(decoded.capture_duration, duration);
             assert_eq!(decoded.events.clock, EventClock::CURRENT);
             assert!(decoded.sources.is_empty());
             assert_eq!(*calls.borrow(), ["record", "sources", "elapsed"]);
@@ -1151,9 +1235,7 @@ mod tests {
     fn snapshot_preparation_propagates_recording_and_source_errors_before_duration_observation() {
         for fail_recording in [false, true] {
             let error = prepare_snapshot_with(
-                SnapshotOptions {
-                    event_buffers: EventBufferDisposition::Clear,
-                },
+                SnapshotOptions::new().event_buffers(EventBufferDisposition::Clear),
                 |_| {
                     if fail_recording {
                         Err(Error::new("recording refused"))
@@ -1299,7 +1381,7 @@ mod tests {
         for length in 0..8 {
             let mut output = vec![0xa5; length];
             assert!(matches!(
-                encode_recording_policy(&mut Writer::new(&mut output), RecordingPolicy::all(true))
+                encode_recording_policy(&mut Writer::new(&mut output), RecordingPolicy::enabled().capture_backtraces(true))
                     .unwrap_err()
                     .kind,
                 crate::ErrorKind::InvalidFormat
@@ -1343,7 +1425,6 @@ mod tests {
                 EventKind::TaskSpawned,
                 EventPayload::Runtime(RuntimeEvent {
                     runtime_id: RuntimeId::from_raw(13).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(17).unwrap()),
                     type_id: TypeDescriptorId::from_raw(37),
                     subject_id: 19,
                     related_id: 23,
@@ -1469,7 +1550,7 @@ mod tests {
             event_sampling: EventSampling::one_in(index + 3).unwrap(),
         });
         let model = DecodedSnapshot {
-            capture_duration_nanos: 0x0807_0605_0403_0201,
+            capture_duration: Duration::from_nanos(0x0807_0605_0403_0201),
             events: Events {
                 clock: EventClock::CURRENT,
                 total_events: 29,
@@ -1525,7 +1606,10 @@ mod tests {
         }
         expected.extend_from_slice(&[4, 0]);
         expected.extend_from_slice("λab".as_bytes());
-        for (kind, _, tag, fields) in wire_payloads() {
+        for (kind, _, tag, mut fields) in wire_payloads() {
+            if tag == 4 {
+                fields[1] = 0;
+            }
             for value in [0x102_u64, 0x304, 0x506] {
                 expected.extend_from_slice(&value.to_le_bytes());
             }
@@ -1554,7 +1638,7 @@ mod tests {
         let bytes = snapshot.into_bytes();
 
         assert_eq!((bytes.as_ptr(), bytes.as_slice()), (address, [0; 32].as_slice()));
-        assert_eq!(Snapshot::zeroed(0).unwrap().as_bytes(), &[]);
+        assert_eq!(Snapshot::zeroed(0).unwrap().as_bytes(), &[] as &[u8]);
     }
 
     #[test]
@@ -1580,13 +1664,8 @@ mod tests {
         let _test = recorder::TEST_LOCK.lock().unwrap();
         register_source(&TEST_SOURCE);
         register_source(&TEST_SOURCE);
-        recorder::configure(recorder::Configuration {
-            arc_dereferences: recorder::Policy {
-                enabled: true,
-                ..Default::default()
-            },
-            ..recorder::test_configuration()
-        });
+        let configuration = recorder::test_configuration();
+        recorder::configure(configuration.arc_dereferences(recorder::Policy::enabled()));
         crate::record(recorder::event::EventClass::ArcDereference, || {
             Some(recorder::event::Record::object(EventKind::ArcDeref, ObjectId::new(42)))
         });
@@ -1643,7 +1722,7 @@ mod tests {
             },
         };
         let snapshot = encode_snapshot(&DecodedSnapshot {
-            capture_duration_nanos: 1,
+            capture_duration: Duration::from_nanos(1),
             events: Events {
                 clock: EventClock::CURRENT,
                 recording,
@@ -1666,7 +1745,6 @@ mod tests {
             kind: EventKind::TaskPollFinished,
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
                 type_id: TypeDescriptorId::from_raw(7),
                 subject_id: 3,
                 related_id: 4,
@@ -1680,7 +1758,6 @@ mod tests {
             kind: EventKind::TaskReady,
             payload: EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
                 type_id: TypeDescriptorId::from_raw(7),
                 subject_id: 3,
                 related_id: 0,
@@ -1691,7 +1768,7 @@ mod tests {
             ..event
         };
         let snapshot = encode_snapshot(&DecodedSnapshot {
-            capture_duration_nanos: 1,
+            capture_duration: Duration::from_nanos(1),
             events: Events {
                 clock: EventClock::CURRENT,
                 total_events: 2,
@@ -1729,7 +1806,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let snapshot = encode_snapshot(&DecodedSnapshot {
-            capture_duration_nanos: 1,
+            capture_duration: Duration::from_nanos(1),
             events: Events {
                 clock: EventClock::CURRENT,
                 total_events: events.len() as u64,
@@ -1767,7 +1844,7 @@ mod tests {
         assert!(format!("{data:?}").contains("bytes: 3"));
 
         let snapshot = encode_snapshot(&DecodedSnapshot {
-            capture_duration_nanos: 0,
+            capture_duration: Duration::ZERO,
             events: Events {
                 clock: EventClock::CURRENT,
                 ..Events::default()
@@ -1785,7 +1862,10 @@ mod tests {
             let decoded = prepare_snapshot_with(SnapshotOptions::default(), |_| Ok(None), || elapsed, |_| Ok(Vec::new())).unwrap();
             let snapshot = encode_snapshot(&decoded).unwrap();
 
-            assert_eq!(decode(snapshot.as_bytes()).unwrap().capture_duration_nanos, expected);
+            assert_eq!(
+                decode(snapshot.as_bytes()).unwrap().capture_duration,
+                Duration::from_nanos(expected)
+            );
         }
     }
 
@@ -1843,7 +1923,7 @@ mod tests {
             },
         ];
         let decoded = DecodedSnapshot {
-            capture_duration_nanos: 1,
+            capture_duration: Duration::from_nanos(1),
             events: Events {
                 clock: EventClock::CURRENT,
                 events,
@@ -1860,7 +1940,6 @@ mod tests {
     fn optional_runtime_and_io_identities_encode_and_decode() {
         let runtime = EventPayload::Runtime(RuntimeEvent {
             runtime_id: RuntimeId::from_raw(1).unwrap(),
-            worker_id: Some(WorkerId::from_raw(2).unwrap()),
             type_id: TypeDescriptorId::from_raw(9),
             subject_id: 3,
             related_id: 4,
@@ -1920,7 +1999,7 @@ mod tests {
         assert!(decode(&invalid_clock).is_err());
 
         let valid = encode_snapshot(&DecodedSnapshot {
-            capture_duration_nanos: 0,
+            capture_duration: Duration::ZERO,
             events: Events {
                 clock: EventClock::CURRENT,
                 ..Events::default()
@@ -1935,7 +2014,7 @@ mod tests {
 
         let duplicate_sources = encode_snapshot(&DecodedSnapshot {
             symbols: Vec::new(),
-            capture_duration_nanos: 0,
+            capture_duration: Duration::ZERO,
             events: Events {
                 clock: EventClock::CURRENT,
                 ..Events::default()
@@ -1983,7 +2062,7 @@ mod tests {
         for (total_events, lost_events) in [(u64::MAX, 0), (0, u64::MAX)] {
             let overflowing = encode_snapshot(&DecodedSnapshot {
                 symbols: Vec::new(),
-                capture_duration_nanos: 0,
+                capture_duration: Duration::ZERO,
                 events: Events {
                     clock: EventClock::CURRENT,
                     threads: vec![
@@ -2028,7 +2107,7 @@ mod tests {
     #[test]
     fn declared_collection_counts_must_fit_in_remaining_bytes() {
         let snapshot = encode_snapshot(&DecodedSnapshot {
-            capture_duration_nanos: 0,
+            capture_duration: Duration::ZERO,
             events: Events {
                 clock: EventClock::CURRENT,
                 ..Events::default()
@@ -2189,21 +2268,12 @@ mod tests {
         assert!(validate_payload(EventKind::Allocation, object).is_err());
         assert!(validate_payload(EventKind::ChannelHighWatermark, allocation).is_err());
         assert!(validate_payload(EventKind::TaskSpawned, numeric).is_err());
-        assert!(
-            encode_snapshot(&DecodedSnapshot {
-                capture_duration_nanos: 0,
-                events: Events::default(),
-                sources: Vec::new(),
-                symbols: Vec::new(),
-            })
-            .is_err()
-        );
     }
 
     #[test]
     fn system_bytes_support_empty_storage() {
         let empty = SystemBytes::zeroed(0).unwrap();
-        assert_eq!(empty.as_slice(), &[]);
+        assert_eq!(empty.as_slice(), &[] as &[u8]);
         drop(empty);
     }
 
@@ -2393,17 +2463,12 @@ mod tests {
 
     #[test]
     fn snapshot_duration_is_exact_and_recorder_failure_is_propagated() {
-        assert_eq!(snapshot_duration(|| Duration::from_nanos(37)), 37);
-        assert_eq!(snapshot_duration(|| Duration::MAX), u64::MAX);
-        let error = snapshot_with_recording(
-            SnapshotOptions {
-                event_buffers: EventBufferDisposition::Clear,
-            },
-            |disposition| {
-                assert_eq!(disposition, EventBufferDisposition::Clear);
-                Err(Error::new("scripted recorder failure"))
-            },
-        )
+        assert_eq!(snapshot_duration_nanos(Duration::from_nanos(37)), 37);
+        assert_eq!(snapshot_duration_nanos(Duration::MAX), u64::MAX);
+        let error = snapshot_with_recording(SnapshotOptions::new().event_buffers(EventBufferDisposition::Clear), |disposition| {
+            assert_eq!(disposition, EventBufferDisposition::Clear);
+            Err(Error::new("scripted recorder failure"))
+        })
         .err()
         .unwrap();
         assert_eq!(error.to_string(), "scripted recorder failure");

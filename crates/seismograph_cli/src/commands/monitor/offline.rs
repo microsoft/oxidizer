@@ -82,16 +82,16 @@ mod tests {
     }
 
     fn native_bytes(id: seismograph::snapshot::SourceId, data: &[u8]) -> Vec<u8> {
-        crate::mimalloc_view::fixture::container(&[seismograph::snapshot::SourceSnapshot {
+        crate::mimalloc_view::fixture::container(&[seismograph::snapshot::SourceSnapshot::new(
             id,
-            name: "test".into(),
-            schema_version: if id == seismograph_runtime::snapshot::source::ID {
+            "test",
+            if id == seismograph_runtime::snapshot::source::ID {
                 seismograph_runtime::snapshot::source::SCHEMA_VERSION
             } else {
                 seismograph_rallocator::snapshot::SCHEMA_VERSION
             },
-            data: data.to_vec(),
-        }])
+        )
+        .data(data.to_vec())])
     }
 
     fn write(name: &str, bytes: &[u8]) -> PathBuf {

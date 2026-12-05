@@ -11,7 +11,7 @@ use seismograph::recorder::Policies;
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
 use seismograph_model::Model;
@@ -43,13 +43,15 @@ fn finding(kind: FindingKind, title: &str, location: &str, score: u64) -> Findin
 }
 
 fn empty_model(total_events: u64, lost_events: u64) -> Model {
-    Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            total_events,
-            lost_events,
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = total_events;
+            value.lost_events = lost_events;
+            value
+        };
+        value
     })
     .unwrap()
 }
@@ -98,69 +100,73 @@ fn configuration_rejects_unknown_fields_duplicates_and_invalid_values() {
 
 fn contention_model(events: u64) -> Model {
     let events = (0..events)
-        .map(|index| Event {
-            thread_id: ThreadId::new(7),
-            sequence: EventSequence::new(index),
-            timestamp: EventTimestamp::from_ticks(index),
-            kind: EventKind::MutexContention,
-            payload: EventPayload::Object(ObjectId::new(11)),
-            call_stack: vec![Address::new(9), Address::new(10), Address::new(20)],
+        .map(|index| {
+            Event::new(
+                ThreadId::new(7),
+                EventSequence::new(index),
+                EventKind::MutexContention,
+                EventPayload::Object(ObjectId::new(11)),
+            )
+            .timestamp(EventTimestamp::from_ticks(index))
+            .call_stack(vec![Address::new(9), Address::new(10), Address::new(20)])
         })
-        .chain((0..50).map(|index| Event {
-            thread_id: ThreadId::new(7),
-            sequence: EventSequence::new(index + 1_000),
-            timestamp: EventTimestamp::from_ticks(index + 1_000),
-            kind: EventKind::NotifyContention,
-            payload: EventPayload::Object(ObjectId::new(12)),
-            call_stack: vec![Address::new(20)],
+        .chain((0..50).map(|index| {
+            Event::new(
+                ThreadId::new(7),
+                EventSequence::new(index + 1_000),
+                EventKind::NotifyContention,
+                EventPayload::Object(ObjectId::new(12)),
+            )
+            .timestamp(EventTimestamp::from_ticks(index + 1_000))
+            .call_stack(vec![Address::new(20)])
         }))
         .collect::<Vec<_>>();
-    Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            total_events: u64::try_from(events.len()).unwrap(),
-            events,
-            ..Events::default()
-        },
-        symbols: vec![
-            Symbol {
-                address: Address::new(10),
-                name: Some("std::sync::mutex::lock".into()),
-                filename: None,
-                line: None,
-                column: None,
+    Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = u64::try_from(events.len()).unwrap();
+            value.events = events;
+            value
+        };
+        value.symbols = vec![
+            {
+                let mut value = Symbol::new(Address::new(10));
+                value.name = Some("std::sync::mutex::lock".into());
+                value
             },
-            Symbol {
-                address: Address::new(20),
-                name: Some("app::lock".into()),
-                filename: Some("src/lib.rs".into()),
-                line: Some(42),
-                column: Some(3),
+            {
+                let mut value = Symbol::new(Address::new(20));
+                value.name = Some("app::lock".into());
+                value.filename = Some("src/lib.rs".into());
+                value.line = Some(42);
+                value.column = Some(3);
+                value
             },
-        ],
-        ..DecodedSnapshot::default()
+        ];
+        value
     })
     .unwrap()
 }
 
 fn io_event(kind: EventKind, operation: u64, outcome: IoOutcome) -> Event {
-    Event {
-        thread_id: ThreadId::new(7),
-        sequence: EventSequence::new(operation),
-        timestamp: EventTimestamp::from_ticks(operation),
+    Event::new(
+        ThreadId::new(7),
+        EventSequence::new(operation),
         kind,
-        payload: EventPayload::Io(IoEvent {
-            operation_id: IoOperationId::from_raw(operation).unwrap(),
-            resource_id: IoResourceId::from_raw(u64::MAX).unwrap(),
-            buffer_id: None,
-            requested_bytes: 10,
-            completed_bytes: 0,
-            buffer_len: 10,
-            buffer_span_count: 1,
-            resource_kind: IoResourceKind::File,
-            outcome,
-        }),
-        call_stack: Vec::new(),
-    }
+        EventPayload::Io(
+            IoEvent::new(
+                IoOperationId::from_raw(operation).unwrap(),
+                IoResourceId::from_raw(u64::MAX).unwrap(),
+                IoResourceKind::File,
+                outcome,
+            )
+            .requested_bytes(10)
+            .buffer_len(10)
+            .buffer_span_count(1),
+        ),
+    )
+    .timestamp(EventTimestamp::from_ticks(operation))
 }
 
 #[test]
@@ -197,40 +203,37 @@ fn built_in_contention_uses_retained_model_evidence_and_customer_thresholds() {
 #[test]
 fn contention_uses_numeric_objects_busiest_stacks_and_exact_severity_boundaries() {
     let events = (0..10)
-        .map(|index| Event {
-            thread_id: ThreadId::new(1 + index % 2),
-            sequence: EventSequence::new(index),
-            timestamp: EventTimestamp::from_ticks(index),
-            kind: EventKind::MutexContention,
-            payload: EventPayload::Numeric(seismograph::recorder::event::NumericEvent {
-                object_id: ObjectId::new(1 + index % 2),
-                value: 99,
-            }),
-            call_stack: vec![Address::new(if index < 3 { 1 } else { 2 })],
+        .map(|index| {
+            Event::new(
+                ThreadId::new(1 + index % 2),
+                EventSequence::new(index),
+                EventKind::MutexContention,
+                EventPayload::Numeric(seismograph::recorder::event::NumericEvent::new(ObjectId::new(1 + index % 2)).value(99)),
+            )
+            .timestamp(EventTimestamp::from_ticks(index))
+            .call_stack(vec![Address::new(if index < 3 { 1 } else { 2 })])
         })
         .collect();
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events,
-            ..Events::default()
-        },
-        symbols: vec![
-            Symbol {
-                address: Address::new(1),
-                name: Some("app::cold".into()),
-                filename: None,
-                line: None,
-                column: None,
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = events;
+            value
+        };
+        value.symbols = vec![
+            {
+                let mut value = Symbol::new(Address::new(1));
+                value.name = Some("app::cold".into());
+                value
             },
-            Symbol {
-                address: Address::new(2),
-                name: Some("app::hot".into()),
-                filename: None,
-                line: None,
-                column: None,
+            {
+                let mut value = Symbol::new(Address::new(2));
+                value.name = Some("app::hot".into());
+                value
             },
-        ],
-        ..DecodedSnapshot::default()
+        ];
+        value
     })
     .unwrap();
     let report = Analyzer::new(Config {
@@ -251,26 +254,28 @@ fn contention_uses_numeric_objects_busiest_stacks_and_exact_severity_boundaries(
 
 #[test]
 fn contention_without_an_application_frame_uses_fallback_guidance() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(1),
-                timestamp: EventTimestamp::from_ticks(1),
-                kind: EventKind::MutexContention,
-                payload: EventPayload::Object(ObjectId::new(1)),
-                call_stack: vec![Address::new(1)],
-            }],
-            ..Events::default()
-        },
-        symbols: vec![Symbol {
-            address: Address::new(1),
-            name: Some("std::sync::mutex::lock".into()),
-            filename: None,
-            line: None,
-            column: None,
-        }],
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
+                Event::new(
+                    ThreadId::new(1),
+                    EventSequence::new(1),
+                    EventKind::MutexContention,
+                    EventPayload::Object(ObjectId::new(1)),
+                )
+                .timestamp(EventTimestamp::from_ticks(1))
+                .call_stack(vec![Address::new(1)]),
+            ];
+            value
+        };
+        value.symbols = vec![{
+            let mut value = Symbol::new(Address::new(1));
+            value.name = Some("std::sync::mutex::lock".into());
+            value
+        }];
+        value
     })
     .unwrap();
     let report = Analyzer::new(Config {
@@ -292,21 +297,24 @@ fn contention_without_an_application_frame_uses_fallback_guidance() {
 #[test]
 fn contention_high_severity_starts_at_ten_times_the_threshold() {
     let events = (0..9)
-        .map(|index| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(index),
-            timestamp: EventTimestamp::from_ticks(index),
-            kind: EventKind::MutexContention,
-            payload: EventPayload::Object(ObjectId::new(1)),
-            call_stack: Vec::new(),
+        .map(|index| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(index),
+                EventKind::MutexContention,
+                EventPayload::Object(ObjectId::new(1)),
+            )
+            .timestamp(EventTimestamp::from_ticks(index))
         })
         .collect();
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events,
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = events;
+            value
+        };
+        value
     })
     .unwrap();
     let report = Analyzer::new(Config {
@@ -332,21 +340,22 @@ fn source_locations_preserve_recorded_paths_including_sensitive_directories() {
     let symbols = paths
         .iter()
         .enumerate()
-        .map(|(i, file)| Symbol {
-            address: Address::new(u64::try_from(i).unwrap() + 1),
-            name: None,
-            filename: Some((*file).into()),
-            line: Some(12),
-            column: None,
+        .map(|(i, file)| {
+            let mut value = Symbol::new(Address::new(u64::try_from(i).unwrap() + 1));
+            value.filename = Some((*file).into());
+            value.line = Some(12);
+            value
         })
         .collect();
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events,
-            ..Events::default()
-        },
-        symbols,
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = events;
+            value
+        };
+        value.symbols = symbols;
+        value
     })
     .unwrap();
     let report = Analyzer::default().analyze(&model);
@@ -365,23 +374,24 @@ fn source_locations_preserve_recorded_paths_including_sensitive_directories() {
 }
 
 fn allocation_event(id: u64, size: u64, frame: u64) -> Event {
-    Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(id),
-        timestamp: EventTimestamp::from_ticks(id),
-        kind: EventKind::Allocation,
-        payload: EventPayload::Allocation(Allocation {
-            allocation_id: AllocationId::new(id),
-            event_thread_id: EventThreadId::new(1),
-            heap_id: HeapId::new(1),
-            heap_kind: HeapKind::General,
-            freed_after_heap_release: false,
-            address: Address::new(id),
-            size,
-            alignment: 8,
-        }),
-        call_stack: vec![Address::new(frame)],
-    }
+    Event::new(
+        ThreadId::new(1),
+        EventSequence::new(id),
+        EventKind::Allocation,
+        EventPayload::Allocation(
+            Allocation::new(
+                AllocationId::new(id),
+                EventThreadId::new(1),
+                HeapId::new(1),
+                HeapKind::General,
+                Address::new(id),
+            )
+            .size(size)
+            .alignment(8),
+        ),
+    )
+    .timestamp(EventTimestamp::from_ticks(id))
+    .call_stack(vec![Address::new(frame)])
 }
 
 #[test]
@@ -390,12 +400,14 @@ fn repeated_large_allocations_report_traffic_separately_from_live_bytes() {
     free.kind = EventKind::Deallocation;
     free.sequence = EventSequence::new(3);
     free.timestamp = EventTimestamp::from_ticks(3);
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![allocation_event(1, 1 << 29, 1), allocation_event(2, 1 << 29, 1), free],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![allocation_event(1, 1 << 29, 1), allocation_event(2, 1 << 29, 1), free];
+            value
+        };
+        value
     })
     .unwrap();
     let report = Analyzer::new(Config {
@@ -419,19 +431,21 @@ fn repeated_large_allocations_report_traffic_separately_from_live_bytes() {
 )]
 fn allocation_thresholds_titles_severity_and_scores_use_exact_boundaries() {
     let analyze = |events, config| {
-        let model = Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                events,
-                ..Events::default()
-            },
-            symbols: vec![Symbol {
-                address: Address::new(1),
-                name: Some("app::allocate".into()),
-                filename: Some("src/allocate.rs".into()),
-                line: Some(9),
-                column: None,
-            }],
-            ..DecodedSnapshot::default()
+        let model = Model::from_snapshot({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = events;
+                value
+            };
+            value.symbols = vec![{
+                let mut value = Symbol::new(Address::new(1));
+                value.name = Some("app::allocate".into());
+                value.filename = Some("src/allocate.rs".into());
+                value.line = Some(9);
+                value
+            }];
+            value
         })
         .unwrap();
         Analyzer::new(config).analyze(&model)
@@ -556,12 +570,14 @@ fn allocation_thresholds_titles_severity_and_scores_use_exact_boundaries() {
 
 #[test]
 fn small_allocations_keep_byte_units() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![allocation_event(1, 999, 1)],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![allocation_event(1, 999, 1)];
+            value
+        };
+        value
     })
     .unwrap();
     let report = Analyzer::new(Config {
@@ -575,13 +591,15 @@ fn small_allocations_keep_byte_units() {
 
 #[test]
 fn missing_stacks_do_not_hide_contention_or_claim_a_call_site_for_all_events() {
-    let make_event = |sequence, stack| Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(sequence),
-        kind: EventKind::MutexContention,
-        payload: EventPayload::Object(ObjectId::new(8)),
-        call_stack: stack,
+    let make_event = |sequence, stack| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(sequence),
+            EventKind::MutexContention,
+            EventPayload::Object(ObjectId::new(8)),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
+        .call_stack(stack)
     };
     for attributed in [false, true] {
         let stack = if attributed {
@@ -589,19 +607,19 @@ fn missing_stacks_do_not_hide_contention_or_claim_a_call_site_for_all_events() {
         } else {
             Vec::new()
         };
-        let model = Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                events: vec![make_event(1, vec![]), make_event(2, vec![]), make_event(3, stack)],
-                ..Events::default()
-            },
-            symbols: vec![Symbol {
-                address: Address::new(20),
-                name: Some("app::lock".into()),
-                filename: None,
-                line: None,
-                column: None,
-            }],
-            ..DecodedSnapshot::default()
+        let model = Model::from_snapshot({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = vec![make_event(1, vec![]), make_event(2, vec![]), make_event(3, stack)];
+                value
+            };
+            value.symbols = vec![{
+                let mut value = Symbol::new(Address::new(20));
+                value.name = Some("app::lock".into());
+                value
+            }];
+            value
         })
         .unwrap();
         let report = Analyzer::new(Config {
@@ -666,12 +684,14 @@ fn analyzer_keeps_the_strongest_duplicate_and_distinct_evidence_at_the_same_site
 
 #[test]
 fn analyzer_sorts_unsorted_candidates_round_robins_kinds_and_preserves_sources() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![io_event(EventKind::IoReadFinished, 1, IoOutcome::Error)],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![io_event(EventKind::IoReadFinished, 1, IoOutcome::Error)];
+            value
+        };
+        value
     })
     .unwrap();
     let event_id = model.capture().events().iter().next().unwrap().id();
@@ -703,15 +723,17 @@ fn analyzer_sorts_unsorted_candidates_round_robins_kinds_and_preserves_sources()
 
 #[test]
 fn analyzer_keeps_identical_findings_from_distinct_events() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![
                 io_event(EventKind::IoReadFinished, 1, IoOutcome::Error),
                 io_event(EventKind::IoReadFinished, 2, IoOutcome::Error),
-            ],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     let findings = model
@@ -870,29 +892,32 @@ fn analyzer_enforces_category_caps_independently() {
 #[test]
 fn standard_analyzer_separates_cache_lookup_results_and_io_cancellations_from_errors() {
     let mut events = Vec::new();
-    events.extend((0..60).map(|index| Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(index),
-        timestamp: EventTimestamp::from_ticks(index),
-        kind: EventKind::CacheMiss,
-        payload: EventPayload::Object(ObjectId::new(u64::MAX)),
-        call_stack: Vec::new(),
+    events.extend((0..60).map(|index| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(index),
+            EventKind::CacheMiss,
+            EventPayload::Object(ObjectId::new(u64::MAX)),
+        )
+        .timestamp(EventTimestamp::from_ticks(index))
     }));
-    events.extend((0..40).map(|index| Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(index + 60),
-        timestamp: EventTimestamp::from_ticks(index + 60),
-        kind: EventKind::CacheHit,
-        payload: EventPayload::Object(ObjectId::new(u64::MAX)),
-        call_stack: Vec::new(),
+    events.extend((0..40).map(|index| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(index + 60),
+            EventKind::CacheHit,
+            EventPayload::Object(ObjectId::new(u64::MAX)),
+        )
+        .timestamp(EventTimestamp::from_ticks(index + 60))
     }));
-    events.extend((0..2).map(|index| Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(index + 100),
-        timestamp: EventTimestamp::from_ticks(index + 100),
-        kind: EventKind::CacheGetError,
-        payload: EventPayload::Object(ObjectId::new(u64::MAX)),
-        call_stack: Vec::new(),
+    events.extend((0..2).map(|index| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(index + 100),
+            EventKind::CacheGetError,
+            EventPayload::Object(ObjectId::new(u64::MAX)),
+        )
+        .timestamp(EventTimestamp::from_ticks(index + 100))
     }));
     events.extend([
         io_event(EventKind::IoReadStarted, 1, IoOutcome::Pending),
@@ -900,12 +925,14 @@ fn standard_analyzer_separates_cache_lookup_results_and_io_cancellations_from_er
         io_event(EventKind::IoWriteStarted, 2, IoOutcome::Pending),
         io_event(EventKind::IoWriteFinished, 2, IoOutcome::Canceled),
     ]);
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events,
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = events;
+            value
+        };
+        value
     })
     .unwrap();
 
@@ -939,12 +966,14 @@ fn standard_analyzer_separates_cache_lookup_results_and_io_cancellations_from_er
 #[test]
 fn cache_analysis_requires_both_lookup_volume_and_miss_ratio_and_skips_empty_tiers() {
     let analyze = |events, cache_lookups, cache_miss_percent| {
-        let model = Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                events,
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+        let model = Model::from_snapshot({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = events;
+                value
+            };
+            value
         })
         .unwrap();
         Analyzer::new(Config {
@@ -954,13 +983,14 @@ fn cache_analysis_requires_both_lookup_volume_and_miss_ratio_and_skips_empty_tie
         })
         .analyze(&model)
     };
-    let cache = |tier, sequence, kind| Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(sequence),
-        kind,
-        payload: EventPayload::Object(ObjectId::new(tier)),
-        call_stack: Vec::new(),
+    let cache = |tier, sequence, kind| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(sequence),
+            kind,
+            EventPayload::Object(ObjectId::new(tier)),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
     };
 
     let report = analyze(
@@ -999,15 +1029,17 @@ fn cache_analysis_requires_both_lookup_volume_and_miss_ratio_and_skips_empty_tie
 #[test]
 fn io_failure_evidence_identifies_write_operations() {
     let mut finish = io_event(EventKind::IoWriteFinished, 1, IoOutcome::Error);
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![io_event(EventKind::IoWriteStarted, 1, IoOutcome::Pending), {
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![io_event(EventKind::IoWriteStarted, 1, IoOutcome::Pending), {
                 finish.timestamp = EventTimestamp::from_ticks(2);
                 finish
-            }],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+            }];
+            value
+        };
+        value
     })
     .unwrap();
     let report = Analyzer::default().analyze(&model);
@@ -1033,12 +1065,14 @@ fn io_failure_analysis_survives_operation_resource_reassignment() {
     reassigned_payload.resource_id = IoResourceId::from_raw(2).unwrap();
     reassigned.sequence = EventSequence::new(2);
     reassigned.timestamp = EventTimestamp::from_ticks(2);
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![failure, reassigned],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![failure, reassigned];
+            value
+        };
+        value
     })
     .unwrap();
 
@@ -1057,12 +1091,14 @@ fn io_failure_analysis_reports_the_latest_timestamp_not_the_latest_source_record
     newer.timestamp = EventTimestamp::from_ticks(100);
     let mut older = io_event(EventKind::IoWriteFinished, 2, IoOutcome::Error);
     older.timestamp = EventTimestamp::from_ticks(50);
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events: vec![newer, older],
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = vec![newer, older];
+            value
+        };
+        value
     })
     .unwrap();
 
@@ -1079,67 +1115,56 @@ fn io_failure_analysis_reports_the_latest_timestamp_not_the_latest_source_record
 #[test]
 fn detector_specific_contention_advice_and_zero_lookup_caches_remain_distinct() {
     let mut events = Vec::new();
-    events.push(Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(1),
-        timestamp: EventTimestamp::from_ticks(1),
-        kind: EventKind::CacheInserted,
-        payload: EventPayload::Object(ObjectId::new(1)),
-        call_stack: Vec::new(),
-    });
+    events.push(
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(1),
+            EventKind::CacheInserted,
+            EventPayload::Object(ObjectId::new(1)),
+        )
+        .timestamp(EventTimestamp::from_ticks(1)),
+    );
     for (offset, kind, payload) in [
         (
             10,
             EventKind::ChannelSendContention,
-            EventPayload::Numeric(seismograph::recorder::event::NumericEvent {
-                object_id: ObjectId::new(2),
-                value: 0,
-            }),
+            EventPayload::Numeric(seismograph::recorder::event::NumericEvent::new(ObjectId::new(2))),
         ),
         (
             20,
             EventKind::OnceContention,
-            EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
-                type_id: None,
-                subject_id: 1,
-                related_id: 0,
-                value_0: 0,
-                value_1: 0,
-            }),
+            EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(1)),
         ),
     ] {
-        events.push(Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(offset),
-            timestamp: EventTimestamp::from_ticks(offset),
-            kind,
-            payload,
-            call_stack: vec![Address::new(1)],
-        });
+        events.push(
+            Event::new(ThreadId::new(1), EventSequence::new(offset), kind, payload)
+                .timestamp(EventTimestamp::from_ticks(offset))
+                .call_stack(vec![Address::new(1)]),
+        );
     }
-    events.extend((0..10).map(|offset| Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(30 + offset),
-        timestamp: EventTimestamp::from_ticks(30 + offset),
-        kind: EventKind::MutexContention,
-        payload: EventPayload::Object(ObjectId::new(3)),
-        call_stack: vec![Address::new(1)],
+    events.extend((0..10).map(|offset| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(30 + offset),
+            EventKind::MutexContention,
+            EventPayload::Object(ObjectId::new(3)),
+        )
+        .timestamp(EventTimestamp::from_ticks(30 + offset))
+        .call_stack(vec![Address::new(1)])
     }));
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            events,
-            ..Events::default()
-        },
-        symbols: vec![Symbol {
-            address: Address::new(1),
-            name: Some("app::wait".into()),
-            filename: None,
-            line: None,
-            column: None,
-        }],
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = events;
+            value
+        };
+        value.symbols = vec![{
+            let mut value = Symbol::new(Address::new(1));
+            value.name = Some("app::wait".into());
+            value
+        }];
+        value
     })
     .unwrap();
     let report = Analyzer::new(Config {
@@ -1208,17 +1233,16 @@ fn submicrosecond_runtime_samples_and_short_blocking_work_use_precise_advice() {
         sequence += 1;
         timestamp += 1;
     }
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            recording: Policies {
-                runtime_tasks: seismograph::recorder::Policy::all(false),
-                ..Policies::default()
-            },
-            events,
-            ..Events::default()
-        },
-        sources: vec![runtime_source(&[1, 2])],
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+            value.events = events;
+            value
+        };
+        value.sources = vec![runtime_source(&[1, 2])];
+        value
     })
     .unwrap();
     let report = Analyzer::new(Config {
@@ -1259,22 +1283,22 @@ fn runtime_event(
     values: [u64; 2],
 ) -> Event {
     let [value_0, value_1] = values;
-    Event {
-        thread_id: ThreadId::new(worker.unwrap_or(1)),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(timestamp),
+    Event::new(
+        ThreadId::new(worker.unwrap_or(1)),
+        EventSequence::new(sequence),
         kind,
-        payload: EventPayload::Runtime(RuntimeEvent {
-            runtime_id: RuntimeId::from_raw(1).unwrap(),
-            worker_id: worker.and_then(WorkerId::from_raw),
-            type_id: TypeDescriptorId::from_raw(descriptor),
-            subject_id: task,
-            related_id: 0,
-            value_0,
-            value_1,
+        EventPayload::Runtime({
+            let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
+            value.type_id = TypeDescriptorId::from_raw(descriptor);
+            value.subject_id = task;
+            value.related_id = 0;
+            value.value_0 = value_0;
+            value.value_1 = value_1;
+            value
         }),
-        call_stack: vec![Address::new(100)],
-    }
+    )
+    .timestamp(EventTimestamp::from_ticks(timestamp))
+    .call_stack(vec![Address::new(100)])
 }
 
 fn runtime_source(descriptors: &[u64]) -> SourceSnapshot {
@@ -1291,12 +1315,12 @@ fn runtime_source(descriptors: &[u64]) -> SourceSnapshot {
         data.extend(3_u32.to_le_bytes());
         data.extend(file.as_bytes());
     }
-    SourceSnapshot {
-        id: seismograph_runtime::snapshot::source::ID,
-        name: "runtime".into(),
-        schema_version: seismograph_runtime::snapshot::source::SCHEMA_VERSION,
-        data,
-    }
+    SourceSnapshot::new(
+        seismograph_runtime::snapshot::source::ID,
+        "runtime",
+        seismograph_runtime::snapshot::source::SCHEMA_VERSION,
+    )
+    .data(data)
 }
 
 #[test]
@@ -1341,17 +1365,16 @@ fn async_sites_pool_samples_across_workers_without_counting_a_migrating_task_twi
             [duration, 0],
         ));
     }
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            recording: Policies {
-                runtime_tasks: seismograph::recorder::Policy::all(false),
-                ..Policies::default()
-            },
-            events,
-            ..Events::default()
-        },
-        sources: vec![runtime_source(&[1])],
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+            value.events = events;
+            value
+        };
+        value.sources = vec![runtime_source(&[1])];
+        value
     })
     .unwrap();
     let report = Analyzer::default().analyze(&model);
@@ -1459,7 +1482,7 @@ fn runtime_hotspot_model() -> Model {
         events.push(runtime_event(
             sequence,
             timestamp,
-            EventKind::TaskEnqueued,
+            EventKind::BlockingTaskEnqueued,
             Some(2),
             task,
             0,
@@ -1470,7 +1493,7 @@ fn runtime_hotspot_model() -> Model {
         events.push(runtime_event(
             sequence,
             timestamp,
-            EventKind::TaskMaterialized,
+            EventKind::BlockingTaskStarted,
             Some(2),
             task,
             2,
@@ -1481,7 +1504,7 @@ fn runtime_hotspot_model() -> Model {
         events.push(runtime_event(
             sequence,
             timestamp,
-            EventKind::TaskCompleted,
+            EventKind::BlockingTaskCompleted,
             Some(2),
             task,
             2,
@@ -1490,25 +1513,25 @@ fn runtime_hotspot_model() -> Model {
         sequence += 1;
         timestamp += 1;
     }
-    Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            total_events: u64::try_from(events.len()).unwrap(),
-            recording: Policies {
-                runtime_tasks: seismograph::recorder::Policy::all(false),
-                ..Policies::default()
-            },
-            events,
-            ..Events::default()
-        },
-        sources: vec![runtime_source(&[1, 2])],
-        symbols: vec![Symbol {
-            address: Address::new(100),
-            name: Some("app::spawn".into()),
-            filename: Some("src/spawn.rs".into()),
-            line: Some(5),
-            column: Some(2),
-        }],
-        ..DecodedSnapshot::default()
+    Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = u64::try_from(events.len()).unwrap();
+            value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+            value.events = events;
+            value
+        };
+        value.sources = vec![runtime_source(&[1, 2])];
+        value.symbols = vec![{
+            let mut value = Symbol::new(Address::new(100));
+            value.name = Some("app::spawn".into());
+            value.filename = Some("src/spawn.rs".into());
+            value.line = Some(5);
+            value.column = Some(2);
+            value
+        }];
+        value
     })
     .unwrap()
 }
@@ -1539,17 +1562,16 @@ fn runtime_samples_fill_missing_stack_attribution_but_keep_the_first_equal_stack
         }
         events.extend([enqueued, start, finish]);
     }
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            recording: Policies {
-                runtime_tasks: seismograph::recorder::Policy::all(false),
-                ..Policies::default()
-            },
-            events,
-            ..Events::default()
-        },
-        sources: vec![runtime_source(&[1])],
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+            value.events = events;
+            value
+        };
+        value.sources = vec![runtime_source(&[1])];
+        value
     })
     .unwrap();
     let report = Analyzer::new(Config {
@@ -1598,17 +1620,16 @@ fn slow_poll_classification_is_strict_at_the_duration_boundary() {
         sequence += 1;
         timestamp += 1;
     }
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            recording: Policies {
-                runtime_tasks: seismograph::recorder::Policy::all(false),
-                ..Policies::default()
-            },
-            events,
-            ..Events::default()
-        },
-        sources: vec![runtime_source(&[1])],
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+            value.events = events;
+            value
+        };
+        value.sources = vec![runtime_source(&[1])];
+        value
     })
     .unwrap();
     assert!(
@@ -1650,17 +1671,16 @@ fn slow_poll_severity_requires_both_half_the_polls_and_a_long_duration() {
             sequence += 1;
             timestamp += 1;
         }
-        let model = Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                recording: Policies {
-                    runtime_tasks: seismograph::recorder::Policy::all(false),
-                    ..Policies::default()
-                },
-                events,
-                ..Events::default()
-            },
-            sources: vec![runtime_source(&[1])],
-            ..DecodedSnapshot::default()
+        let model = Model::from_snapshot({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+                value.events = events;
+                value
+            };
+            value.sources = vec![runtime_source(&[1])];
+            value
         })
         .unwrap();
         Analyzer::default()
@@ -1718,17 +1738,16 @@ fn initial_only_tasks_do_not_inflate_slow_poll_task_counts() {
         sequence += 1;
         timestamp += 1;
     }
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            recording: Policies {
-                runtime_tasks: seismograph::recorder::Policy::all(false),
-                ..Policies::default()
-            },
-            events,
-            ..Events::default()
-        },
-        sources: vec![runtime_source(&[1])],
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+            value.events = events;
+            value
+        };
+        value.sources = vec![runtime_source(&[1])];
+        value
     })
     .unwrap();
     let report = Analyzer::default().analyze(&model);
@@ -1742,21 +1761,20 @@ fn initial_only_tasks_do_not_inflate_slow_poll_task_counts() {
 
 #[test]
 fn initial_queue_waits_are_reported_without_completed_polls() {
-    let model = Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            recording: Policies {
-                runtime_tasks: seismograph::recorder::Policy::all(false),
-                ..Policies::default()
-            },
-            events: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+            value.events = vec![
                 runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0]),
                 runtime_event(2, 1, EventKind::TaskEnqueued, None, 7, 1, [1, 0]),
                 runtime_event(3, 60_000_000, EventKind::TaskMaterialized, Some(1), 7, 1, [60_000_000, 0]),
-            ],
-            ..Events::default()
-        },
-        sources: vec![runtime_source(&[1])],
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value.sources = vec![runtime_source(&[1])];
+        value
     })
     .unwrap();
     let report = Analyzer::default().analyze(&model);
@@ -1789,13 +1807,12 @@ fn equal_delay_model(ready_stack: Option<u64>) -> Model {
     for event in [&mut enqueued_ready, &mut ready, &mut poll_started, &mut poll_finished] {
         event.call_stack = ready_stack.map_or_else(Vec::new, |address| vec![Address::new(address)]);
     }
-    Model::from_snapshot(DecodedSnapshot {
-        events: Events {
-            recording: Policies {
-                runtime_tasks: seismograph::recorder::Policy::all(false),
-                ..Policies::default()
-            },
-            events: vec![
+    Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+            value.events = vec![
                 runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0]),
                 enqueued_initial,
                 materialized,
@@ -1803,11 +1820,11 @@ fn equal_delay_model(ready_stack: Option<u64>) -> Model {
                 ready,
                 poll_started,
                 poll_finished,
-            ],
-            ..Events::default()
-        },
-        sources: vec![runtime_source(&[1])],
-        ..DecodedSnapshot::default()
+            ];
+            value
+        };
+        value.sources = vec![runtime_source(&[1])];
+        value
     })
     .unwrap()
 }
@@ -1869,17 +1886,16 @@ fn blocking_severity_uses_exact_queue_and_execution_boundaries() {
             sequence += 1;
             timestamp += 1;
         }
-        let model = Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                recording: Policies {
-                    runtime_tasks: seismograph::recorder::Policy::all(false),
-                    ..Policies::default()
-                },
-                events,
-                ..Events::default()
-            },
-            sources: vec![runtime_source(&[2])],
-            ..DecodedSnapshot::default()
+        let model = Model::from_snapshot({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+                value.events = events;
+                value
+            };
+            value.sources = vec![runtime_source(&[2])];
+            value
         })
         .unwrap();
         Analyzer::default()
@@ -1892,6 +1908,33 @@ fn blocking_severity_uses_exact_queue_and_execution_boundaries() {
     };
     assert_eq!(severity(500_000_000, 999_000_000), Severity::High);
     assert_eq!(severity(50_000_000, 1_000_000_000), Severity::High);
+}
+
+#[test]
+fn runtime_analysis_ignores_tasks_without_analyzable_samples() {
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+            value.events = vec![
+                runtime_event(1, 1, EventKind::InstanceRelocated, None, 1, 0, [0, 0]),
+                runtime_event(2, 2, EventKind::BlockingTaskEnqueued, None, 2, 0, [0, 0]),
+            ];
+            value
+        };
+        value
+    })
+    .unwrap();
+
+    let report = Analyzer::default().analyze(&model);
+
+    assert!(report.findings.iter().all(|finding| {
+        !matches!(
+            finding.kind,
+            FindingKind::SlowTaskPoll | FindingKind::LongAsyncPoll | FindingKind::LongSchedulingDelay | FindingKind::BlockingQueue
+        )
+    }));
 }
 
 #[test]

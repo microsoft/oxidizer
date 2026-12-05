@@ -3,6 +3,11 @@
 
 //! Eager runtime, worker, task-group, task, poll, and execution models.
 
+// Intentional design boundary: producers emit observations only. Keep worker
+// identity, kind, state, grouping, and task attribution inference in this
+// module. Do not require producers to retain a duplicate worker identity or a
+// task-to-worker map.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::slice;
 use std::sync::Arc;
@@ -10,10 +15,10 @@ use std::time::Duration;
 
 use seismograph::recorder::Policies;
 use seismograph::recorder::event::{BacktraceCapture, EventKind, EventPayload, EventSequence, EventTimestamp};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId};
 use seismograph::recorder::thread::ThreadId;
-use seismograph_runtime::snapshot::{RuntimeState, Snapshot, WorkerState};
-use seismograph_runtime::{TaskOutcome, WorkerRole};
+use seismograph_runtime::TaskOutcome;
+use seismograph_runtime::snapshot::{RuntimeState, Snapshot};
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::{CompactEvent, Storage};
@@ -57,12 +62,12 @@ impl TaskKey {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WorkerKey {
     runtime_id: RuntimeId,
-    worker_id: Option<WorkerId>,
+    thread_id: Option<ThreadId>,
 }
 
 impl WorkerKey {
-    fn new(runtime_id: RuntimeId, worker_id: Option<WorkerId>) -> Self {
-        Self { runtime_id, worker_id }
+    fn new(runtime_id: RuntimeId, thread_id: Option<ThreadId>) -> Self {
+        Self { runtime_id, thread_id }
     }
 
     /// Returns the runtime identity.
@@ -71,10 +76,10 @@ impl WorkerKey {
         self.runtime_id
     }
 
-    /// Returns the worker identity, or `None` for unassigned work.
+    /// Returns the recorder thread that identifies this worker.
     #[must_use]
-    pub fn worker_id(&self) -> Option<WorkerId> {
-        self.worker_id
+    pub fn thread_id(&self) -> Option<ThreadId> {
+        self.thread_id
     }
 }
 
@@ -126,6 +131,18 @@ pub enum WorkerKind {
     Blocking,
     /// A worker whose role is unavailable.
     Unknown,
+}
+
+/// Runtime state observed for one worker thread.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum WorkerState {
+    /// The worker can execute tasks.
+    Running,
+    /// The worker is parked.
+    Parked,
+    /// The worker stopped.
+    Stopped,
 }
 
 /// Runtime task category.
@@ -290,8 +307,8 @@ pub struct TaskSummary {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct InitialQueueWait {
-    /// Worker that activated the task, if recorded.
-    pub worker: Option<WorkerId>,
+    /// Worker thread that activated the task.
+    pub worker: ThreadId,
     /// Time when the worker activated the task.
     pub activated_at: EventTimestamp,
     /// Time from enqueue to activation.
@@ -314,8 +331,6 @@ pub enum DiagnosticKind {
     DiscontinuousPoll,
     /// Poll timestamps move backwards.
     ReversedPollTimestamp,
-    /// The producer duration does not match retained boundary timestamps.
-    PollDurationMismatch,
     /// Runtime-task events were disabled for the capture.
     RuntimeEventsDisabled,
     /// Runtime-task events were sampled, so complete attribution is not possible.
@@ -415,7 +430,6 @@ pub struct Model {
 pub struct Runtime {
     id: RuntimeId,
     name: Box<str>,
-    configured_workers: Option<u32>,
     lifecycle_backtraces: Option<BacktraceCapture>,
     state: RuntimeState,
     created_at: Option<EventTimestamp>,
@@ -430,10 +444,7 @@ pub struct Runtime {
 pub struct Worker {
     key: WorkerKey,
     kind: WorkerKind,
-    role: Option<WorkerRole>,
     state: Option<WorkerState>,
-    processor_index: Option<u32>,
-    thread_id: Option<ThreadId>,
     current_task: Option<TaskId>,
     summary: WorkerSummary,
     task_groups: Box<[TaskGroup]>,
@@ -460,8 +471,7 @@ pub struct Task {
     type_descriptor: Option<TypeDescriptorId>,
     location: Option<TaskLocation>,
     body_size: Option<u64>,
-    origin_worker: Option<WorkerId>,
-    workers: Box<[WorkerId]>,
+    workers: Box<[ThreadId]>,
     state: TaskState,
     kind: TaskKind,
     spawn_event: Option<EventId>,
@@ -505,7 +515,7 @@ impl TaskLocation {
 /// One complete, unambiguous asynchronous poll.
 pub struct Poll {
     id: PollId,
-    worker: Option<WorkerId>,
+    worker: ThreadId,
     started_at: EventTimestamp,
     finished_at: EventTimestamp,
     outcome: Option<TaskOutcome>,
@@ -516,7 +526,7 @@ pub struct Poll {
 
 /// One complete, unambiguous blocking execution.
 pub struct Execution {
-    worker: WorkerId,
+    worker: ThreadId,
     started_at: EventTimestamp,
     finished_at: EventTimestamp,
     outcome: TaskOutcome,
@@ -631,12 +641,6 @@ impl Runtime {
         &self.name
     }
 
-    /// Returns the configured asynchronous worker count, including known zero.
-    #[must_use]
-    pub fn configured_workers(&self) -> Option<u32> {
-        self.configured_workers
-    }
-
     /// Returns the source backtrace policy, when a source row is retained.
     #[must_use]
     pub fn lifecycle_backtraces(&self) -> Option<BacktraceCapture> {
@@ -685,7 +689,7 @@ impl Runtime {
         self.workers_by_kind(WorkerKind::Blocking)
     }
 
-    /// Iterates workers whose role is unavailable.
+    /// Iterates workers whose task evidence does not establish a category.
     #[must_use]
     pub fn unknown_workers(&self) -> Workers<'_> {
         self.workers_by_kind(WorkerKind::Unknown)
@@ -726,28 +730,16 @@ impl Worker {
         &self.kind
     }
 
-    /// Returns the producer worker role, when retained.
+    /// Returns the recorder thread that identifies this worker.
     #[must_use]
-    pub fn role(&self) -> Option<WorkerRole> {
-        self.role
+    pub fn thread_id(&self) -> Option<ThreadId> {
+        self.key.thread_id()
     }
 
-    /// Returns the authoritative worker state, when known.
+    /// Returns the latest retained worker state.
     #[must_use]
     pub fn state(&self) -> Option<WorkerState> {
         self.state
-    }
-
-    /// Returns the configured processor, when retained.
-    #[must_use]
-    pub fn processor_index(&self) -> Option<u32> {
-        self.processor_index
-    }
-
-    /// Returns the recorder thread, when retained.
-    #[must_use]
-    pub fn thread_id(&self) -> Option<ThreadId> {
-        self.thread_id
     }
 
     /// Returns the task with a retained unfinished execution boundary.
@@ -862,15 +854,9 @@ impl Task {
         self.body_size
     }
 
-    /// Returns the worker that submitted the task, when retained.
+    /// Returns worker threads that executed or polled this task.
     #[must_use]
-    pub fn origin_worker(&self) -> Option<WorkerId> {
-        self.origin_worker
-    }
-
-    /// Returns workers that executed or reported this task.
-    #[must_use]
-    pub fn workers(&self) -> &[WorkerId] {
+    pub fn workers(&self) -> &[ThreadId] {
         &self.workers
     }
 
@@ -950,9 +936,9 @@ impl Poll {
         &self.id
     }
 
-    /// Returns the execution worker, or `None` for a retained unassigned poll.
+    /// Returns the worker thread that executed this poll.
     #[must_use]
-    pub fn worker(&self) -> Option<WorkerId> {
+    pub fn worker(&self) -> ThreadId {
         self.worker
     }
 
@@ -976,7 +962,7 @@ impl Poll {
         self.outcome.as_ref()
     }
 
-    /// Returns the producer-reported poll duration.
+    /// Returns the duration derived from retained poll timestamps.
     #[must_use]
     pub fn duration(&self) -> Duration {
         self.duration
@@ -1001,7 +987,7 @@ impl Poll {
 impl Execution {
     /// Returns the blocking worker.
     #[must_use]
-    pub fn worker(&self) -> WorkerId {
+    pub fn worker(&self) -> ThreadId {
         self.worker
     }
 
@@ -1097,23 +1083,19 @@ struct Finalizer<'a> {
 struct RuntimeBuilder {
     id: RuntimeId,
     name: String,
-    configured_workers: Option<u32>,
     lifecycle_backtraces: Option<BacktraceCapture>,
     state: RuntimeState,
     created_at: Option<EventTimestamp>,
     retired_at: Option<EventTimestamp>,
     state_from_source: bool,
-    workers: BTreeMap<Option<WorkerId>, WorkerBuilder>,
+    workers: BTreeMap<Option<ThreadId>, WorkerBuilder>,
     tasks: BTreeMap<TaskId, TaskBuilder>,
 }
 
 struct WorkerBuilder {
-    role: Option<WorkerRole>,
+    kind: WorkerKind,
     state: Option<WorkerState>,
-    processor_index: Option<u32>,
-    thread_id: Option<ThreadId>,
     current_task: Option<TaskId>,
-    state_from_source: bool,
     parks: u64,
     unparks: u64,
 }
@@ -1123,8 +1105,7 @@ struct TaskBuilder {
     parent: Option<TaskId>,
     type_descriptor: Option<TypeDescriptorId>,
     body_size: Option<u64>,
-    origin_worker: Option<WorkerId>,
-    workers: BTreeSet<WorkerId>,
+    workers: BTreeSet<ThreadId>,
     state: TaskState,
     kind: TaskKind,
     spawn_event_index: Option<usize>,
@@ -1140,7 +1121,6 @@ struct TaskBuilder {
 
 struct BlockingStart {
     index: usize,
-    worker: WorkerId,
     thread: ThreadId,
     timestamp: EventTimestamp,
     queue_duration_nanos: u64,
@@ -1148,7 +1128,6 @@ struct BlockingStart {
 
 struct PollDraft {
     thread: ThreadId,
-    worker: Option<WorkerId>,
     start_index: usize,
     finish_index: usize,
     event_indices: Vec<usize>,
@@ -1161,7 +1140,7 @@ struct PollDraft {
 }
 
 struct ExecutionDraft {
-    worker: WorkerId,
+    worker: ThreadId,
     event_indices: Vec<usize>,
     started_at: EventTimestamp,
     finished_at: EventTimestamp,
@@ -1172,7 +1151,6 @@ struct ExecutionDraft {
 
 struct OpenPoll {
     key: TaskKey,
-    worker: Option<WorkerId>,
     position: usize,
     index: usize,
     nested: bool,
@@ -1187,22 +1165,6 @@ impl<'a> Finalizer<'a> {
                 locations.insert((None, location.type_descriptor), task_location(location));
             }
             for runtime in source.runtimes {
-                let mut workers = BTreeMap::new();
-                for worker in runtime.workers {
-                    workers.insert(
-                        Some(worker.id),
-                        WorkerBuilder {
-                            role: Some(worker.role),
-                            state: Some(worker.state),
-                            processor_index: worker.processor_index,
-                            thread_id: worker.thread_id,
-                            current_task: None,
-                            state_from_source: true,
-                            parks: 0,
-                            unparks: 0,
-                        },
-                    );
-                }
                 for location in runtime.task_locations {
                     locations.insert((Some(runtime.id), location.type_descriptor), task_location(location));
                 }
@@ -1211,13 +1173,12 @@ impl<'a> Finalizer<'a> {
                     RuntimeBuilder {
                         id: runtime.id,
                         name: runtime.name,
-                        configured_workers: Some(runtime.configured_workers),
                         lifecycle_backtraces: Some(runtime.lifecycle_backtraces),
                         state: runtime.state,
                         created_at: Some(runtime.created_at),
                         retired_at: runtime.retired_at,
                         state_from_source: true,
-                        workers,
+                        workers: BTreeMap::new(),
                         tasks: BTreeMap::new(),
                     },
                 );
@@ -1238,6 +1199,9 @@ impl<'a> Finalizer<'a> {
     }
 
     fn finish(mut self) -> Model {
+        for indices in self.event_indices_by_thread.values_mut() {
+            indices.sort_unstable_by_key(|&index| (self.storage.events[index].sequence, index));
+        }
         self.observe_chronological_lifecycle();
         self.collect_polls();
         self.finish_open_executions();
@@ -1282,7 +1246,6 @@ impl<'a> Finalizer<'a> {
         self.runtimes.entry(id).or_insert_with(|| RuntimeBuilder {
             id,
             name: format!("runtime #{}", id.get()),
-            configured_workers: None,
             lifecycle_backtraces: None,
             state: RuntimeState::Running,
             created_at: None,
@@ -1331,7 +1294,6 @@ impl<'a> Finalizer<'a> {
         if !runtime.state_from_source {
             match event.kind {
                 EventKind::RuntimeCreated => {
-                    runtime.configured_workers = u32::try_from(payload.value_0).ok();
                     runtime.created_at = Some(event.timestamp);
                     runtime.state = RuntimeState::Running;
                 }
@@ -1343,38 +1305,30 @@ impl<'a> Finalizer<'a> {
                 _ => {}
             }
         }
-        let worker_id = payload.worker_id.filter(|_| event.kind != EventKind::TaskReady);
-        if let Some(worker_id) = worker_id {
-            let worker = runtime.workers.entry(Some(worker_id)).or_insert_with(WorkerBuilder::unknown);
-            worker.observe(event.kind, event.thread_id, payload.value_0, payload.value_1);
+        let worker_kind = worker_kind(event.kind, payload.value_0);
+        let worker_event = worker_kind.is_some() || is_worker_lifecycle(event.kind);
+        let worker_thread = worker_event.then_some(event.thread_id);
+        if worker_event {
+            let worker = runtime.workers.entry(Some(event.thread_id)).or_insert_with(WorkerBuilder::unknown);
+            worker.observe(event.kind, worker_kind);
         }
         let Some(task_id) = task_id(event.kind, payload.subject_id, payload.related_id) else {
             return;
         };
-        let worker_role = worker_id.and_then(|worker_id| runtime.workers.get(&Some(worker_id)).and_then(|worker| worker.role));
         let task = runtime
             .tasks
             .entry(task_id)
             .or_insert_with(|| TaskBuilder::new(payload.runtime_id, task_id));
         task.direct_event_indices.insert(index);
-        if let Some(worker_id) = worker_id.filter(|_| {
-            !matches!(
-                event.kind,
-                EventKind::TaskSpawned
-                    | EventKind::TaskEnqueued
-                    | EventKind::BlockingTaskSpawned
-                    | EventKind::BlockingTaskEnqueued
-                    | EventKind::TaskReady
-            )
-        }) {
-            task.workers.insert(worker_id);
+        if let Some(worker_thread) = worker_thread {
+            task.workers.insert(worker_thread);
         }
-        let scheduling_delay = task.observe(index, event, payload, worker_role);
-        if let Some(worker_id) = worker_id {
+        let scheduling_delay = task.observe(index, event, payload);
+        if let Some(worker_thread) = worker_thread {
             let worker = runtime
                 .workers
-                .get_mut(&Some(worker_id))
-                .expect("the event worker was inserted before task state was updated");
+                .get_mut(&Some(worker_thread))
+                .expect("the event thread was inserted before task state was updated");
             match event.kind {
                 EventKind::TaskPollStarted | EventKind::TaskMaterialized | EventKind::BlockingTaskStarted => {
                     worker.current_task = Some(task_id);
@@ -1399,23 +1353,12 @@ impl<'a> Finalizer<'a> {
         if matches!(
             event.kind,
             EventKind::BlockingTaskCompleted | EventKind::BlockingTaskCanceled | EventKind::BlockingTaskPanicked
-        ) || (matches!(
-            event.kind,
-            EventKind::TaskCompleted | EventKind::TaskCanceled | EventKind::TaskPanicked
-        ) && worker_role == Some(WorkerRole::Blocking))
-        {
-            self.finish_execution(payload.runtime_id, task_id, index, worker_id, payload.value_0);
+        ) {
+            self.finish_execution(payload.runtime_id, task_id, index, payload.value_0);
         }
     }
 
-    fn finish_execution(
-        &mut self,
-        runtime_id: RuntimeId,
-        task_id: TaskId,
-        finish_index: usize,
-        worker_id: Option<WorkerId>,
-        duration_nanos: u64,
-    ) {
+    fn finish_execution(&mut self, runtime_id: RuntimeId, task_id: TaskId, finish_index: usize, duration_nanos: u64) {
         let event = &self.storage.events[finish_index];
         let outcome = outcome_from_kind(event.kind).expect("blocking terminal kinds always have outcomes");
         let start = self
@@ -1435,9 +1378,6 @@ impl<'a> Finalizer<'a> {
             Some(DiagnosticKind::ExecutionEventsDisabled)
         } else if self.recording.runtime_tasks.event_sampling.get() != 1 {
             Some(DiagnosticKind::ExecutionEventsSampled)
-        // #[gamma::skip(logical.or_remove_right, reason = "A finish on another thread is also absent from the start thread's continuous range and is rejected below.")]
-        } else if worker_id != Some(start.worker) || event.thread_id != start.thread {
-            Some(DiagnosticKind::ConflictingExecution)
         } else if let Some(indices) = event_indices.as_deref() {
             validate_execution_range(self.storage, indices, duration_nanos)
         } else {
@@ -1454,7 +1394,7 @@ impl<'a> Finalizer<'a> {
             .and_then(|runtime| runtime.tasks.get_mut(&task_id))
             .expect("the task remains available after execution validation");
         task.execution = Some(ExecutionDraft {
-            worker: start.worker,
+            worker: start.thread,
             event_indices: event_indices.expect("checked above"),
             started_at: start.timestamp,
             finished_at: event.timestamp,
@@ -1489,8 +1429,7 @@ impl<'a> Finalizer<'a> {
         };
         let mut candidates = Vec::<(TaskKey, PollDraft)>::new();
         let threads = std::mem::take(&mut self.event_indices_by_thread);
-        for (thread_id, mut indices) in threads {
-            indices.sort_by_key(|&index| (self.storage.events[index].sequence, index));
+        for (thread_id, indices) in threads {
             let mut open = Vec::<OpenPoll>::new();
             for (position, &index) in indices.iter().enumerate() {
                 let event = &self.storage.events[index];
@@ -1512,7 +1451,6 @@ impl<'a> Finalizer<'a> {
                         }
                         open.push(OpenPoll {
                             key,
-                            worker: payload.worker_id,
                             position,
                             index,
                             nested,
@@ -1526,22 +1464,20 @@ impl<'a> Finalizer<'a> {
                         let mut rejection = policy_rejection.clone();
                         if start.nested {
                             rejection = Some(DiagnosticKind::NestedPoll);
-                        } else if start.worker != payload.worker_id {
-                            rejection = Some(DiagnosticKind::ConflictingPoll);
-                        } else if let Some(kind) = validate_poll_range(self.storage, &event_indices, payload.value_0) {
+                        } else if let Some(kind) = validate_poll_range(self.storage, &event_indices) {
                             rejection = Some(kind);
                         }
+                        let started_at = self.storage.events[start.index].timestamp;
                         candidates.push((
                             key,
                             PollDraft {
                                 thread: thread_id,
-                                worker: payload.worker_id,
                                 start_index: start.index,
                                 finish_index: index,
                                 event_indices,
-                                started_at: self.storage.events[start.index].timestamp,
+                                started_at,
                                 finished_at: event.timestamp,
-                                duration_nanos: payload.value_0,
+                                duration_nanos: event.timestamp.ticks().saturating_sub(started_at.ticks()),
                                 scheduling_delay_nanos: self.scheduling_by_start.get(&start.index).copied(),
                                 outcome: poll_outcome(payload.value_1).or_else(|| {
                                     let next = &self.storage.events[*indices.get(position + 1)?];
@@ -1606,12 +1542,15 @@ impl<'a> Finalizer<'a> {
     }
 
     fn continuous_thread_range(&self, thread: ThreadId, start: usize, finish: usize) -> Option<Vec<usize>> {
-        let mut indices = self.event_indices_by_thread.get(&thread)?.clone();
-        indices.sort_by_key(|&index| (self.storage.events[index].sequence, index));
-        // #[gamma::skip(try.propagate_to_unwrap, reason = "The start index came from this thread's event index and remains present in its cloned list.")]
-        let start = indices.iter().position(|&index| index == start)?;
-        // #[gamma::skip(try.propagate_to_unwrap, reason = "The finish index came from this thread's event index and remains present in its cloned list.")]
-        let finish = indices.iter().position(|&index| index == finish)?;
+        let indices = self.event_indices_by_thread.get(&thread)?;
+        let start_key = (self.storage.events[start].sequence, start);
+        let finish_key = (self.storage.events[finish].sequence, finish);
+        let start = indices
+            .binary_search_by_key(&start_key, |&index| (self.storage.events[index].sequence, index))
+            .expect("the start event came from this thread's event index and remains present");
+        let finish = indices
+            .binary_search_by_key(&finish_key, |&index| (self.storage.events[index].sequence, index))
+            .ok()?;
         // #[gamma::skip(relational.le_to_lt, reason = "A complete execution has distinct start and finish events, so the two positions cannot be equal.")]
         (start <= finish).then(|| indices[start..=finish].to_vec())
     }
@@ -1623,34 +1562,34 @@ impl<'a> Finalizer<'a> {
             tasks.push(Arc::new(self.finish_task(task)));
         }
         let mut worker_builders = builder.workers;
-        let mut grouped = BTreeMap::<(Option<WorkerId>, TaskKindKey, Option<TypeDescriptorId>), Vec<Arc<Task>>>::new();
+        let mut grouped = BTreeMap::<Option<ThreadId>, BTreeMap<(TaskKindKey, Option<TypeDescriptorId>), Vec<Arc<Task>>>>::new();
         for task in &tasks {
-            let unassigned = task.workers.is_empty() || task.initial_queue_wait.is_some_and(|wait| wait.worker.is_none());
-            let worker_ids = task.workers.iter().copied().map(Some).chain(unassigned.then_some(None));
-            for worker_id in worker_ids {
-                worker_builders.entry(worker_id).or_insert_with(WorkerBuilder::unknown);
+            let unassigned = task.workers.is_empty();
+            let worker_threads = task.workers.iter().copied().map(Some).chain(unassigned.then_some(None));
+            for worker_thread in worker_threads {
+                worker_builders.entry(worker_thread).or_insert_with(WorkerBuilder::unknown);
                 grouped
-                    .entry((worker_id, TaskKindKey::from(&task.kind), task.type_descriptor))
+                    .entry(worker_thread)
+                    .or_default()
+                    .entry((TaskKindKey::from(&task.kind), task.type_descriptor))
                     .or_default()
                     .push(Arc::clone(task));
             }
         }
         let mut workers = Vec::with_capacity(worker_builders.len());
-        for (worker_id, worker_builder) in worker_builders {
-            let mut groups = Vec::new();
-            for ((group_worker, kind, descriptor), group_tasks) in &grouped {
-                if *group_worker == worker_id {
-                    groups.push(TaskGroup::new(
-                        kind.task_kind(),
-                        *descriptor,
-                        group_tasks.clone().into_boxed_slice(),
-                        worker_id,
-                    ));
-                }
-            }
-            // #[gamma::skip(iter.remove_sort, reason = "The grouped BTreeMap already yields each worker's groups in this key order.")]
-            groups.sort_by_key(|group| (TaskKindKey::from(&group.kind), group.type_descriptor));
-            workers.push(Worker::new(runtime_id, worker_id, &worker_builder, groups));
+        for (worker_thread, worker_builder) in worker_builders {
+            let groups = grouped
+                .remove(&worker_thread)
+                .map(|worker_groups| {
+                    worker_groups
+                        .into_iter()
+                        .map(|((kind, descriptor), group_tasks)| {
+                            TaskGroup::new(kind.task_kind(), descriptor, group_tasks.into_boxed_slice(), worker_thread)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            workers.push(Worker::new(runtime_id, worker_thread, &worker_builder, groups));
         }
         let summary = RuntimeSummary {
             workers: count(workers.len()),
@@ -1663,7 +1602,6 @@ impl<'a> Finalizer<'a> {
         Runtime {
             id: runtime_id,
             name: builder.name.into_boxed_str(),
-            configured_workers: builder.configured_workers,
             lifecycle_backtraces: builder.lifecycle_backtraces,
             state: builder.state,
             created_at: builder.created_at,
@@ -1693,7 +1631,7 @@ impl<'a> Finalizer<'a> {
                     start_sequence: self.storage.events[draft.start_index].sequence,
                     finish_sequence: self.storage.events[draft.finish_index].sequence,
                 },
-                worker: draft.worker,
+                worker: draft.thread,
                 started_at: draft.started_at,
                 finished_at: draft.finished_at,
                 outcome: draft.outcome,
@@ -1732,7 +1670,6 @@ impl<'a> Finalizer<'a> {
             type_descriptor: builder.type_descriptor,
             location,
             body_size: builder.body_size,
-            origin_worker: builder.origin_worker,
             workers: builder.workers.into_iter().collect::<Vec<_>>().into_boxed_slice(),
             state: builder.state,
             kind: builder.kind,
@@ -1767,56 +1704,34 @@ impl<'a> Finalizer<'a> {
 impl WorkerBuilder {
     fn unknown() -> Self {
         Self {
-            role: None,
+            kind: WorkerKind::Unknown,
             state: None,
-            processor_index: None,
-            thread_id: None,
             current_task: None,
-            state_from_source: false,
             parks: 0,
             unparks: 0,
         }
     }
 
-    fn observe(&mut self, kind: EventKind, thread_id: ThreadId, value_0: u64, value_1: u64) {
-        if self.thread_id.is_none()
-            && matches!(
-                kind,
-                EventKind::WorkerStarted
-                    | EventKind::WorkerParked
-                    | EventKind::WorkerUnparked
-                    | EventKind::WorkerStopped
-                    | EventKind::TaskMaterialized
-                    | EventKind::TaskPollStarted
-                    | EventKind::TaskPollFinished
-            )
-        {
-            self.thread_id = Some(thread_id);
+    fn observe(&mut self, event: EventKind, kind: Option<WorkerKind>) {
+        if let Some(kind) = kind {
+            self.kind = match (&self.kind, kind) {
+                (WorkerKind::Unknown, kind) => kind,
+                (current, kind) if *current == kind => kind,
+                _ => WorkerKind::Unknown,
+            };
         }
-        match kind {
-            EventKind::WorkerStarted => {
-                self.role = u8::try_from(value_0).ok().and_then(WorkerRole::from_wire_value).or(self.role);
-                self.processor_index = u32::try_from(value_1)
-                    .ok()
-                    .filter(|value| *value != u32::MAX)
-                    .or(self.processor_index);
-                self.state = self
-                    .state_from_source
-                    .then_some(self.state)
-                    .flatten()
-                    .or(Some(WorkerState::Running));
+        match event {
+            EventKind::WorkerStarted | EventKind::WorkerUnparked => {
+                if event == EventKind::WorkerUnparked {
+                    self.unparks = self.unparks.saturating_add(1);
+                }
+                self.state = Some(WorkerState::Running);
             }
             EventKind::WorkerParked => {
                 self.parks = self.parks.saturating_add(1);
-                self.state = self.state_from_source.then_some(self.state).flatten().or(Some(WorkerState::Parked));
+                self.state = Some(WorkerState::Parked);
             }
-            EventKind::WorkerUnparked => {
-                self.unparks = self.unparks.saturating_add(1);
-                if !self.state_from_source {
-                    self.state = Some(WorkerState::Running);
-                }
-            }
-            EventKind::WorkerStopped if !self.state_from_source => self.state = Some(WorkerState::Stopped),
+            EventKind::WorkerStopped => self.state = Some(WorkerState::Stopped),
             _ => {}
         }
     }
@@ -1829,7 +1744,6 @@ impl TaskBuilder {
             parent: None,
             type_descriptor: None,
             body_size: None,
-            origin_worker: None,
             workers: BTreeSet::new(),
             state: TaskState::Unknown,
             kind: TaskKind::Unknown,
@@ -1871,11 +1785,10 @@ impl TaskBuilder {
         }
     }
 
-    fn observe(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent, worker_role: Option<WorkerRole>) -> Option<u64> {
+    fn observe(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent) -> Option<u64> {
         let kind = event.kind;
         let RuntimeEvent {
             type_id: type_descriptor,
-            worker_id: worker,
             related_id: related,
             value_0,
             value_1,
@@ -1923,14 +1836,13 @@ impl TaskBuilder {
                     self.parent = TaskId::from_raw(related);
                     self.body_size = (value_0 != 0).then_some(value_0);
                 }
-                self.origin_worker = worker;
                 self.set_active_state(TaskState::Queued);
                 if matches!(kind, EventKind::BlockingTaskSpawned | EventKind::BlockingTaskEnqueued) {
                     self.kind = TaskKind::Blocking;
                 }
             }
             EventKind::TaskMaterialized | EventKind::BlockingTaskStarted => {
-                self.materialized(index, event, payload, worker_role);
+                self.materialized(index, event, payload);
             }
             EventKind::TaskReady => {
                 self.ready_at = Some(event.timestamp);
@@ -1945,7 +1857,7 @@ impl TaskBuilder {
                 self.kind = TaskKind::Asynchronous;
                 self.last_poll_finish = Some(event.timestamp);
                 if let Some(outcome) = poll_outcome(value_1) {
-                    self.state = state_from_outcome(&outcome);
+                    self.state = state_from_outcome(outcome);
                 } else {
                     self.set_active_state(if self.ready_at.is_some() {
                         TaskState::Queued
@@ -1958,7 +1870,7 @@ impl TaskBuilder {
                 if matches!(kind, EventKind::BlockingTaskCompleted | EventKind::BlockingTaskPanicked) {
                     self.kind = TaskKind::Blocking;
                 }
-                self.state = state_from_outcome(&outcome_from_kind(kind).expect("terminal kind has outcome"));
+                self.state = state_from_outcome(outcome_from_kind(kind).expect("terminal kind has outcome"));
             }
             EventKind::TaskCanceled | EventKind::BlockingTaskCanceled => {
                 if kind == EventKind::BlockingTaskCanceled {
@@ -1972,32 +1884,28 @@ impl TaskBuilder {
         None
     }
 
-    fn materialized(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent, worker_role: Option<WorkerRole>) {
+    fn materialized(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent) {
         self.body_size = if payload.type_id.is_none() && event.kind == EventKind::TaskMaterialized {
             payload.value_1.checked_sub(1)
         } else {
             (payload.value_1 != 0).then_some(payload.value_1)
         };
         self.set_active_state(TaskState::Running);
-        if event.kind == EventKind::BlockingTaskStarted || worker_role == Some(WorkerRole::Blocking) {
+        if event.kind == EventKind::BlockingTaskStarted {
             self.kind = TaskKind::Blocking;
-            self.blocking_start = payload
-                .worker_id
-                .map(|worker| BlockingStart {
-                    index,
-                    worker,
-                    thread: event.thread_id,
-                    timestamp: event.timestamp,
-                    queue_duration_nanos: payload.value_0,
-                })
-                .or_else(|| self.blocking_start.take());
+            self.blocking_start = Some(BlockingStart {
+                index,
+                thread: event.thread_id,
+                timestamp: event.timestamp,
+                queue_duration_nanos: payload.value_0,
+            });
         } else {
             self.initial_queue_wait.get_or_insert_with(|| InitialQueueWait {
-                worker: payload.worker_id,
+                worker: event.thread_id,
                 activated_at: event.timestamp,
                 duration: Duration::from_nanos(payload.value_0),
             });
-            if matches!(worker_role, Some(WorkerRole::Core | WorkerRole::Io)) && self.kind == TaskKind::Unknown {
+            if self.kind == TaskKind::Unknown {
                 self.kind = TaskKind::Asynchronous;
             }
         }
@@ -2005,12 +1913,7 @@ impl TaskBuilder {
 }
 
 impl Worker {
-    fn new(runtime_id: RuntimeId, worker_id: Option<WorkerId>, builder: &WorkerBuilder, task_groups: Vec<TaskGroup>) -> Self {
-        let kind = match builder.role {
-            Some(WorkerRole::Blocking) => WorkerKind::Blocking,
-            Some(WorkerRole::Core | WorkerRole::Io) => WorkerKind::Asynchronous,
-            Some(_) | None => WorkerKind::Unknown,
-        };
+    fn new(runtime_id: RuntimeId, worker_thread: Option<ThreadId>, builder: &WorkerBuilder, task_groups: Vec<TaskGroup>) -> Self {
         let summary = WorkerSummary {
             task_groups: count(task_groups.len()),
             tasks: task_groups.iter().map(|group| group.summary.tasks).sum(),
@@ -2034,12 +1937,9 @@ impl Worker {
             ),
         };
         Self {
-            key: WorkerKey::new(runtime_id, worker_id),
-            kind,
-            role: builder.role,
+            key: WorkerKey::new(runtime_id, worker_thread),
+            kind: builder.kind.clone(),
             state: builder.state,
-            processor_index: builder.processor_index,
-            thread_id: builder.thread_id,
             current_task: builder.current_task,
             summary,
             task_groups: task_groups.into_boxed_slice(),
@@ -2048,11 +1948,11 @@ impl Worker {
 }
 
 impl TaskGroup {
-    fn new(kind: TaskKind, type_descriptor: Option<TypeDescriptorId>, tasks: Box<[Arc<Task>]>, worker: Option<WorkerId>) -> Self {
+    fn new(kind: TaskKind, type_descriptor: Option<TypeDescriptorId>, tasks: Box<[Arc<Task>]>, worker: Option<ThreadId>) -> Self {
         let local_polls = tasks
             .iter()
             .flat_map(|task| task.polls.iter())
-            .filter(|poll| poll.worker == worker)
+            .filter(|poll| Some(poll.worker) == worker)
             .collect::<Vec<_>>();
         let local_executions = tasks
             .iter()
@@ -2063,7 +1963,7 @@ impl TaskGroup {
         let scheduling_delays = tasks
             .iter()
             .filter_map(|task| task.initial_queue_wait)
-            .filter(|wait| wait.worker == worker)
+            .filter(|wait| Some(wait.worker) == worker)
             .map(|wait| wait.duration)
             .chain(local_polls.iter().filter_map(|poll| poll.scheduling_delay))
             .collect::<Vec<_>>();
@@ -2142,7 +2042,7 @@ impl From<&TaskKind> for TaskKindKey {
     }
 }
 
-fn validate_poll_range(storage: &Storage, indices: &[usize], duration_nanos: u64) -> Option<DiagnosticKind> {
+fn validate_poll_range(storage: &Storage, indices: &[usize]) -> Option<DiagnosticKind> {
     for pair in indices.windows(2) {
         let previous = &storage.events[pair[0]];
         let current = &storage.events[pair[1]];
@@ -2152,13 +2052,6 @@ fn validate_poll_range(storage: &Storage, indices: &[usize], duration_nanos: u64
         if previous.timestamp > current.timestamp {
             return Some(DiagnosticKind::ReversedPollTimestamp);
         }
-    }
-    // #[gamma::skip(try.propagate_to_unwrap, reason = "Every poll range contains its start and finish events.")]
-    let start = &storage.events[*indices.first()?];
-    // #[gamma::skip(try.propagate_to_unwrap, reason = "Every poll range contains its start and finish events.")]
-    let finish = &storage.events[*indices.last()?];
-    if finish.timestamp.ticks().checked_sub(start.timestamp.ticks()) != Some(duration_nanos) {
-        return Some(DiagnosticKind::PollDurationMismatch);
     }
     None
 }
@@ -2292,7 +2185,6 @@ fn is_poll_diagnostic(kind: &DiagnosticKind) -> bool {
             | DiagnosticKind::ConflictingPoll
             | DiagnosticKind::DiscontinuousPoll
             | DiagnosticKind::ReversedPollTimestamp
-            | DiagnosticKind::PollDurationMismatch
             | DiagnosticKind::RuntimeEventsDisabled
             | DiagnosticKind::RuntimeEventsSampled
             | DiagnosticKind::ConcurrentPoll
@@ -2360,7 +2252,7 @@ fn outcome_from_kind(kind: EventKind) -> Option<TaskOutcome> {
     }
 }
 
-fn state_from_outcome(outcome: &TaskOutcome) -> TaskState {
+fn state_from_outcome(outcome: TaskOutcome) -> TaskState {
     // #[gamma::skip(collection.reverse_array, reason = "Each distinct outcome matches one tuple, so tuple order cannot change the result.")]
     [
         (TaskOutcome::Completed, TaskState::Completed),
@@ -2368,8 +2260,24 @@ fn state_from_outcome(outcome: &TaskOutcome) -> TaskState {
         (TaskOutcome::Panicked, TaskState::Panicked),
     ]
     .into_iter()
-    .find_map(|(candidate, state)| (outcome == &candidate).then_some(state))
+    .find_map(|(candidate, state)| (outcome == candidate).then_some(state))
     .unwrap_or(TaskState::Unknown)
+}
+
+fn worker_kind(kind: EventKind, duration_nanos: u64) -> Option<WorkerKind> {
+    match kind {
+        EventKind::TaskMaterialized | EventKind::TaskPollStarted | EventKind::TaskPollFinished => Some(WorkerKind::Asynchronous),
+        EventKind::BlockingTaskStarted | EventKind::BlockingTaskCompleted | EventKind::BlockingTaskPanicked => Some(WorkerKind::Blocking),
+        EventKind::BlockingTaskCanceled if duration_nanos != 0 => Some(WorkerKind::Blocking),
+        _ => None,
+    }
+}
+
+fn is_worker_lifecycle(kind: EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::WorkerStarted | EventKind::WorkerStopped | EventKind::WorkerParked | EventKind::WorkerUnparked
+    )
 }
 
 fn task_id(kind: EventKind, subject: u64, related: u64) -> Option<TaskId> {
@@ -2477,14 +2385,17 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, WorkerId};
+    use seismograph::recorder::event::{
+        Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
+    };
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
     use seismograph::snapshot::DecodedSnapshot;
 
     use super::{
-        Builder, DiagnosticKind, PollDraft, TaskKey, divide_duration, outcome_from_kind, poll_outcome, reject_concurrent_polls, task_id,
+        Builder, DiagnosticKind, PollDraft, TaskKey, WorkerBuilder, WorkerKind, divide_duration, outcome_from_kind, poll_outcome,
+        reject_concurrent_polls, task_id, worker_kind,
     };
 
     #[test]
@@ -2495,21 +2406,94 @@ mod tests {
         assert_eq!(task_id(EventKind::TransferStarted, 9, 7).unwrap().get(), 7);
         assert_eq!(task_id(EventKind::TransferFinished, 9, 8).unwrap().get(), 8);
         assert_eq!(task_id(EventKind::CacheHit, 9, 8), None);
+        assert_eq!(worker_kind(EventKind::TaskPollStarted, 0), Some(WorkerKind::Asynchronous));
+        assert_eq!(worker_kind(EventKind::BlockingTaskStarted, 0), Some(WorkerKind::Blocking));
+        assert_eq!(worker_kind(EventKind::BlockingTaskCanceled, 0), None);
+        assert_eq!(worker_kind(EventKind::BlockingTaskCanceled, 1), Some(WorkerKind::Blocking));
+
+        let mut worker = WorkerBuilder::unknown();
+        worker.observe(EventKind::TaskPollStarted, Some(WorkerKind::Asynchronous));
+        assert_eq!(worker.kind, WorkerKind::Asynchronous);
+        worker.observe(EventKind::TaskPollFinished, Some(WorkerKind::Asynchronous));
+        assert_eq!(worker.kind, WorkerKind::Asynchronous);
+        worker.observe(EventKind::BlockingTaskStarted, Some(WorkerKind::Blocking));
+        assert_eq!(worker.kind, WorkerKind::Unknown);
+    }
+
+    #[test]
+    fn blocking_execution_requires_matching_inferred_start_and_finish_threads() {
+        let event = |thread, sequence, kind, value_0| {
+            Event::new(
+                ThreadId::new(thread),
+                EventSequence::new(sequence),
+                kind,
+                RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(1).value_0(value_0),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence * 10))
+        };
+        let model = |finish_thread| {
+            let mut snapshot = DecodedSnapshot::new();
+            snapshot.events.clock = EventClock::ProcessMonotonic;
+            snapshot.events.recording = Policies::new().runtime_tasks(Policy::enabled());
+            snapshot.events.events = vec![
+                event(1, 1, EventKind::BlockingTaskStarted, 0),
+                event(finish_thread, 2, EventKind::BlockingTaskCompleted, 10),
+            ];
+            crate::Model::from_snapshot(snapshot).unwrap()
+        };
+
+        let conflicting = model(2);
+        assert_eq!(
+            conflicting.runtime().diagnostics().entries()[0].kind(),
+            &DiagnosticKind::ConflictingExecution
+        );
+        let valid = model(1);
+        assert!(valid.runtime().diagnostics().entries().is_empty());
+        assert_eq!(
+            valid.runtime().runtimes()[0]
+                .blocking_workers()
+                .next()
+                .unwrap()
+                .summary()
+                .executions,
+            1
+        );
+    }
+
+    #[test]
+    fn unrelated_blocking_terminal_does_not_clear_the_current_task() {
+        let event = |sequence, kind, task| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(task).value_0(10),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence * 10))
+        };
+        let mut snapshot = DecodedSnapshot::new();
+        snapshot.events.clock = EventClock::ProcessMonotonic;
+        snapshot.events.recording = Policies::new().runtime_tasks(Policy::enabled());
+        snapshot.events.events = vec![
+            event(1, EventKind::BlockingTaskStarted, 1),
+            event(2, EventKind::BlockingTaskCompleted, 2),
+        ];
+
+        let model = crate::Model::from_snapshot(snapshot).unwrap();
+        let worker = &model.runtime().runtimes()[0].workers()[0];
+
+        assert_eq!(worker.current_task(), TaskId::from_raw(1));
     }
 
     #[test]
     fn defensive_runtime_builder_paths_keep_invalid_internal_evidence_out() {
-        let ordinary = Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(1),
-            timestamp: EventTimestamp::from_ticks(1),
-            kind: EventKind::CacheHit,
-            payload: EventPayload::Numeric(NumericEvent {
-                object_id: ObjectId::new(1),
-                value: 0,
-            }),
-            call_stack: Vec::new(),
-        };
+        let ordinary = Event::new(
+            ThreadId::new(1),
+            EventSequence::new(1),
+            EventKind::CacheHit,
+            EventPayload::Numeric(NumericEvent::new(ObjectId::new(1))),
+        )
+        .timestamp(EventTimestamp::from_ticks(1));
         let ordinary_storage = storage(vec![ordinary]);
         let builder = Builder {
             source: None,
@@ -2520,21 +2504,18 @@ mod tests {
         };
         assert!(builder.finish(&ordinary_storage, 1).runtimes().is_empty());
 
-        let runtime = |sequence, kind| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence * 10),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: WorkerId::from_raw(1),
-                type_id: None,
-                subject_id: 1,
-                related_id: 0,
-                value_0: if kind == EventKind::BlockingTaskCompleted { 10 } else { 0 },
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
+        let runtime = |sequence, kind| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(1)
+                        .value_0(if kind == EventKind::BlockingTaskCompleted { 10 } else { 0 }),
+                ),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence * 10))
         };
         let storage = storage(vec![
             runtime(1, EventKind::BlockingTaskStarted),
@@ -2542,10 +2523,7 @@ mod tests {
         ]);
         let builder = Builder {
             source: None,
-            recording: Policies {
-                runtime_tasks: Policy::all(false),
-                ..Policies::default()
-            },
+            recording: Policies::new().runtime_tasks(Policy::enabled()),
             event_indices_by_thread: BTreeMap::new(),
             runtime_event_indices: vec![0, 1],
             observed_events: 0,
@@ -2559,7 +2537,6 @@ mod tests {
         let key = TaskKey::new(RuntimeId::from_raw(1).unwrap(), TaskId::from_raw(1).unwrap());
         let draft = |thread, started_at, finished_at| PollDraft {
             thread: ThreadId::new(thread),
-            worker: WorkerId::from_raw(thread),
             start_index: 0,
             finish_index: 1,
             event_indices: vec![0, 1],
@@ -2589,9 +2566,9 @@ mod tests {
         );
         let key = TaskKey::new(RuntimeId::from_raw(1).unwrap(), TaskId::from_raw(2).unwrap());
         let mut already_rejected = [(key.clone(), draft(1, 1, 3)), (key, draft(2, 2, 4))];
-        already_rejected[0].1.rejection = Some(DiagnosticKind::PollDurationMismatch);
+        already_rejected[0].1.rejection = Some(DiagnosticKind::ReversedPollTimestamp);
         reject_concurrent_polls(&mut already_rejected);
-        assert_eq!(already_rejected[0].1.rejection, Some(DiagnosticKind::PollDurationMismatch));
+        assert_eq!(already_rejected[0].1.rejection, Some(DiagnosticKind::ReversedPollTimestamp));
         assert_eq!(already_rejected[1].1.rejection, None);
         assert_eq!(divide_duration(Duration::from_nanos(10), 0), None);
         assert_eq!(divide_duration(Duration::from_nanos(10), 2), Some(Duration::from_nanos(5)));
@@ -2605,12 +2582,14 @@ mod tests {
     }
 
     fn storage(events: Vec<Event>) -> Arc<crate::capture::Storage> {
-        let model = crate::Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                events,
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+        let model = crate::Model::from_snapshot({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = events;
+                value
+            };
+            value
         })
         .unwrap();
         Arc::clone(&model.capture().events().storage)
