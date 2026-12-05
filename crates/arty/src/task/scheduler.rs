@@ -21,6 +21,9 @@ use crate::task::handle::JoinHandle;
 /// runtime. After shutdown starts, awaiting a new task returns a
 /// [`JoinError`](crate::task::JoinError) immediately. Await required results
 /// before shutdown.
+///
+/// To preserve the caller's source location in a spawn wrapper, see
+/// [Task source locations](crate::task#task-source-locations).
 #[derive(Debug, Clone)]
 pub struct Scheduler {
     pub(crate) dispatcher: DispatcherClient,

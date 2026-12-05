@@ -324,7 +324,7 @@ pub fn find_either(bytes: &[u8], first: u8, second: u8) -> Option<usize> {
 /// ));
 /// # }
 /// ```
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
 #[must_use]
 pub fn backend() -> Backend {
     dispatch::backend()
@@ -351,7 +351,7 @@ pub fn backend() -> Backend {
 /// assert_eq!(backend_for(0), Backend::Scalar);
 /// # }
 /// ```
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
 #[must_use]
 pub fn backend_for(len: usize) -> Backend {
     dispatch::backend_for(len)
@@ -380,7 +380,7 @@ pub fn backend_for(len: usize) -> Backend {
 /// assert_eq!(backend_for(simd_threshold() - 1), Backend::Scalar);
 /// # }
 /// ```
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
 #[must_use]
 pub const fn simd_threshold() -> usize {
     dispatch::SIMD_THRESHOLD
@@ -398,7 +398,7 @@ pub const fn simd_threshold() -> usize {
 /// assert_eq!(format!("{:?}", Backend::Scalar), "Scalar");
 /// # }
 /// ```
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {
     /// Generic safe Rust.
@@ -414,11 +414,6 @@ pub enum Backend {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    #[cfg(all(
-        any(feature = "benchmarking", feature = "test-util"),
-        any(target_arch = "x86", target_arch = "x86_64")
-    ))]
-    use std::arch;
     use std::time::Duration;
     #[cfg(not(feature = "std"))]
     use std::vec;
@@ -817,7 +812,7 @@ mod tests {
             });
     }
 
-    #[cfg(any(feature = "benchmarking", feature = "test-util"))]
+    #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
     #[test]
     fn backend_helpers_report_threshold_dispatch() {
         let expected_threshold = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
@@ -832,8 +827,16 @@ mod tests {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             let selected = backend();
-            assert!([Backend::Sse2, Backend::Sse42].contains(&selected));
-            assert_eq!(selected == Backend::Sse42, arch::is_x86_feature_detected!("sse4.2"));
+            let baseline_available = crate::dispatch::sse2_available();
+            let packed_available = crate::dispatch::sse42_available();
+            let expected = if packed_available {
+                Backend::Sse42
+            } else if baseline_available {
+                Backend::Sse2
+            } else {
+                Backend::Scalar
+            };
+            assert_eq!(selected, expected);
         }
     }
 

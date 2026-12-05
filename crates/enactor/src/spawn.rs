@@ -479,7 +479,11 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
 
     /// Spawns `actor` with the options of this builder.
     ///
+    /// Arty records the source location of this call for the actor task,
+    /// not the location where the builder was created.
+    ///
     /// See the [`ActorBuilder`] example.
+    #[track_caller]
     pub fn spawn<A>(self, actor: A) -> SpawnedActor<A::Message>
     where
         A: Actor,
@@ -504,6 +508,9 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     /// Arty creates the future of the body on the worker of the actor, so the
     /// future need not be [`Send`]. It can keep an `Rc` or a `RefCell` across an
     /// `.await`. The body itself, with everything it captures, must be `Send`.
+    ///
+    /// Arty records the source location of this call for the actor task,
+    /// not the location where the builder was created.
     ///
     /// When the body returns, the inbox drops the messages that it still holds,
     /// so their asks fail with
@@ -550,6 +557,7 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     /// # Ok(())
     /// # }
     /// ```
+    #[track_caller]
     pub fn spawn_with<M, F>(self, body: F) -> SpawnedActor<M>
     where
         M: Message,
@@ -562,7 +570,11 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
 impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     /// Spawns `actor` with the options of this builder, including the stream.
     ///
+    /// Arty records the source location of this call for the actor task,
+    /// not the location where the builder was created.
+    ///
     /// See [`stream`](ActorBuilder::stream) for how stream items arrive.
+    #[track_caller]
     pub fn spawn<A>(self, actor: A) -> SpawnedActor<M>
     where
         A: Actor<Message = M>,
@@ -574,6 +586,9 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     ///
     /// [`Inbox::recv`] returns stream items like mailbox messages. The body
     /// runs as described in [`ActorBuilder::spawn_with`].
+    /// Arty records the source location of this call for the actor task,
+    /// not the location where the builder was created.
+    #[track_caller]
     pub fn spawn_with<F>(self, body: F) -> SpawnedActor<M>
     where
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,

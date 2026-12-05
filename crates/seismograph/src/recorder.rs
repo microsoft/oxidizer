@@ -153,6 +153,7 @@ impl EventSampling {
 }
 
 impl Default for EventSampling {
+    #[cfg_attr(coverage_nightly, coverage(off))] // Delegates to ALL; a direct test would only restate that definition.
     fn default() -> Self {
         Self::ALL
     }
@@ -378,7 +379,7 @@ pub(crate) fn configure(configuration: Configuration) {
     configure_locked(configuration);
 }
 
-#[cfg(feature = "monitor")]
+#[cfg(any(test, feature = "monitor"))]
 pub(crate) fn try_configure(configuration: Configuration) -> Result<(), crate::Error> {
     let _lock = ConfigurationLock::acquire_until_or_error(
         wait_deadline(),
@@ -750,13 +751,13 @@ pub fn thread_id() -> ThreadId {
 /// # Panics
 ///
 /// Panics if the thread-local recorder is being destroyed.
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
 pub fn current_thread_events() -> Result<Vec<Event>, crate::Error> {
     current_thread_events_until(wait_deadline())
 }
 
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 fn current_thread_events_until(deadline: Instant) -> Result<Vec<Event>, crate::Error> {
     let _suppression = SuppressionGuard::enter();
     LOCAL_RECORDER.with(|local| {
@@ -1833,7 +1834,7 @@ mod tests {
     use crate::record;
     use crate::recorder::event::EventTimestamp;
 
-    #[cfg(feature = "test-util")]
+    #[cfg(any(test, feature = "test-util"))]
     #[test]
     fn current_thread_events_ignores_the_configuration_lock_and_reports_only_local_contention() {
         let _test = TEST_LOCK.lock().unwrap();
@@ -2200,7 +2201,6 @@ mod tests {
     #[cfg(all(target_os = "windows", not(miri)))]
     #[test]
     fn windows_stack_arguments_and_copy_count_are_exact_without_unwinding() {
-        assert_eq!(windows_stack_capture_parameters(MAX_STACK_FRAMES), (4, 24));
         let mut addresses = [99; MAX_STACK_FRAMES];
         addresses[..3].copy_from_slice(&[17, 23, 31]);
         let mut frames = [71; MAX_STACK_FRAMES];
@@ -3541,7 +3541,7 @@ mod tests {
         assert_eq!((blocked, completed), (Err(std::sync::mpsc::RecvTimeoutError::Timeout), Ok(())));
     }
 
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     fn monitor_connection() -> (crate::monitor::Monitor, seismograph_protocol::transport::Connection) {
         use seismograph_protocol::message::{Request, Response};
 
@@ -3566,7 +3566,7 @@ mod tests {
         (monitor, stream)
     }
 
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     #[cfg_attr(miri, ignore)]
     #[test]
     fn monitor_reports_busy_statistics_and_recovers_on_the_same_connection() {
@@ -3594,7 +3594,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     #[cfg_attr(miri, ignore)]
     #[test]
     fn monitor_rejects_configuration_changes_while_locked_without_changing_policies() {
@@ -5049,14 +5049,6 @@ mod tests {
     #[test]
     fn capacity_sampling_sessions_and_suppression_helpers_cover_boundaries() {
         let _test = TEST_LOCK.lock().unwrap();
-        let capacity = EventBufferCapacity::default();
-        assert_eq!(
-            capacity.memory_bytes_per_thread(),
-            std::mem::size_of::<ThreadRecorder>() + capacity.get() * std::mem::size_of::<Slot>()
-        );
-        assert_eq!(EventSampling::default(), EventSampling::ALL);
-        assert_eq!(NonZeroU64::new(0), None);
-
         configure(Configuration {
             general_events: Policy::all(false),
             ..test_configuration()

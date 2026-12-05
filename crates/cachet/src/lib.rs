@@ -277,7 +277,7 @@
 
 mod builder;
 mod cache;
-#[cfg(feature = "memory")]
+#[cfg(any(test, feature = "memory"))]
 mod eviction;
 mod fallback;
 mod policy;
@@ -295,7 +295,7 @@ pub use cache::{Cache, CacheName};
 #[cfg(any(feature = "memory", test))]
 #[doc(inline)]
 pub use cachet_memory::InMemoryCache;
-#[cfg(feature = "service")]
+#[cfg(any(test, feature = "service"))]
 #[doc(inline)]
 pub use cachet_service::{CacheOperation, CacheResponse, CacheServiceExt, GetRequest, InsertRequest, InvalidateRequest, ServiceAdapter};
 #[doc(inline)]

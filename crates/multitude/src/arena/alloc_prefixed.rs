@@ -85,7 +85,7 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// `T` must have `align_of::<T>() <= align_of::<usize>()`; see
     /// module docs.
-    #[cfg(feature = "utf16")]
+    #[cfg(any(test, feature = "utf16"))]
     #[inline(always)]
     pub(in crate::arena) fn impl_alloc_prefixed_shared<T: Copy>(&self, src: &[T]) -> Result<NonNull<T>, AllocError> {
         const {

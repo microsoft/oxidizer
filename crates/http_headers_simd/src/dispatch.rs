@@ -783,12 +783,12 @@ fn optimized_eq_ignore_ascii_case(_: &[u8], _: &[u8]) -> Option<bool> {
 }
 
 #[cfg(target_arch = "x86_64")]
-const fn sse2_available() -> bool {
+pub(super) const fn sse2_available() -> bool {
     true
 }
 
 #[cfg(target_arch = "x86")]
-fn sse2_available() -> bool {
+pub(super) fn sse2_available() -> bool {
     #[cfg(feature = "std")]
     {
         use std::arch;
@@ -848,7 +848,7 @@ fn cached_ssse3_available() -> bool {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn sse42_available() -> bool {
+pub(super) fn sse42_available() -> bool {
     #[cfg(test)]
     if let Some((_shuffle_table, packed_ranges)) = tests::FEATURE_OVERRIDE.get() {
         return packed_ranges;
@@ -906,12 +906,12 @@ fn neon_available() -> bool {
     }
 }
 
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
 pub(super) fn backend() -> crate::Backend {
     backend_for(SIMD_THRESHOLD)
 }
 
-#[cfg(any(feature = "benchmarking", feature = "test-util"))]
+#[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
 pub(super) fn backend_for(len: usize) -> crate::Backend {
     if len < SIMD_THRESHOLD {
         return crate::Backend::Scalar;
@@ -930,14 +930,14 @@ pub(super) fn backend_for(len: usize) -> crate::Backend {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", any(feature = "benchmarking", feature = "test-util")))]
+#[cfg(all(target_arch = "aarch64", any(test, feature = "benchmarking", feature = "test-util")))]
 const fn backend_for_arm(neon: bool) -> crate::Backend {
     if neon { crate::Backend::Neon } else { crate::Backend::Scalar }
 }
 
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
-    any(feature = "benchmarking", feature = "test-util")
+    any(test, feature = "benchmarking", feature = "test-util")
 ))]
 fn backend_for_x86(packed_ranges: bool, baseline: bool) -> crate::Backend {
     #[cfg(test)]
@@ -1133,7 +1133,7 @@ mod tests {
         let packed = if sse42 { Some("sse42") } else { baseline };
         assert_eq!(selected(baseline, || super::find_either(bytes, b'A', b'z')), Some(25));
         assert_eq!(FEATURES.get(), (false, false, sse2));
-        #[cfg(any(feature = "benchmarking", feature = "test-util"))]
+        #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
         {
             let expected = if sse42 {
                 crate::Backend::Sse42
@@ -1397,7 +1397,7 @@ mod tests {
         assert!(!super::is_simple_uri_path(&path));
     }
 
-    #[cfg(any(feature = "benchmarking", feature = "test-util"))]
+    #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
     #[test]
     fn backend_selection_respects_the_scalar_threshold() {
         assert_eq!(super::backend_for(super::SIMD_THRESHOLD - 1), crate::Backend::Scalar);
@@ -1541,7 +1541,7 @@ mod tests {
             None
         );
 
-        #[cfg(any(feature = "benchmarking", feature = "test-util"))]
+        #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
         {
             assert_eq!(super::backend_for_x86(false, true), crate::Backend::Sse2);
             assert_eq!(super::backend_for_x86(false, false), crate::Backend::Scalar);
@@ -1625,7 +1625,7 @@ mod tests {
         // the slices have equal lengths.
         assert_eq!(unsafe { super::optimized_eq_ignore_ascii_case_arm(&long, &long, false) }, None);
 
-        #[cfg(any(feature = "benchmarking", feature = "test-util"))]
+        #[cfg(any(test, feature = "benchmarking", feature = "test-util"))]
         assert_eq!(super::backend_for_arm(false), crate::Backend::Scalar);
     }
 }

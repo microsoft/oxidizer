@@ -20,7 +20,7 @@
 use alloc::sync::{Arc, Weak};
 use core::mem;
 use core::ptr::{self, NonNull};
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize, Ordering};
 
@@ -68,7 +68,7 @@ impl Default for ChunkProviderConfig {
 }
 
 /// Snapshot of a provider's lifetime chunk-allocation counters.
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 #[derive(Clone, Copy)]
 pub(crate) struct ChunkAllocStats {
     normal: u64,
@@ -76,7 +76,7 @@ pub(crate) struct ChunkAllocStats {
 }
 
 /// Snapshot of chunk activity since the owning arena's last reset.
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 #[derive(Clone, Copy)]
 pub(crate) struct ChunkGenerationStats {
     normal_allocated: u64,
@@ -85,7 +85,7 @@ pub(crate) struct ChunkGenerationStats {
     normal_reused: u64,
 }
 
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 impl ChunkAllocStats {
     /// Lifetime count of normal-class chunks allocated.
     #[inline]
@@ -100,7 +100,7 @@ impl ChunkAllocStats {
     }
 }
 
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 impl ChunkGenerationStats {
     #[inline]
     pub(crate) fn normal_allocated(&self) -> u64 {
@@ -134,7 +134,7 @@ pub(crate) struct ChunkProvider<A: Allocator + Clone> {
     bytes_outstanding: AtomicUsize,
     /// Bytes successfully obtained from the backing allocator. Unlike
     /// `bytes_outstanding`, this excludes in-flight budget reservations.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     allocated_bytes: AtomicUsize,
     /// Lock-free chunk cache: single Treiber-stack head for the current class
     /// floor ([`Self::cache_class`]). Any thread may push (an escaped handle
@@ -145,38 +145,38 @@ pub(crate) struct ChunkProvider<A: Allocator + Clone> {
 
     /// Lifetime count of normal (cacheable) chunks allocated from the backing
     /// allocator (cache hits are not counted).
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     normal_chunks_allocated: AtomicU64,
     /// Normal chunks allocated since the owning arena's last reset.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     normal_chunks_allocated_since_reset: AtomicU64,
     /// Lifetime count of oversized one-shot chunks allocated.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     oversized_chunks_allocated: AtomicU64,
     /// Oversized chunks allocated since the owning arena's last reset.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     oversized_chunks_allocated_since_reset: AtomicU64,
     /// Bytes successfully obtained from the backing allocator since reset.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     backing_bytes_allocated_since_reset: AtomicU64,
     /// High-water value of `allocated_bytes`.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     peak_bytes_allocated: AtomicUsize,
     /// Live number of chunks held by or being returned to the reusable cache.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     cached_chunks: AtomicU64,
     /// Live footprint of chunks held by or being returned to the cache.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     cached_bytes: AtomicU64,
     /// Lifetime count of normal chunks acquired from the cache.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     normal_chunks_reused: AtomicU64,
     /// Normal chunks acquired from the cache since reset.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     normal_chunks_reused_since_reset: AtomicU64,
     /// Unused tail bytes in retired chunks not yet cached or freed. Retire
     /// increments; cache/destroy decrements.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     wasted_tail_bytes: AtomicU64,
 }
 
@@ -202,37 +202,37 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
             config,
             weak_self: Weak::clone(weak),
             bytes_outstanding: AtomicUsize::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             allocated_bytes: AtomicUsize::new(0),
             cache: AtomicPtr::new(ptr::null_mut()),
             cache_class: AtomicU8::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             normal_chunks_allocated: AtomicU64::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             normal_chunks_allocated_since_reset: AtomicU64::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             oversized_chunks_allocated: AtomicU64::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             oversized_chunks_allocated_since_reset: AtomicU64::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             backing_bytes_allocated_since_reset: AtomicU64::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             peak_bytes_allocated: AtomicUsize::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             cached_chunks: AtomicU64::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             cached_bytes: AtomicU64::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             normal_chunks_reused: AtomicU64::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             normal_chunks_reused_since_reset: AtomicU64::new(0),
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             wasted_tail_bytes: AtomicU64::new(0),
         })
     }
 
     /// Snapshot of the lifetime chunk-allocation counters.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn chunk_alloc_stats(&self) -> ChunkAllocStats {
         ChunkAllocStats {
             normal: self.normal_chunks_allocated.load(Ordering::Relaxed),
@@ -241,7 +241,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
     }
 
     /// Snapshot of allocation activity since the owning arena's last reset.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn generation_stats(&self) -> ChunkGenerationStats {
         ChunkGenerationStats {
             normal_allocated: self.normal_chunks_allocated_since_reset.load(Ordering::Relaxed),
@@ -252,7 +252,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
     }
 
     /// Starts a fresh generation after a completed arena reset.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn reset_generation_stats(&self) {
         self.normal_chunks_allocated_since_reset.store(0, Ordering::Relaxed);
         self.oversized_chunks_allocated_since_reset.store(0, Ordering::Relaxed);
@@ -265,31 +265,31 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
     /// yet freed. Chunks released back to the size-class cache stay counted;
     /// only chunks returned to the underlying allocator (cache evictions,
     /// oversized one-shots dropped, drain-on-provider-drop) decrement.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn bytes_allocated(&self) -> u64 {
         self.allocated_bytes.load(Ordering::Relaxed) as u64
     }
 
     /// Maximum number of bytes held from the underlying allocator.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn peak_bytes_allocated(&self) -> u64 {
         self.peak_bytes_allocated.load(Ordering::Relaxed) as u64
     }
 
     /// Number of normal chunks currently in the reusable cache.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn cached_chunks(&self) -> u64 {
         self.cached_chunks.load(Ordering::Relaxed)
     }
 
     /// Allocation footprint of normal chunks currently in the reusable cache.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn cached_bytes(&self) -> u64 {
         self.cached_bytes.load(Ordering::Relaxed)
     }
 
     /// Lifetime count of normal chunks acquired from the reusable cache.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn normal_chunks_reused(&self) -> u64 {
         self.normal_chunks_reused.load(Ordering::Relaxed)
     }
@@ -298,21 +298,21 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
     /// payload end) across chunks that have been retired from a current
     /// `ChunkMutator` slot but have not yet been returned to the cache or
     /// freed back to the underlying allocator.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn wasted_tail_bytes(&self) -> u64 {
         self.wasted_tail_bytes.load(Ordering::Relaxed)
     }
 
     /// Adds `n` to the wasted-tail-bytes counter. Called when a chunk is
     /// retired from a current `ChunkMutator` slot.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(in crate::internal) fn record_wasted_tail(&self, n: u64) {
         self.wasted_tail_bytes.fetch_add(n, Ordering::Relaxed);
     }
 
     /// Subtracts `n` from the wasted-tail-bytes counter. Called when a
     /// retired chunk is later cached or destroyed.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     fn release_wasted_tail(&self, n: u64) {
         self.wasted_tail_bytes.fetch_sub(n, Ordering::Relaxed);
         #[cfg(test)]
@@ -392,7 +392,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
                 let next = (*link).load(Ordering::Acquire);
                 let total =
                     Chunk::<A>::footprint((*chunk_nn.as_ptr()).capacity()).expect("evicted chunk's layout was valid when it was allocated");
-                #[cfg(feature = "stats")]
+                #[cfg(any(test, feature = "stats"))]
                 self.record_cache_remove(total);
                 if total >= new_min_total {
                     self.push(chunk_nn);
@@ -413,7 +413,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
         self.reserve_bytes(total)?;
         match Chunk::<A>::allocate(Arc::clone(&self.allocator), Weak::clone(&self.weak_self), payload_size) {
             Ok(chunk) => {
-                #[cfg(feature = "stats")]
+                #[cfg(any(test, feature = "stats"))]
                 {
                     self.normal_chunks_allocated.fetch_add(1, Ordering::Relaxed);
                     self.normal_chunks_allocated_since_reset.fetch_add(1, Ordering::Relaxed);
@@ -438,7 +438,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
         // SAFETY: chunk is live and uniquely owned by caller.
         let capacity = (*chunk.as_ptr()).capacity();
         let total = Chunk::<A>::footprint(capacity).expect("released chunk's layout was valid when it was allocated");
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         {
             // Acquire load pairs with retire on another thread.
             let wasted = u64::from((*chunk.as_ptr()).wasted_at_retire());
@@ -490,7 +490,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
     }
 
     fn release_bytes(&self, n: usize) {
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         self.allocated_bytes.fetch_sub(n, Ordering::AcqRel);
         self.bytes_outstanding.fetch_sub(n, Ordering::AcqRel);
     }
@@ -511,7 +511,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
         self.reserve_bytes(total)?;
         match Chunk::<A>::allocate(Arc::clone(&self.allocator), Weak::clone(&self.weak_self), payload) {
             Ok(chunk) => {
-                #[cfg(feature = "stats")]
+                #[cfg(any(test, feature = "stats"))]
                 {
                     self.oversized_chunks_allocated.fetch_add(1, Ordering::Relaxed);
                     self.oversized_chunks_allocated_since_reset.fetch_add(1, Ordering::Relaxed);
@@ -553,10 +553,10 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
             let chunk_nn = NonNull::new_unchecked(fat);
             let total =
                 Chunk::<A>::footprint((*chunk_nn.as_ptr()).capacity()).expect("popped chunk's layout was valid when it was allocated");
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             self.record_cache_remove(total);
             if total >= floor_min_total {
-                #[cfg(feature = "stats")]
+                #[cfg(any(test, feature = "stats"))]
                 {
                     self.normal_chunks_reused.fetch_add(1, Ordering::Relaxed);
                     self.normal_chunks_reused_since_reset.fetch_add(1, Ordering::Relaxed);
@@ -579,7 +579,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
         let head = &self.cache;
         let link = Chunk::cache_link(chunk);
         let new = chunk.cast::<u8>().as_ptr();
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         {
             let total = Chunk::<A>::footprint((*chunk.as_ptr()).capacity()).expect("cached chunk's layout was valid when it was allocated");
             self.cached_chunks.fetch_add(1, Ordering::Relaxed);
@@ -605,14 +605,14 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
     }
 
     /// Removes one chunk's footprint from the live cache gauges.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     fn record_cache_remove(&self, total: usize) {
         self.cached_chunks.fetch_sub(1, Ordering::Relaxed);
         self.cached_bytes.fetch_sub(total as u64, Ordering::Relaxed);
     }
 
     /// Adds a successful backing allocation and updates its high-water mark.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     fn record_allocation(&self, total: usize) {
         let previous = self.allocated_bytes.fetch_add(total, Ordering::AcqRel);
         self.backing_bytes_allocated_since_reset.fetch_add(total as u64, Ordering::Relaxed);
@@ -633,7 +633,7 @@ impl<A: Allocator + Clone> ChunkProvider<A> {
                 let next = (*link).load(Ordering::Acquire);
                 let total =
                     Chunk::<A>::footprint((*chunk_nn.as_ptr()).capacity()).expect("drained chunk's layout was valid when it was allocated");
-                #[cfg(feature = "stats")]
+                #[cfg(any(test, feature = "stats"))]
                 self.record_cache_remove(total);
                 Chunk::destroy(chunk_nn);
                 self.release_bytes(total);
@@ -723,12 +723,12 @@ mod tests {
 
     use super::*;
 
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     thread_local! {
         pub(super) static WASTED_TAIL_REFUNDS: Cell<usize> = const { Cell::new(0) };
     }
 
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[test]
     fn provider_generation_starts_empty_and_refunds_a_single_wasted_byte() {
         let provider = ChunkProvider::new(Global, ChunkProviderConfig::default());
@@ -782,7 +782,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[test]
     fn provider_floor_eviction_and_straggler_release_resources() {
         let allocator = TrackingBackingAllocator::default();
@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(zero_budget.bytes_outstanding.load(Ordering::Relaxed), 0);
     }
 
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[test]
     fn provider_exact_size_class_reuse_and_draining() {
         let header = Chunk::<Global>::header_size();
@@ -1116,7 +1116,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[test]
     fn drain_all_clears_live_allocation_and_cache_accounting() {
         let provider = ChunkProvider::<Global>::new(Global, ChunkProviderConfig::default());

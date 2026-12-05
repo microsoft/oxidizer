@@ -1522,7 +1522,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     fn blocking_send_records_contention_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedEventKind;
 
@@ -1568,10 +1568,10 @@ mod tests {
         assert!(matches!(receiver.try_changed(), Some(Err(error)) if error.is_closed()));
     }
 
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     struct DropHook(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
 
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     #[expect(clippy::allow_attributes, reason = "no-op waker detection differs between supported compilers")]
     #[allow(
         unknown_lints,
@@ -1582,7 +1582,7 @@ mod tests {
         fn wake(self: Arc<Self>) {}
     }
 
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     impl Drop for DropHook {
         fn drop(&mut self) {
             if let Some(callback) = self.0.get_mut().expect("only Drop accesses the hook mutex").take() {
@@ -1592,7 +1592,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     fn synchronous_watch_records_contention_before_the_native_wait_without_double_counting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
@@ -1616,7 +1616,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     fn channel_retries_record_contention_once_after_readiness_is_stolen() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 

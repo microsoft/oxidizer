@@ -1,0 +1,21 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/cache_ui.rs
+expression: poisoned_output
+---
+100x16
+┌ Cache Tiers ─────────────────────────────────────────────────────────────────────────────────────┐
+│The cache view is unavailable after a panic: poisoned lock: another task failed inside            │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Outcomes ────────────────────────────────────────────────────────────────────────────────────────┐
+│The cache view is unavailable after a panic: poisoned lock: another task failed inside            │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

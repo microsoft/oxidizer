@@ -124,7 +124,7 @@ impl<T: ?Sized> RwLockWriteGuard<'_, T, Sync> {
     }
 }
 
-#[cfg(all(test, feature = "seismograph"))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod contention_tests {
     use seismograph::recorder::event::EventKind as RecordedKind;

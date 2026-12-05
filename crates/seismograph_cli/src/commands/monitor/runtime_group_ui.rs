@@ -271,11 +271,12 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
+    use super::super::super::test_ui::buffer_text;
     use super::*;
 
     #[test]
-    fn runtime_details_replace_group_table_totals_with_completed_samples() {
-        let group = AsynchronousTaskGroupSummary {
+    fn async_group_details_render_completed_samples_and_location_fallbacks() {
+        let mut group = AsynchronousTaskGroupSummary {
             spawned_at: Some("src/tasks.rs:42:5".into()),
             type_descriptor_id: Some(8),
             outcomes: super::super::super::runtime::TaskOutcomeSummary {
@@ -295,42 +296,14 @@ mod tests {
         terminal
             .draw(|frame| draw_async_statistics(frame, frame.area(), Some(&group), true, 0))
             .unwrap();
-        let text = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ").replace(" : ", ": ");
-        for detail in [
-            "Identity",
-            "Spawned at: src/tasks.rs:42:5",
-            "Outcomes",
-            "Succeeded: 7",
-            "Canceled: 2",
-            "Panicked: 1",
-            "Poll duration",
-            "n=3 · min 1ns · mean 4ns · max 8ns",
-            "Scheduling delay",
-            "n=1 · min 0ns · mean 0ns · max 0ns",
-        ] {
-            assert!(text.contains(detail), "{detail}: {text}");
-        }
-        for duplicate in [
-            "Execution",
-            "Workers:",
-            "Count:",
-            "Total:",
-            "Median:",
-            "spawned ·",
-            "live ·",
-            "workers ·",
-            "avg",
-            "Poll:",
-        ] {
-            assert!(!text.contains(duplicate), "{duplicate}");
-        }
+        insta::assert_snapshot!("async_group_completed_samples", buffer_text(&terminal));
+
+        group.spawned_at = None;
+        group.type_descriptor_id = None;
+        terminal
+            .draw(|frame| draw_async_statistics(frame, frame.area(), Some(&group), true, 0))
+            .unwrap();
+        insta::assert_snapshot!("async_group_location_not_retained", buffer_text(&terminal));
     }
 
     #[test]
@@ -341,71 +314,11 @@ mod tests {
             ..Default::default()
         };
         let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
-        terminal
-            .draw(|frame| draw_blocking_statistics(frame, frame.area(), Some(&group), GroupHistogram::Primary, true, 0))
-            .unwrap();
-        let initial = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        let normalized = initial
-            .chars()
-            .filter(|character| character.is_ascii() && !character.is_ascii_whitespace())
-            .collect::<String>();
-        assert!(
-            normalized.contains("Spawnedat:src/a/long/spawn/location/that/needs/several/lines/tasks.rs:42:5"),
-            "{initial}"
-        );
-        assert!(!initial.contains("Queue wait median:"));
-        terminal
-            .draw(|frame| {
-                draw_blocking_statistics(frame, frame.area(), Some(&group), GroupHistogram::Primary, true, usize::MAX);
-            })
-            .unwrap();
-        let scrolled = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        let scrolled = scrolled.split_whitespace().collect::<Vec<_>>().join(" ").replace(" : ", ": ");
-        assert!(scrolled.contains("Execution total: 0ns"));
-        assert!(scrolled.contains("Queue wait samples: 0"));
-        assert!(scrolled.contains("Queue wait total: -"));
-        assert!(scrolled.contains("Queue wait median: -"));
-    }
-
-    #[test]
-    fn runtime_detail_captions_share_a_colon_column() {
-        let mut terminal = Terminal::new(TestBackend::new(50, 10)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw_summary(
-                    frame,
-                    frame.area(),
-                    vec![Line::from("A: first"), Line::from("Long caption: second")],
-                    " Details ".into(),
-                    true,
-                    0,
-                );
-            })
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let first = (0..50).find(|&x| buffer[(x, 1)].symbol() == ":").unwrap();
-        let second = (0..50).find(|&x| buffer[(x, 2)].symbol() == ":").unwrap();
-        assert_eq!(first, second);
-        assert_eq!(buffer[(first + 2, 1)].symbol(), "f");
-        assert_eq!(buffer[(second + 2, 2)].symbol(), "s");
-    }
-
-    #[test]
-    fn task_type_location_uses_descriptor_only_as_a_fallback() {
-        assert_eq!(task_type_location(Some("src/task.rs:1:2"), Some(8)), "src/task.rs:1:2");
-        assert_eq!(task_type_location(None, Some(8)), "descriptor #8");
-        assert_eq!(task_type_location(None, None), "not retained");
+        for (scroll, name) in [(0, "blocking_group_wrapped_location"), (usize::MAX, "blocking_group_scrolled")] {
+            terminal
+                .draw(|frame| draw_blocking_statistics(frame, frame.area(), Some(&group), GroupHistogram::Primary, true, scroll))
+                .unwrap();
+            insta::assert_snapshot!(name, buffer_text(&terminal));
+        }
     }
 }

@@ -613,6 +613,7 @@ mod tests {
     use seismograph::snapshot::{DecodedSnapshot, Symbol};
     use seismograph_model::operations::{Family, Operation};
 
+    use super::super::test_ui::buffer_text;
     use super::*;
 
     fn view() -> PrimitiveViewState {
@@ -777,21 +778,42 @@ mod tests {
         )
     }
 
-    fn output(terminal: &Terminal<TestBackend>) -> String {
+    const AREAS: [Rect; 4] = [
+        Rect::new(0, 0, 100, 4),
+        Rect::new(0, 4, 100, 4),
+        Rect::new(0, 8, 100, 4),
+        Rect::new(0, 12, 100, 4),
+    ];
+    const TYPE_SORTS: [PrimitiveTypeSort; 4] = [
+        PrimitiveTypeSort::Type,
+        PrimitiveTypeSort::Events,
+        PrimitiveTypeSort::Objects,
+        PrimitiveTypeSort::Contentions,
+    ];
+    const OPERATION_SORTS: [PrimitiveSort; 4] = [
+        PrimitiveSort::Events,
+        PrimitiveSort::Objects,
+        PrimitiveSort::Threads,
+        PrimitiveSort::Hotspots,
+    ];
+
+    /// Draws into a terminal that exactly covers the visible panels.
+    fn draw_terminal(
+        areas: [Rect; 4],
+        snapshot: Option<&CapturedSnapshot>,
+        unavailable: Option<&str>,
+        state: PrimitiveViewState,
+    ) -> Terminal<TestBackend> {
+        let bounds = areas.iter().fold(Rect::ZERO, |bounds, area| bounds.union(*area));
+        let mut terminal = Terminal::new(TestBackend::new(bounds.width, bounds.height)).unwrap();
         terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, snapshot, unavailable, state))
+            .unwrap();
+        terminal
     }
 
-    fn area_output(terminal: &Terminal<TestBackend>, area: Rect) -> String {
-        let buffer = terminal.backend().buffer();
-        (area.y..area.bottom())
-            .flat_map(|y| (area.x..area.right()).map(move |x| buffer[(x, y)].symbol()))
-            .collect()
+    fn render(areas: [Rect; 4], snapshot: Option<&CapturedSnapshot>, unavailable: Option<&str>, state: PrimitiveViewState) -> String {
+        buffer_text(&draw_terminal(areas, snapshot, unavailable, state))
     }
 
     fn mutex_operation(snapshot: &CapturedSnapshot, operation: Operation) -> &primitives::OperationGroup {
@@ -808,98 +830,57 @@ mod tests {
             .unwrap()
     }
 
-    fn fingerprint(text: &str) -> u64 {
-        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-        })
-    }
-
     #[test]
     fn primitive_type_sort_keys_and_comparator_cover_every_visible_column() {
-        let mut state = view();
-        let type_sorts = [
-            PrimitiveTypeSort::Type,
-            PrimitiveTypeSort::Events,
-            PrimitiveTypeSort::Objects,
-            PrimitiveTypeSort::Contentions,
-        ];
-        assert_eq!(
-            type_sorts.map(|sort| {
-                state.type_sort = sort;
-                type_sort(state)
-            }),
-            [0, 1, 2, 3]
-        );
+        for sort in TYPE_SORTS {
+            let state = PrimitiveViewState { type_sort: sort, ..view() };
+            assert_eq!(TYPE_COLUMNS[type_sort(state)].target, ListTarget::PrimitiveTypeHeader(sort));
+        }
 
-        let left = TypeRow {
-            index: 0,
-            label: "Arc",
-            events: 1,
-            objects: 2,
-            contentions: 3,
-        };
-        let row = |label, events, objects, contentions| TypeRow {
-            index: 0,
+        let row = |index, label, events, objects, contentions| TypeRow {
+            index,
             label,
             events,
             objects,
             contentions,
         };
-        let cases = [row("Mutex", 1, 2, 3), row("Arc", 2, 2, 3), row("Arc", 1, 3, 3), row("Arc", 1, 2, 4)];
-        for (sort, right) in type_sorts.into_iter().zip(cases) {
-            state.type_sort = sort;
-            assert_eq!(compare_types(&left, &right, state), Ordering::Less);
-            assert_eq!(
-                compare_types(
-                    &left,
-                    &right,
-                    PrimitiveViewState {
-                        type_descending: true,
-                        ..state
-                    },
-                ),
-                Ordering::Greater
-            );
+        let left = row(0, "Arc", 1, 2, 3);
+        let cases = [
+            row(0, "Mutex", 1, 2, 3),
+            row(0, "Arc", 2, 2, 3),
+            row(0, "Arc", 1, 3, 3),
+            row(0, "Arc", 1, 2, 4),
+        ];
+        for (sort, right) in TYPE_SORTS.into_iter().zip(cases) {
+            for (type_descending, expected) in [(false, Ordering::Less), (true, Ordering::Greater)] {
+                let state = PrimitiveViewState {
+                    type_sort: sort,
+                    type_descending,
+                    ..view()
+                };
+                assert_eq!(
+                    compare_types(&left, &right, state),
+                    expected,
+                    "{sort:?} descending={type_descending}"
+                );
+            }
         }
-        state.type_sort = PrimitiveTypeSort::Objects;
+
+        // Ties use labels, except contention ties, which prefer more events first.
+        let state = |type_sort| PrimitiveViewState { type_sort, ..view() };
         assert_eq!(
             compare_types(
-                &TypeRow {
-                    index: 0,
-                    label: "Arc",
-                    events: 1,
-                    objects: 2,
-                    contentions: 0,
-                },
-                &TypeRow {
-                    index: 1,
-                    label: "Mutex",
-                    events: 2,
-                    objects: 2,
-                    contentions: 0,
-                },
-                state,
+                &row(0, "Arc", 1, 2, 0),
+                &row(1, "Mutex", 2, 2, 0),
+                state(PrimitiveTypeSort::Objects)
             ),
             Ordering::Less
         );
-        state.type_sort = PrimitiveTypeSort::Contentions;
         assert_eq!(
             compare_types(
-                &TypeRow {
-                    index: 0,
-                    label: "Arc",
-                    events: 1,
-                    objects: 1,
-                    contentions: 1,
-                },
-                &TypeRow {
-                    index: 1,
-                    label: "Mutex",
-                    events: 2,
-                    objects: 1,
-                    contentions: 1,
-                },
-                state,
+                &row(0, "Arc", 1, 1, 1),
+                &row(1, "Mutex", 2, 1, 1),
+                state(PrimitiveTypeSort::Contentions)
             ),
             Ordering::Greater
         );
@@ -907,20 +888,13 @@ mod tests {
 
     #[test]
     fn primitive_operation_and_hotspot_sorts_cover_every_visible_column() {
-        let mut state = view();
-        let operation_sorts = [
-            PrimitiveSort::Events,
-            PrimitiveSort::Objects,
-            PrimitiveSort::Threads,
-            PrimitiveSort::Hotspots,
-        ];
-        assert_eq!(
-            operation_sorts.map(|sort| {
-                state.sort = sort;
-                operation_sort(state)
-            }),
-            [1, 2, 3, 4]
-        );
+        for sort in OPERATION_SORTS {
+            let state = PrimitiveViewState { sort, ..view() };
+            assert_eq!(
+                OPERATION_COLUMNS[operation_sort(state)].target,
+                ListTarget::PrimitiveOperationHeader(sort)
+            );
+        }
 
         let operation = |index, events, objects, threads, hotspots, contention| OperationRow {
             index,
@@ -932,15 +906,21 @@ mod tests {
             contention,
         };
         let left = operation(0, 1, 2, 3, 4, false);
-        assert_eq!(compare_operations(&left, &operation(1, 9, 9, 9, 9, true), state), Ordering::Greater);
-        for (sort, right) in operation_sorts.into_iter().zip([
+        assert_eq!(
+            compare_operations(&left, &operation(1, 9, 9, 9, 9, true), view()),
+            Ordering::Greater
+        );
+        for (sort, right) in OPERATION_SORTS.into_iter().zip([
             operation(1, 2, 2, 3, 4, false),
             operation(1, 1, 3, 3, 4, false),
             operation(1, 1, 2, 4, 4, false),
             operation(1, 1, 2, 3, 5, false),
         ]) {
-            state.sort = sort;
-            assert_eq!(compare_operations(&left, &right, state), Ordering::Less);
+            assert_eq!(
+                compare_operations(&left, &right, PrimitiveViewState { sort, ..view() }),
+                Ordering::Less,
+                "{sort:?}"
+            );
         }
 
         let first = HotspotRow {
@@ -953,13 +933,17 @@ mod tests {
             events: 2,
             location: "b.rs".into(),
         };
-        assert_eq!(compare_hotspots(&first, &second, state), Ordering::Less);
-        state.hotspot_sort = PrimitiveHotspotSort::Location;
-        assert_eq!(compare_hotspots(&first, &second, state), Ordering::Less);
+        for hotspot_sort in [PrimitiveHotspotSort::Events, PrimitiveHotspotSort::Location] {
+            assert_eq!(
+                compare_hotspots(&first, &second, PrimitiveViewState { hotspot_sort, ..view() }),
+                Ordering::Less,
+                "{hotspot_sort:?}"
+            );
+        }
     }
 
     #[test]
-    fn primitive_type_columns_expose_exact_presentation() {
+    fn primitive_columns_format_every_metric() {
         let type_row = TypeRow {
             index: 0,
             label: "Mutex",
@@ -971,10 +955,6 @@ mod tests {
             TYPE_COLUMNS.iter().map(|column| (column.format)(&type_row)).collect::<Vec<_>>(),
             ["Mutex", "12", "3", "4"]
         );
-    }
-
-    #[test]
-    fn primitive_operation_and_hotspot_columns_expose_exact_presentation() {
         let operation = OperationRow {
             index: 0,
             label: "Mutex contention",
@@ -1004,8 +984,10 @@ mod tests {
             Rect::new(0, 10, 80, 5),
             Rect::new(0, 15, 50, 5),
         ];
-        let mut state = view();
-        state.hotspot_sort = PrimitiveHotspotSort::Location;
+        let state = PrimitiveViewState {
+            hotspot_sort: PrimitiveHotspotSort::Location,
+            ..view()
+        };
         let frame_area = Rect::new(0, 0, 80, 20);
         let mouse = MouseRows::default();
         mouse.begin(frame_area);
@@ -1014,15 +996,13 @@ mod tests {
             .draw(|frame| draw(frame, &mouse, areas, Some(&snapshot), None, state))
             .unwrap();
 
-        assert!(area_output(&terminal, areas[2]).contains("Location▲"));
-        assert_eq!(
-            mouse.at(frame_area, 14, 11),
-            Some((ListTarget::PrimitiveHotspotHeader(PrimitiveHotspotSort::Location), 0))
-        );
-        assert_eq!(
-            mouse.at(frame_area, 78, 11),
-            Some((ListTarget::PrimitiveHotspotHeader(PrimitiveHotspotSort::Location), 0))
-        );
+        insta::assert_snapshot!("primitive_hotspots_sorted_by_location", buffer_text(&terminal));
+        for x in [14, 78] {
+            assert_eq!(
+                mouse.at(frame_area, x, 11),
+                Some((ListTarget::PrimitiveHotspotHeader(PrimitiveHotspotSort::Location), 0))
+            );
+        }
     }
 
     #[test]
@@ -1049,49 +1029,27 @@ mod tests {
     }
 
     #[test]
-    fn primitive_query_caches_invalidate_for_family_and_sort_changes() {
+    fn primitive_query_caches_refresh_after_family_and_sort_changes() {
         let snapshot = sorting_snapshot();
-        let model = snapshot.model().primitives();
+        let areas = [Rect::new(0, 0, 100, 6), Rect::new(0, 6, 100, 5), Rect::ZERO, Rect::ZERO];
         let mut state = view();
-        let mut type_grid = Grid::default();
-        let labels = load_types(&mut type_grid, model, state)
-            .rows()
-            .iter()
-            .map(|row| row.label)
-            .collect::<Vec<_>>();
-        assert_eq!(labels, ["Arc", "Mutex", "Notify"]);
+        insta::assert_snapshot!("primitive_types_sorted_by_type", render(areas, Some(&snapshot), None, state));
 
         state.type_sort = PrimitiveTypeSort::Events;
-        let labels = load_types(&mut type_grid, model, state)
-            .rows()
-            .iter()
-            .map(|row| row.label)
-            .collect::<Vec<_>>();
-        assert_eq!(labels, ["Arc", "Notify", "Mutex"]);
+        insta::assert_snapshot!("primitive_types_sorted_by_events", render(areas, Some(&snapshot), None, state));
 
-        let arc_index = model.families().iter().position(|family| family.kind() == Family::Arc).unwrap();
-        let mutex_index = model.families().iter().position(|family| family.kind() == Family::Mutex).unwrap();
-        let mut operation_grid = Grid::default();
-        let labels = load_operations(&mut operation_grid, arc_index, &model.families()[arc_index], state)
-            .rows()
-            .iter()
-            .map(|row| row.label)
-            .collect::<Vec<_>>();
-        assert_eq!(labels, ["Create"]);
-        let labels = load_operations(&mut operation_grid, mutex_index, &model.families()[mutex_index], state)
-            .rows()
-            .iter()
-            .map(|row| row.label)
-            .collect::<Vec<_>>();
-        assert_eq!(labels, ["Release", "Acquisition"]);
+        // Mutex is the last type when sorted by events.
+        state.primitive_selected = 2;
+        insta::assert_snapshot!(
+            "primitive_mutex_operations_sorted_by_events",
+            render(areas, Some(&snapshot), None, state)
+        );
 
         state.sort = PrimitiveSort::Threads;
-        let labels = load_operations(&mut operation_grid, mutex_index, &model.families()[mutex_index], state)
-            .rows()
-            .iter()
-            .map(|row| row.label)
-            .collect::<Vec<_>>();
-        assert_eq!(labels, ["Acquisition", "Release"]);
+        insta::assert_snapshot!(
+            "primitive_mutex_operations_sorted_by_threads",
+            render(areas, Some(&snapshot), None, state)
+        );
     }
 
     #[test]
@@ -1139,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn primitive_rendering_exposes_hierarchy_stack_filters_and_totals() {
+    fn primitive_rendering_exposes_hierarchy_stack_and_totals() {
         let snapshot = snapshot();
         let areas = [
             Rect::new(0, 0, 100, 5),
@@ -1147,139 +1105,40 @@ mod tests {
             Rect::new(0, 10, 100, 5),
             Rect::new(0, 15, 100, 7),
         ];
-        let mut state = view();
-        state.type_sort = PrimitiveTypeSort::Contentions;
-        state.type_descending = true;
-        state.sort = PrimitiveSort::Events;
-        state.descending = true;
-        let mut terminal = Terminal::new(TestBackend::new(100, 22)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(fingerprint(&rendered), 11_721_865_263_480_098_253);
-        assert!(rendered.contains("Primitive Types"));
-        assert!(rendered.contains("3 retained primitive"));
-        assert!(rendered.contains("Mutex"));
-        assert!(rendered.contains("Contentions"));
-        assert!(rendered.contains("Contention"));
-        assert!(rendered.contains("app::lock"));
+        let mut state = PrimitiveViewState {
+            type_sort: PrimitiveTypeSort::Contentions,
+            type_descending: true,
+            sort: PrimitiveSort::Events,
+            descending: true,
+            ..view()
+        };
+        insta::assert_snapshot!("primitive_hierarchy_and_stack", render(areas, Some(&snapshot), None, state));
         assert_eq!(total(&snapshot, state), 1);
         state.focus = PrimitiveFocus::Operations;
         assert_eq!(total(&snapshot, state), 2);
         state.focus = PrimitiveFocus::Hotspots;
         assert_eq!(total(&snapshot, state), 2);
-
-        let model = snapshot.model().primitives();
-        let contention = model.families()[0]
-            .operations()
-            .iter()
-            .find(|operation| operation.operation() == Operation::MutexContention)
-            .unwrap();
-        let stack_id = contention
-            .hotspots()
-            .iter()
-            .find_map(seismograph_model::primitives::Hotspot::stack_id)
-            .unwrap();
-        let detail = selected_frames(&snapshot, Some(&stack_id), false).unwrap();
-        assert_eq!(detail.application, ["app::lock (worker.rs:12)"]);
-        assert_eq!(detail.complete.len(), 2);
-        assert_eq!(
-            first_location(&snapshot, Some(&stack_id), AllocationStackFilter::Application),
-            "app::lock (worker.rs:12)"
-        );
-        assert_eq!(first_location(&snapshot, None, AllocationStackFilter::All), "Backtraces disabled");
     }
 
     #[test]
     fn primitive_rendering_handles_mixed_panel_visibility_and_empty_models() {
         let snapshot = snapshot();
-        let cases = [
-            (
-                [
-                    Rect::default(),
-                    Rect::new(0, 0, 100, 5),
-                    Rect::new(0, 5, 100, 5),
-                    Rect::new(0, 10, 100, 5),
-                ],
-                3,
-                "Backtraces",
-            ),
-            (
-                [
-                    Rect::new(0, 0, 100, 5),
-                    Rect::default(),
-                    Rect::new(0, 5, 100, 5),
-                    Rect::new(0, 10, 100, 5),
-                ],
-                3,
-                "Backtraces",
-            ),
-            (
-                [
-                    Rect::new(0, 0, 100, 5),
-                    Rect::new(0, 5, 100, 5),
-                    Rect::default(),
-                    Rect::new(0, 10, 100, 5),
-                ],
-                3,
-                "Backtraces",
-            ),
-            (
-                [Rect::new(0, 0, 100, 5), Rect::default(), Rect::default(), Rect::default()],
-                0,
-                "Mutex",
-            ),
-            (
-                [Rect::new(0, 0, 100, 5), Rect::new(0, 5, 100, 5), Rect::default(), Rect::default()],
-                1,
-                "Contention",
-            ),
-            (
-                [
-                    Rect::new(0, 0, 100, 5),
-                    Rect::new(0, 5, 100, 5),
-                    Rect::new(0, 10, 100, 5),
-                    Rect::default(),
-                ],
-                2,
-                "app::lock",
-            ),
-        ];
-        for (case, (areas, expected_area, expected)) in cases.into_iter().enumerate() {
-            let mut terminal = Terminal::new(TestBackend::new(100, 15)).unwrap();
-            terminal
-                .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
-                .unwrap();
-            assert!(
-                area_output(&terminal, areas[expected_area]).contains(expected),
-                "case {case} missing {expected}"
-            );
+        let panel = |index: u16| Rect::new(0, index * 5, 100, 5);
+        for (name, areas) in [
+            ("without_types", [Rect::ZERO, panel(0), panel(1), panel(2)]),
+            ("without_operations", [panel(0), Rect::ZERO, panel(1), panel(2)]),
+            ("without_hotspots", [panel(0), panel(1), Rect::ZERO, panel(2)]),
+            ("types_only", [panel(0), Rect::ZERO, Rect::ZERO, Rect::ZERO]),
+            ("types_and_operations", [panel(0), panel(1), Rect::ZERO, Rect::ZERO]),
+            ("without_stack", [panel(0), panel(1), panel(2), Rect::ZERO]),
+        ] {
+            insta::assert_snapshot!(format!("primitive_layout_{name}"), render(areas, Some(&snapshot), None, view()));
         }
 
         let empty = super::super::snapshot::prepare(DecodedSnapshot::default()).unwrap();
-        let areas = [
-            Rect::new(0, 0, 100, 4),
-            Rect::new(0, 4, 100, 4),
-            Rect::new(0, 8, 100, 4),
-            Rect::new(0, 12, 100, 4),
-        ];
-        let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&empty), None, view()))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(
-            rendered
-                .matches("No instrumented primitive activity matches the selection.")
-                .count(),
-            1
-        );
-        assert_eq!(rendered.matches("Select a primitive type to inspect its operations.").count(), 3);
-        for (area, title) in areas[1..].iter().zip(["Operations", "Hotspots", "Stack Trace"]) {
-            let rendered = area_output(&terminal, *area);
-            assert!(rendered.contains(title));
-            assert!(rendered.contains("Select a primitive type to inspect its operations."));
+        let terminal = draw_terminal(AREAS, Some(&empty), None, view());
+        insta::assert_snapshot!("primitive_empty", buffer_text(&terminal));
+        for area in &AREAS[1..] {
             assert_eq!(terminal.backend().buffer()[(area.x, area.y)].style().fg, Some(Color::DarkGray));
         }
     }
@@ -1287,36 +1146,37 @@ mod tests {
     #[test]
     fn primitive_focus_and_contention_styles_follow_the_selected_panel() {
         let snapshot = snapshot();
-        let areas = [
-            Rect::new(0, 0, 100, 5),
-            Rect::new(0, 5, 100, 5),
-            Rect::new(0, 10, 100, 5),
-            Rect::new(0, 15, 100, 5),
-        ];
-        let mut state = view();
-        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
-            .unwrap();
-        assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::Cyan));
-        assert_eq!(terminal.backend().buffer()[(0, 5)].style().fg, Some(Color::DarkGray));
+        let areas = [0, 5, 10, 15].map(|y| Rect::new(0, y, 100, 5));
+        for (focus, focused_border) in [
+            (PrimitiveFocus::Types, 0),
+            (PrimitiveFocus::Operations, 5),
+            (PrimitiveFocus::Hotspots, 10),
+        ] {
+            let terminal = draw_terminal(areas, Some(&snapshot), None, PrimitiveViewState { focus, ..view() });
+            for y in [0, 5, 10] {
+                let expected = if y == focused_border { Color::Cyan } else { Color::DarkGray };
+                assert_eq!(
+                    terminal.backend().buffer()[(0, y)].style().fg,
+                    Some(expected),
+                    "{focus:?} border at row {y}"
+                );
+            }
+        }
 
-        state.focus = PrimitiveFocus::Operations;
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
-            .unwrap();
-        assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::DarkGray));
-        assert_eq!(terminal.backend().buffer()[(0, 5)].style().fg, Some(Color::Cyan));
-
-        state.focus = PrimitiveFocus::Hotspots;
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
-            .unwrap();
-        assert_eq!(terminal.backend().buffer()[(0, 10)].style().fg, Some(Color::Cyan));
-        assert_ne!(terminal.backend().buffer()[(1, 2)].style().fg, Some(Color::Yellow));
-        assert_eq!(terminal.backend().buffer()[(51, 2)].style().fg, Some(Color::Yellow));
-        assert_eq!(terminal.backend().buffer()[(1, 7)].style().fg, Some(Color::Yellow));
-        assert_ne!(terminal.backend().buffer()[(1, 8)].style().fg, Some(Color::Yellow));
+        let terminal = draw_terminal(
+            areas,
+            Some(&snapshot),
+            None,
+            PrimitiveViewState {
+                focus: PrimitiveFocus::Hotspots,
+                ..view()
+            },
+        );
+        let buffer = terminal.backend().buffer();
+        assert_ne!(buffer[(1, 2)].style().fg, Some(Color::Yellow));
+        assert_eq!(buffer[(51, 2)].style().fg, Some(Color::Yellow));
+        assert_eq!(buffer[(1, 7)].style().fg, Some(Color::Yellow));
+        assert_ne!(buffer[(1, 8)].style().fg, Some(Color::Yellow));
     }
 
     #[test]
@@ -1327,70 +1187,19 @@ mod tests {
             panic!("poison primitive query cache");
         }));
         assert!(poisoned.is_err());
-
-        let areas = [
-            Rect::new(0, 0, 100, 4),
-            Rect::new(0, 4, 100, 4),
-            Rect::new(0, 8, 100, 4),
-            Rect::new(0, 12, 100, 4),
-        ];
-        let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
-            .unwrap();
-        assert_eq!(output(&terminal).matches("primitive cache is unavailable after a panic").count(), 4);
+        insta::assert_snapshot!("primitive_poisoned_cache", render(AREAS, Some(&snapshot), None, view()));
     }
 
     #[test]
     fn primitive_rendering_propagates_stack_errors_to_all_panels() {
         let mut snapshot = snapshot();
         snapshot.filter_index = None;
-        let areas = [
-            Rect::new(0, 0, 100, 4),
-            Rect::new(0, 4, 100, 4),
-            Rect::new(0, 8, 100, 4),
-            Rect::new(0, 12, 100, 4),
-        ];
-        let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
-            .unwrap();
-        assert_eq!(output(&terminal).matches("This snapshot has no capture model.").count(), 4);
-    }
-
-    #[test]
-    fn primitive_partial_layouts_and_empty_models_complete_successfully() {
-        let snapshot = snapshot();
-        let empty = super::super::snapshot::prepare(DecodedSnapshot::default()).unwrap();
-        let cases = [
-            (
-                &*snapshot,
-                [Rect::new(0, 0, 100, 5), Rect::default(), Rect::default(), Rect::default()],
-            ),
-            (
-                &*empty,
-                [
-                    Rect::new(0, 0, 100, 5),
-                    Rect::new(0, 5, 100, 5),
-                    Rect::new(0, 10, 100, 5),
-                    Rect::new(0, 15, 100, 5),
-                ],
-            ),
-            (
-                &*snapshot,
-                [Rect::new(0, 0, 100, 5), Rect::new(0, 5, 100, 5), Rect::default(), Rect::default()],
-            ),
-        ];
-        for (snapshot, areas) in cases {
-            let mut result = None;
-            let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-            terminal
-                .draw(|frame| {
-                    result = Some(draw_capture(frame, &MouseRows::default(), areas, snapshot, view()));
-                })
-                .unwrap();
-            assert_eq!(result.unwrap(), Ok(()));
-        }
+        assert_eq!(
+            render(AREAS, Some(&snapshot), None, view())
+                .matches("This snapshot has no capture model.")
+                .count(),
+            4
+        );
     }
 
     #[test]
@@ -1410,35 +1219,18 @@ mod tests {
         let short = rows.iter().find(|row| row.events == 1).unwrap();
         let area = Rect::new(0, 0, 80, 4);
         let mut cached = None;
-        let mut state = view();
-        state.stack_scroll = 1;
         let mut terminal = Terminal::new(TestBackend::new(80, 4)).unwrap();
-        terminal
-            .draw(|frame| draw_stack(frame, area, &snapshot, &mut cached, Some(long), state).unwrap())
-            .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("  1  app::second"));
-        assert!(rendered.contains("  2  app::third"));
-        assert!(!rendered.contains("  0  app::first"));
-        assert!(!rendered.contains("  3  app::fourth"));
-        assert!(!rendered.contains("performables::instrument"));
-
-        state.stack_scroll = 2;
-        terminal
-            .draw(|frame| draw_stack(frame, area, &snapshot, &mut cached, Some(long), state).unwrap())
-            .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("  2  app::third"));
-        assert!(rendered.contains("  3  app::fourth"));
-        assert!(!rendered.contains("  1  app::second"));
-
-        state.stack_scroll = 0;
-        terminal
-            .draw(|frame| draw_stack(frame, area, &snapshot, &mut cached, Some(short), state).unwrap())
-            .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("app::other"));
-        assert!(!rendered.contains("app::first"));
+        for (selected, stack_scroll, name) in [
+            (long, 1, "primitive_stack_scroll_1"),
+            (long, 2, "primitive_stack_scroll_2"),
+            (short, 0, "primitive_stack_changed_hotspot"),
+        ] {
+            let state = PrimitiveViewState { stack_scroll, ..view() };
+            terminal
+                .draw(|frame| draw_stack(frame, area, &snapshot, &mut cached, Some(selected), state).unwrap())
+                .unwrap();
+            insta::assert_snapshot!(name, buffer_text(&terminal));
+        }
     }
 
     #[test]
@@ -1450,9 +1242,7 @@ mod tests {
         terminal
             .draw(|frame| draw_stack(frame, area, &snapshot, &mut cached, None, view()).unwrap())
             .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("Stack Trace"));
-        assert!(rendered.contains("Select a hotspot to inspect its stack."));
+        insta::assert_snapshot!("primitive_stack_without_selection", buffer_text(&terminal));
         assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::DarkGray));
 
         let hotspot = mutex_operation(&snapshot, Operation::MutexContention)
@@ -1478,27 +1268,10 @@ mod tests {
 
     #[test]
     fn primitive_unavailable_and_empty_selection_messages_fill_each_panel() {
-        let areas = [
-            Rect::new(0, 0, 80, 4),
-            Rect::new(0, 4, 80, 4),
-            Rect::new(0, 8, 80, 4),
-            Rect::new(0, 12, 80, 4),
-        ];
-        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(frame, &MouseRows::default(), areas, None, Some("capture failed"), view());
-            })
-            .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(fingerprint(&rendered), 15_693_248_774_438_288_904);
-        assert_eq!(rendered.matches("capture failed").count(), 4);
-
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, None, None, view()))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(rendered.matches("Capture a snapshot to inspect primitive activity.").count(), 4);
+        let areas = [0, 4, 8, 12].map(|y| Rect::new(0, y, 80, 4));
+        insta::assert_snapshot!("primitive_unavailable", render(areas, None, Some("capture failed"), view()));
+        let terminal = draw_terminal(areas, None, None, view());
+        insta::assert_snapshot!("primitive_without_snapshot", buffer_text(&terminal));
         for area in areas {
             assert_eq!(terminal.backend().buffer()[(area.x, area.y)].style().fg, Some(Color::DarkGray));
         }

@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/allocation_ui.rs
+expression: "render(Some(capture), None, AREAS, view(events))"
+---
+110x20
+┌ Hotspots · 0 of 0 · source 0 accepted / 0 overwritten ─────────────────────────────────────────────────────┐
+│No allocation stacks captured. Enable recording and backtraces, then take a new snapshot.                   │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Stack Trace ───────────────────────────────────────────────────────────────────────────────────────────────┐
+│Select an allocation hotspot.                                                                               │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

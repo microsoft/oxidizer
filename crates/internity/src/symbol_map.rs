@@ -14,7 +14,7 @@
 
 use core::hash::{BuildHasherDefault, Hasher};
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 use crate::sym::Sym;
 
 /// Golden-ratio multiplier; spreads a small integer across all 64 hash bits.
@@ -62,13 +62,13 @@ pub type SymBuildHasher = BuildHasherDefault<SymHasher>;
 /// A fast [`HashMap`](std::collections::HashMap) keyed by [`Sym`](crate::Sym).
 ///
 /// Uses [`SymBuildHasher`].
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 pub type SymMap<V> = std::collections::HashMap<Sym, V, SymBuildHasher>;
 
 /// A fast [`HashSet`](std::collections::HashSet) of [`Sym`](crate::Sym).
 ///
 /// Uses [`SymBuildHasher`].
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 pub type SymSet = std::collections::HashSet<Sym, SymBuildHasher>;
 
 #[cfg_attr(coverage_nightly, coverage(off))]

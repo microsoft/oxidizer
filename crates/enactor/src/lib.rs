@@ -162,6 +162,12 @@
 //! Inside a handler, [`Context::system`] spawns child actors. A child that is
 //! spawned without a thread runs on the worker of its parent.
 //!
+//! Arty records the source location of each `spawn` or `spawn_with` call for
+//! the actor task, including calls through a builder or to another worker.
+//! The debug output of [`TaskSpawn`](arty::runtime::hook::TaskSpawn) shows the
+//! spawn call site, not an internal Enactor line.
+//! Wrappers around these methods must use `#[track_caller]` to preserve their caller's location.
+//!
 //! An actor value moves to its worker as it is: Enactor relocates only its own
 //! context. Create state that belongs to a worker, such as Arty I/O, on that
 //! worker. Start an Arty task there with `spawn_at`, which relocates the task
@@ -228,6 +234,7 @@
 //! [`ActorSystem::monitor`] sends the [`ActorExit`] of one actor to another
 //! actor as a message. A supervisor actor uses it to start a new actor after a
 //! panic.
+//! The monitor task records the source location of the `monitor` call.
 //!
 //! # Waits that never end
 //!

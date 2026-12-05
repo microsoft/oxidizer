@@ -215,7 +215,7 @@ impl fmt::Display for SecWebSocketExtensionsOwned {
 }
 
 impl SecWebSocketExtensionsOwned {
-    #[cfg(all(feature = "serde", feature = "headers-websocket"))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-websocket")))]
     pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'_>> + '_ {
         self.values.iter().map(FieldValue::as_field_value_ref)
     }

@@ -232,7 +232,7 @@ mod tests {
 
     use super::OnceLock;
 
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     #[test]
     fn initializing_private_flag_records_exactly_one_contention_event() {
         use seismograph::recorder::event::EventKind;

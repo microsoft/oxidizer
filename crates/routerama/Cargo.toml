@@ -80,6 +80,14 @@ required-features = ["query"]
 name = "query_allocations"
 required-features = ["query"]
 
+[[test]]
+name = "query_error_offsets"
+required-features = ["query"]
+
+[[test]]
+name = "query_contracts"
+required-features = ["query"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

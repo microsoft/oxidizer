@@ -1,0 +1,35 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/help.rs
+expression: "render(&app, 100, 30)"
+---
+100x30
+┌ help-test.seismograph · offline · read-only ─────────────────────────────────────────────────────┐
+┌ F1 Help: Allocation hotspots and stack ──────────────────────────────────────────────────────────┐
+│                                                                                                  │
+│  * Allocations                                                                                   │
+│    Retained allocation-event count for this captured stack.                                      │
+│                                                                                                  │
+│  * Allocated                                                                                     │
+│    Sum of requested allocation bytes.                                                            │
+│                                                                                                  │
+│  * Average                                                                                       │
+│    Allocated / Allocations in integer bytes; zero when the count is zero.                        │
+│                                                                                                  │
+│  * Maximum                                                                                       │
+│    Largest retained requested allocation size for this captured stack.                           │
+│                                                                                                  │
+│  * Unmatched                                                                                     │
+│    Retained allocation count without a matched retained free.                                    │
+│                                                                                                  │
+│  * Unmatched B                                                                                   │
+│    Corresponding unmatched bytes. Neither unmatched metric proves process-live allocations or    │
+│    leaks, even with zero overwrites.                                                             │
+│                                                                                                  │
+│  * Location                                                                                      │
+│    First displayed frame. Stack Trace shows this group's captured call stack.                    │
+│                                                                                                  │
+│  * All-class source accepted / overwritten                                                       │
+│    Source counts spanning event classes, not allocation populations.                             │
+│                                                                                                  │
+└ F1/Esc/q close | Up/Down PgUp/PgDn Home/End | 2-27 / 104 ────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

@@ -19,7 +19,18 @@
 
 # Run the scheduled runtime analysis.
 [group("anvil")]
-anvil-scheduled-runtime-analysis: (_anvil-unscoped "scheduled-runtime-analysis")
+anvil-scheduled-runtime-analysis: _anvil-scheduled-runtime-analysis-exhaustive
+
+# Temporary adopter customization. Remove after adopting the cargo-anvil
+# release that supplies scheduled exhaustive-Miri mode.
+[private]
+[script("pwsh", "-NoProfile")]
+_anvil-scheduled-runtime-analysis-exhaustive:
+    $ErrorActionPreference = 'Stop'
+    $env:ANVIL_IMPACT = 'off'
+    $env:RUSTFLAGS = "--cfg anvil_miri_exhaustive $($env:RUSTFLAGS)".Trim()
+    & '{{ replace(just_executable(), "'", "''") }}' --justfile '{{ replace(justfile(), "'", "''") }}' '_anvil-scheduled-runtime-analysis'
+    exit $LASTEXITCODE
 
 [private]
 _anvil-scheduled-runtime-analysis: anvil-scheduled-runtime-analysis-validate-prereqs \

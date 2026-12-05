@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
+expression: buffer_text(&terminal)
+---
+100x12
+┌ Task Type Details ───────────────────────────────────────────────────────────────────────────────┐
+│Identity                                                                                          │
+│Spawned at: descriptor #17                                                                        │
+│Outcomes                                                                                          │
+│Succeeded : 0                                                                                     │
+│Canceled  : 0                                                                                     │
+│Panicked  : 0                                                                                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Poll duration ─────────────────────────────────┐┌ Scheduling delay ──────────────────────────────┐
+│█30██                                           ││No completed duration samples.                  │
+│ 1ns                                            ││                                                │
+└ n=30 · min 1ns · mean 1ns · max 1ns ───────────┘└ n=0 · min - · mean - · max - ──────────────────┘

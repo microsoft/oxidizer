@@ -193,6 +193,6 @@ pub(crate) use callbacks::{LatencyDuration, LatencyRate};
 pub use config::LatencyConfig;
 pub use layer::LatencyLayer;
 pub use service::Latency;
-#[cfg(feature = "tower-service")]
+#[cfg(any(test, feature = "tower-service"))]
 pub use service::LatencyFuture;
 pub(crate) use service::LatencyShared;

@@ -1,0 +1,13 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
+expression: buffer_text(&terminal)
+---
+180x8
+┌ Tasks · 26-30 of 30 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Task▲                 State       Spawn                        Ops        Polls     Max poll                                                                                      │
+│#26                   Waiting     not retained                   0            1          1ns                                                                                      │
+│#27                   Waiting     not retained                   0            1          1ns                                                                                      │
+│#28                   Waiting     not retained                   0            1          1ns                                                                                      │
+│#29                   Waiting     not retained                   0            1          1ns                                                                                      │
+│#18446744073709551614 Waiting     not retained                   0            1          1ns                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
