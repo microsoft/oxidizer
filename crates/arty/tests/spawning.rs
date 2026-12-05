@@ -447,10 +447,14 @@ fn spawn_at_returns_shutdown_joins_without_invoking_factories() {
         .spawn_anywhere((), |cx, ()| async move { (cx.scheduler().clone(), cx.control().clone()) })
         .join()
         .unwrap();
+    let workers = control.workers();
     control.shutdown();
-    let tasks: Vec<_> = control
-        .workers()
-        .map(|worker| scheduler.spawn_at::<(), _, ()>(&worker, (), |()| async { panic!("rejected factories must not run") }))
+    let tasks: Vec<_> = workers
+        .map(|worker| {
+            scheduler.spawn_at(&worker, (), |()| -> std::future::Ready<()> {
+                panic!("rejected factories must not run")
+            })
+        })
         .collect();
     assert!(!tasks.is_empty());
     for task in tasks {
