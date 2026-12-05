@@ -250,7 +250,7 @@ pub trait FieldSink: FieldSource {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     use http::{HeaderMap, HeaderValue, header};
 
     use super::{CollectOutput, FIELD_VALUE_INLINE_CAPACITY, FieldSink, reserve_bytes, reserve_collected_values};
@@ -583,7 +583,7 @@ mod tests {
             assert_eq!(sink.values, [FieldValue::from_static("original")]);
             assert_eq!(sink.append_calls, 0);
 
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             {
                 let mut map = HeaderMap::new();
                 map.insert(header::USER_AGENT, HeaderValue::from_static("original"));

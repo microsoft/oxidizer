@@ -122,7 +122,7 @@ prost-reflect = { workspace = true }
 prost-types = { workspace = true }
 protox = { workspace = true }
 quote = { workspace = true }
-routerama_build = { path = "../routerama_build" }
+routerama_build = { path = "../routerama_build", features = ["codegen"] }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std", "raw_value"] }
 syn = { workspace = true, features = ["full", "parsing"] }
@@ -144,6 +144,30 @@ required-features = ["serving"]
 [[example]]
 name = "generate_service"
 required-features = ["build"]
+
+[[test]]
+name = "axum_support"
+required-features = ["axum", "tower"]
+
+[[test]]
+name = "build_api"
+required-features = ["build", "private-test-util", "build-openapi"]
+
+[[test]]
+name = "descriptor_building"
+required-features = ["build", "build-openapi"]
+
+[[test]]
+name = "protocol_boundaries"
+required-features = ["serving"]
+
+[[test]]
+name = "serving"
+required-features = ["tower", "layered"]
+
+[[test]]
+name = "streaming_serving"
+required-features = ["tower", "layered"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

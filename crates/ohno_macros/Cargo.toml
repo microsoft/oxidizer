@@ -35,6 +35,7 @@ min-lines-percent = 0
 proc-macro = true
 
 [dependencies]
+# Macro-family crates publish together at the exact same version.
 ohno_macros_impl = { path = "../ohno_macros_impl", default-features = false, version = "=0.5.5" }
 
 [dev-dependencies]

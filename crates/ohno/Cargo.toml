@@ -93,6 +93,58 @@ name = "app-err_root_cause"
 path = "examples/app/root_cause.rs"
 required-features = ["app-err"]
 
+[[test]]
+name = "app"
+required-features = ["test-util", "app-err"]
+
+[[test]]
+name = "caused_by_temp_str"
+required-features = ["test-util"]
+
+[[test]]
+name = "constructor_integration"
+required-features = ["test-util"]
+
+[[test]]
+name = "core"
+required-features = ["test-util"]
+
+[[test]]
+name = "default_constructors_behavior"
+required-features = ["test-util"]
+
+[[test]]
+name = "derive_constructors"
+required-features = ["test-util"]
+
+[[test]]
+name = "derive_from"
+required-features = ["test-util"]
+
+[[test]]
+name = "derive_tuple_structs"
+required-features = ["test-util"]
+
+[[test]]
+name = "display_error_override"
+required-features = ["test-util"]
+
+[[test]]
+name = "error_ext_find_source"
+required-features = ["test-util"]
+
+[[test]]
+name = "from_attribute"
+required-features = ["test-util"]
+
+[[test]]
+name = "error_chain_formatting"
+required-features = ["app-err"]
+
+[[test]]
+name = "source_behavior"
+required-features = ["test-util"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

@@ -1,0 +1,6 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/help.rs
+expression: buffer_text(&terminal)
+---
+120x2
+     APPLICATIONSlose | Up/Down PgUp/PgDn Home/End | 1-1 / 52 ────────────────────────────────────────────────────┐

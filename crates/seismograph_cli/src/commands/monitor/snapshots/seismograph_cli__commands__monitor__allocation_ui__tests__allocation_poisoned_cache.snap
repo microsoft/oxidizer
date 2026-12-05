@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/allocation_ui.rs
+expression: rendered
+---
+110x20
+┌ Allocation Hotspots ───────────────────────────────────────────────────────────────────────────────────────┐
+│The allocation cache is unavailable after a panic: poisoned lock: another task failed inside                │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Stack Trace ───────────────────────────────────────────────────────────────────────────────────────────────┐
+│The allocation cache is unavailable after a panic: poisoned lock: another task failed inside                │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

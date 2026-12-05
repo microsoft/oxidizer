@@ -64,6 +64,9 @@ impl<F: Future> Future for ScopedStorage<F> {
 ///
 /// The thread pool of the runtime chooses where new tasks start. Tasks can start
 /// and finish in any order. Await required results before you stop the runtime.
+///
+/// To preserve the caller's source location in a spawn wrapper, see
+/// [Task source locations](crate::task#task-source-locations).
 #[derive(Debug)]
 pub struct RuntimeScheduler {
     pub(crate) dispatcher: DispatcherClient,

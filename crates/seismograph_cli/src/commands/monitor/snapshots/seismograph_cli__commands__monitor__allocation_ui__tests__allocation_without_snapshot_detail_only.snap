@@ -1,0 +1,13 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/allocation_ui.rs
+expression: "render(None, None, [Rect::ZERO, Rect::new(0, 0, 110, 8)], view(false))"
+---
+110x20
+┌ Stack Trace ───────────────────────────────────────────────────────────────────────────────────────────────┐
+│Take a snapshot to inspect recorded allocations.                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

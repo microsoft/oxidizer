@@ -1,0 +1,45 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/filter_ui.rs
+expression: buffer_text(&terminal)
+---
+120x40
+┌ example.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Primitive Types · 1-1 of 1 · 2 retained primitive · 2 source accepted · 0 overwritten ───────────────────────────────┐
+│Type                        Events        Objects   Contentions▼                                                      │
+│Arc                              2              2              0                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└─────────┌ Stack filters - whole records ───────────────────────────────────────────────────────────────────┐─────────┘
+┌ Operatio│Comma/space-separated: crate:name module:crate::module                                            │─────────┐
+│Operation│function:crate::module::name | Empty rules reset all records.                                     │         │
+│Clone    │Any captured frame; includes OR, exclusions win.                                                  │         │
+│         │Symbol owners, not execution lineage or generic type arguments.                                   │         │
+│         │Missing stacks: enable backtraces or show Unknown. Edit text at end.                              │         │
+│         │> Include: crate:app|                                                                             │         │
+│         │  Exclude:                                                                                        │         │
+│         │  Unknown stacks: hide                                                                            │         │
+│         │  Runtime stack: spawn provenance (left/right to change)                                          │         │
+└─────────│Left/right/space changes options. Backspace/Delete removes the last character.                    │─────────┘
+┌ Hotspots│                                                                                                  │─────────┐
+│     Even│                                                                                                  │         │
+│         │                                                                                                  │         │
+│         │                                                                                                  │         │
+│         │                                                                                                  │         │
+│         └ F1 help | Tab/up/down fields | Enter apply | Esc cancel ─────────────────────────────────────────┘         │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+│                                                    ││                                                                │
+└────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────────┘
+ Stack filter rules retained - current view is unfiltered (F to retry)
+ Events 2/2 (unknown 0) | Allocations 0/0 (unknown 0)
+ Tasks 0/0 (unknown 0)
+ Unfiltered: source accepted/overwritten counters, whole-process counters and heap topology.
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit · Stack filters applie

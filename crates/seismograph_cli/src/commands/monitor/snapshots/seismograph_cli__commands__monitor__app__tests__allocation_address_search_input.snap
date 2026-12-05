@@ -1,0 +1,33 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/app_tests.rs
+expression: render(&app)
+---
+120x28
+┌ capture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Hotspots · 1-2 of 2 · source 0 accepted / 0 overwritten ─────────────────────────────────────────────────────────────┐
+│ Allocations▼    Allocated      Average      Maximum     Unmatched  Unmatched B Location                              │
+│            1         64 B         64 B         64 B             1         64 B 0x0000000000000002                    │
+│            1         16 B         16 B         16 B             1         16 B 0x0000000000000001                    │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                ┌ Find Allocation Address ───────────────────────────┐                                │
+│                                │Address: 0x1a|                                      │                                │
+│                                │Enter a decimal address or 0x hexadecimal address.  │                                │
+│                                │Find the first visible record at this address or a  │                                │
+│                                │resize endpoint.                                    │                                │
+│                                │                                                    │                                │
+└ Unmatched retained allocations └────────────────────────────────────────────────────┘ro overwrites ──────────────────┘
+┌ Stack Trace · application frames · 0x0000000000000002 ───────────────────────────────────────────────────────────────┐
+│  0  0x0000000000000002                                                                                               │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit · Loading snapshot…

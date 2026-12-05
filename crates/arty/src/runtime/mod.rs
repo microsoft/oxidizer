@@ -117,7 +117,7 @@ pub(crate) use thread_pool::available_processors;
 pub use workers::Workers;
 
 /// Internal API for the runtime entry-point macros.
-#[cfg(feature = "macros")]
+#[cfg(any(test, feature = "macros"))]
 #[doc(hidden)]
 pub mod __private {
     use std::error::Error as _;

@@ -285,7 +285,7 @@ pub use config::BreakerConfig;
 pub use layer::BreakerLayer;
 #[doc(inline)]
 pub use service::Breaker;
-#[cfg(feature = "tower-service")]
+#[cfg(any(test, feature = "tower-service"))]
 pub use service::BreakerFuture;
 pub(crate) use service::BreakerShared;
 

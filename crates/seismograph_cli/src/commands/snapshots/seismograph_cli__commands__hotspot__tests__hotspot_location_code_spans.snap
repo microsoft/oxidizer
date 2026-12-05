@@ -1,0 +1,52 @@
+---
+source: crates/seismograph_cli/src/commands/hotspot.rs
+expression: markdown(&report)
+---
+# Hotspot report
+
+Findings shown: 5 (high: 5, medium: 0).
+
+## 1. Plain
+
+**High · Async runtime**
+
+- Task origin: `plain`
+- Observed: observed
+- Why it matters: matters
+- Next step: act
+
+## 2. Leading backtick
+
+**High · Async runtime**
+
+- Task origin: `` `edge ``
+- Observed: observed
+- Why it matters: matters
+- Next step: act
+
+## 3. Trailing backtick
+
+**High · Async runtime**
+
+- Task origin: `` edge` ``
+- Observed: observed
+- Why it matters: matters
+- Next step: act
+
+## 4. Embedded double backticks
+
+**High · Async runtime**
+
+- Task origin: ```a``b```
+- Observed: observed
+- Why it matters: matters
+- Next step: act
+
+## 5. Line break
+
+**High · Async runtime**
+
+- Task origin: `line  break`
+- Observed: observed
+- Why it matters: matters
+- Next step: act

@@ -3,7 +3,7 @@
 
 use super::*;
 
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 #[test]
 fn shared_only_current_chunk_contributes_exact_wasted_tail() {
     let arena = Arena::new();
@@ -40,7 +40,7 @@ fn arena_initial_state_preallocation_ratchet_and_refill_marker() {
     assert_eq!(arena.local_shared_count.get(), 0);
 }
 
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 #[test]
 fn arena_retired_local_reset_rewinds_without_detaching_current() {
     let mut arena = Arena::new();

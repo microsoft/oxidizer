@@ -339,7 +339,7 @@ pub(crate) trait Strong {
     ///
     /// Same as [`Self::adopt`], except `metadata` must be the metadata for the
     /// initialized `T` at `thin`.
-    #[cfg(feature = "dst")]
+    #[cfg(any(test, feature = "dst"))]
     unsafe fn adopt_with_metadata<T: ?Sized + SmartPointerPointee, A: Allocator + Clone>(
         thin: NonNull<u8>,
         metadata: T::Metadata,
@@ -380,7 +380,7 @@ impl Strong for AtomicStrong {
     }
 
     #[inline]
-    #[cfg(feature = "dst")]
+    #[cfg(any(test, feature = "dst"))]
     unsafe fn adopt_with_metadata<T: ?Sized + SmartPointerPointee, A: Allocator + Clone>(
         thin: NonNull<u8>,
         metadata: T::Metadata,
@@ -416,7 +416,7 @@ impl Strong for LocalStrong {
     }
 
     #[inline]
-    #[cfg(feature = "dst")]
+    #[cfg(any(test, feature = "dst"))]
     unsafe fn adopt_with_metadata<T: ?Sized + SmartPointerPointee, A: Allocator + Clone>(
         thin: NonNull<u8>,
         metadata: T::Metadata,

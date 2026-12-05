@@ -1,0 +1,26 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/filter_ui.rs
+expression: buffer_text(&terminal)
+---
+120x25
+
+
+
+
+          ┌ Stack filters - whole records ───────────────────────────────────────────────────────────────────┐
+          │Comma/space-separated: crate:name module:crate::module                                            │
+          │function:crate::module::name | Empty rules reset all records.                                     │
+          │Any captured frame; includes OR, exclusions win.                                                  │
+          │Symbol owners, not execution lineage or generic type arguments.                                   │
+          │Missing stacks: enable backtraces or show Unknown. Edit text at end.                              │
+          │> Include: q|                                                                                     │
+          │  Exclude:                                                                                        │
+          │  Unknown stacks: hide                                                                            │
+          │  Runtime stack: event stack (left/right to change)                                               │
+          │invalid filter rule "q": use crate:, module:, or function:                                        │
+          │                                                                                                  │
+          │                                                                                                  │
+          │                                                                                                  │
+          │                                                                                                  │
+          │                                                                                                  │
+          └ F1 help | Tab/up/down fields | Enter apply | Esc cancel ─────────────────────────────────────────┘

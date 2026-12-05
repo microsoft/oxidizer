@@ -5,7 +5,7 @@ use std::path::Path;
 
 use proc_macro2::TokenStream;
 
-#[cfg(feature = "build-openapi")]
+#[cfg(any(test, feature = "build-openapi"))]
 use super::OpenApiInfo;
 use super::generator_builder::GeneratorBuilder;
 use super::generator_output::GeneratedOutput;
@@ -46,7 +46,7 @@ pub(crate) struct CodegenOptions {
 pub struct Generator {
     pub(crate) services: Vec<ServiceDefinition>,
     pub(crate) emit_tonic: bool,
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     pub(crate) openapi: Option<OpenApiInfo>,
 }
 
@@ -55,7 +55,7 @@ impl Default for Generator {
         Self {
             services: Vec::new(),
             emit_tonic: true,
-            #[cfg(feature = "build-openapi")]
+            #[cfg(any(test, feature = "build-openapi"))]
             openapi: None,
         }
     }
@@ -104,7 +104,7 @@ impl Generator {
     }
 
     /// The configured OpenAPI document metadata, if any.
-    #[cfg(all(test, not(miri), feature = "build-openapi"))]
+    #[cfg(all(test, not(miri), any(test, feature = "build-openapi")))]
     pub(crate) fn openapi_info(&self) -> Option<&OpenApiInfo> {
         self.openapi.as_ref()
     }
@@ -130,7 +130,7 @@ impl Generator {
                     service_trait,
                     tonic_bridge,
                 );
-                #[cfg(feature = "build-openapi")]
+                #[cfg(any(test, feature = "build-openapi"))]
                 let output = output.with_openapi_spec(match &self.openapi {
                     Some(info) => service.openapi_spec(info)?,
                     None => None,
@@ -185,7 +185,7 @@ fn write_generated(
 
 fn render_files(transcoder: &TokenStream, outputs: Vec<GeneratedOutput>) -> std::io::Result<Vec<(String, String)>> {
     let mut by_module: Vec<(String, String)> = Vec::new();
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     let mut openapi_by_module: Vec<(String, Vec<String>)> = Vec::new();
     for output in outputs {
         let mut code = output.service_trait().to_string();
@@ -200,7 +200,7 @@ fn render_files(transcoder: &TokenStream, outputs: Vec<GeneratedOutput>) -> std:
             by_module.push((output.module_name().to_owned(), code));
         }
 
-        #[cfg(feature = "build-openapi")]
+        #[cfg(any(test, feature = "build-openapi"))]
         if let Some(spec) = output.openapi_spec() {
             if let Some((_, specs)) = openapi_by_module.iter_mut().find(|(m, _)| *m == output.module_name()) {
                 specs.push(spec.to_owned());
@@ -214,7 +214,7 @@ fn render_files(transcoder: &TokenStream, outputs: Vec<GeneratedOutput>) -> std:
         .into_iter()
         .map(|(module, code)| (format!("{module}.rest.rs"), code))
         .collect();
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     for (module, specs) in openapi_by_module {
         rendered.push((format!("{module}.openapi.json"), merge_openapi_docs(&specs)?));
     }
@@ -235,7 +235,7 @@ fn rendered_module_keeps_each_bridge_and_service_separator() {
     );
     let first_output = GeneratedOutput::new("shared".to_owned(), "First".to_owned(), first.clone(), Some(bridge.clone()));
     let second_output = GeneratedOutput::new("shared".to_owned(), "Second".to_owned(), second.clone(), None);
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     {
         assert_eq!(first_output.openapi_spec(), None);
         assert_eq!(second_output.openapi_spec(), None);
@@ -254,7 +254,7 @@ fn rendered_module_keeps_each_bridge_and_service_separator() {
 /// module into a single document by unioning their `paths` and
 /// `components.schemas` objects. The documents share identical top-level
 /// metadata (`openapi`, `info`, `servers`) since they come from one generator.
-#[cfg(feature = "build-openapi")]
+#[cfg(any(test, feature = "build-openapi"))]
 fn merge_openapi_docs(specs: &[String]) -> std::io::Result<String> {
     use serde_json::Value;
 
@@ -373,7 +373,7 @@ fn merge_openapi_docs(specs: &[String]) -> std::io::Result<String> {
 ///
 /// Returns a [`DescriptorError`] if the descriptor bytes cannot be decoded,
 /// an annotation is malformed, or a generated file cannot be written.
-#[cfg(feature = "build")]
+#[cfg(any(test, feature = "build"))]
 pub fn compile_fds(descriptor_set: impl AsRef<[u8]>, out_dir: impl AsRef<Path>) -> Result<(), DescriptorError> {
     let mut generator = Generator::new();
     generator.add_all(ServiceDefinition::from_fds(descriptor_set.as_ref(), &DescriptorOptions::new())?);
@@ -386,7 +386,7 @@ pub fn compile_fds(descriptor_set: impl AsRef<[u8]>, out_dir: impl AsRef<Path>) 
 mod tests {
     use super::*;
 
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[test]
     fn render_failure_returns_before_invoking_any_output_writer() {
         use prost_types::{DescriptorProto, FileDescriptorProto, FileDescriptorSet};
@@ -441,7 +441,7 @@ mod tests {
         for generator in [Generator::new(), Generator::builder().build()] {
             let options = generator.codegen_options();
             assert!(options.emit_tonic);
-            #[cfg(feature = "build-openapi")]
+            #[cfg(any(test, feature = "build-openapi"))]
             assert!(generator.openapi_info().is_none());
         }
     }
@@ -453,7 +453,7 @@ mod tests {
         assert!(!Generator::builder().emit_tonic_bridge(false).build().codegen_options().emit_tonic);
     }
 
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn emit_openapi_spec_stores_the_optional_info() {
@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(info.version(), "v3");
     }
 
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[cfg_attr(miri, ignore)] // proto compilation and filesystem I/O are unsupported under Miri.
     #[test]
     fn merge_openapi_docs_unions_sections_and_tolerates_missing_ones() {
@@ -495,18 +495,18 @@ mod tests {
             "crate::Resp",
             None,
         );
-        #[cfg(feature = "build-openapi")]
+        #[cfg(any(test, feature = "build-openapi"))]
         service.set_openapi(super::super::openapi::Builder::default());
-        #[cfg(not(feature = "build-openapi"))]
+        #[cfg(not(any(test, feature = "build-openapi")))]
         let mut generator = Generator::new();
-        #[cfg(feature = "build-openapi")]
+        #[cfg(any(test, feature = "build-openapi"))]
         let mut generator = Generator::builder()
             .emit_openapi_spec(Some(OpenApiInfo::new("Library", "v1")))
             .build();
         generator.add(service);
-        #[cfg(feature = "build-openapi")]
+        #[cfg(any(test, feature = "build-openapi"))]
         let writes = 3;
-        #[cfg(not(feature = "build-openapi"))]
+        #[cfg(not(any(test, feature = "build-openapi")))]
         let writes = 2;
         for fail_at in 0..writes {
             let mut index = 0;
@@ -526,14 +526,14 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[test]
     fn merge_openapi_docs_preserves_single_service_document() {
         let document = "{\n  \"openapi\": \"3.1.0\",\n  \"info\": {\"title\": \"Library\"}\n}".to_owned();
         assert_eq!(merge_openapi_docs(std::slice::from_ref(&document)).unwrap(), document);
     }
 
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[test]
     fn merge_openapi_docs_merges_verbs_but_rejects_duplicate_operations() {
         let get = r#"{"paths":{"/x":{"get":{"operationId":"A"}}}}"#.to_owned();
@@ -546,7 +546,7 @@ mod tests {
         assert!(error.to_string().contains("get /x"));
     }
 
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[test]
     fn conflicting_openapi_documents_are_rejected_before_any_write() {
         let spec = r#"{"paths":{"/x":{"get":{"operationId":"A"}}}}"#.to_owned();
@@ -606,7 +606,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[test]
     fn merge_openapi_docs_rejects_invalid_path_items_and_conflicting_schemas() {
         let path = r#"{"paths":{"/x":{"get":{}}}}"#.to_owned();
@@ -622,7 +622,7 @@ mod tests {
         assert!(error.to_string().contains('R'));
     }
 
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[test]
     fn merge_openapi_docs_retains_explicit_omissions_from_every_service() {
         let first = r#"{"paths":{"/x":{"get":{}}},"x-rest-over-grpc-omitted-operations":[{"path":"/a/{p=**}"}]}"#.to_owned();
@@ -636,7 +636,7 @@ mod tests {
         assert_eq!(omissions[1]["path"], "/b/{p=**}");
     }
 
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[test]
     fn merge_openapi_docs_adds_omissions_absent_from_the_first_service() {
         let first = r#"{"paths":{"/x":{"get":{}}}}"#.to_owned();

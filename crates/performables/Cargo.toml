@@ -17,9 +17,6 @@ homepage.workspace = true
 include.workspace = true
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/performables"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-libc.workspace = true
-
 [package.metadata.coverage-gate]
 # Atomic retry bookkeeping is scheduling-dependent. Keep the loops measured
 # without synthetic contention hooks solely to satisfy line coverage.
@@ -43,28 +40,32 @@ seismograph = ["dep:seismograph"]
 serde = ["dep:serde"]
 
 [dependencies]
+derive_more = { workspace = true, features = ["debug"] }
 seismograph = { workspace = true, optional = true }
 serde = { workspace = true, features = ["std"], optional = true }
 thread_aware_core = { workspace = true, features = ["std"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 
-[target.'cfg(loom)'.dev-dependencies]
-loom = { workspace = true }
-
 [dev-dependencies]
-alloc_tracker.workspace = true
-criterion.workspace = true
-many_cpus.workspace = true
-metabench.workspace = true
+alloc_tracker = { workspace = true }
+criterion = { workspace = true }
+many_cpus = { workspace = true }
+metabench = { path = "../metabench" }
 seismograph = { path = "../seismograph", features = ["test-util"] }
 seismograph_protocol = { path = "../seismograph_protocol" }
 serde = { workspace = true, features = ["std"] }
-static_assertions.workspace = true
+static_assertions = { workspace = true }
 testing_aids = { path = "../testing_aids" }
 thread_aware = { path = "../thread_aware", default-features = false, features = ["test-utils"] }
 tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
 
 [[bench]]
 name = "performables_uncontended"
@@ -129,6 +130,38 @@ required-features = ["seismograph"]
 name = "rwlock_telemetry"
 path = "tests/rwlock_telemetry.rs"
 required-features = ["seismograph"]
+
+[[test]]
+name = "arc_telemetry"
+required-features = ["seismograph"]
+
+[[test]]
+name = "channel"
+required-features = ["seismograph"]
+
+[[test]]
+name = "operation_telemetry"
+required-features = ["seismograph"]
+
+[[test]]
+name = "native_condition_telemetry"
+required-features = ["seismograph"]
+
+[[test]]
+name = "completion_telemetry"
+required-features = ["seismograph"]
+
+[[test]]
+name = "mode_telemetry"
+required-features = ["seismograph"]
+
+[[test]]
+name = "sync_modes"
+required-features = ["serde"]
+
+[[test]]
+name = "sync"
+required-features = ["serde", "seismograph"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

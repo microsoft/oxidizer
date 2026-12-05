@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/task_events_model_ui.rs
+expression: buffer_text(&terminal)
+---
+100x12
+Task #1 | poll 1 | capture: 0 unassigned, 0 ambiguous | Shift+Up/Down: scroll stack | F1: details
+┌ Poll operations · 1-3 of 3 ──────────────────────────────────────────────────────────────────────┐
+│Operation                  Since previous             Object                                      │
+│Mutex acquisition                     7ns               0x11                                      │
+│Mutex release                        18ns               0x11                                      │
+│Arc clone                             0ns               0x22                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Event stack ─────────────────────────────────────────────────────────────────────────────────────┐
+│family address observations, not a guaranteed single object lifetime; address reuse can be present│
+│cation stack; task boundary unknown (untrimmed)                                                   │
+│0x3000                                                                                            │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

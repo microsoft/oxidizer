@@ -1,0 +1,21 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: "render_sized(&app, 80, 16)"
+---
+80x16
+┌ Seismograph applications ────────────────────────────────────────────────────┐
+│> worker (west)  owner=1001  pid=42  off                                      │
+│                                                                              │
+│         ┌ Snapshot · 0.5s · F1 help ───────────────────────────────┐         │
+│         │  ✓  Capture process snapshot                             │         │
+│         │  \  Decode telemetry                                     │         │
+│         │  ·  Save snapshot file                                   │         │
+│         │                                                          │         │
+│         │                                                          │         │
+│         │                                                          │         │
+│         │███████████████████████Phase 2 of 3                       │         │
+│         └──────────────────────────────────────────────────────────┘         │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ F1 help  ready  ↑/↓ select  Enter connect  r refresh  q quit

@@ -1,0 +1,65 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: buffer_text(&terminal)
+---
+180x60
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Native allocator ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│OS reserved       16.01 GiB                                                                                                                                                       │
+│Allocator ranges  12.00 MiB    Page-map VA  16.00 GiB                                                                                                                             │
+│Owners 7 / 9 [Partial]   Active 6   Idle 1                                                                                                                                        │
+│Observed 2  Older 2  Unknown 1  Busy 2  Unavailable 0                                                                                                                             │
+│┌───────────┐       ┌────────────────┐       ┌─────────────────┐                                                                                                                  │
+││    OS     │ ────› │ Global backend │ ────› │ Owner frontends │                                                                                                                  │
+│└───────────┘       └────────────────┘       └────────┬────────┘                                                                                                                  │
+│     ‹── Cached ranges              Small slabs · Large ranges · Local caches ⇄ Returns                                                                                           │
+│                                                                                                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Allocator ─────────────────────┐┌ Memory ───────┐┌ Reserved · F1 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│› Memory                        ││› Reserved     ││OS reserved        16.01 GiB                                                                                                   │
+│  Global backend                ││  Committed    ││Allocator ranges   12.00 MiB                                                                                                   │
+│  Owner 1 Active [Observed]     ││  Resident     ││Page-map VA        16.00 GiB                                                                                                   │
+│  Owner 2 Active [Unknown]      ││  Swapped      ││                                                                                                                               │
+│  Owner 3 Active [Older]        ││               ││░░░░░░░░░░░░░░░░░░░░░░░░                                                                                                       │
+│  Owner 4 Active [Older]        ││               ││▓ Allocator ranges   ░ Page-map VA                                                                                             │
+│  Owner 5 Idle [Observed]       ││               ││                                                                                                                               │
+│  Owner 6 Active [Busy]         ││               ││Global cached      96.00 MiB [Partial]                                                                                         │
+│  Owner 7 Active [Busy / Older] ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+│                                ││               ││                                                                                                                               │
+└────────────────────────────────┘└───────────────┘└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help │ A/E/X/R/I/C: ------ [c configure] [F filters] │ Record and continue [s] [d mode] [C clear] │ Tab tabs │ drag borders to resize │ Esc disconnect │ q quit 12:34:56 (now)
