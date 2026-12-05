@@ -295,7 +295,7 @@ mod tests {
                     if wire.contains(&0xff) {
                         assert_eq!(direct.as_str().unwrap_err().kind(), DecodeErrorKind::InvalidUtf8);
                     }
-                    #[cfg(feature = "http")]
+                    #[cfg(any(test, feature = "http"))]
                     {
                         let mut map = http::HeaderMap::new();
                         map.insert(http::header::SERVER, http::HeaderValue::try_from(value).unwrap());

@@ -47,7 +47,7 @@ impl<A: Allocator + Clone> PartialEq<&str> for Arc<str, A> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
 impl<A: Allocator + Clone> serde::ser::Serialize for Arc<str, A> {
     fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -104,7 +104,7 @@ impl<A: Allocator + Clone> PartialEq<&str> for Rc<str, A> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
 impl<A: Allocator + Clone> serde::ser::Serialize for Rc<str, A> {
     fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -191,7 +191,7 @@ impl<A: Allocator + Clone> PartialEq<&str> for Box<str, A> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
 impl<A: Allocator + Clone> serde::ser::Serialize for Box<str, A> {
     fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

@@ -203,7 +203,7 @@ pub(crate) use callbacks::{CloneInput, OnRetry, RestoreInput, ShouldRecover};
 pub use config::RetryConfig;
 pub use layer::RetryLayer;
 pub use service::Retry;
-#[cfg(feature = "tower-service")]
+#[cfg(any(test, feature = "tower-service"))]
 pub use service::RetryFuture;
 pub(crate) use service::RetryShared;
 

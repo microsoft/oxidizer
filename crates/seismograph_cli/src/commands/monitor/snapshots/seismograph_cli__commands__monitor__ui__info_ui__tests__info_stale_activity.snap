@@ -1,0 +1,11 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/info_ui.rs
+expression: buffer_text(&terminal)
+---
+100x6
+┌ Event-class rates · stale ───────────────────────────────────────────────────────────────────────┐
+│Allocations -/s  General -/s  Arc deref -/s  Runtime -/s  I/O -/s  Cache -/s                      │
+│Collecting rate baseline...                                                                       │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

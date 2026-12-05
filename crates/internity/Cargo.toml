@@ -92,15 +92,15 @@ required-features = ["loom"]
 
 [[test]]
 name = "basic"
-required-features = ["std"]
+required-features = ["std", "serde"]
 
 [[test]]
 name = "serde_in"
-required-features = ["serde"]
+required-features = ["serde", "std"]
 
 [[test]]
 name = "serialize_in"
-required-features = ["serde"]
+required-features = ["serde", "std"]
 
 [[test]]
 name = "serde_attr_parity"
@@ -120,6 +120,10 @@ name = "no_std_api"
 [[test]]
 name = "bolero_internity"
 required-features = ["std"]
+
+[[test]]
+name = "symbol_contracts"
+required-features = ["std", "serde"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

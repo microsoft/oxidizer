@@ -180,6 +180,6 @@ pub(crate) use callbacks::{OnTimeout, TimeoutOutput, TimeoutOverride};
 pub use config::TimeoutConfig;
 pub use layer::TimeoutLayer;
 pub use service::Timeout;
-#[cfg(feature = "tower-service")]
+#[cfg(any(test, feature = "tower-service"))]
 pub use service::TimeoutFuture;
 pub(crate) use service::TimeoutShared;

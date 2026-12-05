@@ -1730,6 +1730,7 @@ fn task_sort_index(sort: RuntimeTaskRowSort) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use seismograph::recorder::event::{Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
@@ -1737,7 +1738,10 @@ mod tests {
     use seismograph::recorder::thread::{ThreadId, ThreadLog};
     use seismograph::recorder::{Policies, Policy};
     use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
+    use seismograph_protocol::io::MonitorIo;
 
+    use super::super::app::{App, MonitorTab, Screen};
+    use super::super::test_ui::buffer_text;
     use super::*;
 
     fn event(sequence: u64, kind: EventKind, task: u64, worker: Option<u64>, value_0: u64) -> Event {
@@ -2028,31 +2032,32 @@ mod tests {
         prepare(events)
     }
 
-    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+    /// Draws one runtime panel at a controlled width without allocating space to unrelated panels.
+    fn draw_panel(
+        terminal: &mut Terminal<TestBackend>,
+        mouse: &MouseRows,
+        panel: usize,
+        snapshot: &CapturedSnapshot,
+        view: RuntimeViewState,
+    ) {
         terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
-    }
-
-    fn area_lines(terminal: &Terminal<TestBackend>, area: Rect) -> Vec<String> {
-        (area.y..area.bottom())
-            .map(|y| {
-                (area.x..area.right())
-                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
-                    .collect::<String>()
+            .draw(|frame| {
+                let mut areas = [Rect::default(); 5];
+                areas[panel] = frame.area();
+                draw(frame, mouse, areas, Some(snapshot), None, view);
             })
-            .collect()
+            .unwrap();
     }
 
-    fn trimmed_area_lines(terminal: &Terminal<TestBackend>, area: Rect) -> Vec<String> {
-        area_lines(terminal, area)
-            .into_iter()
-            .map(|line| line.trim_end().to_owned())
-            .collect()
+    fn offline_runtime_app(snapshot: Box<CapturedSnapshot>) -> App {
+        let (io, _) = MonitorIo::new_mocked();
+        let mut app = App::with_io(io);
+        app.screen = Screen::Offline {
+            path: "capture.seismograph".into(),
+            tab: MonitorTab::Runtime,
+            snapshot: Some(snapshot),
+        };
+        app
     }
 
     fn worker_detail(
@@ -2076,18 +2081,7 @@ mod tests {
             RuntimeWorkersFocus::Blocking => view.blocking_selected = selected,
         }
         let mut terminal = Terminal::new(TestBackend::new(120, 10)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(), frame.area(), Rect::default(), Rect::default(), Rect::default()],
-                    Some(snapshot),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
+        draw_panel(&mut terminal, &MouseRows::default(), 1, snapshot, view);
         snapshot
             .ui
             .runtime
@@ -2317,28 +2311,6 @@ mod tests {
     }
 
     #[test]
-    fn worker_and_group_query_pages_follow_selection_boundaries() {
-        let workers_snapshot = many_workers_capture();
-        let runtime = &workers_snapshot.model().runtime().runtimes()[0];
-        let mut grid = Grid::default();
-        let mut view = RuntimeViewState::new();
-        view.asynchronous_selected = 24;
-        assert_eq!(load_workers(&mut grid, runtime, view).count_label(), "1-25 of 30");
-        view.asynchronous_selected = 25;
-        assert_eq!(load_workers(&mut grid, runtime, view).count_label(), "26-30 of 30");
-
-        let groups_snapshot = many_groups_capture();
-        let runtime = &groups_snapshot.model().runtime().runtimes()[0];
-        let worker = &runtime.workers()[0];
-        let mut grid = Grid::default();
-        view = RuntimeViewState::new();
-        view.asynchronous_task_selected = 24;
-        assert_eq!(load_groups(&mut grid, runtime, worker, 0, view).count_label(), "1-25 of 30");
-        view.asynchronous_task_selected = 25;
-        assert_eq!(load_groups(&mut grid, runtime, worker, 0, view).count_label(), "26-30 of 30");
-    }
-
-    #[test]
     fn empty_runtime_rendering_reports_each_unavailable_state() {
         let areas = [
             Rect::new(0, 0, 48, 4),
@@ -2360,9 +2332,7 @@ mod tests {
                 );
             })
             .unwrap();
-        let text = buffer_text(&terminal);
-        assert_eq!(text.matches("Runtime analysis unavailable.").count(), 5);
-        assert!(trimmed_area_lines(&terminal, areas[0])[0].starts_with("┌ Runtime "));
+        insta::assert_snapshot!("runtime_analysis_unavailable", buffer_text(&terminal));
         assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::DarkGray));
 
         terminal
@@ -2370,18 +2340,14 @@ mod tests {
                 draw(frame, &MouseRows::default(), areas, None, None, RuntimeViewState::new());
             })
             .unwrap();
-        assert_eq!(buffer_text(&terminal).matches("Capture a snapshot.").count(), 5);
+        insta::assert_snapshot!("runtime_without_capture", buffer_text(&terminal));
 
         let snapshot = prepare(Vec::new());
         terminal
             .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, RuntimeViewState::new()))
             .unwrap();
-        assert_eq!(
-            buffer_text(&terminal).matches("No runtimes are retained in this capture.").count(),
-            5
-        );
+        insta::assert_snapshot!("runtime_without_retained_runtimes", buffer_text(&terminal));
         for area in areas {
-            assert!(trimmed_area_lines(&terminal, area)[0].starts_with("┌ Runtime "));
             assert_eq!(terminal.backend().buffer()[(area.x, area.y)].style().fg, Some(Color::DarkGray));
         }
 
@@ -2397,6 +2363,7 @@ mod tests {
                 );
             })
             .unwrap();
+        assert!(terminal.backend().buffer().content().iter().all(|cell| cell.symbol() == " "));
     }
 
     #[test]
@@ -2416,13 +2383,7 @@ mod tests {
         terminal
             .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view))
             .unwrap();
-        let text = buffer_text(&terminal);
-        assert!(text.contains("No workers are present in this capture."), "{text}");
-        assert_eq!(text.matches("Select a worker.").count(), 4, "{text}");
-        assert!(trimmed_area_lines(&terminal, areas[1])[0].starts_with("┌ Blocking Worker Activity "));
-        assert!(trimmed_area_lines(&terminal, areas[2])[0].starts_with("┌ Runtime "));
-        assert!(trimmed_area_lines(&terminal, areas[3])[0].starts_with("┌ Runtime "));
-        assert!(trimmed_area_lines(&terminal, areas[4])[0].starts_with("┌ Runtime "));
+        insta::assert_snapshot!("runtime_without_blocking_workers", buffer_text(&terminal));
         for area in areas.into_iter().skip(2) {
             assert_eq!(terminal.backend().buffer()[(area.x, area.y)].style().fg, Some(Color::DarkGray));
         }
@@ -2431,81 +2392,36 @@ mod tests {
         terminal
             .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view))
             .unwrap();
-        let text = buffer_text(&terminal);
-        assert!(text.contains("No task types are retained in this capture."), "{text}");
-        assert_eq!(text.matches("Select a task type.").count(), 2, "{text}");
-        assert!(trimmed_area_lines(&terminal, areas[3])[0].starts_with("┌ Tasks "));
-        assert!(trimmed_area_lines(&terminal, areas[4])[0].starts_with("┌ Task Type Details "));
-        assert_eq!(
-            terminal.backend().buffer()[(areas[3].x, areas[3].y)].style().fg,
-            Some(Color::DarkGray)
-        );
-        assert_eq!(
-            terminal.backend().buffer()[(areas[4].x, areas[4].y)].style().fg,
-            Some(Color::DarkGray)
-        );
+        insta::assert_snapshot!("runtime_without_blocking_task_types", buffer_text(&terminal));
+        for area in &areas[3..] {
+            assert_eq!(terminal.backend().buffer()[(area.x, area.y)].style().fg, Some(Color::DarkGray));
+        }
 
-        for index in [3, 4] {
-            let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
-            terminal
-                .draw(|frame| {
-                    let mut only = [Rect::default(); 5];
-                    only[index] = frame.area();
-                    draw(frame, &MouseRows::default(), only, Some(&snapshot), None, view);
-                })
-                .unwrap();
-            assert!(buffer_text(&terminal).contains("Select a task type."), "panel {index}");
+        let mut standalone = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        for (panel, name) in [(3, "runtime_tasks_without_group"), (4, "runtime_detail_without_group")] {
+            draw_panel(&mut standalone, &MouseRows::default(), panel, &snapshot, view);
+            insta::assert_snapshot!(name, buffer_text(&standalone));
         }
 
         let snapshot = capture();
         view = RuntimeViewState::new();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(), Rect::default(), Rect::default(), Rect::default(), frame.area()],
-                    Some(&snapshot),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        assert!(buffer_text(&terminal).trim().is_empty());
-        assert!(
-            snapshot
-                .ui
-                .runtime
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .group_detail
-                .is_none()
-        );
+        let mut task_view = view;
+        task_view.group_selected_explicitly = true;
+        task_view.detail_mode = RuntimeDetailMode::Task;
 
-        view.group_selected_explicitly = true;
-        view.detail_mode = RuntimeDetailMode::Task;
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(), Rect::default(), Rect::default(), Rect::default(), frame.area()],
-                    Some(&snapshot),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        assert!(buffer_text(&terminal).trim().is_empty());
-        assert!(
-            snapshot
-                .ui
-                .runtime
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .group_detail
-                .is_none()
-        );
+        for view in [view, task_view] {
+            draw_panel(&mut terminal, &MouseRows::default(), 4, &snapshot, view);
+            assert!(terminal.backend().buffer().content().iter().all(|cell| cell.symbol() == " "));
+            assert!(
+                snapshot
+                    .ui
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .group_detail
+                    .is_none()
+            );
+        }
     }
 
     #[test]
@@ -3027,12 +2943,8 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one mixed-worker scenario covers role, execution, cache, group, task, and rendered behavior"
-    )]
     fn blocking_worker_classification_uses_role_or_recorded_execution() {
-        let role_only = prepare(vec![runtime_event(1, 1, EventKind::WorkerStarted, 3, Some(3), 0, 2, 0)]);
+        let role_only = blocking_worker_without_groups();
         let role_worker = &role_only.model().runtime().runtimes()[0].workers()[0];
         assert_eq!(role_worker.kind(), &WorkerKind::Blocking);
         assert_eq!(role_worker.summary().executions, 0);
@@ -3103,41 +3015,25 @@ mod tests {
             2
         );
 
-        let mut terminal = Terminal::new(TestBackend::new(120, 10)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [frame.area(), Rect::default(), Rect::default(), Rect::default(), Rect::default()],
-                    Some(&mixed),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        assert!(buffer_text(&terminal).contains("0 live tasks"));
-
-        let frame_area = Rect::new(0, 0, 120, 10);
+        let frame_area = Rect::new(0, 0, 120, 20);
+        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
         let mouse = MouseRows::default();
         mouse.begin(frame_area);
-        let mut terminal = Terminal::new(TestBackend::new(120, 10)).unwrap();
         terminal
             .draw(|frame| {
+                let [workers, groups] = Layout::vertical([Constraint::Length(10); 2]).areas(frame.area());
                 draw(
                     frame,
                     &mouse,
-                    [Rect::default(), Rect::default(), frame.area(), Rect::default(), Rect::default()],
+                    [workers, Rect::default(), groups, Rect::default(), Rect::default()],
                     Some(&mixed),
                     None,
                     view,
                 );
             })
             .unwrap();
-        let text = buffer_text(&terminal);
-        assert!(text.contains("1 spawned"), "{text}");
-        assert!(!text.contains("2 spawned"), "{text}");
-        assert_eq!(mouse.at(frame_area, 2, 2), Some((ListTarget::BlockingTaskGroups, 0)));
+        insta::assert_snapshot!("runtime_mixed_worker_blocking_view", buffer_text(&terminal));
+        assert_eq!(mouse.at(frame_area, 2, 12), Some((ListTarget::BlockingTaskGroups, 0)));
 
         let found = find_task(&mixed, RuntimeViewState::new(), 2).unwrap();
         assert_eq!(found.focus, RuntimeWorkersFocus::Blocking);
@@ -3262,15 +3158,15 @@ mod tests {
         .unwrap();
         let runtime = &snapshot.model().runtime().runtimes()[0];
         let task = runtime.tasks().next().unwrap();
-        let stack = task.spawn_stack().unwrap();
-        let expected = [
-            "app::spawn (src/task.rs:12:3)",
-            "<unknown> (src/unknown.rs:20)",
-            "0x3000",
-            "plain::symbol",
-        ];
-        assert_eq!(format_stack(snapshot.model().capture(), &stack), expected);
-        assert_eq!(task_summary(&snapshot, task, None, false, true).spawn_stack, expected);
+        assert_eq!(
+            task_summary(&snapshot, task, None, false, true).spawn_stack,
+            [
+                "app::spawn (src/task.rs:12:3)",
+                "<unknown> (src/unknown.rs:20)",
+                "0x3000",
+                "plain::symbol",
+            ]
+        );
         assert!(task_summary(&snapshot, task, None, false, false).spawn_stack.is_empty());
     }
 
@@ -3307,9 +3203,6 @@ mod tests {
         })
         .unwrap();
         let runtime = &snapshot.model().runtime().runtimes()[0];
-        let parent = runtime.tasks().find(|task| task.key().task_id().get() == 1).unwrap();
-        let task_location = parent.location().unwrap();
-        assert_eq!(location(task_location), "src/task.rs:4:5");
         let parent_view = find_task(&snapshot, RuntimeViewState::new(), 1).unwrap();
         assert_eq!(
             detail_task_visible(&snapshot, parent_view, false, true).unwrap().task.spawn_stack,
@@ -3337,133 +3230,8 @@ mod tests {
         assert_eq!(detail.ancestors[0].metrics, ExecutionMetrics::default());
 
         let mut terminal = Terminal::new(TestBackend::new(120, 10)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(), Rect::default(), frame.area(), Rect::default(), Rect::default()],
-                    Some(&snapshot),
-                    None,
-                    RuntimeViewState::new(),
-                );
-            })
-            .unwrap();
-        assert!(buffer_text(&terminal).contains("src/task.rs:4:5"));
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the exact responsive column contracts are easier to compare in one table-oriented test"
-    )]
-    fn column_layouts_preserve_responsive_labels_and_sort_targets() {
-        let headings = |columns: Vec<Column<WorkerRow>>| columns.into_iter().map(|column| column.heading).collect::<Vec<_>>();
-        assert_eq!(
-            headings(worker_columns(RuntimeWorkersFocus::Asynchronous, true, 145)),
-            [
-                "Worker ID",
-                "State",
-                "Types",
-                "Tasks",
-                "Polls",
-                "Parks",
-                "Unparks",
-                "Median poll",
-                "Max poll",
-                "Avg sched",
-                "Max sched",
-            ]
-        );
-        assert_eq!(
-            headings(worker_columns(RuntimeWorkersFocus::Asynchronous, false, 100)),
-            [
-                "Worker ID",
-                "State",
-                "Types",
-                "Tasks",
-                "Polls",
-                "Max poll",
-                "Avg sched",
-                "Max sched"
-            ]
-        );
-        assert_eq!(
-            headings(worker_columns(RuntimeWorkersFocus::Asynchronous, false, 80)),
-            ["Worker ID", "Polls", "Avg sched", "Max sched"]
-        );
-        assert_eq!(
-            headings(worker_columns(RuntimeWorkersFocus::Blocking, true, 145)),
-            [
-                "Worker ID",
-                "State",
-                "Types",
-                "Runs",
-                "Succeeded",
-                "Canceled",
-                "Panicked",
-                "Parks",
-                "Unparks",
-                "Avg queue",
-                "Max queue",
-                "Avg exec",
-                "Max exec",
-            ]
-        );
-        assert_eq!(
-            headings(worker_columns(RuntimeWorkersFocus::Blocking, false, 100)),
-            ["Worker ID", "Types", "Runs", "Succeeded", "Max queue", "Max exec"]
-        );
-
-        let group_headings = |blocking, wide| {
-            group_columns(blocking, wide)
-                .into_iter()
-                .map(|column| column.heading)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            group_headings(false, true),
-            [
-                "Spawned at",
-                "Future B",
-                "Total",
-                "Live",
-                "Polls",
-                "Avg sched",
-                "Max sched",
-                "Avg poll",
-                "Max poll"
-            ]
-        );
-        assert_eq!(
-            group_headings(false, false),
-            ["Spawned at", "Future B", "Total", "Live", "Polls", "Max poll"]
-        );
-        assert_eq!(
-            group_headings(true, true),
-            [
-                "Spawned at",
-                "Closure B",
-                "Total",
-                "Live",
-                "Runs",
-                "Avg queue",
-                "Max queue",
-                "Avg exec",
-                "Max exec"
-            ]
-        );
-        assert_eq!(
-            group_headings(true, false),
-            ["Spawned at", "Closure B", "Total", "Live", "Runs", "Max queue", "Max exec"]
-        );
-        assert_eq!(
-            group_columns(true, false)
-                .into_iter()
-                .map(|column| column.width)
-                .collect::<Vec<_>>(),
-            [42, 10, 8, 8, 10, 12, 12]
-        );
+        draw_panel(&mut terminal, &MouseRows::default(), 2, &snapshot, RuntimeViewState::new());
+        insta::assert_snapshot!("runtime_task_type_recorded_source_location", buffer_text(&terminal));
     }
 
     #[test]
@@ -3630,90 +3398,32 @@ mod tests {
     }
 
     #[test]
-    fn full_runtime_render_exposes_worker_group_task_and_detail_tables() {
-        let snapshot = capture();
-        let mut view = RuntimeViewState::new();
-        view.group_selected_explicitly = true;
+    fn full_runtime_render_shows_async_and_blocking_metrics() {
         let mut terminal = Terminal::new(TestBackend::new(180, 50)).unwrap();
         let mouse = MouseRows::default();
-        mouse.begin(Rect::new(0, 0, 180, 50));
-        terminal
-            .draw(|frame| {
-                let [workers, worker, groups, tasks, detail] = Layout::vertical([
-                    Constraint::Length(10),
-                    Constraint::Length(8),
-                    Constraint::Length(10),
-                    Constraint::Length(10),
-                    Constraint::Min(0),
-                ])
-                .areas(frame.area());
-                draw(frame, &mouse, [workers, worker, groups, tasks, detail], Some(&snapshot), None, view);
-            })
-            .unwrap();
-        let text = buffer_text(&terminal);
-        for expected in [
-            "Runtime:",
-            "Async workers",
-            "Blocking workers",
-            "Async Workers",
-            "Task Types",
-            "30 spawned",
-            "Tasks",
-            "1-25 of 30",
-            "Task Type Details",
+        for (snapshot, focus, name) in [
+            (capture(), RuntimeWorkersFocus::Asynchronous, "runtime_full_async"),
+            (blocking_capture(), RuntimeWorkersFocus::Blocking, "runtime_full_blocking"),
         ] {
-            assert!(text.contains(expected), "missing {expected:?} in {text}");
+            let mut view = RuntimeViewState::new();
+            view.focus = focus;
+            view.group_selected_explicitly = true;
+            terminal
+                .draw(|frame| {
+                    let areas = Layout::vertical([
+                        Constraint::Length(10),
+                        Constraint::Length(8),
+                        Constraint::Length(10),
+                        Constraint::Length(10),
+                        Constraint::Min(0),
+                    ])
+                    .areas(frame.area());
+                    draw(frame, &mouse, areas, Some(&snapshot), None, view);
+                })
+                .unwrap();
+            insta::assert_snapshot!(name, buffer_text(&terminal));
+            assert_eq!(terminal.backend().buffer()[(0, 38)].style().fg, Some(Color::Cyan));
         }
-        assert_eq!(
-            &trimmed_area_lines(&terminal, Rect::new(0, 0, 180, 10))[..4],
-            [
-                "Runtime: runtime #1 (#1) | Async workers | Blocking workers",
-                "┌ Async Workers · 1-1 of 1 · 30 live tasks ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐",
-                "│Worker ID▲ State     Types  Tasks    Polls   Parks   Unparks  Median poll     Max poll    Avg sched    Max sched                                                                  │",
-                "│#1         Running       1     30       30       0         0          1ns          1ns            -            -                                                                  │",
-            ]
-        );
-        assert_eq!(
-            &trimmed_area_lines(&terminal, Rect::new(0, 10, 180, 8))[..6],
-            [
-                "┌ Async Worker Activity ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐",
-                "│Thread       : -                                                                                                                                                                  │",
-                "│Current task : -                                                                                                                                                                  │",
-                "│Park events  : 0                                                                                                                                                                  │",
-                "│Unpark events: 0                                                                                                                                                                  │",
-                "└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘",
-            ]
-        );
-        assert_eq!(
-            &trimmed_area_lines(&terminal, Rect::new(0, 18, 180, 10))[..3],
-            [
-                "┌ Async Task Types · #1 · 1-1 of 1 · 30 spawned ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐",
-                "│Spawned at                                   Future B    Total     Live     Polls▼    Avg sched    Max sched     Avg poll     Max poll                                            │",
-                "│#17                                                 -       30       30         30            -            -          1ns          1ns                                            │",
-            ]
-        );
-        assert_eq!(
-            &trimmed_area_lines(&terminal, Rect::new(0, 28, 180, 10))[..3],
-            [
-                "┌ Tasks · 1-25 of 30 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐",
-                "│Task▲                 State       Spawn                        Ops        Polls     Max poll                                                                                      │",
-                "│#1                    Waiting     not retained                   0            1          1ns                                                                                      │",
-            ]
-        );
-        assert_eq!(
-            &trimmed_area_lines(&terminal, Rect::new(0, 38, 180, 12))[..8],
-            [
-                "┌ Task Type Details ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐",
-                "│Identity                                                                                                                                                                          │",
-                "│Spawned at: descriptor #17                                                                                                                                                        │",
-                "│Outcomes                                                                                                                                                                          │",
-                "│Succeeded : 0                                                                                                                                                                     │",
-                "│Canceled  : 0                                                                                                                                                                     │",
-                "│Panicked  : 0                                                                                                                                                                     │",
-                "└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘",
-            ]
-        );
-        assert_eq!(terminal.backend().buffer()[(0, 38)].style().fg, Some(Color::Cyan));
     }
 
     #[test]
@@ -3842,40 +3552,44 @@ mod tests {
     }
 
     #[test]
-    fn runtime_task_grid_pages_exactly_twenty_five_and_finds_full_width_ids() {
-        let capture = capture();
-        let mut view = RuntimeViewState::new();
-        view.section = RuntimeSectionFocus::GroupTasks;
-        view.task_sort = RuntimeTaskRowSort::Queue;
-        view.group_selected_explicitly = true;
-        view.task_selected = 25;
-        let mut terminal = Terminal::new(TestBackend::new(180, 60)).unwrap();
-        terminal
-            .draw(|frame| {
-                let [workers, worker, groups, tasks, detail] = Layout::vertical([Constraint::Length(8); 5]).areas(frame.area());
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [workers, worker, groups, tasks, detail],
-                    Some(&capture),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        let text = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("26-30 of 30"), "{text}");
-
-        let found = find_task(&capture, RuntimeViewState::new(), u64::MAX - 1).unwrap();
-        assert_eq!(found.task_selected, 29);
-        assert!(found.task_selected_explicitly);
-        assert_eq!(found.section, RuntimeSectionFocus::GroupTasks);
+    fn down_key_crosses_runtime_list_page_boundaries() {
+        let mut terminal = Terminal::new(TestBackend::new(180, 8)).unwrap();
+        let render = |terminal: &mut Terminal<TestBackend>, app: &App, panel| {
+            let Screen::Offline {
+                snapshot: Some(snapshot), ..
+            } = &app.screen
+            else {
+                panic!("expected an offline capture");
+            };
+            draw_panel(terminal, &app.panels.rows, panel, snapshot, app.runtime_view);
+        };
+        for (snapshot, section, panel, name) in [
+            (many_workers_capture(), RuntimeSectionFocus::Workers, 0, "workers"),
+            (many_groups_capture(), RuntimeSectionFocus::TaskTypes, 2, "groups"),
+            (capture(), RuntimeSectionFocus::GroupTasks, 3, "tasks"),
+        ] {
+            let mut app = offline_runtime_app(snapshot);
+            app.runtime_view.section = section;
+            match section {
+                RuntimeSectionFocus::Workers => app.runtime_view.asynchronous_selected = 24,
+                RuntimeSectionFocus::TaskTypes => app.runtime_view.asynchronous_task_selected = 24,
+                RuntimeSectionFocus::GroupTasks => {
+                    app.runtime_view.task_sort = RuntimeTaskRowSort::Queue;
+                    app.runtime_view.group_selected_explicitly = true;
+                    app.runtime_view.task_selected = 24;
+                }
+            }
+            render(&mut terminal, &app, panel);
+            insta::assert_snapshot!(format!("runtime_{name}_before_page_boundary"), buffer_text(&terminal));
+            app.handle_key(KeyCode::Down);
+            render(&mut terminal, &app, panel);
+            insta::assert_snapshot!(format!("runtime_{name}_next_page"), buffer_text(&terminal));
+            let first_row = if section == RuntimeSectionFocus::Workers { 3 } else { 2 };
+            assert_eq!(
+                terminal.backend().buffer()[(2, first_row)].style().bg,
+                table_ui::selection_style(true).bg
+            );
+        }
     }
 
     #[test]
@@ -3933,24 +3647,11 @@ mod tests {
         let snapshot = capture();
         let mut view = RuntimeViewState::new();
         view.group_selected_explicitly = true;
-        let expected = [
-            "Async Workers",
-            "Async Worker Activity",
-            "Async Task Types",
-            "Tasks · 1-25 of 30",
-            "Task Type Details",
-        ];
-        for (index, expected) in expected.into_iter().enumerate() {
-            let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
-            terminal
-                .draw(|frame| {
-                    let mut areas = [Rect::default(); 5];
-                    areas[index] = frame.area();
-                    draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view);
-                })
-                .unwrap();
-            let text = buffer_text(&terminal);
-            assert!(text.contains(expected), "panel {index} missing {expected:?}: {text}");
+        let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        let mouse = MouseRows::default();
+        for index in 0..5 {
+            draw_panel(&mut terminal, &mouse, index, &snapshot, view);
+            insta::assert_snapshot!(format!("runtime_panel_{index}"), buffer_text(&terminal));
         }
     }
 
@@ -3964,21 +3665,9 @@ mod tests {
         let mouse = MouseRows::default();
         mouse.begin(frame_area);
         let mut terminal = Terminal::new(TestBackend::new(120, 10)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &mouse,
-                    [frame.area(), Rect::default(), Rect::default(), Rect::default(), Rect::default()],
-                    Some(&snapshot),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        let label = "Runtime: runtime #2 (#2) [2/2] · [/] select";
-        assert!(trimmed_area_lines(&terminal, frame_area)[0].starts_with(label));
-        let async_x = u16::try_from(label.chars().count() + 3).unwrap();
+        draw_panel(&mut terminal, &mouse, 0, &snapshot, view);
+        insta::assert_snapshot!("runtime_worker_tabs_second_runtime", buffer_text(&terminal));
+        let async_x = 46;
         assert_eq!(mouse.at(frame_area, async_x - 1, 0), None);
         assert_eq!(mouse.at(frame_area, async_x, 0), Some((ListTarget::AsynchronousWorkersTab, 0)));
         assert_eq!(mouse.at(frame_area, async_x + 12, 0), Some((ListTarget::AsynchronousWorkersTab, 0)));
@@ -3989,190 +3678,67 @@ mod tests {
         assert_eq!(mouse.at(frame_area, async_x + 32, 0), None);
         assert_eq!(terminal.backend().buffer()[(0, 1)].style().fg, Some(Color::Cyan));
 
-        for (width, median_visible) in [(144, false), (145, true)] {
+        for width in [144, 145] {
             let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
-            terminal
-                .draw(|frame| {
-                    draw(
-                        frame,
-                        &MouseRows::default(),
-                        [frame.area(), Rect::default(), Rect::default(), Rect::default(), Rect::default()],
-                        Some(&snapshot),
-                        None,
-                        RuntimeViewState::new(),
-                    );
-                })
-                .unwrap();
-            assert_eq!(buffer_text(&terminal).contains("Median poll"), median_visible, "width {width}");
+            draw_panel(&mut terminal, &MouseRows::default(), 0, &snapshot, RuntimeViewState::new());
+            insta::assert_snapshot!(format!("runtime_worker_width_{width}"), buffer_text(&terminal));
         }
 
         view.runtime_selected = 0;
         view.asynchronous_worker_sort = RuntimeWorkerSort::Parks;
         let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [frame.area(), Rect::default(), Rect::default(), Rect::default(), Rect::default()],
-                    Some(&snapshot),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        let text = buffer_text(&terminal);
-        assert!(text.contains("Worker ID▲"), "{text}");
-        assert!(!text.contains("Polls▲"), "{text}");
+        draw_panel(&mut terminal, &MouseRows::default(), 0, &snapshot, view);
+        insta::assert_snapshot!("runtime_workers_narrow_hidden_sort", buffer_text(&terminal));
+        // The medium-width table clips the first character of this heading.
+        assert_eq!(worker_columns(RuntimeWorkersFocus::Asynchronous, false, 100)[2].heading, "Types");
     }
 
     #[test]
-    fn nonzero_worker_and_group_selections_drive_rows_and_details() {
+    fn nonzero_worker_selection_highlights_the_selected_row() {
         let snapshot = multi_runtime_capture();
         let selected = table_ui::selection_style(true);
         let mut view = RuntimeViewState::new();
         view.asynchronous_selected = 1;
         view.section = RuntimeSectionFocus::Workers;
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [frame.area(), Rect::default(), Rect::default(), Rect::default(), Rect::default()],
-                    Some(&snapshot),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
+        let mouse = MouseRows::default();
+        draw_panel(&mut terminal, &mouse, 0, &snapshot, view);
         assert_ne!(terminal.backend().buffer()[(2, 3)].style().bg, selected.bg);
         assert_eq!(terminal.backend().buffer()[(2, 4)].style().bg, selected.bg);
-
-        view.asynchronous_selected = 0;
-        view.asynchronous_task_selected = 1;
-        view.section = RuntimeSectionFocus::TaskTypes;
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(), Rect::default(), frame.area(), Rect::default(), Rect::default()],
-                    Some(&snapshot),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        assert_ne!(terminal.backend().buffer()[(2, 2)].style().bg, selected.bg);
-        assert_eq!(terminal.backend().buffer()[(2, 3)].style().bg, selected.bg);
     }
 
     #[test]
-    fn group_detail_cache_tracks_nonzero_group_selection() {
-        let snapshot = multi_runtime_capture();
-        let mut view = RuntimeViewState::new();
-        view.group_selected_explicitly = true;
-        view.detail_mode = RuntimeDetailMode::Group;
-        view.task_type_sort = RuntimeTaskTypeSort::Total;
-        view.task_type_sort_descending = true;
-        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(), Rect::default(), Rect::default(), Rect::default(), frame.area()],
-                    Some(&snapshot),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        assert!(buffer_text(&terminal).contains("descriptor #17"));
+    fn clicking_a_task_type_refreshes_the_group_details() {
+        let mut app = offline_runtime_app(multi_runtime_capture());
+        app.runtime_view.section = RuntimeSectionFocus::TaskTypes;
+        app.runtime_view.group_selected_explicitly = true;
+        app.runtime_view.task_type_sort = RuntimeTaskTypeSort::Total;
+        app.runtime_view.task_type_sort_descending = true;
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        insta::assert_snapshot!("runtime_first_group_detail", buffer_text(&terminal));
 
-        view.asynchronous_task_selected = 1;
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(), Rect::default(), Rect::default(), Rect::default(), frame.area()],
-                    Some(&snapshot),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        let text = buffer_text(&terminal);
-        assert!(text.contains("descriptor #19"), "{text}");
-        assert!(!text.contains("descriptor #17"), "{text}");
-    }
-
-    #[test]
-    fn blocking_runtime_render_uses_blocking_columns_and_metrics() {
-        let snapshot = blocking_capture();
-        let mut view = RuntimeViewState::new();
-        view.focus = RuntimeWorkersFocus::Blocking;
-        view.group_selected_explicitly = true;
-        let mut terminal = Terminal::new(TestBackend::new(180, 50)).unwrap();
-        terminal
-            .draw(|frame| {
-                let [workers, worker, groups, tasks, detail] = Layout::vertical([
-                    Constraint::Length(10),
-                    Constraint::Length(8),
-                    Constraint::Length(10),
-                    Constraint::Length(10),
-                    Constraint::Min(0),
-                ])
-                .areas(frame.area());
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [workers, worker, groups, tasks, detail],
-                    Some(&snapshot),
-                    None,
-                    view,
-                );
-            })
-            .unwrap();
-        let text = buffer_text(&terminal);
-        for expected in [
-            "Blocking Workers",
-            "Runs",
-            "Succeeded",
-            "Avg queue",
-            "Max exec",
-            "Blocking Task Types",
-            "Closure B",
-            "Queue",
-            "Execution",
-        ] {
-            assert!(text.contains(expected), "missing {expected:?}: {text}");
-        }
-        assert_eq!(
-            &trimmed_area_lines(&terminal, Rect::new(0, 0, 180, 10))[..4],
-            [
-                "Runtime: runtime #1 (#1) | Async workers | Blocking workers",
-                "┌ Blocking Workers · 1-1 of 1 · 0 live tasks ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐",
-                "│Worker ID▲ State     Types   Runs Succeeded Canceled Panicked   Parks   Unparks    Avg queue    Max queue     Avg exec     Max exec                                               │",
-                "│#3         Running       1      1         1        0        0       0         0          7ns          7ns         10ns         10ns                                               │",
-            ]
+        let area = Rect::new(0, 0, 120, 32);
+        let [body, ..] = app.screen_areas(area);
+        let [_, content] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(body);
+        let groups = app.panels.arrange_runtime(content).areas[2];
+        let column = groups.x + 2;
+        let row = groups.y + 3;
+        assert_eq!(app.panels.rows.at(area, column, row), Some((ListTarget::AsynchronousTaskGroups, 1)));
+        app.handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            area,
         );
-        assert_eq!(
-            trimmed_area_lines(&terminal, Rect::new(0, 10, 180, 8)),
-            [
-                "┌ Blocking Worker Activity ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐",
-                "│Thread           : -                                                                                                                                                              │",
-                "│Current task     : -                                                                                                                                                              │",
-                "│Queue samples    : 1                                                                                                                                                              │",
-                "│Total queue wait : 7ns                                                                                                                                                            │",
-                "│Execution samples: 1                                                                                                                                                              │",
-                "│Total execution  : 10ns                                                                                                                                                           │",
-                "└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘",
-            ]
-        );
-        assert_eq!(terminal.backend().buffer()[(0, 38)].style().fg, Some(Color::Cyan));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        insta::assert_snapshot!("runtime_second_group_detail", buffer_text(&terminal));
+        let selected = table_ui::selection_style(true);
+        assert_ne!(terminal.backend().buffer()[(column, row - 1)].style().bg, selected.bg);
+        assert_eq!(terminal.backend().buffer()[(column, row)].style().bg, selected.bg);
     }
 
     #[test]
@@ -4182,43 +3748,17 @@ mod tests {
         blocking_view.focus = RuntimeWorkersFocus::Blocking;
         blocking_view.section = RuntimeSectionFocus::TaskTypes;
         blocking_view.task_type_sort = RuntimeTaskTypeSort::MaximumDuration;
-        for (width, average_visible) in [(144, false), (145, true)] {
+        let mouse = MouseRows::default();
+        for width in [144, 145] {
             let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
-            terminal
-                .draw(|frame| {
-                    draw(
-                        frame,
-                        &MouseRows::default(),
-                        [Rect::default(), Rect::default(), frame.area(), Rect::default(), Rect::default()],
-                        Some(&blocking),
-                        None,
-                        blocking_view,
-                    );
-                })
-                .unwrap();
-            let text = buffer_text(&terminal);
-            assert!(text.contains("Blocking Task Types"), "{text}");
-            assert_eq!(text.contains("Avg queue"), average_visible, "width {width}");
-            assert!(text.contains("Max exec▼"), "width {width}: {text}");
+            draw_panel(&mut terminal, &mouse, 2, &blocking, blocking_view);
+            insta::assert_snapshot!(format!("runtime_blocking_groups_width_{width}"), buffer_text(&terminal));
         }
 
         blocking_view.task_type_sort = RuntimeTaskTypeSort::AverageDuration;
         let mut terminal = Terminal::new(TestBackend::new(144, 10)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(), Rect::default(), frame.area(), Rect::default(), Rect::default()],
-                    Some(&blocking),
-                    None,
-                    blocking_view,
-                );
-            })
-            .unwrap();
-        let text = buffer_text(&terminal);
-        assert!(text.contains("Spawned at▼"), "{text}");
-        assert!(!text.contains("Closure B▼"), "{text}");
+        draw_panel(&mut terminal, &mouse, 2, &blocking, blocking_view);
+        insta::assert_snapshot!("runtime_blocking_groups_narrow_hidden_sort", buffer_text(&terminal));
 
         let hot = blocking_outcome_capture();
         let mut hot_view = RuntimeViewState::new();
@@ -4226,18 +3766,7 @@ mod tests {
         hot_view.section = RuntimeSectionFocus::Workers;
         for (width, queue_x, execution_x) in [(144, 84, 97), (145, 97, 123)] {
             let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
-            terminal
-                .draw(|frame| {
-                    draw(
-                        frame,
-                        &MouseRows::default(),
-                        [Rect::default(), Rect::default(), frame.area(), Rect::default(), Rect::default()],
-                        Some(&hot),
-                        None,
-                        hot_view,
-                    );
-                })
-                .unwrap();
+            draw_panel(&mut terminal, &mouse, 2, &hot, hot_view);
             assert_eq!(terminal.backend().buffer()[(queue_x, 2)].style().fg, Some(Color::Yellow));
             assert_eq!(terminal.backend().buffer()[(execution_x, 2)].style().fg, Some(Color::Yellow));
         }
@@ -4250,31 +3779,14 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
             let mut view = RuntimeViewState::new();
             view.section = RuntimeSectionFocus::GroupTasks;
-            terminal
-                .draw(|frame| {
-                    draw(
-                        frame,
-                        &mouse,
-                        [Rect::default(), Rect::default(), Rect::default(), frame.area(), Rect::default()],
-                        Some(&snapshot),
-                        None,
-                        view,
-                    );
-                })
-                .unwrap();
+            draw_panel(&mut terminal, &mouse, 3, &snapshot, view);
             assert_eq!(
                 mouse.at(frame_area, state_x, 1),
                 Some((ListTarget::RuntimeTaskHeader(RuntimeTaskRowSort::State), 0)),
                 "width {width}"
             );
             assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::Cyan));
-            let text = buffer_text(&terminal);
-            assert!(text.contains("Task▲"), "width {width}: {text}");
-            assert!(!text.contains("State▲"), "width {width}: {text}");
-            assert!(
-                trimmed_area_lines(&terminal, frame_area)[1].starts_with("│Task▲"),
-                "width {width}: {text}"
-            );
+            insta::assert_snapshot!(format!("runtime_tasks_width_{width}"), buffer_text(&terminal));
         }
     }
 

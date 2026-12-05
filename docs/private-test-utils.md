@@ -46,17 +46,17 @@ Split the crate in two and point both edges at the lower half:
               │        │ features = ["private-test-util"]
               v        v
        fetch_winhttp_impl                 the implementation, plus the
-       (impl + `pub mod testing`)         fixtures behind the feature
+       (impl + `pub mod testing`)         fixtures in test or feature builds
 ```
 
 Both arrows point the same way, so there is no cycle. The tests, benchmarks and
 examples stay in the facade, beside the API they exercise, and reach the
 fixtures through the implementation crate.
 
-Cargo's resolver activates a dev-dependency's features **only when
-dev-dependencies are built**. A consumer running `cargo build` gets
-`fetch_winhttp_impl` without `private-test-util`; `cargo test`, `cargo bench`
-and `cargo run --example` in this workspace get it with.
+Cargo's resolver activates a dev-dependency's features only when it builds
+dev-dependencies. A consumer that runs `cargo build` gets `fetch_winhttp_impl`
+without `private-test-util`. This workspace enables the feature for `cargo
+test`, `cargo bench`, and `cargo run --example`.
 
 ## Rules
 
@@ -75,12 +75,12 @@ and `cargo run --example` in this workspace get it with.
   supported.
 
 - **Declare the fixture dependencies `optional = true`** and list them in the
-  feature as `dep:name`. They must not be reachable when the feature is off.
-  This is an exception to the workspace "Optional Dependencies in Test Builds"
-  rule: the fixture module is gated on `feature = "private-test-util"` alone
-  (not `cfg(any(test, feature = ...))`), and those optional dependencies are
-  not mirrored as non-optional dev-dependencies of the implementation crate,
-  because the implementation crate's own unit tests do not consume the fixtures.
+  feature as `dep:name`. Consumers must not reach these dependencies when the
+  feature is off. Gate the fixture module with
+  `cfg(any(test, feature = "private-test-util"))`. Also add each fixture
+  dependency to the implementation crate's dev-dependencies. Carry the same
+  dependency features into the dev-dependency. This rule lets the
+  implementation crate compile its fixtures in unit-test builds.
 
 - **Use this split only when the fixtures themselves need the crate under
   test.** If they do not, a `publish = false` fixture package with no reverse
@@ -100,8 +100,9 @@ and `cargo run --example` in this workspace get it with.
 
 The implementation crate is published, so the fixture sources ship inside its
 `.crate` and the fixture dependencies appear in its manifest as optional
-entries. Neither is built by a consumer, and this is the price of keeping the
-facade's public API clean.
+entries. The implementation crate also declares these dependencies for its unit
+tests. Consumers do not build the fixtures or their dependencies unless they
+enable the feature. This arrangement keeps the facade's public API clean.
 
 ## When not to use this
 

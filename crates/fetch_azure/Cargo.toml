@@ -54,11 +54,11 @@ anyspawn_azure = { path = "../anyspawn_azure", features = ["azure-identity"] }
 async-trait = { workspace = true }
 azure_core = { workspace = true }
 azure_identity = { workspace = true }
-azure_storage_blob = { workspace = true }
+azure_storage_blob = { workspace = true, features = ["tokio"] }
 fetch = { path = "../fetch", features = ["test-util", "tokio", "rustls"] }
 futures = { workspace = true, features = ["std"] }
 tick = { path = "../tick", features = ["tokio"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

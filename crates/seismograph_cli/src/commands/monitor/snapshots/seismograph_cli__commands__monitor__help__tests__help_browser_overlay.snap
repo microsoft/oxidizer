@@ -1,0 +1,35 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/help.rs
+expression: buffer_text(&terminal)
+---
+100x30
+┌ Seismograph applications ────────────────────────────────────────────────────────────────────────┐
+┌ F1 Help: Applications ───────────────────────────────────────────────────────────────────────────┐
+│APPLICATIONS                                                                                      │
+│                                                                                                  │
+│  * Application / instance                                                                        │
+│    Discovered application name, with an optional instance name in parentheses.                   │
+│                                                                                                  │
+│  * pid                                                                                           │
+│    Operating-system process ID of the application.                                               │
+│                                                                                                  │
+│  * owner                                                                                         │
+│    Owning Unix UID or Windows user SID. Registries are created automatically. Regular users can  │
+│    connect to their own processes; root/elevated administrators can discover and connect across  │
+│    accessible user registries.                                                                   │
+│                                                                                                  │
+│  * off / on / custom                                                                             │
+│    off: all recorder groups disabled. on: every enabled group has backtraces and sampling 1/1;   │
+│    not necessarily every group is enabled. custom: an enabled group has other settings.          │
+│                                                                                                  │
+│  * Up/Down                                                                                       │
+│    Select an application.                                                                        │
+│                                                                                                  │
+│  * Enter / click row                                                                             │
+│    Connect to the selected application.                                                          │
+│                                                                                                  │
+│  * r                                                                                             │
+│    Refresh discovery; discovery also refreshes automatically.                                    │
+│                                                                                                  │
+└ F1/Esc/q close | Up/Down PgUp/PgDn Home/End | 1-26 / 52 ─────────────────────────────────────────┘
+ F1 help    ↑/↓ select  Enter connect  r refresh  q quit

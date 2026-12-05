@@ -20,7 +20,7 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/allocation_
 
 [dependencies]
 derive_more = { workspace = true, features = ["debug"] }
-pin-project-lite.workspace = true
+pin-project-lite = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true, features = ["filters"] }

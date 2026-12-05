@@ -544,7 +544,7 @@ impl<T: AsRef<str>> FromIterator<T> for LocalLexicon {
 mod tests {
     use super::LocalLexicon;
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     #[test]
     fn deserialize_hints_reserve_entries_but_not_string_bytes() {
         struct EmptyHint;

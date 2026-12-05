@@ -58,6 +58,10 @@ azure_identity = { workspace = true }
 tick = { path = "../tick", features = ["tokio", "test-util"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
+[[test]]
+name = "runtime"
+required-features = ["azure-identity"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true

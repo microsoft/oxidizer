@@ -447,7 +447,7 @@ impl<S: BuildHasher> ThreadedLexiconInner<S> {
 mod tests {
     use super::{NUM_SHARDS, ThreadedLexicon};
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     #[test]
     fn threaded_deserialize_forwards_exact_entry_hint() {
         struct EmptyHint(usize);

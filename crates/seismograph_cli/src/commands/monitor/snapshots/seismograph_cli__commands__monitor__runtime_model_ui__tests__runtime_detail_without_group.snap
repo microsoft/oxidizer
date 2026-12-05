@@ -1,0 +1,13 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
+expression: buffer_text(&standalone)
+---
+80x8
+┌ Task Type Details ───────────────────────────────────────────────────────────┐
+│Select a task type.                                                           │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘

@@ -57602,7 +57602,7 @@ files:
     test: dispatch::tests::x86_feature_detection_matches_compile_time_or_runtime_support
   - package: http_headers_simd
     target: test:vector_lane_boundaries
-    test: case_folding_covers_every_byte_in_vector_and_overlapping_tail_lanes
+    test: case_folding_matches_oracle_at_vector_and_overlapping_tail_lanes
   - package: http_headers_simd
     target: test:scanner_boundaries
     test: range_numeric_order_offsets_and_padding
@@ -200897,7 +200897,7 @@ generalized:
     test: scanner_boundary_regression_seeds
   - package: http_headers_simd
     target: test:vector_lane_boundaries
-    test: case_folding_covers_every_byte_in_vector_and_overlapping_tail_lanes
+    test: case_folding_matches_oracle_at_vector_and_overlapping_tail_lanes
   - package: http_headers_simd
     target: test:scanner_boundaries
     test: range_payload_occupies_every_mask_lane

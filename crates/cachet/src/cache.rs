@@ -866,7 +866,7 @@ where
     }
 }
 
-#[cfg(feature = "service")]
+#[cfg(any(test, feature = "service"))]
 impl<K, V> layered::Service<cachet_service::CacheOperation<K, V>> for Cache<K, V>
 where
     K: Clone + Eq + Hash + Send + Sync + 'static,

@@ -238,7 +238,7 @@ impl From<PathAndQuery> for Uri {
 /// a template placeholder. Only a [`Deserialize`](serde::Deserialize) impl is
 /// provided: [`PathAndQuery`] is privacy-classified and intentionally has no
 /// plain [`Display`](std::fmt::Display)/[`Serialize`](serde::Serialize).
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de> serde::Deserialize<'de> for PathAndQuery {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
@@ -442,7 +442,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod serde_tests {
     use super::PathAndQuery;
 

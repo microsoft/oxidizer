@@ -1,0 +1,13 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: text
+---
+40x8
+┌──────────────────────────────────────┐
+│operation detail operation detail     │
+│operation detail operation detail     │
+│operation detail operation detail     │
+│operation detail operation detail     │
+│operation detail operation detail     │
+│application::last_frame               │
+└──────────────────────────────────────┘

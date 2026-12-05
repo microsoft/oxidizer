@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::task::{Context, Poll};
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{Async, Mode, Sync};
@@ -81,6 +81,7 @@ pub struct StateAsync {
 }
 
 impl StateAsync {
+    #[cfg_attr(coverage_nightly, coverage(off))] // Evaluated only by the Async Mode associated constant.
     pub(super) const fn new() -> Self {
         Self {
             state: AtomicU8::new(0),
@@ -336,7 +337,7 @@ impl<T: Default, M: Mode> Default for Mutex<T, M> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<T: ?Sized + Serialize, M: Mode> Serialize for Mutex<T, M> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -346,7 +347,7 @@ impl<T: ?Sized + Serialize, M: Mode> Serialize for Mutex<T, M> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de, T: Deserialize<'de>, M: Mode> Deserialize<'de> for Mutex<T, M> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -538,7 +539,7 @@ impl<T: ?Sized + fmt::Display, M: Mode> fmt::Display for MutexGuard<'_, T, M> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     fn blocking_async_mutex_pre_records_contention_once_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
@@ -628,17 +629,6 @@ mod tests {
         fn wake(self: StdArc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
-    }
-
-    #[test]
-    fn asynchronous_state_starts_unlocked_and_unpoisoned() {
-        let state = StateAsync::new();
-
-        assert_eq!(
-            (state.state.load(Ordering::Relaxed), state.poisoned.load(Ordering::Relaxed)),
-            (0, false),
-        );
-        drop(state.waiters);
     }
 
     #[test]

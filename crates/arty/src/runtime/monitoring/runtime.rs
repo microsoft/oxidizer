@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 
 use seismograph::monitor::Monitor;
-use seismograph_runtime::Runtime;
+use seismograph_runtime::{Runtime, WorkerMetadata, WorkerRole};
 
 use crate::runtime::Error;
 use crate::runtime::config::RuntimeConfig;
@@ -18,6 +18,7 @@ thread_local! {
 pub(crate) struct Monitoring {
     monitor: Mutex<Option<Monitor>>,
     runtime: Runtime,
+    late_workers: LateWorkers,
 }
 
 impl Monitoring {
@@ -45,6 +46,7 @@ impl Monitoring {
         };
         Ok(Self {
             monitor: Mutex::new(monitor),
+            late_workers: LateWorkers::open(runtime.clone()),
             runtime,
         })
     }
@@ -53,7 +55,14 @@ impl Monitoring {
         &self.runtime
     }
 
+    /// Returns the gate through which workers register after the runtime started.
+    pub(crate) fn late_workers(&self) -> &LateWorkers {
+        &self.late_workers
+    }
+
     pub(crate) fn finish(&self) {
+        // A worker that registers after the runtime stopped would panic.
+        self.late_workers.close();
         self.runtime.stop();
         let monitor = self.monitor.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         drop(monitor);
@@ -62,6 +71,7 @@ impl Monitoring {
     pub(crate) fn from_runtime(runtime: Runtime) -> Self {
         Self {
             monitor: Mutex::new(None),
+            late_workers: LateWorkers::open(runtime.clone()),
             runtime,
         }
     }
@@ -84,25 +94,65 @@ impl Monitoring {
     }
 }
 
+/// Registers the monitoring workers of blocking threads that start after the runtime started.
+///
+/// The threads of a blocking pool start on demand. Runtime monitoring closes this gate before it
+/// stops the runtime, because registering a worker with a stopped runtime panics.
+#[derive(Clone, Debug)]
+pub(crate) struct LateWorkers {
+    runtime: std::sync::Arc<Mutex<Option<Runtime>>>,
+}
+
+impl LateWorkers {
+    /// Returns a gate through which no worker registers, for pools that no runtime monitors.
+    pub(crate) fn closed() -> Self {
+        Self {
+            runtime: std::sync::Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub(crate) fn open(runtime: Runtime) -> Self {
+        Self {
+            runtime: std::sync::Arc::new(Mutex::new(Some(runtime))),
+        }
+    }
+
+    /// Registers the calling thread as a blocking worker, or returns `None` after monitoring stopped.
+    pub(crate) fn register_blocking(&self) -> Option<seismograph_runtime::blocking::Worker> {
+        let runtime = self.lock();
+        Some(runtime.as_ref()?.blocking_worker(WorkerMetadata::new(WorkerRole::Blocking)))
+    }
+
+    /// Returns whether workers can still register.
+    pub(crate) fn is_open(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    fn close(&self) {
+        // Drop the runtime after the lock ends.
+        drop(self.lock().take());
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Runtime>> {
+        // Holders of the lock run no application code.
+        self.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 #[cfg(all(test, not(miri)))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::num::NonZeroUsize;
-
     use seismograph_protocol::io::{IoOperation, MonitorIo};
 
     use super::*;
     use crate::runtime::config::RuntimeName;
-    use crate::runtime::policy::{BlockingPoolPolicy, MonitorPolicy, WorkersPolicy};
+    use crate::runtime::policy::MonitorPolicy;
 
     fn config(name: &str) -> RuntimeConfig {
         RuntimeConfig {
             name: RuntimeName::new(name),
-            workers_policy: WorkersPolicy::exactly(1),
-            stack_size: NonZeroUsize::MIN,
-            blocking_pool_policy: BlockingPoolPolicy::shared(),
             monitor_policy: MonitorPolicy::enabled(),
-            hook_registrations: std::sync::Mutex::new(Vec::new()),
+            ..RuntimeConfig::default()
         }
     }
 

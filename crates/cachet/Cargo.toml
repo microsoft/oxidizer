@@ -79,12 +79,12 @@ uniflight = { workspace = true }
 [dev-dependencies]
 alloc_tracker = { workspace = true }
 benchmarking = { path = "../benchmarking" }
-bytesbuf = { path = "../bytesbuf" }
+bytesbuf = { path = "../bytesbuf", features = ["std"] }
 cachet_memory = { path = "../cachet_memory" }
 cachet_service = { path = "../cachet_service" }
 cachet_tier = { path = "../cachet_tier", features = ["test-util"] }
 criterion = { workspace = true }
-ctor = { workspace = true }
+ctor = { workspace = true, features = ["proc_macro"] }
 dashmap = { workspace = true }
 future_assert = { path = "../future_assert" }
 insta = { workspace = true }
@@ -129,6 +129,62 @@ required-features = ["memory", "logs"]
 [[test]]
 name = "no_subscriber"
 required-features = ["memory", "logs", "test-util"]
+
+[[test]]
+name = "builder"
+required-features = ["memory"]
+
+[[test]]
+name = "cache_builders"
+required-features = ["logs"]
+
+[[test]]
+name = "cache_operations"
+required-features = ["seismograph"]
+
+[[test]]
+name = "cache"
+required-features = ["memory", "service", "logs"]
+
+[[test]]
+name = "fallback"
+required-features = ["memory", "logs"]
+
+[[test]]
+name = "future_size"
+required-features = ["memory"]
+
+[[test]]
+name = "request_ids"
+required-features = ["test-util"]
+
+[[test]]
+name = "cache_contracts"
+required-features = ["logs", "service"]
+
+[[test]]
+name = "refresh"
+required-features = ["logs"]
+
+[[test]]
+name = "serialization_contracts"
+required-features = ["serialize"]
+
+[[test]]
+name = "serialize"
+required-features = ["serialize"]
+
+[[test]]
+name = "telemetry"
+required-features = ["logs"]
+
+[[test]]
+name = "transform"
+required-features = ["test-util"]
+
+[[test]]
+name = "wrapper"
+required-features = ["memory"]
 
 [[example]]
 name = "simple"
