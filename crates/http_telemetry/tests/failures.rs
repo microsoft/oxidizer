@@ -76,15 +76,18 @@ fn server_handler_error_reports_error_event_without_status() {
                 logs: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
+                    ("url.path", Value::from("/books/1")),
                     ("error.type", Value::from("validation")),
                     (DURATION, Value::F64(0.0)),
                 ],
                 dimensions: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
@@ -206,17 +209,16 @@ fn client_handler_error_reports_error_event_with_label() {
             "the review has no text".to_owned(),
             Captured {
                 name: CLIENT_ERROR,
-                severity: Some(Severity::Warn),
-                message: Some("HTTP request failed".into()),
+                severity: Some(Severity::Error),
+                message: Some("HTTP client request failed".into()),
                 logs: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
                     ("url.template", Value::from("/books/{book}")),
-                    ("url.path.redacted", Value::from("/books/1")),
+                    ("url.full", Value::from("https://example.com/books/1")),
                     ("error.type", Value::from("validation")),
-                    ("exception.message", Value::from("the review has no text")),
                     (CLIENT_DURATION, Value::F64(0.0)),
                 ],
                 dimensions: vec![
@@ -244,4 +246,38 @@ fn error_labels_with_replaces_the_labels_of_handler_errors() {
     service.execute(common::get()).unwrap_ready().unwrap_err();
 
     assert_eq!(error_type(&capture.single()), (Some("tls".to_owned()), Some("tls".to_owned())));
+}
+
+#[test]
+fn exception_message_is_logged_only_if_enabled() {
+    let messages_of = |enabled: bool| {
+        let (server_sink, server_capture) = common::capture_sink();
+        server(server_sink)
+            .log_exception_messages(enabled)
+            .layer(common::FAILING)
+            .execute(common::get())
+            .unwrap_ready()
+            .unwrap_err();
+        let [attempt, total] = [false, true].map(|report_total_duration| {
+            let (sink, capture) = common::capture_sink();
+            client(sink)
+                .report_total_duration(report_total_duration)
+                .log_exception_messages(enabled)
+                .layer(common::FAILING)
+                .execute(common::get())
+                .unwrap_ready()
+                .unwrap_err();
+            capture.single()
+        });
+        [server_capture.single(), attempt, total].map(|event| (event.name, event.log("exception.message").cloned()))
+    };
+    let message = Some(Value::from("the review has no text"));
+
+    assert_eq!(
+        [messages_of(false), messages_of(true)],
+        [
+            [(ERROR, None), (CLIENT_ERROR, None), (TOTAL_ERROR, None)],
+            [(ERROR, message.clone()), (CLIENT_ERROR, message.clone()), (TOTAL_ERROR, message)],
+        ]
+    );
 }

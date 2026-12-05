@@ -4,6 +4,7 @@
 //! The client side, which produces telemetry about outgoing HTTP requests.
 
 mod events;
+mod full_url;
 mod layer;
 mod request;
 mod response_body;

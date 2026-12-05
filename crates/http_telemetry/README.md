@@ -83,11 +83,16 @@ Each event has the [attributes](#metric-httpserverrequestduration) of the metric
 |-----|----|-----------|--------|--------|
 |`http.server.request.duration`|double|HTTP request duration in seconds.|`0.012`|Always|
 |`http.request.method_original`|string|The method as the client sent it.|`PURGE`|If `http.request.method` is `_OTHER`.|
-|`http.route.parameter.<name>`|string|The value of a [configured route parameter][__link7], percent-encoded as in the request, redacted according to its data class.|`1`|If the request matches a route that has the parameter.|
-|`http.request.header.<name>`|string|The value of a [configured request header][__link8], redacted according to its data class. The values of repeated header lines are joined with `, `, and bytes that are not valid UTF-8 become `�`.|`0f3a9c`|If the request has the header.|
-|`http.response.header.<name>`|string|The value of a [configured response header][__link9], as for a request header.|`120`|If the response has the header.|
-|`http.request.body.content`|string|The start of the request body, up to the [size limit][__link10], as text. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. It holds only the bytes that the handler read, unless the body is in memory. See [Bodies](#bodies).|`{"stars":5}`|If the [request body media types][__link11] cover the `Content-Type` of the request.|
-|`http.response.body.content`|string|The start of the response body, up to the [size limit][__link12], as text. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. Empty for a response without content. See [Bodies](#bodies).|`{"book":"1"}`|If the [response body media types][__link13] cover the `Content-Type` of the response.|
+|`url.path`|string|The path of the request URI, without the query, redacted by the redactor of each processor. If the request matches a route of the [resolver][__link7], the value of each parameter is redacted according to the [configured data class][__link8] of its parameter, else according to [`Uri::DATA_CLASS`][__link9]. The text between the values is written as is if it is the text of the template of the route, else redacted according to `Uri::DATA_CLASS`, as for what the wildcard of `/static/**` matched. If the request matches no route, the whole path is redacted according to `Uri::DATA_CLASS`.|`/books/1`|If the request URI has a path.|
+|`http.route.parameter.<name>`|string|The value of a [configured route parameter][__link10], percent-encoded as in the request, redacted according to its data class.|`1`|If the request matches a route that has the parameter.|
+|`exception.message`|string|The message of the error that the handler or the response body returned.|`the review has no text`|If the handler or the response body returned an error, and the layer was built with [`log_exception_messages(true)`][__link11].|
+|`http.request.header.<name>`|string|The value of a [configured request header][__link12], redacted according to its data class. The values of repeated header lines are joined with `, `, and bytes that are not valid UTF-8 become `�`.|`0f3a9c`|If the request has the header.|
+|`http.response.header.<name>`|string|The value of a [configured response header][__link13], as for a request header.|`120`|If the response has the header.|
+|`http.request.body.content`|string|The start of the request body, up to the [size limit][__link14], as text. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. It holds only the bytes that the handler read, unless the body is in memory. See [Bodies](#bodies).|`{"stars":5}`|If the [request body media types][__link15] cover the `Content-Type` of the request.|
+|`http.response.body.content`|string|The start of the response body, up to the [size limit][__link16], as text. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. Empty for a response without content. See [Bodies](#bodies).|`{"book":"1"}`|If the [response body media types][__link17] cover the `Content-Type` of the response.|
+
+The middleware does not redact `exception.message`, so the logs can contain personal data from
+the message of an error.
 
 ### Server metrics
 
@@ -104,12 +109,13 @@ Its bucket boundaries are 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75,
 |---------|----|-----------|--------|--------|
 |`http.request.method`|string|HTTP request method. `_OTHER` for any method other than `CONNECT`, `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST`, `PUT` and `TRACE`.|`GET`; `POST`; `_OTHER`|Always|
 |`url.scheme`|string|The scheme of the request URI. `_OTHER` for a scheme other than `http` and `https`.|`http`; `https`; `_OTHER`|If the request URI has a scheme.|
+|`network.protocol.name`|string|The protocol of the request.|`http`|Always|
 |`network.protocol.version`|string|Version of the HTTP protocol. `_OTHER` for a version other than 1.0, 1.1, 2 and 3.|`1.1`; `2`|Always|
 |`server.address`|string|Host of the server, from the request URI, else from the `Host` header. An IPv6 address keeps its brackets.|`example.com`; `[2001:db8::1]`|If the request URI or the `Host` header names a host.|
 |`server.port`|int|Port of the server, from the request URI, else 80 for `http` and 443 for `https`. A request URI without a host takes the port from the `Host` header.|`443`; `8080`|If the port is known.|
-|`http.route`|string|The template of the route that the request matches.|`/books/{book}`|If the layer has a [resolver][__link14] and the request matches one of its routes.|
+|`http.route`|string|The template of the route that the request matches.|`/books/{book}`|If the layer has a [resolver][__link18] and the request matches one of its routes.|
 |`http.response.status_code`|int|HTTP response status code.|`200`|If the handler returned a response.|
-|`error.type`|string|Describes a class of error the request ended with. An error of the handler or of the response body gives the labels of the error and its sources, joined with dots: the label of each [`HttpError`][__link15] and the kind of each I/O error. A panic of the handler or of the response body gives `panic`. A request future or a response body that is dropped before its end gives `abandoned`. Else, a status from 500 to 599 gives the status code.|`validation`; `io.connection_refused`; `panic`; `503`; `abandoned`|If the request ended with an error, a panic or a drop, or with a status from 500 to 599.|
+|`error.type`|string|Describes a class of error the request ended with. An error of the handler or of the response body gives the labels of the error and its sources, joined with dots: the label of each [`HttpError`][__link19] and the kind of each I/O error. A panic of the handler or of the response body gives `panic`. A request future or a response body that is dropped before its end gives `abandoned`. Else, a status from 500 to 599 gives the status code.|`validation`; `io.connection_refused`; `panic`; `503`; `abandoned`|If the request ended with an error, a panic or a drop, or with a status from 500 to 599.|
 
 `server.address` and `server.port` come from the request, so a client that sends new host names
 creates new metric series.
@@ -145,7 +151,7 @@ when one of these occurs:
 
 * A poll of the body returns no frame.
 * A poll returns trailers.
-* A poll returns data, and then [`is_end_stream`][__link16] of the body
+* A poll returns data, and then [`is_end_stream`][__link20] of the body
   returns `true`.
 * The server drops the body while `is_end_stream` returns `true`.
 * Over HTTP/1.0 or HTTP/1.1, and without a `Transfer-Encoding` header, the server drops the body
@@ -197,10 +203,10 @@ that the caller read. The duration still ends when the handler returns. An error
 or a drop before its end, does not change the complete event. A response body whose bytes are
 already in memory, or that is at its end, is copied when the handler returns, and the event
 comes then. Methods that read a whole body, such as
-[`HttpBody::into_bytes`][__link17], drop it at its end.
+[`HttpBody::into_bytes`][__link21], drop it at its end.
 
 The middleware copies the bytes of a streamed body into room that it takes from a
-[`GlobalPool`][__link18] when the first bytes arrive. All layers share the pool.
+[`GlobalPool`][__link22] when the first bytes arrive. All layers share the pool.
 The room holds the whole size limit, so a length that the other side declares does not decide how
 much memory the middleware uses. The middleware gives the room back when it drops the buffer. The
 pool keeps the memory that it hands out until the process ends, so it holds room for as many
@@ -209,7 +215,7 @@ bodies as were once logged at the same time.
 ### When the server middleware emits no event
 
 * The URI path of the request matches one of the
-  [`excluded_paths`][__link19]. The request is also left out of both metrics.
+  [`excluded_paths`][__link23]. The request is also left out of both metrics.
 * The request future or the response body is dropped while its thread panics.
 * There is no destination interested in processing the event further.
 
@@ -219,27 +225,29 @@ A client request ends when the handler returns. The middleware does not read the
 If it logs the response body, it wraps the body and emits the complete event when the caller
 drops the body. See [Bodies](#bodies).
 
-In [`fetch`][__link20], a custom pipeline emits request events only if it stacks the layer of
+In [`fetch`][__link24], a custom pipeline emits request events only if it stacks the layer of
 `PipelineContext::telemetry_layer()`.
 
 ### Client events
 
-When a request ends, the middleware emits one of these events to an [`observed::Sink`][__link21], except
+When a request ends, the middleware emits one of these events to an [`observed::Sink`][__link25], except
 in the cases listed under
 [When the client middleware emits no event](#when-the-client-middleware-emits-no-event). A
-layer emits the first three events. With
-[`report_total_duration(true)`][__link22], it emits the three total
+layer emits the events without `total` in their names. With
+[`report_total_duration(true)`][__link26], it emits the total
 events instead, which report a request with all its retries if the layer is outside retries and
 hedging.
 
 |Event|Severity|Message|When|
 |-----|--------|-------|----|
-|`http.client.request.complete`|Debug|`HTTP request completed`|The handler returned a response, with any status. See [Bodies](#bodies) for a logged response body.|
-|`http.client.request.error`|Warn|`HTTP request failed`|The handler returned an error or panicked.|
-|`http.client.request.abandoned`|Warn|`HTTP request abandoned`|The caller dropped the request future before the handler returned.|
-|`http.client.request.total.complete`|Debug|`HTTP request with all its retries completed`|As `http.client.request.complete`, for a request with all its retries.|
-|`http.client.request.total.error`|Warn|`HTTP request with all its retries failed`|As `http.client.request.error`, for a request with all its retries.|
-|`http.client.request.total.abandoned`|Warn|`HTTP request with all its retries abandoned`|As `http.client.request.abandoned`, for a request with all its retries.|
+|`http.client.request.complete`|Info|`HTTP client request completed`|The handler returned a response with a status below 400 or above 599. See [Bodies](#bodies) for a logged response body.|
+|`http.client.request.complete`|Warn|`HTTP client request completed`|The handler returned a response with a status from 400 to 599. See [Bodies](#bodies) for a logged response body.|
+|`http.client.request.error`|Error|`HTTP client request failed`|The handler returned an error or panicked.|
+|`http.client.request.abandoned`|Warn|`HTTP client request abandoned`|The caller dropped the request future before the handler returned.|
+|`http.client.request.total.complete`|Info|`HTTP client request with all its retries completed`|As `http.client.request.complete` at Info, for a request with all its retries.|
+|`http.client.request.total.complete`|Error|`HTTP client request with all its retries completed`|As `http.client.request.complete` at Warn, for a request with all its retries.|
+|`http.client.request.total.error`|Error|`HTTP client request with all its retries failed`|As `http.client.request.error`, for a request with all its retries.|
+|`http.client.request.total.abandoned`|Warn|`HTTP client request with all its retries abandoned`|As `http.client.request.abandoned`, for a request with all its retries.|
 
 Each event has the [attributes](#metric-httpclientrequestduration) of its metric,
 `http.client.request.duration` or `http.client.request.total_duration`, and these fields:
@@ -249,12 +257,12 @@ Each event has the [attributes](#metric-httpclientrequestduration) of its metric
 |`http.client.request.duration`|double|HTTP request duration in seconds.|`0.012`|In the events other than the total events.|
 |`http.client.request.total_duration`|double|HTTP request duration in seconds.|`0.012`|In the total events.|
 |`http.request.method_original`|string|The method of the request.|`PURGE`|If `http.request.method` is `_OTHER`.|
-|`url.path.redacted`|string|The path and the query of the request URI, redacted by the redactor of each processor. Each part of a [templated][__link23] path is redacted according to its data class. A path without a template is redacted as a whole, with the data class [`Uri::DATA_CLASS`][__link24].|`/books/1`|If the request URI has a path.|
-|`exception.message`|string|The message of the error that the handler returned.|`the review has no text`|If the handler returned an error.|
-|`http.request.header.<name>`|string|The value of a [configured request header][__link25], as on the server.|`0f3a9c`|If the request has the header when it reaches the layer.|
-|`http.response.header.<name>`|string|The value of a [configured response header][__link26], as on the server.|`120`|If the handler returned a response with the header.|
-|`http.request.body.content`|string|The start of the request body, as on the server.|`{"stars":5}`|If the [request body media types][__link27] cover the `Content-Type` of the request.|
-|`http.response.body.content`|string|The start of the response body, up to the size limit, as text, as on the server. It holds only the bytes that the caller read before it dropped the body, unless the body is in memory. See [Bodies](#bodies).|`{"book":"1"}`|In the complete events, if the [response body media types][__link28] cover the `Content-Type` of the response.|
+|`url.full`|string|The URI of the request, without the port 80 of `http` and the port 443 of `https`. The scheme, the host, the port and the path of the [base URI][__link27] are written as is. The path and the query after them are redacted by the redactor of each processor. Each part of a [templated][__link28] path is redacted according to its data class. A path without a template is redacted as a whole with its query, according to [`Uri::DATA_CLASS`][__link29].|`https://example.com/api/v1/books/1`|If the request URI has a scheme and a host, or a path. A `CONNECT` request to `example.com:443` has neither.|
+|`exception.message`|string|The message of the error that the handler returned.|`the review has no text`|If the handler returned an error, and the layer was built with [`log_exception_messages(true)`][__link30].|
+|`http.request.header.<name>`|string|The value of a [configured request header][__link31], as on the server.|`0f3a9c`|If the request has the header when it reaches the layer.|
+|`http.response.header.<name>`|string|The value of a [configured response header][__link32], as on the server.|`120`|If the handler returned a response with the header.|
+|`http.request.body.content`|string|The start of the request body, as on the server.|`{"stars":5}`|If the [request body media types][__link33] cover the `Content-Type` of the request.|
+|`http.response.body.content`|string|The start of the response body, up to the size limit, as text, as on the server. It holds only the bytes that the caller read before it dropped the body, unless the body is in memory. See [Bodies](#bodies).|`{"book":"1"}`|In the complete events, if the [response body media types][__link34] cover the `Content-Type` of the response.|
 
 The middleware does not redact `exception.message`, so the logs can contain personal data from
 the message of an error.
@@ -280,15 +288,15 @@ Its bucket boundaries are 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75,
 |`url.scheme`|string|The scheme of the request URI. `_OTHER` if the URI has no scheme.|`http`; `https`; `ftp`; `_OTHER`|Always|
 |`server.address`|string|Host of the request URI. An IPv6 address keeps its brackets.|`example.com`; `[2001:db8::1]`|If the request URI has a host.|
 |`server.port`|int|Port of the request URI, else 80 for `http` and 443 for `https`.|`443`; `8080`|If the request URI has a host, and the port is known.|
-|`url.template`|string|The template of the request URI: the [`UriTemplateLabel`][__link29] of the request, else the label or the template of its [templated][__link30] path, else `unknown`.|`/books/{book}`; `get_book`; `unknown`|Always|
+|`url.template`|string|The template of the request URI: the [`UriTemplateLabel`][__link35] of the request, else the label or the template of its [templated][__link36] path, else `unknown`.|`/books/{book}`; `get_book`; `unknown`|Always|
 |`network.protocol.name`|string|The protocol of the response.|`http`|If the handler returned a response.|
 |`network.protocol.version`|string|Version of the HTTP protocol of the response. `_OTHER` for a version other than 1.0, 1.1, 2 and 3.|`1.1`; `2`|If the handler returned a response.|
 |`http.response.status_code`|int|HTTP response status code.|`200`; `503`|If the handler returned a response.|
-|`error.type`|string|Describes a class of error the request ended with. An error of the handler gives the labels of the error and its sources, joined with dots: the label of each [`HttpError`][__link31] and the kind of each I/O error, unless the layer has [its own function][__link32]. A panic of the handler gives `panic`. A request future that is dropped before the handler returned gives `abandoned`. A status never gives `error.type`.|`validation`; `io.connection_refused`; `panic`; `abandoned`|If the request ended with an error, a panic or a drop.|
+|`error.type`|string|Describes a class of error the request ended with. An error of the handler gives the labels of the error and its sources, joined with dots: the label of each [`HttpError`][__link37] and the kind of each I/O error, unless the layer has [its own function][__link38]. A panic of the handler gives `panic`. A request future that is dropped before the handler returned gives `abandoned`. A status never gives `error.type`.|`validation`; `io.connection_refused`; `panic`; `abandoned`|If the request ended with an error, a panic or a drop.|
 
 The `url.template` of a request whose URI is given as text is `unknown`, because its path has no
-template. To record a template, build the URI from a [templated][__link33] type, or
-add a [`UriTemplateLabel`][__link34] to the extensions of the request.
+template. To record a template, build the URI from a [templated][__link39] type, or
+add a [`UriTemplateLabel`][__link40] to the extensions of the request.
 
 #### Metric: `http.client.request.total_duration`
 
@@ -346,39 +354,45 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbdBTK-jSt0yAbbL1R7UiVWgAbF_qoBdFYh7MbfoleOyVBjhZhZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbJQFpFir4ZEUbfiH17ku95f4bgEPcuGAARb4b6iLpBF_EmL5hZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
  [__link0]: https://crates.io/crates/observed/0.31.0
  [__link1]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry
- [__link10]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link10]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
  [__link11]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
  [__link12]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
  [__link13]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
- [__link14]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_resolver
- [__link15]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=HttpError
- [__link16]: https://docs.rs/http-body/1.1.0/http_body/?search=Body::is_end_stream
- [__link17]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=HttpBody::into_bytes
- [__link18]: https://docs.rs/bytesbuf/0.15.0/bytesbuf/?search=mem::GlobalPool
- [__link19]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::excluded_paths
+ [__link14]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link15]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link16]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link17]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link18]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_resolver
+ [__link19]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=HttpError
  [__link2]: https://docs.rs/layered/0.3.10/layered/?search=Layer
- [__link20]: https://docs.rs/fetch
- [__link21]: https://docs.rs/observed/0.31.0/observed/?search=Sink
- [__link22]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::report_total_duration
- [__link23]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
- [__link24]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri::DATA_CLASS
- [__link25]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
- [__link26]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
- [__link27]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
- [__link28]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
- [__link29]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=UriTemplateLabel
+ [__link20]: https://docs.rs/http-body/1.1.0/http_body/?search=Body::is_end_stream
+ [__link21]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=HttpBody::into_bytes
+ [__link22]: https://docs.rs/bytesbuf/0.15.0/bytesbuf/?search=mem::GlobalPool
+ [__link23]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::excluded_paths
+ [__link24]: https://docs.rs/fetch
+ [__link25]: https://docs.rs/observed/0.31.0/observed/?search=Sink
+ [__link26]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::report_total_duration
+ [__link27]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=BaseUri
+ [__link28]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
+ [__link29]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri::DATA_CLASS
  [__link3]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry::server
- [__link30]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
- [__link31]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=HttpError
- [__link32]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::error_labels_with
- [__link33]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
- [__link34]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=UriTemplateLabel
+ [__link30]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link31]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link32]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link33]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link34]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link35]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=UriTemplateLabel
+ [__link36]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
+ [__link37]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=HttpError
+ [__link38]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::error_labels_with
+ [__link39]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=templated
  [__link4]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry::client
+ [__link40]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=UriTemplateLabel
  [__link5]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::report_total_duration
  [__link6]: https://docs.rs/observed/0.31.0/observed/?search=Sink
- [__link7]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
- [__link8]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
- [__link9]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer
+ [__link7]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_resolver
+ [__link8]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
+ [__link9]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri::DATA_CLASS

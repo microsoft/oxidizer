@@ -164,7 +164,7 @@ fn response_logging_stack() -> Telemetry<Echoing> {
 /// already got one request.
 fn sending_stack() -> Telemetry<Sending> {
     let stack = Telemetry::client(reading_sink(2)).layer(Sending(HttpBodyBuilder::new_fake()));
-    drop(send(&stack, get()));
+    drop(send(&stack, post("application/json", streamed_bytes(1024))));
     stack
 }
 

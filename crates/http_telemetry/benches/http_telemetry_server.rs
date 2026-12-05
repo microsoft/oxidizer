@@ -129,6 +129,14 @@ enum Route<'p> {
     ListBooks,
     #[route(GET, "/books/{book}")]
     GetBook { book: &'p str },
+    #[route(GET, "/shelves/{shelf}/books/{book}/chapters/{chapter}/pages/{page}/lines/{line}")]
+    GetLine {
+        shelf: &'p str,
+        book: &'p str,
+        chapter: &'p str,
+        page: &'p str,
+        line: &'p str,
+    },
 }
 
 /// The server middleware with a resolver for [`Route`], over a sink with two processors that read
@@ -183,6 +191,11 @@ fn long_book() -> HttpRequest {
     Request::get(format!("http://example.com/books/1{}", "0".repeat(128)))
         .body(HttpBodyBuilder::new_fake().empty())
         .expect("the URI is valid")
+}
+
+/// A request for a route with five parameters. `routerama` keeps up to four parameter values without an allocation.
+fn five_parameters() -> HttpRequest {
+    common::get_to("http://example.com/shelves/1/books/1/chapters/1/pages/1/lines/1")
 }
 
 /// The request of [`with_headers`] with three lines of `x-request-id`, so the request side of the event has three
@@ -381,6 +394,7 @@ fn complete_with_runtime_route<S: Borrow<Telemetry<Responding>>>(stack: S, reque
     common::get_to("http://example.com/books/1")
 )]
 #[bench::classified_long(Box::new(routed_stack(Some(PUBLIC), long_book())), long_book())]
+#[bench::classified_five_parameters(Box::new(routed_stack(Some(PUBLIC), five_parameters())), five_parameters())]
 #[bench::erased(
     Box::new(routed_stack(Some(SECRET), common::get_to("http://example.com/books/1"))),
     common::get_to("http://example.com/books/1")
@@ -593,6 +607,7 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
     for (case, class, request) in [
         ("classified", Some(PUBLIC), book),
         ("classified_long", Some(PUBLIC), long_book),
+        ("classified_five_parameters", Some(PUBLIC), five_parameters),
         ("erased", Some(SECRET), book),
         ("unclassified", None, book),
     ] {

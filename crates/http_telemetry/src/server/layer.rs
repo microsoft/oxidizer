@@ -40,6 +40,7 @@ pub struct Server {
     pub(crate) request_body_media_types: MediaTypes,
     pub(crate) response_body_media_types: MediaTypes,
     pub(crate) body_size_limit: usize,
+    pub(crate) log_exception_messages: bool,
 }
 
 impl fmt::Debug for Server {
@@ -67,6 +68,7 @@ impl Telemetry<()> {
                 request_body_media_types: MediaTypes::default(),
                 response_body_media_types: MediaTypes::default(),
                 body_size_limit: DEFAULT_BODY_SIZE_LIMIT,
+                log_exception_messages: false,
             },
         )
     }
@@ -107,8 +109,10 @@ impl TelemetryLayer<Server> {
 
     /// Adds route parameters to log and their data classes for redaction.
     ///
-    /// By default, no route parameter is logged. A layer logs route parameters only if it has a
-    /// [resolver](Self::route_resolver).
+    /// By default, no route parameter is logged in a field of its own, and the value of each route parameter in
+    /// `url.path` is redacted according to [`Uri::DATA_CLASS`](templated_uri::Uri::DATA_CLASS). If the layer has a
+    /// [resolver](Self::route_resolver), each parameter added here is logged in a field of its own. Its value in this
+    /// field and in `url.path` is redacted according to its data class.
     #[must_use]
     pub fn route_parameter_data_classes(mut self, data_classes: impl IntoIterator<Item = (impl Into<String>, impl IntoDataClass)>) -> Self {
         for (name, class) in data_classes {
@@ -174,6 +178,17 @@ impl TelemetryLayer<Server> {
     #[must_use]
     pub fn body_size_limit(mut self, limit: usize) -> Self {
         self.role.body_size_limit = limit.min(MAX_BODY_SIZE_LIMIT);
+        self
+    }
+
+    /// Sets whether the middleware logs the message of each error that the handler or the response body returns, as
+    /// `exception.message`.
+    ///
+    /// The middleware does not redact the message, so the logs can contain personal data from it. The default is
+    /// `false`.
+    #[must_use]
+    pub fn log_exception_messages(mut self, enabled: bool) -> Self {
+        self.role.log_exception_messages = enabled;
         self
     }
 }

@@ -9,21 +9,24 @@
 mod common;
 
 use std::cell::Cell;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
 use common::{
     ABANDONED, ACTIVE, CLIENT_ABANDONED, CLIENT_COMPLETE, CLIENT_DURATION, CLIENT_ERROR, COMPLETE, Capture, Captured, DURATION, Echoing,
-    Probe, Step, TOTAL_ABANDONED, TOTAL_COMPLETE, TOTAL_ERROR, Tenant, client, client_duration, data, duration, poll_frame, scripted,
-    server, sorted, total_duration,
+    PUBLIC, Probe, REQUEST_ID, Step, TOTAL_ABANDONED, TOTAL_COMPLETE, TOTAL_ERROR, Tenant, client, client_duration, data, duration,
+    poll_frame, scripted, server, sorted, total_duration,
 };
 use future_assert::{FutureTestExt, poll_once};
-use http::{Method, StatusCode, Version};
+use http::header::{CONTENT_TYPE, RETRY_AFTER};
+use http::{HeaderValue, Method, StatusCode, Version};
 use http_extensions::{HttpError, HttpRequest, HttpResponse};
 use layered::{Execute, Layer, Service};
 use observed::enrichment::EnrichFnExt;
-use observed::{Severity, Value};
-use tick::ClockControl;
+use observed::{Severity, Sink, SinkId, Value};
+use observed_testing::MockProcessor;
+use tick::{ClockControl, SimpleClock};
 
 #[test]
 fn server_complete_event_reports_method_scheme_status_version_and_duration() {
@@ -50,15 +53,18 @@ fn server_complete_event_reports_method_scheme_status_version_and_duration() {
                 logs: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
+                    ("url.path", Value::from("/books/1")),
                     ("http.response.status_code", Value::I64(200)),
                     (DURATION, Value::F64(0.125)),
                 ],
                 dimensions: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
@@ -93,15 +99,18 @@ fn server_dropped_future_reports_abandoned_without_status() {
             logs: vec![
                 ("http.request.method", Value::from("GET")),
                 ("url.scheme", Value::from("https")),
+                ("network.protocol.name", Value::from("http")),
                 ("network.protocol.version", Value::from("1.1")),
                 ("server.address", Value::from("example.com")),
                 ("server.port", Value::I64(443)),
+                ("url.path", Value::from("/books/1")),
                 ("error.type", Value::from("abandoned")),
                 (DURATION, Value::F64(0.04)),
             ],
             dimensions: vec![
                 ("http.request.method", Value::from("GET")),
                 ("url.scheme", Value::from("https")),
+                ("network.protocol.name", Value::from("http")),
                 ("network.protocol.version", Value::from("1.1")),
                 ("server.address", Value::from("example.com")),
                 ("server.port", Value::I64(443)),
@@ -181,12 +190,15 @@ fn unknown_method_meters_other_and_logs_original() {
                 sorted(&[
                     ("http.request.method", Value::from("_OTHER")),
                     ("http.request.method_original", Value::from("PURGE")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
+                    ("url.path", Value::from("/books/1")),
                     ("http.response.status_code", Value::I64(200)),
                     (DURATION, Value::F64(0.0)),
                 ]),
                 sorted(&[
                     ("http.request.method", Value::from("_OTHER")),
+                    ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("http.response.status_code", Value::I64(200)),
                 ]),
@@ -200,7 +212,7 @@ fn unknown_method_meters_other_and_logs_original() {
                     ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("url.template", Value::from("unknown")),
-                    ("url.path.redacted", Value::from("/books/1")),
+                    ("url.full", Value::from("/books/1")),
                     ("http.response.status_code", Value::I64(200)),
                     (CLIENT_DURATION, Value::F64(0.0)),
                 ]),
@@ -384,8 +396,8 @@ fn client_complete_event_reports_method_status_version_and_duration() {
             StatusCode::SERVICE_UNAVAILABLE,
             Captured {
                 name: CLIENT_COMPLETE,
-                severity: Some(Severity::Debug),
-                message: Some("HTTP request completed".into()),
+                severity: Some(Severity::Warn),
+                message: Some("HTTP client request completed".into()),
                 logs: vec![
                     ("http.request.method", Value::from("GET")),
                     ("url.scheme", Value::from("https")),
@@ -394,7 +406,7 @@ fn client_complete_event_reports_method_status_version_and_duration() {
                     ("server.address", Value::from("example.com")),
                     ("server.port", Value::I64(443)),
                     ("url.template", Value::from("/books/{book}")),
-                    ("url.path.redacted", Value::from("/books/1")),
+                    ("url.full", Value::from("https://example.com/books/1")),
                     ("http.response.status_code", Value::I64(503)),
                     (CLIENT_DURATION, Value::F64(0.125)),
                 ],
@@ -433,14 +445,14 @@ fn client_dropped_future_reports_abandoned_without_status() {
         Captured {
             name: CLIENT_ABANDONED,
             severity: Some(Severity::Warn),
-            message: Some("HTTP request abandoned".into()),
+            message: Some("HTTP client request abandoned".into()),
             logs: vec![
                 ("http.request.method", Value::from("GET")),
                 ("url.scheme", Value::from("https")),
                 ("server.address", Value::from("example.com")),
                 ("server.port", Value::I64(443)),
                 ("url.template", Value::from("/books/{book}")),
-                ("url.path.redacted", Value::from("/books/1")),
+                ("url.full", Value::from("https://example.com/books/1")),
                 ("error.type", Value::from("abandoned")),
                 (CLIENT_DURATION, Value::F64(0.04)),
             ],
@@ -485,44 +497,120 @@ fn report_total_duration_switches_to_total_events() {
             vec![
                 (
                     TOTAL_COMPLETE,
-                    Some(Severity::Debug),
-                    Some("HTTP request with all its retries completed".into()),
+                    Some(Severity::Info),
+                    Some("HTTP client request with all its retries completed".into()),
                     vec![total_duration(0.0)]
                 ),
                 (
                     TOTAL_ERROR,
-                    Some(Severity::Warn),
-                    Some("HTTP request with all its retries failed".into()),
+                    Some(Severity::Error),
+                    Some("HTTP client request with all its retries failed".into()),
                     vec![total_duration(0.0)]
                 ),
                 (
                     TOTAL_ABANDONED,
                     Some(Severity::Warn),
-                    Some("HTTP request with all its retries abandoned".into()),
+                    Some("HTTP client request with all its retries abandoned".into()),
                     vec![total_duration(0.0)]
                 ),
             ],
             vec![
                 (
                     CLIENT_COMPLETE,
-                    Some(Severity::Debug),
-                    Some("HTTP request completed".into()),
+                    Some(Severity::Info),
+                    Some("HTTP client request completed".into()),
                     vec![client_duration(0.0)]
                 ),
                 (
                     CLIENT_ERROR,
-                    Some(Severity::Warn),
-                    Some("HTTP request failed".into()),
+                    Some(Severity::Error),
+                    Some("HTTP client request failed".into()),
                     vec![client_duration(0.0)]
                 ),
                 (
                     CLIENT_ABANDONED,
                     Some(Severity::Warn),
-                    Some("HTTP request abandoned".into()),
+                    Some("HTTP client request abandoned".into()),
                     vec![client_duration(0.0)]
                 ),
             ],
         ]
+    );
+}
+
+#[test]
+fn client_complete_severity_but_not_fields_depends_on_status() {
+    let event_of = |report_total_duration: bool, code: u16| {
+        let (sink, capture) = common::capture_sink();
+        let service = client(sink)
+            .report_total_duration(report_total_duration)
+            .dimension("region", "west")
+            .request_header_data_classes([(REQUEST_ID, PUBLIC)])
+            .response_header_data_classes([(RETRY_AFTER, PUBLIC)])
+            .request_body_media_types(["application/json"])
+            .unwrap()
+            .response_body_media_types(["application/json"])
+            .unwrap()
+            .layer(Echoing(StatusCode::from_u16(code).unwrap()));
+        let mut request = common::with_headers(HeaderValue::from_static("120")).map(|_| common::in_memory(b"{}"));
+        request
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        common::read_to_end(&service, request);
+        capture.single()
+    };
+    let summary = |event: &Captured| (event.name, event.severity, event.message.clone(), event.measurements.clone());
+    let fields_without_status = |event: &Captured| {
+        [&event.logs, &event.dimensions].map(|fields| {
+            sorted(fields)
+                .into_iter()
+                .filter(|(key, _)| *key != "http.response.status_code")
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    };
+    let complete = |severity| {
+        (
+            CLIENT_COMPLETE,
+            Some(severity),
+            Some("HTTP client request completed".into()),
+            vec![client_duration(0.0)],
+        )
+    };
+    let total = |severity| {
+        (
+            TOTAL_COMPLETE,
+            Some(severity),
+            Some("HTTP client request with all its retries completed".into()),
+            vec![total_duration(0.0)],
+        )
+    };
+    let codes = [399, 400, 599, 600];
+    let events = [false, true].map(|report_total_duration| codes.map(|code| event_of(report_total_duration, code)));
+
+    assert_eq!(
+        events.each_ref().map(|events| events.each_ref().map(summary)),
+        [
+            [
+                complete(Severity::Info),
+                complete(Severity::Warn),
+                complete(Severity::Warn),
+                complete(Severity::Info)
+            ],
+            [
+                total(Severity::Info),
+                total(Severity::Error),
+                total(Severity::Error),
+                total(Severity::Info)
+            ],
+        ]
+    );
+    // Except the status code, the events of one setting have the fields of the event for the status 399.
+    assert_eq!(
+        events.each_ref().map(|events| events.each_ref().map(fields_without_status)),
+        events
+            .each_ref()
+            .map(|events| events.each_ref().map(|_| fields_without_status(&events[0])))
     );
 }
 
@@ -536,6 +624,29 @@ fn processor_interested_only_in_total_events_receives_them() {
     service.execute(common::get()).unwrap_ready().unwrap();
 
     assert_eq!(capture.names(), vec![TOTAL_COMPLETE]);
+}
+
+#[test]
+fn processor_interested_only_in_complete_events_at_warn_or_above_receives_them() {
+    let names_of = |report_total_duration: bool| {
+        let processor = MockProcessor::with_filter(|description| {
+            matches!(description.name(), CLIENT_COMPLETE | TOTAL_COMPLETE)
+                && description.log().is_some_and(|log| log.severity() >= Severity::Warn)
+        });
+        let sink = Sink::builder(SinkId::new("warn"))
+            .clock(SimpleClock::new_frozen())
+            .processors(vec![Arc::new(processor.clone())])
+            .build();
+        client(sink)
+            .report_total_duration(report_total_duration)
+            .layer(common::responding(StatusCode::SERVICE_UNAVAILABLE))
+            .execute(common::get())
+            .unwrap_ready()
+            .unwrap();
+        processor.events().iter().map(|event| event.name().to_owned()).collect::<Vec<_>>()
+    };
+
+    assert_eq!([names_of(false), names_of(true)], [vec![CLIENT_COMPLETE], vec![TOTAL_COMPLETE]]);
 }
 
 #[test]
