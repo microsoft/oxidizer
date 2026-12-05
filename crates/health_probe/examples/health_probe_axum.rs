@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::routing::get_service;
 use health::Aggregator;
-use health_probe::http::readiness_tower;
+use health_probe::http::readiness_tower::Builder;
 use observed::Sink;
 use tokio::net::TcpListener;
 
@@ -22,7 +22,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Create components and retain their publishers in application state.
 
-    let app = Router::new().route("/health/ready", get_service(readiness_tower::service(monitor)));
+    let readiness = Builder::new(monitor).build();
+    let app = Router::new().route("/health/ready", get_service(readiness));
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     println!("listening on http://{}", listener.local_addr()?);
