@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 
-use crate::runtime::monitoring::{LateWorkers, PoolMonitoring};
 use crate::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
 
 /// The thread pool of a runtime, shared by everything that reaches the pool.
@@ -16,53 +15,16 @@ use crate::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, Threa
 /// After the release, the pool cancels new tasks and gives workers none.
 pub(crate) struct SharedPool {
     pool: ArcSwapOption<Registered>,
-    context: Arc<PoolContext>,
 }
 
 /// Sized storage for the trait object, as `ArcSwapOption` requires.
 struct Registered(Box<dyn Pool>);
 
-/// What the functions of an application pool need while they run.
-#[derive(Debug)]
-pub(crate) struct PoolContext {
-    monitoring: PoolMonitoring,
-}
-
-impl PoolContext {
-    pub(crate) const fn monitoring(&self) -> &PoolMonitoring {
-        &self.monitoring
-    }
-}
-
 impl SharedPool {
     pub(crate) fn new(pool: Box<dyn Pool>) -> Self {
-        let context = PoolContext {
-            monitoring: PoolMonitoring::default(),
-        };
         Self {
             pool: ArcSwapOption::from_pointee(Registered(pool)),
-            context: Arc::new(context),
         }
-    }
-
-    /// Creates a pool without a pool, as after a release. For dispatchers that tests create directly.
-    #[cfg(test)]
-    pub(crate) fn released() -> Self {
-        Self {
-            pool: ArcSwapOption::empty(),
-            context: Arc::new(PoolContext {
-                monitoring: PoolMonitoring::default(),
-            }),
-        }
-    }
-
-    pub(crate) const fn context(&self) -> &Arc<PoolContext> {
-        &self.context
-    }
-
-    /// Records the pool's functions, and the threads that run them, in runtime monitoring.
-    pub(crate) fn enable_monitoring(&self, late_workers: LateWorkers) {
-        self.context.monitoring.enable(late_workers);
     }
 
     /// Starts the pool's async workers. The runtime calls this once, before it returns from `build`.
@@ -131,7 +93,6 @@ impl std::fmt::Debug for SharedPool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SharedPool")
             .field("released", &self.pool.load().is_none())
-            .field("context", &self.context)
             .finish_non_exhaustive()
     }
 }

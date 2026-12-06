@@ -15,7 +15,6 @@ use thread_aware::ThreadAware;
 use crate::runtime::dispatch::{DispatcherCore, WorkerRef};
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::Shutdown;
-use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
 use crate::task::handle::JoinHandle;
@@ -55,8 +54,12 @@ impl DispatcherClient {
         self.core.workers()
     }
 
-    pub(crate) fn runtime_blocking_worker(&self) -> Arc<Worker> {
-        self.core.runtime_blocking_worker()
+    pub(crate) fn spawn_blocking<F, R>(&self, body: F, identity: TaskIdentity, worker: Option<thread_aware::Thread>) -> JoinHandle<R>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        self.core.spawn_blocking(body, identity, worker)
     }
 
     pub(crate) fn owns(&self, thread: &thread_aware::Thread) -> bool {
@@ -147,7 +150,7 @@ mod tests {
 
     use super::*;
     use crate::runtime::dispatch::test_threads;
-    use crate::runtime::testing::{blocking_worker, worker_endpoint};
+    use crate::runtime::testing::worker_endpoint;
     use crate::task::scheduler::Scheduler;
 
     #[test]
@@ -155,7 +158,7 @@ mod tests {
         use arty_io_host::IoRuntime;
 
         use crate::io::Io;
-        use crate::runtime::worker::asynchronous::{SystemCommand, command_channel};
+        use crate::runtime::worker::{SystemCommand, command_channel};
 
         struct Options(std::sync::Arc<std::sync::atomic::AtomicUsize>);
         impl Clone for Options {
@@ -184,7 +187,7 @@ mod tests {
 
         let thread = test_threads(1).remove(0);
         let (tx, rx) = command_channel();
-        let endpoint = worker_endpoint(tx, Waker::noop().clone(), thread.clone(), blocking_worker(Shutdown::default()));
+        let endpoint = worker_endpoint(tx, Waker::noop().clone(), thread.clone());
         let shutdown = Shutdown::default();
         let dispatcher = DispatcherClient::new(DispatcherCore::new(
             nonempty::NonEmpty::new(endpoint),
@@ -212,13 +215,8 @@ mod tests {
 
     #[test]
     fn clients_observe_the_shared_shutdown_state() {
-        let (commands, _command_rx) = crate::runtime::worker::asynchronous::command_channel();
-        let worker = worker_endpoint(
-            commands,
-            Waker::noop().clone(),
-            test_threads(1).pop().unwrap(),
-            blocking_worker(Shutdown::default()),
-        );
+        let (commands, _command_rx) = crate::runtime::worker::command_channel();
+        let worker = worker_endpoint(commands, Waker::noop().clone(), test_threads(1).pop().unwrap());
         let client = DispatcherClient::new(DispatcherCore::new(
             nonempty::NonEmpty::new(worker),
             Shutdown::default(),
@@ -236,24 +234,14 @@ mod tests {
     #[test]
     fn private_context_and_scheduler_relocation_preserve_clone_and_worker_bindings() {
         use crate::io::Io;
-        use crate::runtime::worker::asynchronous::{SpawnCommand, command_channel};
+        use crate::runtime::worker::{SpawnCommand, command_channel};
 
         let threads = test_threads(2);
         let (first_tx, first_rx) = command_channel();
         let (second_tx, second_rx) = command_channel();
         let endpoints = nonempty::NonEmpty::from_vec(vec![
-            worker_endpoint(
-                first_tx,
-                Waker::noop().clone(),
-                threads[0].clone(),
-                blocking_worker(Shutdown::default()),
-            ),
-            worker_endpoint(
-                second_tx,
-                Waker::noop().clone(),
-                threads[1].clone(),
-                blocking_worker(Shutdown::default()),
-            ),
+            worker_endpoint(first_tx, Waker::noop().clone(), threads[0].clone()),
+            worker_endpoint(second_tx, Waker::noop().clone(), threads[1].clone()),
         ])
         .unwrap();
         let dispatcher = DispatcherClient::new(DispatcherCore::new(endpoints, Shutdown::default(), Vec::new(), None));
@@ -290,15 +278,14 @@ mod tests {
     #[test]
     fn relocate_updates_task_placement() {
         // Create two workers and observe which one receives each task.
-        let (worker0_tx, worker0_rx) = crate::runtime::worker::asynchronous::command_channel();
-        let (worker1_tx, worker1_rx) = crate::runtime::worker::asynchronous::command_channel();
+        let (worker0_tx, worker0_rx) = crate::runtime::worker::command_channel();
+        let (worker1_tx, worker1_rx) = crate::runtime::worker::command_channel();
         let threads = test_threads(2);
-        let blocking_worker = blocking_worker(Shutdown::default());
 
         let dispatcher = DispatcherCore::new(
             nonempty::NonEmpty::from_vec(vec![
-                worker_endpoint(worker0_tx, Waker::noop().clone(), threads[0].clone(), Arc::clone(&blocking_worker)),
-                worker_endpoint(worker1_tx, Waker::noop().clone(), threads[1].clone(), Arc::clone(&blocking_worker)),
+                worker_endpoint(worker0_tx, Waker::noop().clone(), threads[0].clone()),
+                worker_endpoint(worker1_tx, Waker::noop().clone(), threads[1].clone()),
             ])
             .unwrap(),
             Shutdown::default(),
@@ -327,30 +314,15 @@ mod tests {
     }
 
     #[test]
-    fn relocate_switches_blocking_worker() {
+    fn relocate_switches_bound_worker() {
         let threads = test_threads(2);
-
-        let source_worker = blocking_worker(Shutdown::default());
-        let destination_shutdown = Shutdown::default();
-        let destination_worker = blocking_worker(destination_shutdown.clone());
-        destination_shutdown.begin(ShutdownCause::default());
-        let (source_commands, _source_rx) = crate::runtime::worker::asynchronous::command_channel();
-        let (destination_commands, _destination_rx) = crate::runtime::worker::asynchronous::command_channel();
+        let (source_commands, _source_rx) = crate::runtime::worker::command_channel();
+        let (destination_commands, _destination_rx) = crate::runtime::worker::command_channel();
 
         let dispatcher = DispatcherCore::new(
             nonempty::NonEmpty::from_vec(vec![
-                worker_endpoint(
-                    source_commands,
-                    Waker::noop().clone(),
-                    threads[0].clone(),
-                    Arc::clone(&source_worker),
-                ),
-                worker_endpoint(
-                    destination_commands,
-                    Waker::noop().clone(),
-                    threads[1].clone(),
-                    Arc::clone(&destination_worker),
-                ),
+                worker_endpoint(source_commands, Waker::noop().clone(), threads[0].clone()),
+                worker_endpoint(destination_commands, Waker::noop().clone(), threads[1].clone()),
             ])
             .unwrap(),
             Shutdown::default(),
@@ -359,25 +331,16 @@ mod tests {
         );
 
         let mut scheduler = Scheduler::new(DispatcherClient::new(dispatcher), threads[0].clone());
-
-        let before = (
-            Arc::ptr_eq(scheduler.blocking_worker(), &source_worker),
-            Arc::ptr_eq(scheduler.blocking_worker(), &destination_worker),
-        );
+        assert_eq!(scheduler.worker().thread, threads[0]);
 
         scheduler.relocate(Some(&threads[0]), &threads[1]);
 
-        let after = (
-            Arc::ptr_eq(scheduler.blocking_worker(), &source_worker),
-            Arc::ptr_eq(scheduler.blocking_worker(), &destination_worker),
-        );
-
-        assert_eq!((before, after), ((true, false), (false, true)));
+        assert_eq!(scheduler.worker().thread, threads[1]);
     }
 
     #[test]
     fn relocating_client_methods_forward_to_the_selected_workers() {
-        use crate::runtime::worker::asynchronous::command_channel;
+        use crate::runtime::worker::command_channel;
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
         seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
@@ -385,11 +348,10 @@ mod tests {
         let threads = test_threads(2);
         let (first_tx, first_rx) = command_channel();
         let (second_tx, second_rx) = command_channel();
-        let blocking_worker = blocking_worker(Shutdown::default());
         let client = DispatcherClient::new(DispatcherCore::new(
             nonempty::NonEmpty::from_vec(vec![
-                worker_endpoint(first_tx, Waker::noop().clone(), threads[0].clone(), Arc::clone(&blocking_worker)),
-                worker_endpoint(second_tx, Waker::noop().clone(), threads[1].clone(), blocking_worker),
+                worker_endpoint(first_tx, Waker::noop().clone(), threads[0].clone()),
+                worker_endpoint(second_tx, Waker::noop().clone(), threads[1].clone()),
             ])
             .unwrap(),
             Shutdown::default(),
@@ -446,14 +408,9 @@ mod tests {
 
     fn io(registered: bool) -> crate::io::Io {
         let threads = test_threads(2);
-        let (commands, command_rx) = crate::runtime::worker::asynchronous::command_channel();
+        let (commands, command_rx) = crate::runtime::worker::command_channel();
         drop(command_rx);
-        let worker = worker_endpoint(
-            commands,
-            Waker::noop().clone(),
-            threads[0].clone(),
-            blocking_worker(Shutdown::default()),
-        );
+        let worker = worker_endpoint(commands, Waker::noop().clone(), threads[0].clone());
         let dispatcher = DispatcherClient::new(DispatcherCore::new(
             nonempty::NonEmpty::new(worker),
             Shutdown::default(),

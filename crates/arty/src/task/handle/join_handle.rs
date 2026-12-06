@@ -11,8 +11,7 @@ use thread_aware::{Thread, ThreadAware};
 use super::JoinError;
 use super::channel::Located;
 use crate::runtime::Shutdown;
-use crate::runtime::worker::asynchronous::LocalWorker as AsyncLocalWorker;
-use crate::runtime::worker::blocking::{LocalWorker as BlockingLocalWorker, PoolIdentity};
+use crate::runtime::worker::LocalWorker;
 
 #[cfg(test)]
 mod cancellation_tests {
@@ -99,7 +98,6 @@ where
 {
     #[debug(ignore)]
     state: State<R>,
-    blocking_pool: Option<PoolIdentity>,
 }
 
 enum State<R>
@@ -144,7 +142,6 @@ where
     pub(super) fn new(rx: PooledReceiver<Result<R, JoinError>>, shutdown: Shutdown) -> Self {
         Self {
             state: State::Pending { rx, shutdown },
-            blocking_pool: None,
         }
     }
 
@@ -159,14 +156,12 @@ where
                 shutdown,
                 relocate: R::relocate,
             },
-            blocking_pool: None,
         }
     }
 
     pub(crate) fn shutdown(cause: ShutdownCause) -> Self {
         Self {
             state: State::Error(Some(ImmediateError::Shutdown(cause))),
-            blocking_pool: None,
         }
     }
 
@@ -177,13 +172,7 @@ where
     pub(crate) fn invalid_destination() -> Self {
         Self {
             state: State::Error(Some(ImmediateError::InvalidDestination)),
-            blocking_pool: None,
         }
-    }
-
-    pub(crate) fn blocking_pool(mut self, pool: PoolIdentity) -> Self {
-        self.blocking_pool = Some(pool);
-        self
     }
 
     #[cfg(test)]
@@ -203,13 +192,6 @@ fn disconnected(shutdown: &Shutdown) -> JoinError {
     }
 }
 
-fn assert_not_current_blocking_pool(blocking_pool: Option<&PoolIdentity>) {
-    assert!(
-        !blocking_pool.is_some_and(BlockingLocalWorker::is_current_pool),
-        "blocking JoinHandle cannot be polled while the current blocking pool waits for it"
-    );
-}
-
 impl<R> Future for JoinHandle<R>
 where
     R: Send + 'static,
@@ -218,8 +200,6 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        // #[gamma::skip(call_result.default, reason = "The assertion returns unit; default_after still executes the assertion.")]
-        assert_not_current_blocking_pool(this.blocking_pool.as_ref());
 
         let result = match &mut this.state {
             State::Pending { rx, shutdown } => Pin::new(rx)
@@ -229,7 +209,7 @@ where
                 result
                     .unwrap_or_else(|_| Err(disconnected(shutdown)))
                     .map(|Located { mut value, source }| {
-                        if let Some(destination) = AsyncLocalWorker::current_thread() {
+                        if let Some(destination) = LocalWorker::current_thread() {
                             relocate(&mut value, Some(&source), &destination);
                         }
                         value

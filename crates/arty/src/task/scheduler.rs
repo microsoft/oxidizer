@@ -7,7 +7,7 @@ use seismograph_runtime::TaskIdentity;
 use thread_aware::{Thread, ThreadAware};
 
 use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
-use crate::runtime::worker::asynchronous;
+use crate::runtime::worker::LocalWorker;
 use crate::task::Context;
 use crate::task::handle::JoinHandle;
 
@@ -114,7 +114,7 @@ impl Scheduler {
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        asynchronous::LocalWorker::with_scheduler(|current| {
+        LocalWorker::with_scheduler(|current| {
             let Some(current) = current else {
                 return Err(future_factory);
             };
@@ -272,15 +272,11 @@ impl Scheduler {
         B: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.binding
-            .worker
-            .blocking_worker
-            .spawn_blocking(body, TaskIdentity::from_location(Location::caller()))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn blocking_worker(&self) -> &performables::arc::Arc<crate::runtime::worker::blocking::Worker> {
-        &self.binding.worker.blocking_worker
+        self.dispatcher.spawn_blocking(
+            body,
+            TaskIdentity::from_location(Location::caller()),
+            Some(self.binding.thread.clone()),
+        )
     }
 }
 
@@ -353,8 +349,8 @@ mod tests {
         let registered = runtime
             .scheduler()
             .block_on(async |_| {
-                assert!(asynchronous::LocalWorker::is_current());
-                asynchronous::LocalWorker::has_scheduler_context()
+                assert!(LocalWorker::is_current());
+                LocalWorker::with_scheduler(|current| current.is_some())
             })
             .unwrap();
 
@@ -369,10 +365,7 @@ mod tests {
         impl Drop for DropProbe {
             fn drop(&mut self) {
                 self.0
-                    .send((
-                        !asynchronous::LocalWorker::has_scheduler_context(),
-                        asynchronous::LocalWorker::is_current(),
-                    ))
+                    .send((!LocalWorker::with_scheduler(|current| current.is_some()), LocalWorker::is_current()))
                     .unwrap();
             }
         }

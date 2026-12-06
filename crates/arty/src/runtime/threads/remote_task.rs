@@ -8,7 +8,7 @@ use arty_executor::TaskSet;
 use thread_aware::Owner;
 
 use super::as_blocking_task;
-use crate::runtime::worker::asynchronous::QueuedFactory;
+use crate::runtime::worker::QueuedFactory;
 use crate::task::Context;
 
 /// An async task that the runtime places, before a worker starts it.

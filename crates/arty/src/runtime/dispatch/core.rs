@@ -20,30 +20,23 @@ use thread_aware::{Owner, Thread, ThreadAware, ThreadBuilder};
 use crate::runtime::hook::{HookRegistration, RetainedHooks, TaskObservers, TaskSpawn};
 use crate::runtime::monitoring::Monitoring;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
-use crate::runtime::threads::{RemoteTask, SharedPool, ThreadError, WorkerServices};
-use crate::runtime::worker::asynchronous::{CommandSender, LocalWorker, QueuedFactory, QueuedIoAccess, SpawnCommand, SystemCommand};
-use crate::runtime::worker::blocking::Worker;
+use crate::runtime::threads::{BlockingTask, RemoteTask, SharedPool, ThreadError, WorkerServices};
+use crate::runtime::worker::{CommandSender, LocalWorker, QueuedFactory, QueuedIoAccess, SpawnCommand, SystemCommand};
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{RemoteFutureFactory, SpawnOptions, prepare_remote, prepare_remote_relocating};
+use crate::task::preparation::{RemoteFutureFactory, SpawnOptions, prepare_blocking, prepare_remote, prepare_remote_relocating};
 
 #[derive(Debug)]
 pub(crate) struct WorkerEndpoint {
     pub(crate) commands: CommandSender,
     pub(crate) waker: Waker,
     pub(crate) thread: Thread,
-    pub(crate) blocking_worker: Arc<Worker>,
 }
 
 impl WorkerEndpoint {
-    pub(crate) const fn new(commands: CommandSender, waker: Waker, thread: Thread, blocking_worker: Arc<Worker>) -> Self {
-        Self {
-            commands,
-            waker,
-            thread,
-            blocking_worker,
-        }
+    pub(crate) const fn new(commands: CommandSender, waker: Waker, thread: Thread) -> Self {
+        Self { commands, waker, thread }
     }
 }
 
@@ -94,8 +87,6 @@ pub(crate) struct DispatcherCore {
     remote_results: JoinHandlePool,
     monitoring: Monitoring,
 
-    /// Blocking worker for submissions without an async worker.
-    runtime_blocking: Arc<Worker>,
     #[debug(ignore)]
     services: Option<Mutex<WorkerServices>>,
 
@@ -121,7 +112,7 @@ impl DispatcherCore {
             shutdown,
             hook_registrations,
             monitoring,
-            StdArc::new(SharedPool::released()),
+            crate::runtime::testing::released_pool(),
         )
     }
 
@@ -139,14 +130,12 @@ impl DispatcherCore {
             worker_endpoints.iter().all(|endpoint| endpoint.thread.owner() == &owner),
             "each runtime worker must have the same runtime owner"
         );
-        let runtime_blocking = Arc::clone(&worker_endpoints.first().blocking_worker);
         let core = Self::with_owner(
             owner,
             ThreadBuilder::default(),
             shutdown,
             hook_registrations,
             monitoring,
-            runtime_blocking,
             None,
             pool,
         );
@@ -171,7 +160,6 @@ impl DispatcherCore {
         shutdown: Shutdown,
         hook_registrations: Vec<HookRegistration>,
         monitoring: Option<Monitoring>,
-        runtime_blocking: Arc<Worker>,
         services: WorkerServices,
         pool: StdArc<SharedPool>,
     ) -> Arc<Self> {
@@ -182,23 +170,17 @@ impl DispatcherCore {
             shutdown,
             hook_registrations,
             monitoring,
-            runtime_blocking,
             Some(Mutex::new(services)),
             pool,
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the dispatcher wires the independently owned parts of a runtime"
-    )]
     fn with_owner(
         owner: Owner,
         thread_builder: ThreadBuilder,
         shutdown: Shutdown,
         hook_registrations: Vec<HookRegistration>,
         monitoring: Option<Monitoring>,
-        runtime_blocking: Arc<Worker>,
         services: Option<Mutex<WorkerServices>>,
         pool: StdArc<SharedPool>,
     ) -> Arc<Self> {
@@ -220,7 +202,6 @@ impl DispatcherCore {
             pool,
             remote_results: JoinHandlePool::new(shutdown),
             monitoring: monitoring.unwrap_or_else(Monitoring::disabled),
-            runtime_blocking,
             services,
             // #[gamma::skip(literal.int_increment, tag = "timeout", reason = "December 1 campaign: this mutation exceeded the test timeout")]
             driving: Mutex::new(0),
@@ -332,15 +313,6 @@ impl DispatcherCore {
             // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "December 1 campaign: this mutation exceeded the test timeout")]
             driving = self.idle.wait(driving).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-    }
-
-    /// Releases the blocking pool after shutdown started.
-    ///
-    /// Joins the threads of a built-in pool, or drops a third-party pool.
-    pub(crate) fn shutdown_blocking(&self) {
-        let setup = self.with_services(|services| services.blocking.clone());
-        // Releasing can run application code and wait for threads, so it runs outside the lock.
-        setup.release();
     }
 
     pub(crate) fn monitoring(&self) -> &seismograph_runtime::Runtime {
@@ -589,9 +561,25 @@ impl DispatcherCore {
         self.remote_results.shutdown()
     }
 
-    /// Returns the blocking worker for submissions without an async worker.
-    pub(crate) fn runtime_blocking_worker(&self) -> Arc<Worker> {
-        Arc::clone(&self.runtime_blocking)
+    /// Submits a blocking task to the runtime's thread pool.
+    pub(crate) fn spawn_blocking<F, R>(&self, body: F, identity: TaskIdentity, worker: Option<Thread>) -> JoinHandle<R>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let runtime_shutdown = self.remote_results.shutdown();
+        let mut monitoring = self.monitoring().blocking_task(identity);
+        if let Some(task) = &mut monitoring {
+            task.spawned(|| SpawnOptions::context(size_of::<F>(), LocalWorker::current_task()));
+        }
+        let (task, join_handle) = prepare_blocking(&self.remote_results, body, monitoring);
+        if matches!(runtime_shutdown.state(), ShutdownState::Started) {
+            drop(task);
+            return join_handle;
+        }
+        self.pool
+            .execute_blocking(BlockingTask::new(task, runtime_shutdown.clone(), worker));
+        join_handle
     }
 
     pub(crate) fn spawn_on_worker<FF, F>(&self, worker: &WorkerRef, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
@@ -670,9 +658,8 @@ mod tests {
     use super::*;
     use crate::runtime::dispatch::{DispatcherClient, test_threads};
     use crate::runtime::hook::{HookFn, TaskPanic, WorkerRun, registration};
-    use crate::runtime::testing::blocking_worker;
-    use crate::runtime::threads::{BlockingTask, ThreadRegistry, WorkRequest};
-    use crate::runtime::worker::asynchronous::{CommandReceiver, command_channel};
+    use crate::runtime::threads::{ThreadRegistry, WorkRequest};
+    use crate::runtime::worker::{CommandReceiver, command_channel};
 
     #[derive(Default)]
     struct WakeCounter(AtomicUsize);
@@ -780,15 +767,7 @@ mod tests {
 
     fn endpoint(thread: &Thread) -> (WorkerEndpoint, CommandReceiver) {
         let (commands, command_rx) = command_channel();
-        (
-            WorkerEndpoint::new(
-                commands,
-                Waker::noop().clone(),
-                thread.clone(),
-                blocking_worker(Shutdown::default()),
-            ),
-            command_rx,
-        )
+        (WorkerEndpoint::new(commands, Waker::noop().clone(), thread.clone()), command_rx)
     }
 
     fn spawn_for_test<FF, F>(dispatcher: &Arc<DispatcherCore>, future_factory: FF) -> JoinHandle<F::Output>

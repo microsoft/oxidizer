@@ -3,13 +3,11 @@
 
 use std::cell::Cell;
 use std::fmt;
-use std::sync::Arc;
 
 use arty_executor::discard_task_panic_payload;
 use thread_aware::Thread;
 
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
-use crate::runtime::threads::PoolContext;
 use crate::task::preparation::BlockingJob as QueuedBody;
 
 thread_local! {
@@ -24,21 +22,18 @@ thread_local! {
 /// If the function owns the last [`Runtime`](crate::runtime::Runtime), the drop stops the runtime as
 /// a running function would.
 pub struct BlockingTask {
-    /// The function, until `run` or `into_parts` takes it.
+    /// The function, until `run` takes it.
     body: Option<QueuedBody>,
     shutdown: Shutdown,
-    /// The pool that received the task, if the task needs it while it runs.
-    pool: Option<Arc<PoolContext>>,
     /// The async worker whose scheduler submitted the task.
     worker: Option<Thread>,
 }
 
 impl BlockingTask {
-    pub(crate) fn new(body: QueuedBody, shutdown: Shutdown, pool: Option<Arc<PoolContext>>, worker: Option<Thread>) -> Self {
+    pub(crate) fn new(body: QueuedBody, shutdown: Shutdown, worker: Option<Thread>) -> Self {
         Self {
             body: Some(body),
             shutdown,
-            pool,
             worker,
         }
     }
@@ -74,40 +69,18 @@ impl BlockingTask {
     /// While the function runs, [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on)
     /// rejects calls on this thread.
     ///
-    /// With monitoring on, Arty records the function, and the thread appears as a blocking worker of
-    /// the runtime from its first function until the thread exits.
+    /// With monitoring on, Arty records the function's spawn and execution lifecycle.
     pub fn run(mut self) {
         if matches!(self.shutdown.state(), ShutdownState::Started) {
             // Dropping the task cancels the function.
             return;
         }
         let body = self.take_body();
-        if let Err(panic) = Self::run_body(body, self.pool.as_deref()) {
+        let _running = RunningTask::enter();
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
             // The `JoinHandle` already received a panic of the function itself.
             discard_task_panic_payload(panic);
         }
-    }
-
-    /// Runs `body` on the calling thread, with the monitoring of `pool`, the application pool that
-    /// received the task.
-    pub(crate) fn run_body(body: QueuedBody, pool: Option<&PoolContext>) -> std::thread::Result<()> {
-        let _running = RunningTask::enter();
-        match pool {
-            Some(pool) => pool.monitoring().run(body),
-            None => std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)),
-        }
-    }
-
-    /// Runs a task that an application pool forwarded to a `ThreadPool` thread, with the monitoring of
-    /// that application pool.
-    // Kept out of the thread loop of the built-in pool, so that the loop stays small.
-    #[cold]
-    pub(crate) fn run_forwarded(body: QueuedBody, pool: &PoolContext, canceled: bool) -> std::thread::Result<()> {
-        if canceled {
-            // Dropping the function cancels it.
-            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(body)));
-        }
-        Self::run_body(body, Some(pool))
     }
 
     /// Returns whether the calling thread runs a blocking task now.
@@ -115,17 +88,10 @@ impl BlockingTask {
         RUNNING_TASKS.try_with(Cell::get).is_ok_and(|running| running > 0)
     }
 
-    /// Splits the task into its function, the runtime shutdown, and the application pool that received it.
-    ///
-    /// Pass the parts to [`run_body`](Self::run_body) after checking the shutdown, as [`run`](Self::run) does.
-    pub(crate) fn into_parts(mut self) -> (QueuedBody, Shutdown, Option<Arc<PoolContext>>) {
-        (self.take_body(), self.shutdown.clone(), self.pool.take())
-    }
-
     fn take_body(&mut self) -> QueuedBody {
         self.body
             .take()
-            .expect("only run, into_parts, and drop take the function, and each of them consumes the task")
+            .expect("only run and drop take the function, and each of them consumes the task")
     }
 }
 
@@ -187,6 +153,7 @@ impl Drop for RunningTask {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -208,7 +175,7 @@ mod tests {
         let payload = Payload(Arc::clone(&drops));
         let body: QueuedBody = Box::new(move || std::panic::panic_any(payload));
 
-        BlockingTask::new(body, Shutdown::default(), None, None).run();
+        BlockingTask::new(body, Shutdown::default(), None).run();
 
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }

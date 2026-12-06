@@ -131,7 +131,7 @@ impl Runtime {
         if
         // #[gamma::skip(cond.always_false, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         current_worker {
-            crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
+            crate::runtime::worker::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
             self.shutdown_on_drop = false;
             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
             panic_shutdown_from_worker("Runtime::stop");
@@ -147,10 +147,8 @@ impl Runtime {
         // #[gamma::skip(stmt.delete_call, reason = "Without the wait, stop can return before a thread leaves run or attach; no test can observe that order without timing.")]
         core.wait_until_idle();
         // Dropping the pool releases its threads. A `ThreadPool` joins its async
-        // worker threads here.
-        // #[gamma::skip(stmt.delete_call, reason = "For an application pool, shutdown_blocking releases the same pool next. A ThreadPool joins worker threads that already left run, and no test can observe that join without timing.")]
+        // worker threads and shuts down its blocking pool here.
         core.pool().release();
-        core.shutdown_blocking();
         self.scheduler.dispatcher.release_retained_hooks();
         self.scheduler.dispatcher.finish_monitoring();
         if let Some(error) = self.scheduler.dispatcher.shutdown().error().or_else(|| core.failure()) {
@@ -207,7 +205,7 @@ impl Drop for Runtime {
 
         let cause = self.scheduler.dispatcher.stop(arty_executor::ShutdownCause::default());
         if on_runtime_thread {
-            crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
+            crate::runtime::worker::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
             // #[gamma::skip(cond.always_false, tag = "oom", reason = "The November 4 afternoon campaign exceeded its memory limit when this guard no longer prevented another panic during worker unwinding.")]
             if std::thread::panicking() {
                 return;
@@ -233,19 +231,9 @@ mod tests {
     fn worker_stop_disarms_drop_shutdown_before_reporting_the_programming_error() {
         let shutdown = crate::runtime::shutdown::Shutdown::default();
         let endpoint = worker_endpoint(
-            crate::runtime::worker::asynchronous::command_channel().0,
+            crate::runtime::worker::command_channel().0,
             Waker::noop().clone(),
             ThreadBuilder::default().build(thread::current().id()),
-            Worker::new(
-                Pool::new(
-                    crate::runtime::config::RuntimeName::default(),
-                    None,
-                    None,
-                    crate::runtime::monitoring::LateWorkers::closed(),
-                ),
-                shutdown.clone(),
-                seismograph_runtime::Runtime::disabled(""),
-            ),
         );
         let dispatcher = DispatcherClient::new(DispatcherCore::new(nonempty::NonEmpty::new(endpoint), shutdown, Vec::new(), None));
         let mut runtime = Runtime::with_dispatcher(dispatcher);
@@ -271,7 +259,6 @@ mod tests {
     use crate::runtime::dispatch::DispatcherCore;
     use crate::runtime::testing::{JobQueue, worker_endpoint};
     use crate::runtime::threads::{RemoteTask, ThreadError, WorkRequest};
-    use crate::runtime::worker::blocking::{Pool, Worker};
     use crate::task::JoinError;
 
     #[test]

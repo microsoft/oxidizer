@@ -98,42 +98,12 @@ impl LocalWorker {
         Self::detach();
     }
 
-    /// Attaches this thread if needed and installs a worker, for tests that create workers directly.
-    #[cfg(test)]
-    pub(crate) fn install(
-        monitoring: seismograph_runtime::Runtime,
-        context: Context,
-        tasks: TaskSet,
-        executor_shutdown: ExecutorShutdown,
-        driver_host: RuntimeDriverHost,
-        hook_registrations: Vec<HookRegistration>,
-    ) {
-        Self::attach_for_test();
-        Self::install_scheduler(
-            monitoring,
-            context,
-            tasks,
-            executor_shutdown,
-            driver_host,
-            hook_registrations,
-            Rc::default(),
-        );
-    }
-
-    /// Attaches this thread unless it is attached, for tests that create workers directly.
-    #[cfg(test)]
-    pub(crate) fn attach_for_test() {
-        if !Self::is_current() {
-            Self::attach();
-        }
-    }
-
     /// Installs the monitoring worker, the scheduler, the I/O driver host, and the hooks of a new
     /// worker on this thread.
     ///
     /// `run_hooks_changed` becomes `true` when a [`WorkerRun`] hook arrives, so
     /// that the worker can leave its run and enter it again inside the new hook.
-    pub(super) fn install_scheduler(
+    pub(crate) fn install_scheduler(
         monitoring: seismograph_runtime::Runtime,
         context: Context,
         tasks: TaskSet,
@@ -331,11 +301,6 @@ impl LocalWorker {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_scheduler_context() -> bool {
-        Self::with_scheduler(|current| current.is_some())
-    }
-
     fn with_current<R>(f: impl FnOnce(Option<&Self>) -> R) -> R {
         let mut f = Some(f);
         CURRENT
@@ -483,7 +448,7 @@ mod tests {
     use crate::runtime::dispatch::{DispatcherCore, WorkerEndpoint};
     use crate::runtime::hook::{HookFn, registration};
     use crate::runtime::shutdown::Shutdown;
-    use crate::runtime::testing::{JobQueue, QueuePool, blocking_worker, worker_endpoint};
+    use crate::runtime::testing::{JobQueue, QueuePool, worker_endpoint};
     use crate::runtime::threads::{RemoteTask, SharedPool};
 
     fn monitoring_worker() -> seismograph_runtime::Runtime {
@@ -565,11 +530,9 @@ mod tests {
                 },
             ));
             let shutdown = Shutdown::default();
-            let (source_commands, source_rx) = crate::runtime::worker::asynchronous::command_channel();
-            let (destination_commands, destination_rx) = crate::runtime::worker::asynchronous::command_channel();
-            let endpoint = |commands, thread: &Thread| {
-                worker_endpoint(commands, Waker::noop().clone(), thread.clone(), blocking_worker(shutdown.clone()))
-            };
+            let (source_commands, source_rx) = crate::runtime::worker::command_channel();
+            let (destination_commands, destination_rx) = crate::runtime::worker::command_channel();
+            let endpoint = |commands, thread: &Thread| worker_endpoint(commands, Waker::noop().clone(), thread.clone());
             let core = DispatcherCore::new(
                 NonEmpty::from_vec(vec![
                     endpoint(source_commands, &source),
@@ -590,7 +553,7 @@ mod tests {
             let context = Context::new(dispatcher.clone(), clock, io, source.clone());
             let executor = Executor::builder().thread(source.clone()).build();
             let (driver_host, _driver_waker) = RuntimeDriverHost::new(&io_runtime, dispatcher, &source, Waker::noop().clone());
-            LocalWorker::install(
+            crate::runtime::testing::install_local_worker(
                 monitoring_worker(),
                 context,
                 executor.tasks(),
@@ -655,14 +618,9 @@ mod tests {
         let (relocation_saw_no_observers, callbacks) = std::thread::spawn(|| {
             let thread = ThreadBuilder::default().build(std::thread::current().id());
             let shutdown = Shutdown::default();
-            let (commands, _command_rx) = crate::runtime::worker::asynchronous::command_channel();
+            let (commands, _command_rx) = crate::runtime::worker::command_channel();
             let core = test_dispatcher(
-                NonEmpty::new(worker_endpoint(
-                    commands,
-                    Waker::noop().clone(),
-                    thread.clone(),
-                    blocking_worker(shutdown.clone()),
-                )),
+                NonEmpty::new(worker_endpoint(commands, Waker::noop().clone(), thread.clone())),
                 shutdown,
             );
             let dispatcher = DispatcherClient::new(core);
@@ -674,7 +632,7 @@ mod tests {
             let relocation_saw_no_observers = Arc::new(AtomicBool::new(false));
             let callbacks = Arc::new(AtomicUsize::new(0));
             let (driver_host, _driver_waker) = RuntimeDriverHost::new(&io_runtime, dispatcher, &thread, Waker::noop().clone());
-            LocalWorker::install(
+            crate::runtime::testing::install_local_worker(
                 monitoring_worker(),
                 context,
                 executor.tasks(),
@@ -727,14 +685,9 @@ mod tests {
             let thread = ThreadBuilder::default().build(std::thread::current().id());
             let jobs = std::sync::Arc::new(JobQueue::default());
             let shutdown = Shutdown::default();
-            let (commands, command_rx) = crate::runtime::worker::asynchronous::command_channel();
+            let (commands, command_rx) = crate::runtime::worker::command_channel();
             let core = DispatcherCore::with_pool(
-                NonEmpty::new(worker_endpoint(
-                    commands,
-                    Waker::noop().clone(),
-                    thread.clone(),
-                    blocking_worker(shutdown.clone()),
-                )),
+                NonEmpty::new(worker_endpoint(commands, Waker::noop().clone(), thread.clone())),
                 shutdown.clone(),
                 Vec::new(),
                 None,
@@ -747,7 +700,7 @@ mod tests {
             let context = Context::new(dispatcher.clone(), clock, io, thread.clone());
             let mut executor = Executor::builder().thread(thread.clone()).build();
             let (driver_host, _driver_waker) = RuntimeDriverHost::new(&io_runtime, dispatcher, &thread, Waker::noop().clone());
-            LocalWorker::install(
+            crate::runtime::testing::install_local_worker(
                 monitoring_worker(),
                 context.clone(),
                 executor.tasks(),
@@ -806,14 +759,9 @@ mod tests {
     fn job_of_another_runtime() -> (JoinHandle<i32>, RemoteTask) {
         let thread = ThreadBuilder::default().build(std::thread::current().id());
         let jobs = std::sync::Arc::new(JobQueue::default());
-        let (commands, _receiver) = crate::runtime::worker::asynchronous::command_channel();
+        let (commands, _receiver) = crate::runtime::worker::command_channel();
         let core = DispatcherCore::with_pool(
-            NonEmpty::new(worker_endpoint(
-                commands,
-                Waker::noop().clone(),
-                thread,
-                blocking_worker(Shutdown::default()),
-            )),
+            NonEmpty::new(worker_endpoint(commands, Waker::noop().clone(), thread)),
             Shutdown::default(),
             Vec::new(),
             None,

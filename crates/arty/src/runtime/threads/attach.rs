@@ -3,7 +3,6 @@
 
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc as StdArc;
 use std::task::Waker;
 
 use arty_executor::discard_task_panic_payload;
@@ -16,11 +15,8 @@ use crate::io::{Io, RuntimeDriverHost};
 use crate::runtime::config::RuntimeName;
 use crate::runtime::dispatch::{DispatcherClient, WorkerEndpoint, WorkerRef};
 use crate::runtime::error::Error;
-use crate::runtime::monitoring::LateWorkers;
-use crate::runtime::shutdown::Shutdown;
-use crate::runtime::threads::{BlockingTask, SharedPool};
-use crate::runtime::worker::asynchronous::{self, RunOutcome, Signal, WorkerSignal, command_channel};
-use crate::runtime::worker::{WorkerMarker, blocking};
+use crate::runtime::threads::BlockingTask;
+use crate::runtime::worker::{self, LocalWorker, RunOutcome, Signal, WorkerMarker, WorkerSignal, command_channel};
 use crate::task::Context;
 
 /// The async worker of the calling thread.
@@ -41,7 +37,7 @@ use crate::task::Context;
 /// when its remaining tasks drop.
 #[derive(Debug)]
 pub struct Worker {
-    inner: asynchronous::Worker,
+    inner: worker::Worker,
     context: Context,
     endpoint: WorkerRef,
     dispatcher: DispatcherClient,
@@ -87,7 +83,7 @@ impl Worker {
             // A failure inside the worker returns through the `WorkerRun` callbacks
             // before it continues here, so that their scopes end in order.
             let mut outcome = None;
-            let wrapped = asynchronous::LocalWorker::run_wrapped(self.context.thread(), &mut || {
+            let wrapped = LocalWorker::run_wrapped(self.context.thread(), &mut || {
                 outcome = Some(catch_unwind(AssertUnwindSafe(|| self.inner.drive())));
             });
             if let Some(Err(panic)) = outcome {
@@ -115,7 +111,7 @@ impl Worker {
 /// Stops `worker` after a failure inside it. A second panic during this shutdown is discarded,
 /// so that the caller continues the first one.
 #[cfg_attr(coverage_nightly, coverage(off))] // No test can make the worker panic a second time while it stops after a failure.
-fn stop_after_failure(worker: &mut asynchronous::Worker) {
+fn stop_after_failure(worker: &mut worker::Worker) {
     if let Err(secondary) = catch_unwind(AssertUnwindSafe(|| worker.shutdown_after_failure())) {
         // #[gamma::skip(stmt.delete_call, reason = "No test can make the worker panic a second time while it stops after a failure.")]
         discard_task_panic_payload(secondary);
@@ -126,51 +122,8 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.dispatcher.core().unregister(&self.endpoint);
         self.inner.detach();
-        asynchronous::LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_stopped));
-        asynchronous::LocalWorker::detach();
-    }
-}
-
-/// The blocking pool of a runtime, as the builder configured it.
-#[derive(Clone, Debug)]
-pub(crate) enum BlockingSetup {
-    /// The pool of a [`ThreadPool`](crate::runtime::ThreadPool).
-    Builtin(blocking::Pool),
-    /// A pool that the application supplied.
-    Custom(StdArc<SharedPool>),
-}
-
-impl BlockingSetup {
-    /// Returns a blocking worker, which submits the blocking tasks of the async worker
-    /// `worker` to the pool. `None` submits the blocking tasks of the runtime itself.
-    pub(crate) fn worker(
-        &self,
-        shutdown: &Shutdown,
-        worker: Option<&Thread>,
-        monitoring: &seismograph_runtime::Runtime,
-    ) -> Arc<blocking::Worker> {
-        match self {
-            Self::Builtin(pool) => blocking::Worker::new(pool.clone(), shutdown.clone(), monitoring.clone()),
-            Self::Custom(pool) => blocking::Worker::custom(StdArc::clone(pool), shutdown.clone(), worker.cloned(), monitoring.clone()),
-        }
-    }
-
-    /// Releases the pool after shutdown started: joins the threads of a built-in
-    /// pool, or drops a third-party pool.
-    pub(crate) fn release(&self) {
-        match self {
-            Self::Builtin(pool) => pool.join(),
-            Self::Custom(pool) => pool.release(),
-        }
-    }
-
-    /// Lets the threads of an application pool register in runtime monitoring.
-    ///
-    /// The threads of a built-in pool register through the gate that the pool received when it was created.
-    pub(crate) fn enable_monitoring(&self, late_workers: &LateWorkers) {
-        if let Self::Custom(pool) = self {
-            pool.enable_monitoring(late_workers.clone());
-        }
+        LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_stopped));
+        LocalWorker::detach();
     }
 }
 
@@ -180,7 +133,6 @@ pub(crate) struct WorkerServices {
     pub(crate) name: RuntimeName,
     pub(crate) clock: InactiveClock,
     pub(crate) io_runtime: IoRuntime,
-    pub(crate) blocking: BlockingSetup,
 }
 
 /// Makes the calling thread an async worker of `dispatcher`'s runtime.
@@ -199,33 +151,20 @@ pub(crate) fn attach(dispatcher: &DispatcherClient) -> Result<Worker, Error> {
         .clone()
         .with_numa_node(current_numa_node())
         .build(std::thread::current().id());
-    let (clock, io_runtime, blocking_worker) = core.with_services(|services| {
-        (
-            services.clock.clone(),
-            services.io_runtime.clone(),
-            services
-                .blocking
-                .worker(dispatcher.shutdown(), Some(&current), dispatcher.monitoring()),
-        )
-    });
+    let (clock, io_runtime) = core.with_services(|services| (services.clock.clone(), services.io_runtime.clone()));
 
-    asynchronous::LocalWorker::attach();
+    LocalWorker::attach();
     let clock = prepare_worker_clock(clock, &current);
     let signal = Arc::new(Signal::default());
     let (commands, command_rx) = command_channel();
-    let endpoint = Arc::new(WorkerEndpoint::new(
-        commands,
-        Signal::waker(&signal),
-        current.clone(),
-        blocking_worker,
-    ));
+    let endpoint = Arc::new(WorkerEndpoint::new(commands, Signal::waker(&signal), current.clone()));
     // If registration fails, or application code below panics while it clones or
     // relocates hook data, remove the partial worker. The runtime then does not
     // place tasks on it, and the thread can attach again.
     let partial = scopeguard::guard((), |()| {
         core.unregister(&endpoint);
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Windows CI: without the abandon, the thread stays marked as a worker, so the retried attach fails and the test hangs while it unwinds.")]
-        asynchronous::LocalWorker::abandon();
+        LocalWorker::abandon();
     });
     let hooks = core.register(&endpoint)?;
     // `Runtime::stop` waits for this attach before it stops monitoring.
@@ -235,7 +174,7 @@ pub(crate) fn attach(dispatcher: &DispatcherClient) -> Result<Worker, Error> {
     let (driver_host, driver_waker) = RuntimeDriverHost::new(&io_runtime, dispatcher.clone(), &current, Signal::waker(&signal));
     // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "December 1 campaign: this mutation exceeded the test timeout")]
     signal.set_driver_waker(driver_waker);
-    let worker = asynchronous::Worker::new(
+    let worker = worker::Worker::new(
         command_rx,
         dispatcher.clone(),
         current,

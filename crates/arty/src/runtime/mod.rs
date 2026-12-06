@@ -51,11 +51,9 @@
 //! [`MonitorPolicy::enabled`](policy::MonitorPolicy::enabled) and
 //! [`MonitorPolicy::disabled`](policy::MonitorPolicy::disabled) override the automatic selection.
 //!
-//! The runtime reports its own state and the state of its workers. Task state comes from retained
-//! lifecycle events, so a task that emits no event after recording starts does not appear. A
-//! function of an application [`Pool`](threads::Pool) counts as queued from its submission until
-//! a thread runs it, because the queue belongs to the pool. A thread of such a pool appears as a
-//! blocking worker after it runs its first function of the pool.
+//! The runtime reports its own state and the state of its async workers. Task state comes from
+//! retained lifecycle events, so a task that emits no event after recording starts does not appear.
+//! A blocking function counts as queued from its submission until a thread runs it.
 //!
 //! The recorder and the diagnostic sources are process-wide. Recording, clearing event buffers,
 //! and snapshot capture through one connection can affect or include other runtimes in the same

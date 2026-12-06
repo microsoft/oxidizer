@@ -22,11 +22,9 @@ use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::threads::{SharedPool, WorkRequest};
-use crate::runtime::worker::asynchronous::{CommandReceiver, LocalWorker, Signal, SpawnCommand, SystemCommand};
+use crate::runtime::worker::{CommandReceiver, LocalWorker, Signal, SpawnCommand, SystemCommand};
 #[cfg(test)]
-use crate::runtime::worker::asynchronous::{CommandSender, command_channel};
-#[cfg(test)]
-use crate::runtime::worker::blocking;
+use crate::runtime::worker::{CommandSender, command_channel};
 use crate::task::Context;
 
 #[cfg(test)]
@@ -187,17 +185,6 @@ impl Worker {
         }
     }
 
-    /// Drives this worker until shutdown reaches it, for tests without a public `Worker`.
-    #[cfg(test)]
-    pub(crate) fn run(&mut self) {
-        self.execute_phase();
-    }
-
-    #[cfg(test)]
-    fn execute_phase(&mut self) {
-        while matches!(self.execute_step(), ControlFlow::Continue(())) {}
-    }
-
     /// Returns the base context of this worker.
     ///
     /// # Panics
@@ -230,14 +217,6 @@ impl Worker {
                 Cycle::Rewrap => return RunOutcome::Rewrap,
                 Cycle::Continue => {}
             }
-        }
-    }
-
-    #[cfg(test)]
-    fn execute_step(&mut self) -> ControlFlow<()> {
-        match self.cycle() {
-            Cycle::Stopped => ControlFlow::Break(()),
-            Cycle::Continue | Cycle::Rewrap => ControlFlow::Continue(()),
         }
     }
 
@@ -560,6 +539,24 @@ enum CycleAction {
 #[cfg_attr(coverage_nightly, coverage(off))] // Test scaffolding is not runtime behavior.
 // These checks directly drive worker cycles, inject commands, and inspect private task state.
 mod tests {
+    trait WorkerTestExt {
+        fn run(&mut self);
+        fn execute_step(&mut self) -> ControlFlow<()>;
+    }
+
+    impl WorkerTestExt for Worker {
+        fn run(&mut self) {
+            while matches!(self.execute_step(), ControlFlow::Continue(())) {}
+        }
+
+        fn execute_step(&mut self) -> ControlFlow<()> {
+            match self.cycle() {
+                super::Cycle::Stopped => ControlFlow::Break(()),
+                super::Cycle::Continue | super::Cycle::Rewrap => ControlFlow::Continue(()),
+            }
+        }
+    }
+
     #[test]
     fn task_context_relocation_preserves_the_original_clock_storage_for_the_return_trip() {
         use std::sync::Arc as StdArc;
@@ -581,17 +578,7 @@ mod tests {
         let source = builder.build(thread::current().id());
         let destination = thread::spawn(move || builder.build(thread::current().id())).join().unwrap();
         let shutdown = Shutdown::default();
-        let blocking = blocking::Worker::new(
-            blocking::Pool::new(
-                crate::runtime::config::RuntimeName::default(),
-                None,
-                None,
-                crate::runtime::monitoring::LateWorkers::closed(),
-            ),
-            shutdown.clone(),
-            seismograph_runtime::Runtime::disabled(""),
-        );
-        let endpoint = |thread| worker_endpoint(command_channel().0, Waker::noop().clone(), thread, Arc::clone(&blocking));
+        let endpoint = |thread| worker_endpoint(command_channel().0, Waker::noop().clone(), thread);
         let dispatcher = DispatcherClient::new(DispatcherCore::new(
             NonEmpty {
                 head: endpoint(source.clone()),
@@ -620,13 +607,12 @@ mod tests {
     #[test]
     fn executor_shutdown_forwarding_rejects_another_runtime_owner() {
         let (commands, receiver) = command_channel();
-        let blocking = test_blocking_worker();
+        let blocking = Shutdown::default();
         let foreign = DispatcherClient::new(DispatcherCore::new(
             NonEmpty::new(worker_endpoint(
                 command_channel().0,
                 Waker::noop().clone(),
                 ThreadBuilder::default().build(thread::current().id()),
-                Arc::clone(&blocking.0),
             )),
             Shutdown::default(),
             Vec::new(),
@@ -720,7 +706,7 @@ mod tests {
         );
         let context = worker_context(&worker);
         let mut scheduler = context.scheduler().clone();
-        let object = ObjectId::from_ptr(Arc::as_ptr(scheduler.blocking_worker()).cast::<()>());
+        let object = ObjectId::from_ptr(Arc::as_ptr(scheduler.worker()).cast::<()>());
         let count = || {
             let owner = seismograph::recorder::thread_id();
             seismograph::snapshot::decode(
@@ -936,13 +922,12 @@ mod tests {
 
     use super::*;
     use crate::runtime::dispatch::DispatcherCore;
-    use crate::runtime::testing::{JobQueue, QueuePool, blocking_worker, worker_endpoint};
-    use crate::runtime::worker::asynchronous::{QueuedFactory, QueuedIoAccess};
+    use crate::runtime::testing::{JobQueue, QueuePool, worker_endpoint};
+    use crate::runtime::worker::{QueuedFactory, QueuedIoAccess};
     use crate::task::preparation::RemoteFutureFactory;
 
-    fn test_blocking_worker() -> (Arc<blocking::Worker>, Shutdown) {
-        let shutdown = Shutdown::default();
-        (blocking_worker(shutdown.clone()), shutdown)
+    fn test_blocking_worker() -> Shutdown {
+        Shutdown::default()
     }
 
     /// Creates a worker whose thread pool keeps the tasks that its dispatcher places in `jobs`.
@@ -1114,46 +1099,39 @@ mod tests {
         }
     }
 
-    fn test_worker(
-        commands: (CommandSender, CommandReceiver),
-        blocking: (Arc<blocking::Worker>, Shutdown),
-        clock: InactiveClock,
-        signal: Arc<Signal>,
-    ) -> Worker {
+    fn test_worker(commands: (CommandSender, CommandReceiver), shutdown: Shutdown, clock: InactiveClock, signal: Arc<Signal>) -> Worker {
         let monitoring = seismograph_runtime::Runtime::builder("").build();
-        test_worker_with_monitoring(commands, blocking, clock, signal, &monitoring)
+        test_worker_with_monitoring(commands, shutdown, clock, signal, &monitoring)
     }
 
     fn test_worker_with_monitoring(
         commands: (CommandSender, CommandReceiver),
-        blocking: (Arc<blocking::Worker>, Shutdown),
+        shutdown: Shutdown,
         clock: InactiveClock,
         signal: Arc<Signal>,
         monitoring: &seismograph_runtime::Runtime,
     ) -> Worker {
         test_worker_with_pool(
             commands,
-            blocking,
+            shutdown,
             clock,
             signal,
             monitoring,
-            std::sync::Arc::new(SharedPool::released()),
+            crate::runtime::testing::released_pool(),
         )
     }
 
     fn test_worker_with_pool(
         commands: (CommandSender, CommandReceiver),
-        blocking: (Arc<blocking::Worker>, Shutdown),
+        shutdown: Shutdown,
         clock: InactiveClock,
         signal: Arc<Signal>,
         monitoring: &seismograph_runtime::Runtime,
         pool: std::sync::Arc<SharedPool>,
     ) -> Worker {
-        let (blocking_worker, shutdown) = blocking;
         let (command_tx, command_rx) = commands;
         let thread = ThreadBuilder::default().build(thread::current().id());
-        let endpoint =
-            crate::runtime::testing::worker_endpoint(command_tx, Signal::waker(&signal), thread.clone(), Arc::clone(&blocking_worker));
+        let endpoint = crate::runtime::testing::worker_endpoint(command_tx, Signal::waker(&signal), thread.clone());
         let dispatcher = DispatcherClient::new(DispatcherCore::with_pool(
             NonEmpty::new(endpoint),
             shutdown,
@@ -1168,7 +1146,9 @@ mod tests {
             crate::io::RuntimeDriverHost::new(&io_runtime, dispatcher.clone(), &thread, Signal::waker(&signal));
         signal.set_driver_waker(driver_waker);
 
-        LocalWorker::attach_for_test();
+        if !LocalWorker::is_current() {
+            LocalWorker::attach();
+        }
         Worker::new(
             command_rx,
             dispatcher,
@@ -2075,10 +2055,10 @@ mod tests {
     fn remote_factory_nested_tasks_complete_before_worker_shutdown() {
         let (commands, command_rx) = command_channel();
         let signal = Arc::new(Signal::default());
-        let blocking_worker = test_blocking_worker();
+        let shutdown = Shutdown::default();
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            (Arc::clone(&blocking_worker.0), blocking_worker.1.clone()),
+            shutdown.clone(),
             ClockControl::new().into(),
             Arc::clone(&signal),
         );
@@ -2108,7 +2088,7 @@ mod tests {
         assert!(completed.load(Ordering::Relaxed));
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
         assert!(worker.execute_step().is_break());
-        assert!(blocking_worker.0.is_shutting_down());
+        assert!(matches!(shutdown.state(), crate::runtime::shutdown::ShutdownState::Started));
     }
 
     #[test]
@@ -2125,17 +2105,17 @@ mod tests {
             let worker_signal = Arc::clone(&signal);
 
             let async_worker_thread = thread::spawn(move || {
-                let blocking_worker = test_blocking_worker();
+                let shutdown = Shutdown::default();
 
                 let mut worker = test_worker(
                     (worker_commands, command_rx),
-                    (Arc::clone(&blocking_worker.0), blocking_worker.1.clone()),
+                    shutdown.clone(),
                     ClockControl::new().into(),
                     worker_signal,
                 );
                 worker.run();
 
-                assert!(blocking_worker.0.is_shutting_down());
+                assert!(matches!(shutdown.state(), crate::runtime::shutdown::ShutdownState::Started));
             });
 
             // Signals that the task waiting on the nested task has completed.
@@ -2426,10 +2406,10 @@ mod tests {
     #[test]
     fn dropping_worker_without_run_cleans_up_safely() {
         let commands = command_channel();
-        let blocking_worker = test_blocking_worker();
+        let shutdown = Shutdown::default();
         let worker = test_worker(
             commands,
-            (Arc::clone(&blocking_worker.0), blocking_worker.1.clone()),
+            shutdown.clone(),
             InactiveClock::new_isolated(),
             Arc::new(Signal::default()),
         );
@@ -2449,17 +2429,17 @@ mod tests {
         assert!(scheduler_cleared);
         assert!(driver_host_cleared);
         assert!(executor_shutdown.is_triggered());
-        assert!(blocking_worker.0.is_shutting_down());
+        assert!(matches!(shutdown.state(), crate::runtime::shutdown::ShutdownState::Started));
     }
 
     #[test]
     fn explicit_executor_shutdown_completes_worker_shutdown() {
         let (commands, command_rx) = command_channel();
-        let blocking_worker = test_blocking_worker();
+        let shutdown = Shutdown::default();
         let signal = Arc::new(Signal::default());
         let mut worker = test_worker(
             (commands.clone(), command_rx),
-            (Arc::clone(&blocking_worker.0), blocking_worker.1.clone()),
+            shutdown.clone(),
             InactiveClock::new_isolated(),
             Arc::clone(&signal),
         );
@@ -2471,7 +2451,7 @@ mod tests {
 
         assert!(outcome.is_break());
         assert!(worker_is_shutdown(&worker));
-        assert!(blocking_worker.0.is_shutting_down());
+        assert!(matches!(shutdown.state(), crate::runtime::shutdown::ShutdownState::Started));
         assert!(worker.process_system_commands().is_none());
         assert_eq!(worker.process_spawn_commands(), BatchProgress::Drained);
         drop(commands);

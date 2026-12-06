@@ -13,7 +13,7 @@ use thread_aware::{Thread, ThreadAware};
 use super::driver_host::RuntimeDriverHost;
 use crate::runtime::Error;
 use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
-use crate::runtime::worker::asynchronous::LocalWorker;
+use crate::runtime::worker::LocalWorker;
 use crate::task::Context;
 
 /// Access to the I/O contexts of an Arty runtime.
@@ -158,7 +158,7 @@ pub(super) fn runtime_error(dispatcher: &DispatcherClient) -> Option<Error> {
 pub(super) fn fail_runtime(dispatcher: &DispatcherClient, error: DriverError) -> Error {
     let error = Arc::new(error);
     let cause = dispatcher.stop(Error::io_failure(Arc::clone(&error)).into_shutdown_cause());
-    crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(dispatcher, cause);
+    LocalWorker::begin_executor_shutdown(dispatcher, cause);
     Error::io_failure(error)
 }
 

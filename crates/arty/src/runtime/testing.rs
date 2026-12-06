@@ -4,19 +4,20 @@
 //! Test-only runtime helpers.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::task::Waker;
 
-use performables::arc::Arc;
+use arty_executor::{Shutdown as ExecutorShutdown, TaskSet};
 use thread_aware::Thread;
 
-use crate::runtime::config::RuntimeName;
+use crate::io::RuntimeDriverHost;
 use crate::runtime::dispatch::{DispatcherClient, DispatcherCore, WorkerEndpoint};
-use crate::runtime::monitoring::LateWorkers;
+use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::Shutdown;
-use crate::runtime::threads::{BlockingTask, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
-use crate::runtime::worker::asynchronous::{CommandSender, command_channel};
-use crate::runtime::worker::blocking::{Pool, Worker};
+use crate::runtime::threads::{BlockingTask, RemoteTask, SharedPool, ThreadError, ThreadRegistry, WorkRequest};
+use crate::runtime::worker::{CommandSender, LocalWorker, command_channel};
+use crate::task::Context;
 
 /// One queue of placed tasks for every worker of a test pool.
 ///
@@ -77,20 +78,39 @@ impl DispatcherClient {
     pub(crate) fn for_test(thread: &Thread) -> Self {
         let (commands, _command_rx) = command_channel();
         let shutdown = Shutdown::default();
-        let endpoint = worker_endpoint(commands, Waker::noop().clone(), thread.clone(), blocking_worker(shutdown.clone()));
+        let endpoint = worker_endpoint(commands, Waker::noop().clone(), thread.clone());
         Self::new(DispatcherCore::new(nonempty::NonEmpty::new(endpoint), shutdown, Vec::new(), None))
     }
 }
 
-/// Creates a blocking worker with a built-in pool that starts a thread only when work arrives.
-pub(crate) fn blocking_worker(shutdown: Shutdown) -> Arc<Worker> {
-    Worker::new(
-        Pool::new(RuntimeName::default(), None, None, LateWorkers::closed()),
-        shutdown,
-        seismograph_runtime::Runtime::disabled(""),
-    )
+pub(crate) fn worker_endpoint(commands: CommandSender, waker: Waker, thread: Thread) -> WorkerEndpoint {
+    WorkerEndpoint::new(commands, waker, thread)
 }
 
-pub(crate) fn worker_endpoint(commands: CommandSender, waker: Waker, thread: Thread, blocking_worker: Arc<Worker>) -> WorkerEndpoint {
-    WorkerEndpoint::new(commands, waker, thread, blocking_worker)
+pub(crate) fn released_pool() -> std::sync::Arc<SharedPool> {
+    let pool = SharedPool::new(Box::new(crate::runtime::ThreadPool::new().async_workers(0)));
+    pool.release();
+    std::sync::Arc::new(pool)
+}
+
+pub(crate) fn install_local_worker(
+    monitoring: seismograph_runtime::Runtime,
+    context: Context,
+    tasks: TaskSet,
+    executor_shutdown: ExecutorShutdown,
+    driver_host: RuntimeDriverHost,
+    hook_registrations: Vec<HookRegistration>,
+) {
+    if !LocalWorker::is_current() {
+        LocalWorker::attach();
+    }
+    LocalWorker::install_scheduler(
+        monitoring,
+        context,
+        tasks,
+        executor_shutdown,
+        driver_host,
+        hook_registrations,
+        Rc::default(),
+    );
 }

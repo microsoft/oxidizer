@@ -13,7 +13,7 @@ use seismograph_runtime::TaskIdentity;
 use crate::core::ThreadAware;
 use crate::runtime::Error;
 use crate::runtime::dispatch::DispatcherClient;
-use crate::runtime::worker::asynchronous::LocalWorker;
+use crate::runtime::worker::LocalWorker;
 use crate::task::{Context, JoinHandle};
 
 type BoxedFutureFactory<'a, R> = Box<dyn (FnOnce(Context) -> LocalBoxFuture<'a, R>) + 'a + Send>;
@@ -204,7 +204,7 @@ impl RuntimeScheduler {
         R: Send + 'static,
     {
         let identity = TaskIdentity::from_location(Location::caller());
-        self.dispatcher.runtime_blocking_worker().spawn_blocking(body, identity)
+        self.dispatcher.spawn_blocking(body, identity, None)
     }
 }
 

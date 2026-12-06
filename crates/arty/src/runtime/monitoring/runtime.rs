@@ -18,7 +18,6 @@ thread_local! {
 pub(crate) struct Monitoring {
     monitor: Mutex<Option<Monitor>>,
     runtime: Runtime,
-    late_workers: LateWorkers,
 }
 
 impl Monitoring {
@@ -45,7 +44,6 @@ impl Monitoring {
         };
         Ok(Self {
             monitor: Mutex::new(monitor),
-            late_workers: LateWorkers::open(runtime.clone()),
             runtime,
         })
     }
@@ -54,14 +52,7 @@ impl Monitoring {
         &self.runtime
     }
 
-    /// Returns the gate through which workers register after the runtime started.
-    pub(crate) fn late_workers(&self) -> &LateWorkers {
-        &self.late_workers
-    }
-
     pub(crate) fn finish(&self) {
-        // A worker that registers after the runtime stopped would panic.
-        self.late_workers.close();
         self.runtime.stop();
         let monitor = self.monitor.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         drop(monitor);
@@ -70,7 +61,6 @@ impl Monitoring {
     pub(crate) fn from_runtime(runtime: Runtime) -> Self {
         Self {
             monitor: Mutex::new(None),
-            late_workers: LateWorkers::open(runtime.clone()),
             runtime,
         }
     }
@@ -90,53 +80,6 @@ impl Monitoring {
         }
         let _restore = Restore(TEST_IO.replace(Some(io)));
         run()
-    }
-}
-
-/// Registers the monitoring workers of blocking threads that start after the runtime started.
-///
-/// The threads of a blocking pool start on demand. Runtime monitoring closes this gate before it
-/// stops the runtime, because registering a worker with a stopped runtime panics.
-#[derive(Clone, Debug)]
-pub(crate) struct LateWorkers {
-    runtime: std::sync::Arc<Mutex<Option<Runtime>>>,
-}
-
-impl LateWorkers {
-    /// Returns a gate through which no worker registers, for pools that no runtime monitors.
-    pub(crate) fn closed() -> Self {
-        Self {
-            runtime: std::sync::Arc::new(Mutex::new(None)),
-        }
-    }
-
-    pub(crate) fn open(runtime: Runtime) -> Self {
-        Self {
-            runtime: std::sync::Arc::new(Mutex::new(Some(runtime))),
-        }
-    }
-
-    /// Registers the calling thread as a blocking worker, or returns `None` after monitoring stopped.
-    pub(crate) fn register_blocking(&self) -> Option<Runtime> {
-        let runtime = self.lock();
-        let runtime = runtime.as_ref()?.clone();
-        runtime.thread_started();
-        Some(runtime)
-    }
-
-    /// Returns whether workers can still register.
-    pub(crate) fn is_open(&self) -> bool {
-        self.lock().is_some()
-    }
-
-    fn close(&self) {
-        // Drop the runtime after the lock ends.
-        drop(self.lock().take());
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Runtime>> {
-        // Holders of the lock run no application code.
-        self.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 

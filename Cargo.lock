@@ -290,6 +290,7 @@ dependencies = [
  "thread_aware_core",
  "tick",
  "tokio",
+ "vicinal",
 ]
 
 [[package]]
@@ -1287,9 +1288,9 @@ dependencies = [
 
 [[package]]
 name = "cpulist"
-version = "1.1.11"
+version = "1.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5e1271b0cf819fdcb002ac5d2d60e1d6e2010ccc52c040541051d9c0bd1a43c"
+checksum = "559b3389972c858f2aa0a7572ea9a19c2a81d20430e619bdb575c9f9cb8ac17b"
 dependencies = [
  "itertools 0.15.0",
  "new_zealand",
@@ -1752,9 +1753,9 @@ dependencies = [
 
 [[package]]
 name = "events_once"
-version = "0.5.42"
+version = "0.5.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a528948601e05cc2312f16c46b175487eff75191bdae39b957dd2bbb069a4b17"
+checksum = "ce1ffbc7fcd54f818d59fd932e6d4b4aca7406b87dbfe4458173ffbcfa3c1561"
 dependencies = [
  "plurality 0.2.4",
 ]
@@ -1791,9 +1792,9 @@ dependencies = [
 
 [[package]]
 name = "fast_time"
-version = "0.1.35"
+version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b54557588376b896ffabb279611830b5327c52d090c14d26225564bff690a744"
+checksum = "54e39e4419e2c0cf139221abeacaabab1ed9d402099f411c4d2f39d108359805"
 dependencies = [
  "libc",
  "windows",
@@ -2425,15 +2426,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hash32"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
-dependencies = [
- "byteorder",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2514,16 +2506,6 @@ dependencies = [
  "tokio",
  "tower",
  "tower-service",
-]
-
-[[package]]
-name = "heapless"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
-dependencies = [
- "hash32",
- "stable_deref_trait",
 ]
 
 [[package]]
@@ -3325,24 +3307,23 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "many_cpus"
-version = "2.4.25"
+version = "2.4.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cef8a644b32a76ab69ca11a8a0b9bd11cc87068a2166cf9fcd4bca836f37391"
+checksum = "170aa9de56ed825817ab2ad7b89079359efe676c073fc67b08ef05affab5de90"
 dependencies = [
  "many_cpus_impl",
 ]
 
 [[package]]
 name = "many_cpus_impl"
-version = "2.4.25"
+version = "2.4.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "feb49b3a66da3358e495bc1128469b4c941660117c4dad414261de60b900eb28"
+checksum = "f99c65ef389c938e6d196b049dd6484ed062d4f981cdb3d0f98030c3a5c7e06e"
 dependencies = [
  "cpulist",
  "derive_more",
  "foldhash 0.2.0",
  "folo_ffi",
- "heapless",
  "itertools 0.15.0",
  "libc",
  "new_zealand",
@@ -3626,9 +3607,9 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "new_zealand"
-version = "1.0.11"
+version = "1.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cae63ddf0a56e48e86741f2d855845012c31dc02eb615d90d52e5b879a8c9256"
+checksum = "8e3896fb6ae31a58bd9b3644722ced19c83b32ae380d441ea242ba8e4e0abd58"
 
 [[package]]
 name = "nix"
@@ -3655,18 +3636,18 @@ dependencies = [
 
 [[package]]
 name = "nm"
-version = "0.1.55"
+version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "401f67618cea3e8fc92617a06efe276912e9dbdde13ab279756ad49c9127fbeb"
+checksum = "a6b2c13040a50f415b38905ab95d4ad0aefad4af06e7bbdd88f75c9f604edbab"
 dependencies = [
  "nm_impl",
 ]
 
 [[package]]
 name = "nm_impl"
-version = "0.1.55"
+version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f54a4bad1d885cb6ca6b781ae131ce6aff025e1ea05144234450795ead8b14ee"
+checksum = "b8d8e30b68f503772bb1a30fbb4f0c99f99fcd10bb4201a4341961dffa3c5e9c"
 dependencies = [
  "fast_time",
  "num-traits",
@@ -6543,6 +6524,24 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vicinal"
+version = "0.4.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0962853ce59d9b903aeb10221573482647525488db5ff36c0d95807ab28a6135"
+dependencies = [
+ "event-listener",
+ "events_once",
+ "fast_time",
+ "many_cpus",
+ "new_zealand",
+ "nm",
+ "ohno 0.5.4",
+ "pin-project",
+ "plurality 0.2.4",
+ "tracing",
+]
 
 [[package]]
 name = "walkdir"
