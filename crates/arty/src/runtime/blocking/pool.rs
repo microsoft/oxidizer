@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -14,11 +13,6 @@ use crate::runtime::blocking::BlockingTask;
 use crate::runtime::blocking::policy::StaticGroupPolicy;
 use crate::runtime::config::RuntimeName;
 
-thread_local! {
-    /// Active task counter of the `BlockingPool` that owns this blocking worker thread.
-    static CURRENT_IN_FLIGHT: RefCell<Option<Arc<AtomicUsize>>> = const { RefCell::new(None) };
-}
-
 /// Lazily initialized `vicinal` blocking pool that starts with zero workers and scales dynamically
 /// up to `max_workers`.
 #[derive(Debug)]
@@ -28,7 +22,6 @@ pub(crate) struct BlockingPool {
     group: WorkerGroup,
     max_workers: usize,
     spawned: AtomicUsize,
-    in_flight: Arc<AtomicUsize>,
     threads: Mutex<Vec<thread::JoinHandle<()>>>,
     name: RuntimeName,
     stack_size: Option<usize>,
@@ -60,7 +53,6 @@ impl BlockingPool {
             group,
             max_workers,
             spawned: AtomicUsize::new(0),
-            in_flight: Arc::new(AtomicUsize::new(0)),
             threads: Mutex::new(Vec::new()),
             name,
             stack_size,
@@ -68,33 +60,23 @@ impl BlockingPool {
     }
 
     pub(crate) fn execute(&self, task: BlockingTask) {
-        if self.spawned.load(Ordering::Relaxed) >= self.max_workers {
-            self.scheduler.spawn_and_forget(move || task.run());
-            return;
-        }
-        let active = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
-        if active > self.spawned.load(Ordering::Acquire) && !self.try_grow() {
+        let spawned = self.spawned.load(Ordering::Relaxed);
+        if (spawned == 0 || (spawned < self.max_workers && self.group.queue_len() > 0)) && !self.try_grow() {
             // Zero workers exist and creating the first one failed. Drop `task` so its join handle
             // observes cancellation instead of waiting forever.
-            self.in_flight.fetch_sub(1, Ordering::Release);
             return;
         }
-        self.scheduler.spawn_and_forget(move || {
-            task.run();
-            decrement_current_in_flight();
-        });
+        self.scheduler.spawn_and_forget(move || task.run());
     }
 
-    /// Spawns blocking workers while concurrent demand exceeds `spawned`, up to `max_workers`.
+    /// Spawns a blocking worker when none exist yet or queued backlog is waiting, up to `max_workers`.
     /// Returns `false` only when zero workers exist and starting the first one failed.
     #[cold]
     fn try_grow(&self) -> bool {
         self.try_grow_with(|builder, worker| {
-            let in_flight = Arc::clone(&self.in_flight);
             builder.spawn(move || {
                 reset_affinity();
                 BlockingTask::mark_worker_thread();
-                let _in_flight = CurrentInFlight::enter(in_flight);
                 worker.run();
             })
         })
@@ -102,23 +84,21 @@ impl BlockingPool {
 
     fn try_grow_with(
         &self,
-        mut spawn: impl FnMut(thread::Builder, vicinal::worker_policy::Worker) -> std::io::Result<thread::JoinHandle<()>>,
+        spawn: impl FnOnce(thread::Builder, vicinal::worker_policy::Worker) -> std::io::Result<thread::JoinHandle<()>>,
     ) -> bool {
         let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
-        while threads.len() < self.max_workers && self.in_flight.load(Ordering::Acquire) > threads.len() {
-            let current = threads.len();
-            let worker = self.group.add_worker();
-            let mut builder = thread::Builder::new().name(self.name.blocking_worker(current));
-            if let Some(stack_size) = self.stack_size {
-                builder = builder.stack_size(stack_size);
-            }
-            match spawn(builder, worker) {
-                Ok(handle) => {
-                    threads.push(handle);
-                    self.spawned.store(threads.len(), Ordering::Release);
-                }
-                Err(_) => break,
-            }
+        let current = threads.len();
+        if current >= self.max_workers || (current > 0 && self.group.queue_len() == 0) {
+            return current > 0;
+        }
+        let worker = self.group.add_worker();
+        let mut builder = thread::Builder::new().name(self.name.blocking_worker(current));
+        if let Some(stack_size) = self.stack_size {
+            builder = builder.stack_size(stack_size);
+        }
+        if let Ok(handle) = spawn(builder, worker) {
+            threads.push(handle);
+            self.spawned.store(threads.len(), Ordering::Release);
         }
         !threads.is_empty()
     }
@@ -136,29 +116,6 @@ impl Drop for BlockingPool {
             }
         }
     }
-}
-
-struct CurrentInFlight;
-
-impl CurrentInFlight {
-    fn enter(counter: Arc<AtomicUsize>) -> Self {
-        CURRENT_IN_FLIGHT.set(Some(counter));
-        Self
-    }
-}
-
-impl Drop for CurrentInFlight {
-    fn drop(&mut self) {
-        _ = CURRENT_IN_FLIGHT.try_with(|slot| slot.replace(None));
-    }
-}
-
-fn decrement_current_in_flight() {
-    CURRENT_IN_FLIGHT.with_borrow(|counter| {
-        if let Some(counter) = counter {
-            counter.fetch_sub(1, Ordering::Release);
-        }
-    });
 }
 
 /// Lets a new blocking thread run on every processor that the process can use.
@@ -202,7 +159,6 @@ mod tests {
     #[test]
     fn blocking_pool_spawn_failure_does_not_poison_or_advance_worker_count() {
         let pool = BlockingPool::new(RuntimeName::default(), None, NonZeroUsize::new(2), fake_hardware(2));
-        pool.in_flight.store(1, Ordering::Release);
 
         let started = pool.try_grow_with(|_, _| Err(std::io::Error::other("spawn failed")));
         assert!(!started);
@@ -212,19 +168,9 @@ mod tests {
         assert!(pool.try_grow());
         assert_eq!(pool.spawned.load(Ordering::Acquire), 1);
 
-        pool.in_flight.store(2, Ordering::Release);
         let kept_running = pool.try_grow_with(|_, _| Err(std::io::Error::other("second spawn failed")));
         assert!(kept_running);
         assert_eq!(pool.spawned.load(Ordering::Acquire), 1);
         assert!(!pool.pool.as_ref().unwrap().is_poisoned());
-    }
-
-    #[test]
-    fn blocking_pool_catches_up_to_concurrent_demand_in_one_growth_call() {
-        let pool = BlockingPool::new(RuntimeName::default(), None, NonZeroUsize::new(2), fake_hardware(2));
-        pool.in_flight.store(2, Ordering::Release);
-
-        assert!(pool.try_grow());
-        assert_eq!(pool.spawned.load(Ordering::Acquire), 2);
     }
 }
