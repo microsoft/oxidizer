@@ -100,6 +100,17 @@ mod tests {
             (ProfileArg::Cache, Configuration::new().policies(Policies::new().cache(enabled))),
         ] {
             assert_eq!(preset(argument), configuration);
+            assert_eq!(
+                load_with(
+                    &ProfileArgs {
+                        preset: Some(argument),
+                        profile_file: None,
+                    },
+                    |_path| panic!("presets do not read files"),
+                )
+                .unwrap(),
+                configuration
+            );
         }
     }
 

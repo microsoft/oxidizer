@@ -80,12 +80,34 @@ mod tests {
                 .contains("discovery failed")
         );
 
+        let (io, _) = MonitorIo::new_mocked();
+        assert_eq!(
+            list(&io, &mut FailingWriter, &mut warnings).unwrap_err().to_string(),
+            "write failed"
+        );
+
         let mut output = FailingWriter;
         assert_eq!(
             write_listing(control::Discovery::default(), &mut output, &mut warnings)
                 .unwrap_err()
                 .to_string(),
             "write failed"
+        );
+
+        let (io, _) = MonitorIo::new_mocked();
+        let (descriptor, _listener) = crate::commands::test_support::publish_monitor(&io);
+        let with_monitor = control::Discovery {
+            monitors: vec![control::Monitor {
+                descriptor,
+                recording: seismograph_protocol::message::RecordingConfiguration::default(),
+            }],
+            warnings: Vec::new(),
+        };
+        assert_eq!(
+            write_listing(with_monitor, &mut FailOnSecondWrite { writes: 0 }, &mut warnings)
+                .unwrap_err()
+                .to_string(),
+            "row write failed"
         );
 
         assert_eq!(
@@ -132,6 +154,25 @@ mod tests {
 
         fn flush(&mut self) -> io::Result<()> {
             Err(io::Error::other("flush failed"))
+        }
+    }
+
+    struct FailOnSecondWrite {
+        writes: usize,
+    }
+
+    impl Write for FailOnSecondWrite {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            if self.writes > 1 {
+                Err(io::Error::other("row write failed"))
+            } else {
+                Ok(buffer.len())
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
         }
     }
 }

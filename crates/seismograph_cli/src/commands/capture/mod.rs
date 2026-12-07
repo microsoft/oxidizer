@@ -152,3 +152,26 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verb_propagates_invalid_process_id_errors_for_start_and_stop() {
+        let start_error = verb(VerbArgs {
+            command: Command::Start(start::StartArgs {
+                process_id: 0,
+                profile: ProfileArgs::default(),
+            }),
+        })
+        .unwrap_err();
+        assert!(start_error.to_string().contains("process ID must be greater than zero"));
+
+        let stop_error = verb(VerbArgs {
+            command: Command::Stop(stop::StopArgs { process_id: 0 }),
+        })
+        .unwrap_err();
+        assert!(stop_error.to_string().contains("process ID must be greater than zero"));
+    }
+}

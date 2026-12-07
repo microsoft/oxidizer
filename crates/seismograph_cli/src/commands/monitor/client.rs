@@ -87,7 +87,6 @@ pub(super) fn clear_event_buffers(io: &MonitorIo, descriptor: &MonitorDescriptor
     control::clear_event_buffers(io, descriptor).map_err(Into::into)
 }
 
-// #[gamma::skip(all, reason = "This private recorder-activity request combines protocol I/O, stream closure, and a follow-up handshake; interaction tests cover the complete result")]
 pub(super) fn recorder_activity(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<RecorderUpdate, Error> {
     control::recorder_activity(io, descriptor).map_err(Into::into)
 }
@@ -132,7 +131,7 @@ mod tests {
     use std::thread;
 
     use seismograph_protocol::discovery::Directory;
-    use seismograph_protocol::io::MonitorIoControl;
+    use seismograph_protocol::io::{IoOperation, MonitorIoControl};
     use seismograph_protocol::message::{EventBufferDisposition, RecorderStatistics, RecordingPolicy};
     use seismograph_protocol::monitor::{InstanceId, MonitorEndpoint};
     use seismograph_protocol::transport::Listener;
@@ -166,6 +165,23 @@ mod tests {
             action(&control, connection);
         });
         (io, descriptor, worker)
+    }
+
+    fn wait_for_client_read(control: &MonitorIoControl) {
+        let waits = || {
+            control
+                .operations()
+                .iter()
+                .filter(|operation| **operation == IoOperation::Wait)
+                .count()
+        };
+        let before = waits();
+        control.advance_time(Duration::ZERO);
+        let watchdog = Instant::now() + Duration::from_secs(5);
+        while waits() <= before {
+            assert!(Instant::now() < watchdog, "client did not block on its response read");
+            thread::yield_now();
+        }
     }
 
     fn descriptor_in(directory: &Directory, name: &str, instance_id: InstanceId) -> MonitorDescriptor {
@@ -329,8 +345,9 @@ mod tests {
         }
         let (done_tx, done_rx) = mpsc::channel();
         let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadServerVersion, move |control, _server| {
+            wait_for_client_read(control);
             control.advance_time(Duration::from_secs(10));
-            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            let _ = done_rx.recv_timeout(Duration::from_secs(1));
         });
 
         assert!(matches!(
@@ -423,10 +440,14 @@ mod tests {
         }
         let (done_tx, done_rx) = mpsc::channel();
         let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadRecorderActivity, move |control, _server| {
+            wait_for_client_read(control);
             control.advance_time(Duration::from_secs(10));
-            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            let _ = done_rx.recv_timeout(Duration::from_secs(1));
         });
-        assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::Protocol(_))));
+        assert!(matches!(
+            recorder_activity(&io, &descriptor),
+            Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
+        ));
         let _ = done_tx.send(());
         worker.join().unwrap();
 

@@ -13,7 +13,7 @@ use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor, MonitorEndpoi
 use seismograph_protocol::transport::{Connection, Listener};
 use seismograph_protocol::{read_request, write_response};
 
-const FIXTURE_TIMEOUT: Duration = Duration::from_secs(5);
+const FIXTURE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) fn fixture() -> (MonitorIo, MonitorDescriptor, Listener) {
     let (io, _) = MonitorIo::new_mocked();

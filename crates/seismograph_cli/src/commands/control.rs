@@ -42,7 +42,7 @@ pub(crate) fn target(io: &MonitorIo, process_id: u32) -> Result<Monitor, Error> 
         return Err(Error::InvalidProcessId);
     }
     let discovery = discover_matching(io, Some(process_id))?;
-    discovery.monitors.into_iter().next().ok_or_else(|| Error::ProcessNotFound {
+    discovery.monitors.into_iter().next().ok_or(Error::ProcessNotFound {
         process_id,
         warnings: discovery.warnings,
     })
@@ -365,13 +365,20 @@ impl std::error::Error for Error {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error as _;
+    use std::fmt::Write as _;
     use std::path::Path;
+    use std::thread;
 
     use seismograph_protocol::discovery::Directory;
     use seismograph_protocol::io::IoOperation;
+    use seismograph_protocol::message::ThreadRecorderStatistics;
     use seismograph_protocol::monitor::{InstanceId, MonitorEndpoint, MonitorOwner};
+    use seismograph_protocol::transport::Listener;
+    use seismograph_protocol::write_response;
 
     use super::*;
+    use crate::commands::test_support::{accept_bounded, hello, publish_monitor, read_request_bounded, serve};
 
     #[test]
     fn snapshot_file_names_keep_safe_characters_and_replace_unsupported_ones() {
@@ -492,5 +499,302 @@ mod tests {
         assert!(error.contains("no live Seismograph monitor found for process 42"));
         assert!(error.contains("discovery warnings:"));
         assert!(error.contains(&directory.path().display().to_string()));
+    }
+
+    fn publish_pid(io: &MonitorIo, directory: &Directory, process_id: u32, id_byte: u8) -> (MonitorDescriptor, Listener) {
+        let owner = directory.owner().clone();
+        let instance_id = InstanceId::from_bytes([id_byte; 16]);
+        let descriptor = MonitorDescriptor {
+            name: format!("worker-{process_id}"),
+            instance: None,
+            process_id,
+            instance_id,
+            endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, process_id, instance_id),
+            owner,
+        };
+        io.publish_descriptor(directory, &descriptor).unwrap();
+        let listener = Listener::bind(io, &descriptor).unwrap();
+        (descriptor, listener)
+    }
+
+    #[test]
+    fn target_validates_process_id_skips_other_processes_and_propagates_errors() {
+        let (io, control) = MonitorIo::new_mocked();
+        let invalid = target(&io, 0).unwrap_err();
+        assert!(matches!(invalid, Error::InvalidProcessId));
+        assert_eq!(invalid.to_string(), "process ID must be greater than zero");
+
+        assert!(matches!(target(&io, 1), Err(Error::ProcessNotFound { process_id: 1, .. })));
+
+        control.fail_next(IoOperation::DiscoverDirectories, io::Error::other("registry unavailable"));
+        assert!(target(&io, 42).unwrap_err().to_string().contains("registry unavailable"));
+
+        let directory = Directory::current(&io).unwrap();
+        let (_other_descriptor, _other_listener) = publish_pid(&io, &directory, 10, 1);
+        let (target_descriptor, target_listener) = publish_pid(&io, &directory, 42, 2);
+        let (requests, worker) = serve(
+            target_listener,
+            vec![vec![(1, hello(&target_descriptor, RecordingConfiguration::default()))]],
+        );
+        let found = target(&io, 42).unwrap();
+        assert_eq!(found.descriptor.process_id, 42);
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let (io, _) = MonitorIo::new_mocked();
+        let (descriptor, listener) = publish_monitor(&io);
+        let (requests, worker) = serve(listener, vec![vec![(1, Response::Error("handshake denied".into()))]]);
+        assert!(matches!(target(&io, descriptor.process_id), Err(Error::Remote(message)) if message == "handshake denied"));
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn discovery_continues_past_invalid_directories_enumeration_errors_and_bad_descriptors() {
+        let (io, control) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        let root = directory.path().parent().unwrap().to_path_buf();
+        control.put_file(&root.join("000-invalid"), directory.owner().clone(), Vec::new());
+        control.put_file(
+            &directory.path().join("000-invalid.monitor"),
+            directory.owner().clone(),
+            b"corrupt".to_vec(),
+        );
+        let (descriptor, listener) = publish_pid(&io, &directory, 42, 7);
+        let (requests, worker) = serve(listener, vec![vec![(1, hello(&descriptor, RecordingConfiguration::default()))]]);
+
+        let found = discover(&io).unwrap();
+        assert_eq!(found.monitors.len(), 1);
+        assert_eq!(found.monitors[0].descriptor.process_id, 42);
+        assert!(found.warnings.len() >= 2);
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let (io, control) = MonitorIo::new_mocked();
+        let original_owner = io.current_owner().unwrap();
+        #[cfg(unix)]
+        let earlier_owner = MonitorOwner::UnixUser(1000);
+        #[cfg(windows)]
+        let earlier_owner = MonitorOwner::WindowsSid("S-1-5-21-1-2-3-1000".into());
+        control.set_owner(earlier_owner);
+        let _earlier_directory = Directory::current(&io).unwrap();
+        control.set_owner(original_owner);
+        let second_directory = Directory::current(&io).unwrap();
+        control.set_administrator(true);
+        let (descriptor, listener) = publish_pid(&io, &second_directory, 42, 8);
+        let (requests, worker) = serve(listener, vec![vec![(1, hello(&descriptor, RecordingConfiguration::default()))]]);
+        control.fail_next(IoOperation::Enumerate, io::Error::other("cannot enumerate earlier registry"));
+
+        let found = discover(&io).unwrap();
+        assert_eq!(found.monitors.len(), 1);
+        assert_eq!(found.monitors[0].descriptor.process_id, 42);
+        assert!(
+            found
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("cannot enumerate earlier registry"))
+        );
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn set_recording_propagates_connection_io_and_mismatched_reply_id_failures() {
+        let (io, control) = MonitorIo::new_mocked();
+        let (descriptor, _listener) = publish_monitor(&io);
+        control.fail_next(IoOperation::Connect, io::ErrorKind::ConnectionRefused.into());
+        assert!(matches!(
+            set_recording(&io, &descriptor, RecordingConfiguration::default()),
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::ConnectionRefused
+        ));
+
+        let (io, control) = MonitorIo::new_mocked();
+        let (descriptor, listener) = publish_monitor(&io);
+        listener.set_nonblocking(true).unwrap();
+        let reply = hello(&descriptor, RecordingConfiguration::default());
+        thread::scope(|scope| {
+            let client = scope.spawn(|| set_recording(&io, &descriptor, RecordingConfiguration::default()));
+            let mut peer = accept_bounded(&listener);
+            assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
+            control.fail_next(IoOperation::WriteTimeout, io::ErrorKind::PermissionDenied.into());
+            write_response(&mut peer, 1, &reply).unwrap();
+            assert!(matches!(
+                client.join().unwrap(),
+                Err(Error::RecordingUnconfirmed(error))
+                    if matches!(error.as_ref(), Error::Protocol(seismograph_protocol::Error::Io(io)) if io.kind() == io::ErrorKind::PermissionDenied)
+            ));
+
+            let client = scope.spawn(|| set_recording(&io, &descriptor, RecordingConfiguration::default()));
+            let mut peer = accept_bounded(&listener);
+            assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
+            write_response(&mut peer, 1, &reply).unwrap();
+            assert_eq!(
+                read_request_bounded(&peer).unwrap(),
+                (2, Request::SetRecording(RecordingConfiguration::default()))
+            );
+            drop(peer);
+            assert!(matches!(
+                client.join().unwrap(),
+                Err(Error::RecordingUnconfirmed(error)) if matches!(error.as_ref(), Error::Protocol(_))
+            ));
+
+            let client = scope.spawn(|| set_recording(&io, &descriptor, RecordingConfiguration::default()));
+            let mut peer = accept_bounded(&listener);
+            drop(listener);
+            assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
+            write_response(&mut peer, 1, &reply).unwrap();
+            assert_eq!(
+                read_request_bounded(&peer).unwrap(),
+                (2, Request::SetRecording(RecordingConfiguration::default()))
+            );
+            write_response(&mut peer, 3, &Response::Acknowledged).unwrap();
+            drop(peer);
+            assert!(matches!(
+                client.join().unwrap(),
+                Err(Error::RecordingUnconfirmed(error)) if matches!(error.as_ref(), Error::UnexpectedResponse)
+            ));
+        });
+    }
+
+    #[test]
+    fn command_handles_large_activity_snapshot_timeouts_and_close_failures() {
+        let (io, _) = MonitorIo::new_mocked();
+        let (descriptor, listener) = publish_monitor(&io);
+        let reply = hello(&descriptor, RecordingConfiguration::default());
+        let large_activity = RecorderActivity {
+            threads: (0..2_000)
+                .map(|index| ThreadRecorderStatistics {
+                    thread_id: index,
+                    name: "worker-thread".into(),
+                    ..ThreadRecorderStatistics::default()
+                })
+                .collect(),
+            ..RecorderActivity::default()
+        };
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, reply.clone()), (2, Response::RecorderActivity(large_activity))],
+                vec![(1, reply.clone())],
+                vec![(1, reply), (2, Response::RecorderActivity(RecorderActivity::default()))],
+                vec![(1, Response::Error("readback denied".into()))],
+            ],
+        );
+        let actual = recorder_activity(&io, &descriptor).unwrap();
+        assert_eq!(actual.threads.len(), 2_000);
+        assert!(matches!(
+            recorder_activity(&io, &descriptor),
+            Err(Error::Remote(message)) if message == "readback denied"
+        ));
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+
+        let (io, control) = MonitorIo::new_mocked();
+        let (descriptor, listener) = publish_monitor(&io);
+        listener.set_nonblocking(true).unwrap();
+        let reply = hello(&descriptor, RecordingConfiguration::default());
+        let waits = || {
+            control
+                .operations()
+                .iter()
+                .filter(|operation| **operation == IoOperation::Wait)
+                .count()
+        };
+        let wait_for_client = || {
+            let before = waits();
+            control.advance_time(Duration::ZERO);
+            let watchdog = Instant::now() + Duration::from_secs(5);
+            while waits() <= before {
+                assert!(Instant::now() < watchdog, "client did not block on read");
+                thread::yield_now();
+            }
+        };
+
+        thread::scope(|scope| {
+            let client = scope.spawn(|| capture_snapshot(&io, &descriptor, SnapshotOptions::default()));
+            let mut peer = accept_bounded(&listener);
+            assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
+            write_response(&mut peer, 1, &reply).unwrap();
+            assert_eq!(
+                read_request_bounded(&peer).unwrap(),
+                (2, Request::CaptureSnapshot(SnapshotOptions::default()))
+            );
+            wait_for_client();
+            control.advance_time(Duration::from_secs(20));
+            write_response(&mut peer, 2, &Response::Snapshot(vec![9, 8])).unwrap();
+            assert_eq!(client.join().unwrap().unwrap(), vec![9, 8]);
+
+            let client = scope.spawn(|| capture_snapshot(&io, &descriptor, SnapshotOptions::default()));
+            let mut peer = accept_bounded(&listener);
+            assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
+            let mut hello_frame = Vec::new();
+            write_response(&mut hello_frame, 1, &reply).unwrap();
+            peer.write_all(&hello_frame[..20]).unwrap();
+            wait_for_client();
+            control.fail_next(IoOperation::ReadTimeout, io::ErrorKind::PermissionDenied.into());
+            peer.write_all(&hello_frame[20..]).unwrap();
+            assert!(matches!(
+                client.join().unwrap(),
+                Err(Error::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied
+            ));
+
+            let client = scope.spawn(|| clear_event_buffers(&io, &descriptor));
+            let mut peer = accept_bounded(&listener);
+            drop(listener);
+            assert_eq!(read_request_bounded(&peer).unwrap(), (1, Request::Hello));
+            write_response(&mut peer, 1, &reply).unwrap();
+            assert_eq!(read_request_bounded(&peer).unwrap(), (2, Request::ClearEventBuffers));
+            control.fail_next(IoOperation::Close, io::ErrorKind::PermissionDenied.into());
+            write_response(&mut peer, 2, &Response::Acknowledged).unwrap();
+            drop(peer);
+            assert!(matches!(
+                client.join().unwrap(),
+                Err(Error::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied
+            ));
+        });
+
+        let (_, connection) = control.connected_pair();
+        let connection = TimedConnection::new(&io, connection).unwrap();
+        control.fail_next(IoOperation::Close, io::ErrorKind::PermissionDenied.into());
+        assert_eq!(connection.close().unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn error_display_and_source_cover_all_variants() {
+        struct FailAfter {
+            remaining: usize,
+        }
+        impl fmt::Write for FailAfter {
+            fn write_str(&mut self, _text: &str) -> fmt::Result {
+                if self.remaining == 0 {
+                    Err(fmt::Error)
+                } else {
+                    self.remaining -= 1;
+                    Ok(())
+                }
+            }
+        }
+
+        assert_eq!(
+            Error::ConfigurationMismatch.to_string(),
+            "monitor did not retain the requested recording configuration"
+        );
+        assert_eq!(Error::InvalidProcessId.to_string(), "process ID must be greater than zero");
+
+        let not_found = Error::ProcessNotFound {
+            process_id: 42,
+            warnings: vec!["registry error".into()],
+        };
+        assert!(write!(FailAfter { remaining: 0 }, "{not_found}").is_err());
+        assert!(write!(FailAfter { remaining: 2 }, "{not_found}").is_err());
+
+        assert!(Error::Io(io::Error::other("io")).source().is_some());
+        assert!(Error::Protocol(seismograph_protocol::Error::InvalidDescriptor).source().is_some());
+        assert!(Error::ConfigurationMismatch.unconfirmed().source().is_some());
+        assert!(Error::Remote("denied".into()).source().is_none());
+        assert!(Error::UnexpectedResponse.source().is_none());
+        assert!(Error::ConfigurationMismatch.source().is_none());
+        assert!(not_found.source().is_none());
+        assert!(Error::InvalidProcessId.source().is_none());
     }
 }

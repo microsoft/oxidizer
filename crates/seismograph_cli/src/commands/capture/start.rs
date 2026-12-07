@@ -33,6 +33,19 @@ mod tests {
 
     #[test]
     fn start_names_target_failures() {
+        let profile_error = run(
+            &StartArgs {
+                process_id: 42,
+                profile: ProfileArgs {
+                    preset: None,
+                    profile_file: Some(std::path::PathBuf::new()),
+                },
+            },
+            &MonitorIo::new_mocked().0,
+        )
+        .unwrap_err();
+        assert!(profile_error.to_string().contains("failed to read profile file"));
+
         let error = run(
             &StartArgs {
                 process_id: u32::MAX,

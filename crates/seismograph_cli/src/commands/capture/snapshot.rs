@@ -40,11 +40,7 @@ fn run_with(args: &SnapshotArgs, client: &MonitorIo, create_dir_all: impl FnOnce
     }
 }
 
-pub(super) fn prepare_snapshot_path(client: &MonitorIo, process: &MonitorDescriptor, output: Option<&Path>) -> Result<PathBuf, Error> {
-    prepare_snapshot_path_with(client, process, output, |path| std::fs::create_dir_all(path))
-}
-
-fn prepare_snapshot_path_with(
+pub(super) fn prepare_snapshot_path_with(
     client: &MonitorIo,
     process: &MonitorDescriptor,
     output: Option<&Path>,
@@ -153,11 +149,14 @@ mod tests {
         let (client, clock) = MonitorIo::new_mocked();
         let (descriptor, _listener) = publish_monitor(&client);
         let explicit = Path::new("capture.seismograph");
-        assert_eq!(prepare_snapshot_path(&client, &descriptor, Some(explicit)).unwrap(), explicit);
+        assert_eq!(
+            prepare_snapshot_path_with(&client, &descriptor, Some(explicit), |_| Ok(())).unwrap(),
+            explicit
+        );
         assert!(!clock.operations().contains(&IoOperation::SystemTime));
         clock.advance_time(Duration::from_nanos(123_400));
         assert_eq!(
-            prepare_snapshot_path(&client, &descriptor, None).unwrap(),
+            prepare_snapshot_path_with(&client, &descriptor, None, |_| Ok(())).unwrap(),
             Path::new("worker-42-07070707070707070707070707070707-123400.seismograph")
         );
     }

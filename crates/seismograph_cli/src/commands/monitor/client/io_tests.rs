@@ -352,9 +352,9 @@ fn discovery_sorts_reachable_monitors_by_name_not_descriptor_order() {
     let names = discovery
         .instances
         .iter()
-        .map(|instance| instance.descriptor.name.as_str())
+        .map(|instance| (instance.descriptor.name.as_str(), instance.server_version.as_deref()))
         .collect::<Vec<_>>();
-    assert_eq!(names, ["alpha", "zeta"]);
+    assert_eq!(names, [("alpha", Some("healthy")), ("zeta", Some("healthy"))]);
     first_worker.join().unwrap();
     second_worker.join().unwrap();
 }
@@ -413,6 +413,7 @@ fn oversized_probe_responses_do_not_hide_healthy_monitors() {
         let discovery = discover(&io).unwrap();
         assert_eq!(discovery.instances.len(), 1);
         assert_eq!(discovery.instances[0].descriptor, healthy);
+        assert_eq!(discovery.instances[0].server_version.as_deref(), Some("healthy"));
         assert_eq!(discovery.warnings.len(), 1);
         assert!(discovery.warnings[0].contains("exceeds its size limit"));
         malicious_worker.join().unwrap();
@@ -463,6 +464,7 @@ fn trickling_probe_times_out_and_discovery_continues() {
     let discovery = result.unwrap().unwrap();
     assert_eq!(discovery.instances.len(), 1);
     assert_eq!(discovery.instances[0].descriptor, healthy);
+    assert_eq!(discovery.instances[0].server_version.as_deref(), Some("healthy"));
     assert_eq!(discovery.warnings.len(), 1);
     assert!(discovery.warnings[0].contains("timed out"));
     worker.join().unwrap();

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use clap::Args;
 use jiff::fmt::friendly::SpanParser;
 use seismograph_protocol::io::MonitorIo;
 
-use super::snapshot::{capture_to, finish, parse_output_path, prepare_snapshot_path};
+use super::snapshot::{capture_to, finish, parse_output_path, prepare_snapshot_path_with};
 use super::{Error, ProfileArgs, profile, start_recording, stop_recording, target};
 
 #[derive(Args, Debug)]
@@ -42,13 +42,18 @@ impl FromStr for WaitDuration {
 }
 
 pub(super) fn run(args: &TimedArgs, client: &MonitorIo) -> Result<PathBuf, Error> {
-    run_with(args, client, std::thread::sleep)
+    run_with(args, client, |path| std::fs::create_dir_all(path), std::thread::sleep)
 }
 
-fn run_with(args: &TimedArgs, client: &MonitorIo, sleep: impl FnOnce(Duration)) -> Result<PathBuf, Error> {
+fn run_with(
+    args: &TimedArgs,
+    client: &MonitorIo,
+    create_dir_all: impl FnOnce(&Path) -> std::io::Result<()>,
+    sleep: impl FnOnce(Duration),
+) -> Result<PathBuf, Error> {
     let configuration = profile::load(&args.profile)?;
     let process = target(client, args.process_id)?;
-    let path = prepare_snapshot_path(client, &process, args.output.as_deref())?;
+    let path = prepare_snapshot_path_with(client, &process, args.output.as_deref(), create_dir_all)?;
     stop_recording(client, &process).map_err(|error| Error::stage("reset recording", error))?;
     start_recording(client, &process, configuration)?;
     sleep(args.duration.0);
@@ -59,7 +64,6 @@ fn run_with(args: &TimedArgs, client: &MonitorIo, sleep: impl FnOnce(Duration)) 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::path::Path;
 
     use seismograph_protocol::message::{RecordingConfiguration, Request, Response};
 
@@ -110,6 +114,7 @@ mod tests {
                 },
             },
             &client,
+            |_| Ok(()),
             |duration| slept.set(Some(duration)),
         )
         .unwrap();
@@ -121,8 +126,37 @@ mod tests {
     }
 
     #[test]
-    fn reports_missing_target_before_sleeping() {
+    fn reports_invalid_profile_target_and_output_directory_before_sleeping() {
         let client = MonitorIo::new_mocked().0;
+        let run_error = run(
+            &TimedArgs {
+                process_id: 0,
+                duration: WaitDuration(Duration::ZERO),
+                output: None,
+                profile: ProfileArgs::default(),
+            },
+            &client,
+        )
+        .unwrap_err();
+        assert!(run_error.to_string().contains("process ID must be greater than zero"));
+
+        let profile_error = run_with(
+            &TimedArgs {
+                process_id: 42,
+                duration: WaitDuration(Duration::ZERO),
+                output: None,
+                profile: ProfileArgs {
+                    preset: None,
+                    profile_file: Some(PathBuf::new()),
+                },
+            },
+            &client,
+            |_| panic!("invalid profiles must fail before creating directories"),
+            |_| panic!("invalid profiles must fail before sleeping"),
+        )
+        .unwrap_err();
+        assert!(profile_error.to_string().contains("failed to read profile file"));
+
         let error = run_with(
             &TimedArgs {
                 process_id: u32::MAX,
@@ -131,10 +165,30 @@ mod tests {
                 profile: ProfileArgs::default(),
             },
             &client,
+            |_| panic!("missing targets must fail before creating directories"),
             |_| panic!("missing targets must fail before sleeping"),
         )
         .unwrap_err();
         assert!(error.to_string().contains("failed to target process"));
+
+        let (client, descriptor, listener) = fixture();
+        let active = hello(&descriptor, full_configuration());
+        let (requests, worker) = serve(listener, vec![vec![(1, active)]]);
+        let dir_error = run_with(
+            &TimedArgs {
+                process_id: 42,
+                duration: WaitDuration(Duration::from_secs(1)),
+                output: Some(PathBuf::from("captures/blocked.seismograph")),
+                profile: ProfileArgs::default(),
+            },
+            &client,
+            |_| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "mkdir denied")),
+            |_| panic!("directory failures must fail before sleeping"),
+        )
+        .unwrap_err();
+        assert_eq!(dir_error.to_string(), "failed to prepare output directory: mkdir denied");
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
     }
 
     #[test]
@@ -156,6 +210,7 @@ mod tests {
                 profile: ProfileArgs::default(),
             },
             &client,
+            |_| Ok(()),
             |_| panic!("failed resets must not sleep"),
         )
         .unwrap_err();
@@ -191,6 +246,7 @@ mod tests {
                 profile: ProfileArgs::default(),
             },
             &client,
+            |_| Ok(()),
             |_| panic!("unconfirmed starts must be cleaned up before sleeping"),
         )
         .unwrap_err();
@@ -234,6 +290,7 @@ mod tests {
                 profile: ProfileArgs::default(),
             },
             &client,
+            |_| Ok(()),
             |_| panic!("failed starts must not sleep"),
         )
         .unwrap_err();
@@ -270,6 +327,7 @@ mod tests {
                 profile: ProfileArgs::default(),
             },
             &client,
+            |_| Ok(()),
             |_| {},
         )
         .unwrap_err();
