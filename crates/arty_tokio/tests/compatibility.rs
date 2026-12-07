@@ -23,34 +23,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::{Builder, Handle};
 
 assert_impl_all!(arty_tokio::TokioHandle: Send, Sync);
-
-/// Returns `Pending` once and wakes itself, so that the task continues in a later worker cycle.
-///
-/// A worker processes a hook registration before the tasks that arrive after it, at the
-/// latest in its next cycle. After this yield, a task that was submitted after Tokio
-/// support was added runs inside the Tokio context.
-async fn yield_once() {
-    let mut yielded = false;
-    std::future::poll_fn(|cx| {
-        if yielded {
-            return Poll::Ready(());
-        }
-        yielded = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    })
-    .await;
-}
+assert_impl_all!(arty_tokio::TokioCompat: Send);
 
 async fn worker_runtime_ids(cx: &Context) -> Vec<String> {
     let tasks = cx
         .control()
         .workers()
         .map(|worker| {
-            cx.scheduler().spawn_at(&worker, (), |()| async {
-                yield_once().await;
-                Handle::current().id().to_string()
-            })
+            cx.scheduler()
+                .spawn_at(&worker, (), |()| async { Handle::current().id().to_string() })
         })
         .collect::<Vec<_>>();
     let mut contexts = Vec::with_capacity(tasks.len());
@@ -294,6 +275,89 @@ fn runtime_control_support_waits_for_the_tokio_context_also_when_polled_twice_in
         .unwrap();
 
     assert!(inside);
+    stop_bounded(runtime);
+}
+
+#[test]
+fn runtime_control_support_waits_for_every_captured_live_worker() {
+    let tokio = Builder::new_multi_thread().worker_threads(1).build().unwrap();
+    let (runtime, registry) = build_attachable(Runtime::builder());
+    let control = runtime.control().clone();
+    let (attached, worker_attached) = mpsc::sync_channel(1);
+    let (run, run_worker) = mpsc::sync_channel(1);
+    let (inside, observation) = mpsc::sync_channel(1);
+
+    let worker_thread = std::thread::spawn(move || {
+        let worker = registry.attach_worker().unwrap();
+        drop(worker.context().scheduler().spawn(move |_| async move {
+            inside.send(Handle::try_current().is_ok()).unwrap();
+        }));
+        attached.send(()).unwrap();
+        run_worker.recv_timeout(support::TEST_TIMEOUT).unwrap();
+        worker.run();
+    });
+    worker_attached.recv_timeout(support::TEST_TIMEOUT).unwrap();
+
+    let mut support = pin!(control.tokio_compat_with(tokio.handle()));
+    let first_poll = tokio.block_on(poll_fn(|cx| Poll::Ready(support.as_mut().poll(cx))));
+    assert!(first_poll.is_pending());
+
+    run.send(()).unwrap();
+    tokio.block_on(support.as_mut());
+    assert!(observation.recv_timeout(support::TEST_TIMEOUT).unwrap());
+
+    control.shutdown();
+    worker_thread.join().unwrap();
+    stop_bounded(runtime);
+}
+
+#[test]
+fn runtime_control_support_stops_waiting_for_a_worker_that_detaches_before_running() {
+    let tokio = Builder::new_multi_thread().worker_threads(1).build().unwrap();
+    let (runtime, registry) = build_attachable(Runtime::builder());
+    let control = runtime.control().clone();
+    let (attached, worker_attached) = mpsc::sync_channel(1);
+    let (detach, detach_worker) = mpsc::sync_channel(1);
+
+    let worker_thread = std::thread::spawn(move || {
+        let worker = registry.attach_worker().unwrap();
+        attached.send(()).unwrap();
+        detach_worker.recv_timeout(support::TEST_TIMEOUT).unwrap();
+        drop(worker);
+    });
+    worker_attached.recv_timeout(support::TEST_TIMEOUT).unwrap();
+
+    let mut support = pin!(control.tokio_compat_with(tokio.handle()));
+    let first_poll = tokio.block_on(poll_fn(|cx| Poll::Ready(support.as_mut().poll(cx))));
+    assert!(first_poll.is_pending());
+
+    detach.send(()).unwrap();
+    worker_thread.join().unwrap();
+    tokio.block_on(support.as_mut());
+
+    stop_bounded(runtime);
+}
+
+#[test]
+fn a_worker_attached_after_runtime_control_support_enters_tokio_before_its_first_task() {
+    let tokio = Builder::new_multi_thread().worker_threads(1).build().unwrap();
+    let (runtime, registry) = build_attachable(Runtime::builder());
+    let control = runtime.control().clone();
+
+    tokio.block_on(control.tokio_compat_with(tokio.handle()));
+
+    let (inside, observation) = mpsc::sync_channel(1);
+    let worker_thread = std::thread::spawn(move || {
+        let worker = registry.attach_worker().unwrap();
+        drop(worker.context().scheduler().spawn(move |cx| async move {
+            inside.send(Handle::try_current().is_ok()).unwrap();
+            cx.control().shutdown();
+        }));
+        worker.run();
+    });
+
+    assert!(observation.recv_timeout(support::TEST_TIMEOUT).unwrap());
+    worker_thread.join().unwrap();
     stop_bounded(runtime);
 }
 

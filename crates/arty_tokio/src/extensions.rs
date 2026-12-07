@@ -1,16 +1,18 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::{self, Display};
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
+use std::thread::ThreadId;
 
 use arty::runtime::hook::{self, HookFn, WorkerRun};
 use arty::runtime::{RuntimeBuilder, RuntimeControl};
-use thread_aware::ThreadAware;
+use thread_aware::{Thread, ThreadAware};
 use tokio::runtime::{Handle, Runtime};
 
 use crate::TokioHandle;
@@ -37,14 +39,33 @@ enum RuntimeState {
     ShutDown,
 }
 
-#[derive(ThreadAware)]
+#[derive(Debug, Default)]
+struct InstallationBarrier {
+    installed: Mutex<HashSet<ThreadId>>,
+}
+
+impl InstallationBarrier {
+    fn record(&self, worker: ThreadId) {
+        self.installed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(worker);
+    }
+
+    fn includes(&self, worker: ThreadId) -> bool {
+        self.installed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&worker)
+    }
+}
+
 struct TokioSupport {
-    #[thread_aware(skip)]
     handle: Option<Handle>,
-    #[thread_aware(skip)]
     owned_runtime: Option<Arc<Mutex<RuntimeState>>>,
-    #[thread_aware(skip)]
     runtime: Weak<Mutex<RuntimeState>>,
+    installation: Option<Arc<InstallationBarrier>>,
+    worker: Option<ThreadId>,
 }
 
 impl Clone for TokioSupport {
@@ -53,7 +74,15 @@ impl Clone for TokioSupport {
             handle: self.handle.clone(),
             owned_runtime: None,
             runtime: Weak::clone(&self.runtime),
+            installation: self.installation.clone(),
+            worker: None,
         }
+    }
+}
+
+impl ThreadAware for TokioSupport {
+    fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
+        self.worker = Some(destination.id());
     }
 }
 
@@ -82,6 +111,8 @@ impl TokioSupport {
             handle: None,
             runtime: Arc::downgrade(&owned_runtime),
             owned_runtime: Some(owned_runtime),
+            installation: None,
+            worker: None,
         }
     }
 
@@ -92,7 +123,24 @@ impl TokioSupport {
             handle: Some(tokio.handle),
             runtime: Arc::downgrade(&owned_runtime),
             owned_runtime: Some(owned_runtime),
+            installation: None,
+            worker: None,
         }
+    }
+
+    fn with_installation(mut self, installation: Arc<InstallationBarrier>) -> Self {
+        self.installation = Some(installation);
+        self
+    }
+
+    fn record_installation(&self) {
+        let Some(installation) = &self.installation else {
+            return;
+        };
+        let worker = self
+            .worker
+            .expect("WorkerRun hook data is relocated to its worker before the callback runs");
+        installation.record(worker);
     }
 
     /// Returns the handle that workers enter. Creates the default runtime on the first call.
@@ -134,7 +182,10 @@ impl TokioSupport {
 ///
 /// On a [`RuntimeBuilder`], the methods configure the workers before startup. On a
 /// [`RuntimeControl`] reference, they configure the live workers and the workers that start
-/// later, and return a [`TokioCompat`] future.
+/// later, and return a [`TokioCompat`] future. The future captures the workers that are attached
+/// after registration. It completes after each captured worker that remains attached enters its
+/// first Tokio-backed run. A worker that attaches later installs the retained hook before it
+/// becomes ready, but it is not part of that wait.
 pub trait TokioCompatExt: private::Sealed {
     /// The result of adding Tokio support.
     type Output;
@@ -194,41 +245,71 @@ impl TokioCompatExt for &RuntimeControl {
     type Output = TokioCompat;
 
     fn tokio_compat(self) -> TokioCompat {
+        let installation = Arc::new(InstallationBarrier::default());
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the hook, no worker enters the Tokio context, so the awaiting test task never completes and hangs.")]
-        self.on(worker_run(TokioSupport::new()));
-        TokioCompat { _private: () }
+        self.on(worker_run(TokioSupport::new().with_installation(Arc::clone(&installation))));
+        TokioCompat::new(self, installation)
     }
 
     fn tokio_compat_with(self, tokio: impl Into<TokioHandle>) -> TokioCompat {
+        let installation = Arc::new(InstallationBarrier::default());
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the hook, no worker enters the Tokio context, so the awaiting test task never completes and hangs.")]
-        self.on(worker_run(TokioSupport::from_handle(tokio.into())));
-        TokioCompat { _private: () }
+        self.on(worker_run(
+            TokioSupport::from_handle(tokio.into()).with_installation(Arc::clone(&installation)),
+        ));
+        TokioCompat::new(self, installation)
     }
 }
 
-/// Waits until the calling Arty task runs inside the Tokio context.
+/// Waits until captured live workers run inside the Tokio context.
 ///
 /// [`TokioCompatExt`] returns this future for a [`RuntimeControl`] reference. The method adds Tokio
-/// support when you call it, but a live worker enters the Tokio context only from its next cycle.
-/// Await this future before the calling task uses Tokio. It completes when the task runs inside a
-/// Tokio context, usually after one yield.
+/// support when you call it. The future captures the attached workers after that registration. It
+/// completes after each captured worker that remains attached enters a Tokio-backed run. Tasks that
+/// you schedule after the await can therefore run on any of those workers.
+///
+/// A captured worker that detaches before it enters the context does not block completion. A worker
+/// that attaches after the capture installs the retained hook before it becomes ready, but the
+/// future does not wait for it. Runtime shutdown can remove captured workers. Creation failures for
+/// the default Tokio runtime stop Arty and are returned by
+/// [`Runtime::stop`](arty::runtime::Runtime::stop), not by this future.
 #[derive(Debug)]
 #[must_use = "await this future before the calling task uses Tokio"]
 pub struct TokioCompat {
-    _private: (),
+    control: RuntimeControl,
+    installation: Arc<InstallationBarrier>,
+    workers: Vec<ThreadId>,
+}
+
+impl TokioCompat {
+    fn new(control: &RuntimeControl, installation: Arc<InstallationBarrier>) -> Self {
+        Self {
+            control: control.clone(),
+            installation,
+            workers: control.workers().map(|worker| worker.id()).collect(),
+        }
+    }
 }
 
 impl Future for TokioCompat {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        // A parent future can poll this future again before the worker starts its next cycle, so
-        // the check reads the Tokio context itself instead of counting polls.
+        let live = self.control.workers().map(|worker| worker.id()).collect::<HashSet<_>>();
+        let has_live_workers = self.workers.iter().any(|worker| live.contains(worker));
+        let all_live_workers_installed = self
+            .workers
+            .iter()
+            .all(|worker| !live.contains(worker) || self.installation.includes(*worker));
+
+        // The context check keeps the calling Arty task pending until its worker re-enters the run
+        // loop inside Tokio. A parent future can poll this future more than once in one task poll.
         // #[gamma::skip(cond.always_false, tag = "timeout", reason = "A future that never completes makes the awaiting test task hang.")]
-        if Handle::try_current().is_ok() {
+        if all_live_workers_installed && (!has_live_workers || Handle::try_current().is_ok()) {
             return Poll::Ready(());
         }
-        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the wake, nothing polls the future again, so the awaiting test task never completes and hangs.")]
+        // A worker can detach without touching the installation barrier, so poll again to remove it
+        // from the live set.
         cx.waker().wake_by_ref();
         Poll::Pending
     }
@@ -243,6 +324,7 @@ fn run_in_context(event: &mut WorkerRun<'_>, tokio: &TokioSupport) -> Result<(),
     let handle = tokio.context_handle().map_err(hook::Error::new)?;
     // The worker runs its tasks inside the context, which ends when the worker stops running.
     let _context = handle.as_ref().map(Handle::enter);
+    tokio.record_installation();
     event.run();
     Ok(())
 }
