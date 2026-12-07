@@ -127,6 +127,23 @@ fn postcard_round_trip_preserves_all_sections_and_payload_shapes() {
 }
 
 #[test]
+fn snapshot_debug_reports_encoded_size() {
+    let encoded = encode_snapshot(&DecodedSnapshot {
+        events: Events {
+            clock: EventClock::CURRENT,
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    })
+    .unwrap();
+
+    assert_eq!(
+        format!("{encoded:?}"),
+        format!("Snapshot {{ bytes: {}, .. }}", encoded.as_bytes().len())
+    );
+}
+
+#[test]
 fn stack_frames_remain_deduplicated_in_the_postcard_dto() {
     let stack = [17, 23, 31];
     let snapshot = DecodedSnapshot {
@@ -199,7 +216,7 @@ fn decoder_rejects_bad_envelopes_truncation_and_trailing_bytes() {
         decode(&valid[..length]).unwrap_err();
     }
 
-    for (offset, value) in [(0, 0), (8, 0), (10, 1)] {
+    for (offset, value) in [(0, 0), (8, 0), (9, 1), (10, 1), (11, 1)] {
         let mut invalid = valid.clone();
         invalid[offset] = value;
         decode(&invalid).unwrap_err();
@@ -211,6 +228,32 @@ fn decoder_rejects_bad_envelopes_truncation_and_trailing_bytes() {
     let mut invalid_body = valid;
     invalid_body[HEADER_LEN] = 0xff;
     decode(&invalid_body).unwrap_err();
+}
+
+#[test]
+fn decoder_rejects_postcard_trailing_bytes() {
+    use std::io::Write;
+
+    let decoded = DecodedSnapshot {
+        events: Events {
+            clock: EventClock::CURRENT,
+            ..Events::default()
+        },
+        ..DecodedSnapshot::default()
+    };
+    let wire = wire::from_snapshot(&decoded).unwrap();
+    let mut body = postcard::to_extend(&wire, Vec::new()).unwrap();
+    body.push(0);
+
+    let mut compressor = ZlibEncoder::new(Vec::new(), Compression::new(1));
+    compressor.write_all(&body).unwrap();
+    let compressed = compressor.finish().unwrap();
+    let mut bytes = Vec::from(MAGIC);
+    bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&0_u16.to_le_bytes());
+    bytes.extend_from_slice(&compressed);
+
+    decode(&bytes).unwrap_err();
 }
 
 #[test]

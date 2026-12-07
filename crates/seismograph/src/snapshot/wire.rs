@@ -133,9 +133,13 @@ struct WireSymbol<'a> {
 }
 
 pub(super) fn from_snapshot(snapshot: &DecodedSnapshot) -> Result<WireSnapshot<'_>, Error> {
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; constructing more than u32::MAX threads requires prohibitive memory.")]
     validate_count(snapshot.events.threads.len())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; constructing more than u32::MAX events requires prohibitive memory.")]
     validate_count(snapshot.events.events.len())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; constructing more than u32::MAX sources requires prohibitive memory.")]
     validate_count(snapshot.sources.len())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; constructing more than u32::MAX symbols requires prohibitive memory.")]
     validate_count(snapshot.symbols.len())?;
     if snapshot.events.clock != EventClock::CURRENT {
         return Err(Error::invalid_format());
@@ -154,6 +158,7 @@ pub(super) fn from_snapshot(snapshot: &DecodedSnapshot) -> Result<WireSnapshot<'
             match stack_ids.entry(event.call_stack.as_slice()) {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => {
+                    // #[gamma::skip(try.propagate_to_unwrap, reason = "A Vec cannot contain enough unique stacks to reach either overflow without first exhausting memory.")]
                     let id = wire_count(stacks.len().checked_add(1).ok_or_else(Error::allocation_failed)?)?;
                     stacks.push(event.call_stack.iter().map(|frame| frame.get()).collect());
                     entry.insert(id);
@@ -230,10 +235,15 @@ pub(super) fn from_snapshot(snapshot: &DecodedSnapshot) -> Result<WireSnapshot<'
 }
 
 pub(super) fn into_snapshot(wire: WireSnapshot<'_>) -> Result<DecodedSnapshot, Error> {
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; decoding more than u32::MAX threads requires prohibitive memory.")]
     validate_count(wire.threads.len())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; decoding more than u32::MAX stacks requires prohibitive memory.")]
     validate_count(wire.stacks.len())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; decoding more than u32::MAX events requires prohibitive memory.")]
     validate_count(wire.events.len())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; decoding more than u32::MAX sources requires prohibitive memory.")]
     validate_count(wire.sources.len())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; decoding more than u32::MAX symbols requires prohibitive memory.")]
     validate_count(wire.symbols.len())?;
 
     let clock = EventClock::from_wire_value(wire.clock).ok_or_else(Error::invalid_format)?;
@@ -295,6 +305,7 @@ fn decode_events(events: Vec<WireEvent>, stacks: &[Vec<Address>]) -> Result<Vec<
             let call_stack = match event.stack_id {
                 0 => Vec::new(),
                 id => stacks
+                    // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "A nonzero u32 stack ID always converts to usize on every supported 32-bit and 64-bit target.")]
                     .get(usize::try_from(id - 1).map_err(|_error| Error::invalid_format())?)
                     .ok_or_else(Error::invalid_format)?
                     .clone(),
@@ -383,6 +394,7 @@ impl TryFrom<WirePolicy> for Policy {
     type Error = Error;
 
     fn try_from(value: WirePolicy) -> Result<Self, Self::Error> {
+        // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "A u32 sampling value always converts to usize on every supported 32-bit and 64-bit target.")]
         let sampling = usize::try_from(value.sampling).map_err(|_error| Error::invalid_format())?;
         Ok(Self {
             enabled: value.enabled,
@@ -605,7 +617,15 @@ mod tests {
         into_snapshot(wire).unwrap_err();
 
         let mut wire = from_snapshot(&snapshot).unwrap();
+        wire.stacks[0] = vec![1; MAX_STACK_FRAMES + 1];
+        into_snapshot(wire).unwrap_err();
+
+        let mut wire = from_snapshot(&snapshot).unwrap();
         wire.events[0].stack_id = 2;
+        into_snapshot(wire).unwrap_err();
+
+        let mut wire = from_snapshot(&snapshot).unwrap();
+        wire.events[0].kind = u8::MAX;
         into_snapshot(wire).unwrap_err();
 
         let mut wire = from_snapshot(&snapshot).unwrap();
@@ -626,6 +646,15 @@ mod tests {
         into_snapshot(wire).unwrap_err();
 
         let mut wire = from_snapshot(&snapshot).unwrap();
+        wire.sources = vec![WireSource {
+            id: 0,
+            name: Cow::Borrowed("invalid"),
+            schema_version: 1,
+            data: Cow::Borrowed(&[]),
+        }];
+        into_snapshot(wire).unwrap_err();
+
+        let mut wire = from_snapshot(&snapshot).unwrap();
         wire.symbols = vec![
             WireSymbol {
                 address: 2,
@@ -643,6 +672,174 @@ mod tests {
             },
         ];
         into_snapshot(wire).unwrap_err();
+
+        let mut wire = from_snapshot(&snapshot).unwrap();
+        wire.symbols = vec![
+            WireSymbol {
+                address: 1,
+                name: None,
+                filename: None,
+                line: None,
+                column: None,
+            },
+            WireSymbol {
+                address: 1,
+                name: None,
+                filename: None,
+                line: None,
+                column: None,
+            },
+        ];
+        into_snapshot(wire).unwrap_err();
+    }
+
+    #[test]
+    fn boundary_values_round_trip() {
+        let mut event = snapshot_with_event(EventPayload::Object(ObjectId::new(1)), EventKind::MutexAccess)
+            .events
+            .events
+            .into_iter()
+            .next()
+            .unwrap();
+        event.call_stack = vec![Address::new(1); MAX_STACK_FRAMES];
+        let snapshot = DecodedSnapshot {
+            events: Events {
+                clock: EventClock::CURRENT,
+                events: vec![event],
+                ..Events::default()
+            },
+            symbols: vec![Symbol::new(Address::new(1))],
+            ..DecodedSnapshot::default()
+        };
+
+        assert_eq!(into_snapshot(from_snapshot(&snapshot).unwrap()).unwrap(), snapshot);
+    }
+
+    #[test]
+    fn invalid_clock_policies_and_thread_totals_are_rejected() {
+        let snapshot = snapshot_with_event(EventPayload::Object(ObjectId::new(1)), EventKind::MutexAccess);
+
+        for clock in [0, u16::MAX] {
+            let mut wire = from_snapshot(&snapshot).unwrap();
+            wire.clock = clock;
+            into_snapshot(wire).unwrap_err();
+        }
+
+        for index in 0..6 {
+            let mut wire = from_snapshot(&snapshot).unwrap();
+            wire.recording[index].sampling = 0;
+            into_snapshot(wire).unwrap_err();
+        }
+
+        let mut wire = from_snapshot(&snapshot).unwrap();
+        wire.threads = vec![
+            WireThread {
+                id: 1,
+                total_events: u64::MAX,
+                lost_events: u64::MAX,
+                name: Cow::Borrowed("first"),
+            },
+            WireThread {
+                id: 2,
+                total_events: 1,
+                lost_events: 1,
+                name: Cow::Borrowed("second"),
+            },
+        ];
+        into_snapshot(wire).unwrap_err();
+    }
+
+    #[test]
+    fn invalid_payload_identifiers_and_enums_are_rejected() {
+        let allocation = Allocation {
+            allocation_id: AllocationId::new(1),
+            event_thread_id: EventThreadId::new(2),
+            heap_id: HeapId::new(3),
+            heap_kind: HeapKind::General,
+            freed_after_heap_release: false,
+            address: Address::new(4),
+            size: 5,
+            alignment: 8,
+        };
+        let allocation_snapshot = snapshot_with_event(EventPayload::Allocation(allocation), EventKind::Allocation);
+        let mut allocation_wire = from_snapshot(&allocation_snapshot).unwrap();
+        let WirePayload::Allocation { heap_kind, .. } = &mut allocation_wire.events[0].payload else {
+            panic!("allocation event must retain its payload");
+        };
+        *heap_kind = 0;
+        into_snapshot(allocation_wire).unwrap_err();
+
+        let reallocation_snapshot = snapshot_with_event(
+            EventPayload::Reallocation(Reallocation::from_allocation(allocation, Address::new(6))),
+            EventKind::Reallocation,
+        );
+        let mut reallocation_wire = from_snapshot(&reallocation_snapshot).unwrap();
+        let WirePayload::Reallocation { heap_kind, .. } = &mut reallocation_wire.events[0].payload else {
+            panic!("reallocation event must retain its payload");
+        };
+        *heap_kind = 0;
+        into_snapshot(reallocation_wire).unwrap_err();
+
+        let runtime = snapshot_with_event(
+            EventPayload::Runtime(RuntimeEvent {
+                runtime_id: RuntimeId::from_raw(1).unwrap(),
+                type_id: None,
+                subject_id: 2,
+                related_id: 3,
+                value_0: 4,
+                value_1: 5,
+            }),
+            EventKind::TaskSpawned,
+        );
+        let mut runtime_wire = from_snapshot(&runtime).unwrap();
+        let WirePayload::Runtime { runtime_id, .. } = &mut runtime_wire.events[0].payload else {
+            panic!("runtime event must retain its payload");
+        };
+        *runtime_id = 0;
+        into_snapshot(runtime_wire).unwrap_err();
+
+        let io = snapshot_with_event(
+            EventPayload::Io(IoEvent {
+                operation_id: IoOperationId::from_raw(1).unwrap(),
+                resource_id: IoResourceId::from_raw(2).unwrap(),
+                buffer_id: None,
+                requested_bytes: 3,
+                completed_bytes: 4,
+                buffer_len: 5,
+                buffer_span_count: 6,
+                resource_kind: IoResourceKind::File,
+                outcome: IoOutcome::Success,
+            }),
+            EventKind::IoReadFinished,
+        );
+        for mutate in 0..4 {
+            let mut wire = from_snapshot(&io).unwrap();
+            let WirePayload::Io {
+                operation_id,
+                resource_id,
+                resource_kind,
+                outcome,
+                ..
+            } = &mut wire.events[0].payload
+            else {
+                panic!("I/O event must retain its payload");
+            };
+            match mutate {
+                0 => *operation_id = 0,
+                1 => *resource_id = 0,
+                2 => *resource_kind = u8::MAX,
+                3 => *outcome = u8::MAX,
+                _ => unreachable!(),
+            }
+            into_snapshot(wire).unwrap_err();
+        }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn wire_count_boundaries_are_validated() {
+        validate_count(u32::MAX as usize).unwrap();
+        validate_count(u32::MAX as usize + 1).unwrap_err();
     }
 
     #[test]

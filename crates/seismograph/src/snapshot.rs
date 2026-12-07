@@ -18,7 +18,6 @@ use std::{fmt, ptr};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-
 pub use symbols::Symbol;
 
 use crate::Error;
@@ -447,19 +446,28 @@ fn encode_snapshot(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
     let wire = wire::from_snapshot(snapshot)?;
     // Size and serialize the Postcard body separately so the final file can
     // contain only the compressed stream after its private envelope.
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The validated wire DTO has no serialization failure path that a deterministic test can induce.")]
     let body_len = postcard::experimental::serialized_size(&wire).map_err(|_error| Error::snapshot_encoding_failed())?;
     let mut body = Vec::new();
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "A reserve failure requires process-wide allocator exhaustion and cannot be tested deterministically.")]
     body.try_reserve_exact(body_len).map_err(|_error| Error::allocation_failed())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The pre-sized Vec sink and validated wire DTO have no deterministic serialization failure path.")]
     let body = postcard::to_extend(&wire, body).map_err(|_error| Error::snapshot_encoding_failed())?;
     // Level 1 favors snapshot latency while still removing repeated Postcard
     // patterns. Zlib supplies its own stream checksum.
+    // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "non-contractual", reason = "Adjacent compression levels preserve the snapshot format; their latency and size tradeoff requires benchmarks, not a behavior assertion.")]
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(1));
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "ZlibEncoder<Vec<u8>> cannot report an I/O failure without allocator failure.")]
     encoder.write_all(&body).map_err(|_error| Error::snapshot_encoding_failed())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Finishing a ZlibEncoder<Vec<u8>> has no deterministic error path.")]
     let compressed = encoder.finish().map_err(|_error| Error::snapshot_encoding_failed())?;
+    // #[gamma::skip(try.propagate_to_unwrap, expr.decrement, expr.increment, reason = "validate_expansion has direct boundary tests; producing a zlib stream at exactly the private ratio boundary would restate compressor-specific output.")]
     validate_expansion(body.len(), compressed.len(), MAX_DECOMPRESSION_RATIO)?;
     // Prefix the compressed body with the private container envelope.
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "A Vec length cannot approach usize::MAX closely enough for adding the fixed header to overflow.")]
     let total_len = HEADER_LEN.checked_add(compressed.len()).ok_or_else(Error::allocation_failed)?;
     let mut bytes = Vec::new();
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "A reserve failure requires process-wide allocator exhaustion and cannot be tested deterministically.")]
     bytes.try_reserve_exact(total_len).map_err(|_error| Error::allocation_failed())?;
     bytes.extend_from_slice(&MAGIC);
     bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -476,9 +484,11 @@ fn encode_snapshot(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
 pub fn decode(bytes: &[u8]) -> Result<DecodedSnapshot, Error> {
     // Reject data that does not use the one container version supported by
     // this decoder before allocating decompression or DTO storage.
+    // #[gamma::skip(range.exclusive_to_inclusive, expr.increment, tag = "equivalent", reason = "Borrowing one extra byte does not change any inspected header field, and both forms reject inputs too short to contain a body.")]
     let header = bytes.get(..HEADER_LEN).ok_or_else(Error::invalid_format)?;
     if header[..8] != MAGIC
         || u16::from_le_bytes([header[8], header[9]]) != FORMAT_VERSION
+        // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "Byte order cannot change whether this reserved two-byte field is zero.")]
         || u16::from_le_bytes([header[10], header[11]]) != 0
     {
         return Err(Error::invalid_format());
@@ -486,6 +496,7 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedSnapshot, Error> {
     // Expand the zlib stream before Postcard decoding. The decoder's byte
     // count also rejects data appended after the end of the zlib stream.
     let compressed = &bytes[HEADER_LEN..];
+    // #[gamma::skip(expr.increment, expr.decrement, reason = "decompress_body has direct exact-boundary tests; reaching a one-byte difference here depends on compressor-specific stream length and would restate the private ratio.")]
     let body = decompress_body(compressed, expansion_limit(compressed.len(), MAX_DECOMPRESSION_RATIO))?;
     // Postcard must consume the complete body. Conversion from the private DTO
     // then validates stack IDs, event payloads, sources, and symbols.
@@ -508,6 +519,8 @@ const fn expansion_limit(compact_bytes: usize, maximum_ratio: usize) -> usize {
 }
 
 fn decompress_body(compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, Error> {
+    // #[gamma::skip(expr.increment, literal.int_increment, tag = "equivalent", reason = "The body-length check below rejects every byte beyond maximum_bytes regardless of whether the reader buffers one or two extra bytes.")]
+    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize converts to u64 on every supported 32-bit and 64-bit target, so the fallback is never observed.")]
     let limit = u64::try_from(maximum_bytes).unwrap_or(u64::MAX).saturating_add(1);
     let mut decoder = ZlibDecoder::new(compressed).take(limit);
     let mut body = Vec::new();
