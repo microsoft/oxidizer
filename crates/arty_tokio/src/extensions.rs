@@ -283,8 +283,9 @@ impl TokioCompatExt for &RuntimeControl {
 ///
 /// A captured worker that detaches before it enters the context does not block completion. A worker
 /// that attaches after the capture installs the retained hook before it becomes ready, but the
-/// future does not wait for it. Runtime shutdown can remove captured workers. Creation failures for
-/// the default Tokio runtime stop Arty and are returned by
+/// future does not wait for it. Call this method while the runtime is running. If runtime shutdown
+/// starts while this future is pending, completion is not guaranteed. Creation failures for the
+/// default Tokio runtime stop Arty and are returned by
 /// [`Runtime::stop`](arty::runtime::Runtime::stop), not by this future.
 ///
 /// Do not replace a captured worker that did not start on the same operating-system thread while
