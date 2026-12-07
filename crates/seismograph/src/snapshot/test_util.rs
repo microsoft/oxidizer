@@ -25,5 +25,5 @@ pub fn capture(snapshot: DecodedSnapshot, resolve: impl FnMut(&mut Symbol)) -> R
 ///
 /// Returns container validation or allocation errors.
 pub fn encode(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
-    super::encode::encode_snapshot(snapshot)
+    super::encode_snapshot(snapshot)
 }

@@ -5338,6 +5338,7 @@ dependencies = [
  "derive_more",
  "insta",
  "libc",
+ "postcard",
  "seismograph_protocol",
  "serde",
  "serde_json",
