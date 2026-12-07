@@ -41,7 +41,7 @@ impl Wake for WakeCount {
     }
 }
 
-async fn wait_for_tokio() -> tokio::runtime::Id {
+async fn probe_tokio() -> tokio::runtime::Id {
     poll_fn(|task| {
         if let Ok(handle) = Handle::try_current() {
             return Poll::Ready(handle.id());
@@ -58,7 +58,7 @@ async fn worker_runtime_ids(cx: &Context) -> Vec<String> {
         .workers()
         .map(|worker| {
             cx.scheduler()
-                .spawn_at(&worker, (), |()| async { wait_for_tokio().await.to_string() })
+                .spawn_at(&worker, (), |()| async { Handle::current().id().to_string() })
         })
         .collect::<Vec<_>>();
     let mut contexts = Vec::with_capacity(tasks.len());
@@ -330,7 +330,7 @@ fn runtime_control_support_waits_for_every_captured_live_worker() {
     let mut support = pin!(control.tokio_compat_with(tokio.handle()));
     let (pool_inside, pool_observation) = mpsc::sync_channel(1);
     drop(scheduler.spawn_at(&pool_worker, Sender(pool_inside), |pool_inside| async move {
-        _ = wait_for_tokio().await;
+        _ = probe_tokio().await;
         pool_inside.0.send(()).unwrap();
     }));
     pool_observation.recv_timeout(support::TEST_TIMEOUT).unwrap();
@@ -374,7 +374,7 @@ fn runtime_control_support_stops_waiting_for_a_worker_that_detaches_before_runni
     let mut support = pin!(control.tokio_compat_with(tokio.handle()));
     let (pool_inside, pool_observation) = mpsc::sync_channel(1);
     drop(scheduler.spawn_at(&pool_worker, Sender(pool_inside), |pool_inside| async move {
-        _ = wait_for_tokio().await;
+        _ = probe_tokio().await;
         pool_inside.0.send(()).unwrap();
     }));
     pool_observation.recv_timeout(support::TEST_TIMEOUT).unwrap();
