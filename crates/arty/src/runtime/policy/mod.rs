@@ -1,11 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Policies for configuring a runtime before it starts.
+//! Policies for configuring a runtime before startup.
 //!
-//! [`MonitorPolicy`] enables or disables monitoring. Pass it to
-//! [`RuntimeBuilder::monitor`](crate::runtime::RuntimeBuilder::monitor). Threads come from a
-//! [`Pool`](crate::runtime::threads::Pool) instead of a policy.
+//! Configure monitoring on [`RuntimeBuilder`](crate::runtime::RuntimeBuilder) with
+//! [`MonitorPolicy`].
 
 mod monitor_policy;
 

@@ -5,27 +5,20 @@ use crate::runtime::RuntimeControl;
 use crate::runtime::builder::RuntimeBuilder;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::error::Error;
-use crate::runtime::threads::ThreadRegistry;
+use crate::runtime::thread::Registry;
 use crate::task::RuntimeScheduler;
 
 /// Owns an Arty runtime, its thread pool, and its shutdown.
 ///
-/// Use this type to run async tasks from synchronous code. Submit tasks or block on them through
-/// [`scheduler`](Self::scheduler). When the required tasks finish, call [`stop`](Self::stop).
-/// Schedulers and [`Context`](crate::task::Context) values do not keep the runtime running after
-/// this value is dropped.
+/// Use [`scheduler`](Self::scheduler) to submit tasks or block on futures from synchronous code,
+/// and call [`stop`](Self::stop) when finished. Schedulers and [`Context`](crate::task::Context)
+/// values do not keep the runtime alive.
 ///
 /// # Drop
 ///
-/// Dropping this value [shuts down](crate::runtime#shutdown) the runtime and waits like
-/// [`stop`](Self::stop), but it cannot return shutdown errors. It waits only for threads that run
-/// an async worker in [`Worker::run`](crate::runtime::threads::Worker::run) at that time. A worker
-/// that did not run yet stops when its thread calls `run` or drops its
-/// [`Worker`](crate::runtime::threads::Worker).
-///
-/// Dropping this value in an Arty task, on a blocking worker, or on an attached thread panics.
-/// Keep it on a thread that is not an Arty worker. From worker code, use
-/// [`RuntimeControl::shutdown`](crate::runtime::RuntimeControl::shutdown).
+/// Dropping this value [shuts down](crate::runtime#shutdown) the runtime and waits for running
+/// workers, discarding any shutdown error. Dropping it on an Arty worker or blocking thread panics.
+/// From worker code, request [`shutdown`](RuntimeControl::shutdown) through [`RuntimeControl`].
 ///
 /// # Examples
 ///
@@ -41,46 +34,36 @@ use crate::task::RuntimeScheduler;
 pub struct Runtime {
     scheduler: RuntimeScheduler,
     control: RuntimeControl,
-    registry: ThreadRegistry,
+    registry: Registry,
     shutdown_on_drop: bool,
 }
 
 impl Runtime {
-    /// Creates and starts a runtime with the [default configuration](crate::runtime#defaults).
+    /// Creates and starts a runtime with default settings.
     ///
-    /// Equivalent to [`Runtime::builder().build()`](RuntimeBuilder::build).
+    /// Equivalent to calling [`builder`](Self::builder) and [`build`](RuntimeBuilder::build).
     ///
     /// # Errors
     ///
-    /// See [`RuntimeBuilder::build`]. The default worker count and blocking-pool limit are valid.
-    ///
-    /// # Panics
-    ///
-    /// Panics if worker creation or initialization fails.
+    /// Returns an [`Error`] if runtime startup fails. See [`build`](RuntimeBuilder::build).
     pub fn new() -> Result<Self, Error> {
         RuntimeBuilder::new().build()
     }
 
-    /// Returns a [`RuntimeBuilder`] that configures a runtime before its workers start.
+    /// Returns a [`RuntimeBuilder`] for configuring a runtime before startup.
     #[must_use]
     pub fn builder() -> RuntimeBuilder {
         RuntimeBuilder::new()
     }
 
-    /// Borrows the scheduler that lets the thread pool choose a worker for new tasks.
-    ///
-    /// Use it to submit tasks from outside the runtime. Inside a task,
-    /// [`Context::scheduler`](crate::task::Context::scheduler) keeps child tasks on the worker of
-    /// their parent.
+    /// Returns the runtime's [`RuntimeScheduler`] for submitting tasks from synchronous code.
     #[must_use]
     #[inline]
     pub fn scheduler(&self) -> &RuntimeScheduler {
         &self.scheduler
     }
 
-    /// Borrows runtime-wide control: list workers, register hooks, and request shutdown.
-    ///
-    /// Inside a task, use [`Context::control`](crate::task::Context::control).
+    /// Returns the runtime's [`RuntimeControl`].
     #[must_use]
     #[inline]
     pub fn control(&self) -> &RuntimeControl {
@@ -88,7 +71,7 @@ impl Runtime {
     }
 
     /// Borrows the thread registry, which the runtime passes to `Pool::start`.
-    pub(crate) const fn registry(&self) -> &ThreadRegistry {
+    pub(crate) const fn registry(&self) -> &Registry {
         &self.registry
     }
 
@@ -103,23 +86,17 @@ impl Runtime {
         self.scheduler.dispatcher.monitoring().clone()
     }
 
-    /// Takes ownership of this runtime, requests shutdown, and waits for its workers to stop.
-    ///
-    /// `Ok(())` means that shutdown is complete. See [Shutdown](crate::runtime#shutdown) for what
-    /// shutdown cancels. To request shutdown without taking ownership or waiting, use
-    /// [`RuntimeControl::shutdown`](crate::runtime::RuntimeControl::shutdown).
+    /// Requests [shutdown](crate::runtime#shutdown) and waits for workers to stop.
     ///
     /// # Errors
     ///
-    /// Returns an error if a worker panicked, a hook callback returned an error, or an I/O driver
-    /// failed during startup or normal operation. I/O driver shutdown failures and monitoring
-    /// teardown add no error. It reports a failure only after all workers stop. To receive a task
-    /// failure, await its [`JoinHandle`](crate::task::JoinHandle).
+    /// Returns an [`Error`] if a worker panicked, a hook returned an error, or an I/O driver
+    /// failed.
     ///
     /// # Panics
     ///
-    /// Panics if called from an Arty task, a blocking worker, or an attached thread. Worker code
-    /// must use [`RuntimeControl::shutdown`](crate::runtime::RuntimeControl::shutdown).
+    /// Panics if called from an Arty worker or blocking thread. From worker code, request
+    /// [`shutdown`](RuntimeControl::shutdown) through [`RuntimeControl`].
     pub fn stop(mut self) -> Result<(), Error> {
         // #[gamma::skip(call.replace_with_default, call_result.default, tag = "timeout", reason = "December 1 campaign: this mutation exceeded the test timeout")]
         self.stop_with(on_runtime_thread(), Self::wait)
@@ -162,7 +139,7 @@ impl Runtime {
     pub(crate) fn with_dispatcher(dispatcher: DispatcherClient) -> Self {
         Self {
             control: RuntimeControl::new(dispatcher.clone()),
-            registry: ThreadRegistry::new(dispatcher.clone()),
+            registry: Registry::new(dispatcher.clone()),
             scheduler: RuntimeScheduler::new(dispatcher),
             shutdown_on_drop: true,
         }
@@ -191,7 +168,7 @@ impl Runtime {
 /// Returns whether the calling thread is an Arty async worker or runs a blocking function.
 fn on_runtime_thread() -> bool {
     // #[gamma::skip(logical.or_remove_right, tag = "timeout", reason = "Without the blocking check, a runtime that a blocking function drops waits for that function, so the regression test hangs.")]
-    crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::threads::BlockingTask::is_running_here()
+    crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::thread::BlockingTask::is_running_here()
 }
 
 impl Drop for Runtime {
@@ -235,7 +212,7 @@ mod tests {
         let endpoint = worker_endpoint(
             crate::runtime::worker::asynchronous::command_channel().0,
             Waker::noop().clone(),
-            ThreadBuilder::default().build(thread::current().id()),
+            ThreadBuilder::default().build(std::thread::current().id()),
             Worker::new(
                 Pool::new(
                     crate::runtime::config::RuntimeName::default(),
@@ -261,7 +238,6 @@ mod tests {
     use std::future::poll_fn;
     use std::sync::{Arc as StdArc, Mutex};
     use std::task::{Poll, Waker};
-    use std::thread;
 
     use performables::sync::channel;
     use thread_aware::ThreadBuilder;
@@ -270,7 +246,7 @@ mod tests {
     use crate::runtime::ThreadPool;
     use crate::runtime::dispatch::DispatcherCore;
     use crate::runtime::testing::{JobQueue, worker_endpoint};
-    use crate::runtime::threads::{RemoteTask, ThreadError, WorkRequest};
+    use crate::runtime::thread::{self, RemoteRequest, RemoteTask};
     use crate::runtime::worker::blocking::{Pool, Worker};
     use crate::task::JoinError;
 
@@ -445,7 +421,7 @@ mod tests {
     }
 
     /// Joins the worker thread of a runtime that a test consumed.
-    struct WorkerThread(StdArc<Mutex<Option<thread::JoinHandle<()>>>>);
+    struct WorkerThread(StdArc<Mutex<Option<std::thread::JoinHandle<()>>>>);
 
     impl WorkerThread {
         fn join(self) {
@@ -461,17 +437,17 @@ mod tests {
     ///
     /// Blocking functions run on a `ThreadPool` with one blocking thread.
     struct SingleWorker {
-        thread: StdArc<Mutex<Option<thread::JoinHandle<()>>>>,
+        thread: StdArc<Mutex<Option<std::thread::JoinHandle<()>>>>,
         blocking: ThreadPool,
         jobs: StdArc<JobQueue>,
     }
 
-    impl crate::runtime::threads::Pool for SingleWorker {
-        fn start(&self, registry: &ThreadRegistry) -> Result<(), ThreadError> {
+    impl thread::Pool for SingleWorker {
+        fn start(&self, registry: &Registry) -> Result<(), thread::Error> {
             let registry = registry.clone();
             let jobs = StdArc::clone(&self.jobs);
             let (attached_tx, attached_rx) = std::sync::mpsc::channel();
-            let thread = thread::spawn(move || {
+            let thread = std::thread::spawn(move || {
                 let worker = registry.attach_worker().unwrap();
                 jobs.register(worker.waker());
                 attached_tx.send(()).unwrap();
@@ -479,7 +455,7 @@ mod tests {
                 worker.run();
             });
             *self.thread.lock().unwrap() = Some(thread);
-            attached_rx.recv().map_err(ThreadError::new)?;
+            attached_rx.recv().map_err(thread::Error::new)?;
             Ok(())
         }
 
@@ -487,11 +463,11 @@ mod tests {
             self.jobs.submit_remote(task);
         }
 
-        fn request_remote(&self, _request: &WorkRequest<'_>) -> Option<RemoteTask> {
+        fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
             self.jobs.next()
         }
 
-        fn execute_blocking(&self, task: crate::runtime::threads::BlockingTask) {
+        fn execute_blocking(&self, task: thread::BlockingTask) {
             self.blocking.execute_blocking(task);
         }
     }

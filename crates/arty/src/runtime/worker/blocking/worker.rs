@@ -16,7 +16,7 @@ use thread_aware::Thread;
 use crate::runtime::config::RuntimeName;
 use crate::runtime::monitoring::{BlockingJob, LateWorkers};
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
-use crate::runtime::threads::{BlockingTask, SharedPool};
+use crate::runtime::thread::{BlockingTask, SharedPool};
 use crate::runtime::worker::blocking::queue::{Queue, QueuedJob};
 use crate::runtime::worker::blocking::{LocalWorker, PoolIdentity};
 use crate::task::handle::{JoinHandle, JoinHandlePool};
@@ -211,7 +211,7 @@ impl Drop for JoinableThreadPool {
 /// Worker for blocking tasks.
 ///
 /// Each async worker has one blocking worker for scheduling blocking tasks.
-/// It sends them to the runtime's built-in pool or to a third-party [`Pool`](crate::runtime::threads::Pool).
+/// It sends them to the runtime's built-in pool or to a third-party [`Pool`](crate::runtime::thread::Pool).
 #[derive(Debug)]
 pub(crate) struct Worker {
     backend: Backend,
@@ -399,7 +399,7 @@ impl Pool {
         pool.enqueue(job)
     }
 
-    /// Queues a task that the application passed to this pool through [`Pool`](crate::runtime::threads::Pool).
+    /// Queues a task that the application passed to this pool through [`Pool`](crate::runtime::thread::Pool).
     #[cold]
     pub(crate) fn execute_job(&self, job: BlockingTask) {
         // The queue keeps the pool context of the job, so the job needs no closure around it.
@@ -709,7 +709,7 @@ mod tests {
             .queued_count
             .store(Pool::MAX_TASKS_PER_THREAD * 2, Ordering::SeqCst);
 
-        pool.execute_job(crate::runtime::threads::BlockingTask::new(
+        pool.execute_job(crate::runtime::thread::BlockingTask::new(
             crate::runtime::monitoring::BlockingJob::Plain(Box::new(|| {})),
             Shutdown::default(),
             None,

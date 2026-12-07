@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tests::ScriptedCondvar as Condvar;
 
 use crate::runtime::monitoring::BlockingJob;
-use crate::runtime::threads::PoolContext;
+use crate::runtime::thread::PoolContext;
 use crate::runtime::worker::blocking::LocalWorker;
 
 pub(super) struct QueuedJob {

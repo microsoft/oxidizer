@@ -13,14 +13,8 @@ use crate::task::handle::JoinHandle;
 
 /// Submits async tasks and blocking functions for one worker.
 ///
-/// Get it from [`Context::scheduler`] to keep child tasks on the same worker.
-/// Clones use the same worker but do not keep the runtime running. To submit
-/// tasks from synchronous code, use [`RuntimeScheduler`](crate::task::RuntimeScheduler).
-///
-/// Relocating a scheduler changes its worker only to a ready worker of the same
-/// runtime. After shutdown starts, awaiting a new task returns a
-/// [`JoinError`](crate::task::JoinError) immediately. Await required results
-/// before shutdown.
+/// Obtain one from [`Context`]. Clones target the same worker and do not keep the runtime running.
+/// Relocating a scheduler rebinds it only to another worker of the same runtime.
 #[derive(Debug, Clone)]
 pub struct Scheduler {
     pub(crate) dispatcher: DispatcherClient,
@@ -59,17 +53,11 @@ impl Scheduler {
         &self.binding.worker
     }
 
-    /// Submits an async task to this scheduler's worker.
+    /// Spawns an async task on this scheduler's worker.
     ///
-    /// The factory receives a [`Context`] and creates the future on that worker,
-    /// so the future need not be [`Send`]. The factory and the result must be
-    /// `Send + 'static`, and the future must be `'static`. Arty does not relocate
-    /// captured values or the result. To relocate data, use
-    /// [`spawn_anywhere`](Self::spawn_anywhere). The [`JoinHandle`] reports panics
-    /// in the factory or the future.
-    ///
-    /// Tasks must not block their worker. Use [`spawn_blocking`](Self::spawn_blocking)
-    /// for synchronous blocking calls.
+    /// The factory runs on that worker, so the returned future can be non-[`Send`]. Arty does not
+    /// relocate captured values or the result. Use [`spawn_blocking`](Self::spawn_blocking) for
+    /// blocking calls.
     ///
     /// # Examples
     ///
@@ -130,18 +118,10 @@ impl Scheduler {
         })
     }
 
-    /// Submits a task to a worker that the thread pool chooses, and relocates its data.
+    /// Spawns a task on a worker that the thread pool chooses, and relocates `data` and the result.
     ///
-    /// Arty gives the task to [`Pool::submit_remote`](crate::runtime::threads::Pool::submit_remote),
-    /// and the pool chooses the worker. It can choose this scheduler's worker. Arty
-    /// relocates `data` from this scheduler's worker to the chosen worker before it
-    /// calls `f` there. `f` is a function pointer, so pass values in `data`, for
-    /// example as a tuple, instead of capturing them.
-    ///
-    /// The data and the result must implement [`ThreadAware`] and be `'static`. The
-    /// future must be `'static` but need not be `Send`. If an Arty async worker
-    /// awaits the result, Arty relocates the result to that worker. Otherwise, Arty
-    /// does not relocate it.
+    /// Arty relocates `data` from this scheduler's worker to the chosen worker before calling `f`.
+    /// When an Arty worker awaits the [`JoinHandle`], Arty relocates the result to that worker.
     ///
     /// # Examples
     ///
@@ -176,18 +156,12 @@ impl Scheduler {
         )
     }
 
-    /// Submits a task to `destination` and relocates its data there.
+    /// Spawns a task on `destination`, and relocates `data` and the result.
     ///
-    /// `destination` must be a worker from this runtime's
-    /// [`RuntimeControl::workers`](crate::runtime::RuntimeControl::workers).
-    /// Arty relocates `data` from this scheduler's worker to `destination` before
-    /// it calls `f`. During shutdown, or if `destination` is invalid, Arty rejects
-    /// the task.
-    ///
-    /// The data and the result must implement [`ThreadAware`] and be `'static`. The
-    /// future must be `'static` but need not be `Send`. If an Arty async worker
-    /// awaits the result, Arty relocates the result from `destination` to that
-    /// worker. Otherwise, Arty does not relocate it.
+    /// `destination` must be a worker listed by [`RuntimeControl`](crate::runtime::RuntimeControl).
+    /// Otherwise the [`JoinHandle`] reports an invalid destination. Arty relocates `data` to
+    /// `destination` before calling `f`, and relocates the result to any Arty worker that awaits
+    /// it.
     ///
     /// # Examples
     ///
@@ -227,23 +201,11 @@ impl Scheduler {
         })
     }
 
-    /// Runs a function on a thread from a blocking pool.
+    /// Runs a blocking function on the runtime's blocking pool.
     ///
-    /// Use it for synchronous I/O and other calls that can stop an async worker
-    /// from running tasks and timers. The function and its result must be
-    /// `Send + 'static`. The runtime's blocking pool runs the function. Configure it
-    /// with [`RuntimeBuilder::thread_pool`](crate::runtime::RuntimeBuilder::thread_pool).
-    /// Its limits suit blocking calls, not long computations on multiple processors.
-    ///
-    /// The [`JoinHandle`] reports a panic in the function. The panic does not invoke
-    /// the [`TaskPanic`](crate::runtime::hook::TaskPanic) hook or stop the runtime.
-    /// Shutdown rejects new functions and cancels queued ones. Running functions
-    /// cannot be interrupted and can finish.
-    ///
-    /// The function must not synchronously poll a [`JoinHandle`] of another task in
-    /// its pool. This panics in the blocking pool of a [`ThreadPool`](crate::runtime::ThreadPool).
-    /// [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on)
-    /// also returns an error when a blocking function calls it.
+    /// Use this method for blocking I/O or other calls that can stall an async worker. A panic in
+    /// `body` returns through the [`JoinHandle`] without invoking
+    /// [`TaskPanic`](crate::runtime::hook::TaskPanic) or stopping the runtime.
     ///
     /// # Examples
     ///
@@ -261,8 +223,6 @@ impl Scheduler {
     /// # }
     /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
     /// ```
-    ///
-    /// The first `?` handles task failure. The second handles the file I/O error.
     #[track_caller]
     pub fn spawn_blocking<B, R>(&self, body: B) -> JoinHandle<R>
     where

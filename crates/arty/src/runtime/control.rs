@@ -5,12 +5,10 @@ use crate::runtime::Workers;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::{Hook, HookFn, RegisterHook, registration};
 
-/// Gives control over a runtime to any thread: workers, hooks, and shutdown.
+/// Controls a running runtime: workers, hooks, and shutdown.
 ///
-/// Obtain it through [`Context::control`](crate::task::Context::control) or
-/// [`Runtime::control`](crate::runtime::Runtime::control). You can clone it and use it from any
-/// thread. It does not keep the runtime alive and is not tied to the worker of a task. To add
-/// threads to the runtime, use [`ThreadRegistry`](crate::runtime::threads::ThreadRegistry).
+/// Obtain one from [`Context`](crate::task::Context) or [`Runtime`](crate::runtime::Runtime). It
+/// works from any thread and does not keep the runtime alive.
 #[derive(Debug, Clone)]
 pub struct RuntimeControl {
     dispatcher: DispatcherClient,
@@ -21,11 +19,10 @@ impl RuntimeControl {
         Self { dispatcher }
     }
 
-    /// Returns an owned iterator over a snapshot of this runtime's async workers.
+    /// Returns a snapshot of this runtime's attached async workers.
     ///
-    /// Each call creates a new [`Workers`] snapshot, with the workers in the order in which they
-    /// attached. The snapshot is empty if no worker is attached. Pass an item by reference to
-    /// [`Scheduler::spawn_at`](crate::task::Scheduler::spawn_at) to select a specific worker.
+    /// Pass an item to [`Scheduler`](crate::task::Scheduler) via
+    /// [`spawn_at`](crate::task::Scheduler::spawn_at) to target a specific worker.
     ///
     /// # Examples
     ///
@@ -40,14 +37,11 @@ impl RuntimeControl {
         self.dispatcher.workers()
     }
 
-    /// Registers a runtime hook on every live async worker.
+    /// Registers a runtime [hook](crate::runtime::hook) on live and future async workers.
     ///
-    /// Arty clones the hook data for each worker and relocates it there before a callback runs.
-    /// If you call this method on a runtime worker, that worker applies the hook before the method
-    /// returns. Other workers apply it when they process their command queues. After runtime
-    /// shutdown starts, Arty ignores the registration. If the callback returns an error, the runtime
-    /// stops, and [`Runtime::stop`](crate::runtime::Runtime::stop) returns that error. The callback
-    /// must not panic, because Arty does not catch its panics.
+    /// Arty clones and relocates the hook data for each worker. On a calling worker of this
+    /// runtime, the hook applies before this method returns. Registrations after shutdown starts
+    /// are ignored.
     ///
     /// # Examples
     ///
@@ -70,11 +64,10 @@ impl RuntimeControl {
         self.dispatcher.register_hook(hook);
     }
 
-    /// Requests shutdown without blocking the calling thread.
+    /// Requests [shutdown](crate::runtime#shutdown) without waiting.
     ///
-    /// You can call this method repeatedly and from any thread. See
-    /// [Shutdown](crate::runtime#shutdown) for what shutdown cancels. To wait for shutdown to
-    /// finish, call [`Runtime::stop`](crate::runtime::Runtime::stop) or drop the runtime.
+    /// Safe to call repeatedly from any thread. To wait for shutdown to finish, call
+    /// [`stop`](crate::runtime::Runtime::stop) on the [`Runtime`](crate::runtime::Runtime).
     ///
     /// # Examples
     ///

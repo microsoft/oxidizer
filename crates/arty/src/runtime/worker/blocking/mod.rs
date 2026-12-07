@@ -5,7 +5,7 @@
 //!
 //! `worker` accepts and runs blocking callbacks. `local_worker` stores
 //! thread-local worker state. A pool that the application registered lives in
-//! `runtime::threads::SharedPool`.
+//! `runtime::thread::SharedPool`.
 
 mod local_worker;
 mod queue;

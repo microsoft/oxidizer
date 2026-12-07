@@ -19,27 +19,21 @@ use crate::runtime::dispatch::{DispatcherClient, WorkerEndpoint, WorkerRef};
 use crate::runtime::error::Error;
 use crate::runtime::monitoring::LateWorkers;
 use crate::runtime::shutdown::Shutdown;
-use crate::runtime::threads::{BlockingTask, SharedPool};
+use crate::runtime::thread::{BlockingTask, SharedPool};
 use crate::runtime::worker::asynchronous::{self, RunOutcome, Signal, WorkerSignal, command_channel};
 use crate::runtime::worker::{WorkerMarker, blocking};
 use crate::task::Context;
 
-/// The async worker of the calling thread.
+/// An async worker bound to the calling thread.
 ///
-/// [`ThreadRegistry::attach_worker`](crate::runtime::threads::ThreadRegistry::attach_worker) returns
-/// it, and [`run`](Self::run) runs its tasks on this thread until runtime shutdown. The tasks stay on
-/// this thread, so the value cannot move to another thread. See
-/// [`Pool`](crate::runtime::threads::Pool) for an example.
+/// Created by [`Registry`](crate::runtime::thread::Registry) via
+/// [`attach_worker`](crate::runtime::thread::Registry::attach_worker), and driven until shutdown
+/// with [`run`](Self::run). See [`Pool`](crate::runtime::thread::Pool) for an example.
 ///
 /// # Drop
 ///
-/// Dropping the worker without calling `run` cancels the tasks that it already received. Their join
-/// handles report [`JoinError::is_cancelled`](crate::task::JoinError::is_cancelled), or shutdown if
-/// runtime shutdown started before. The thread can then attach again.
-///
-/// Drop the worker before its thread exits, and do not keep it in thread-local storage. Rust can
-/// destroy the thread-local state of Arty first, and the I/O drivers of the worker can then be gone
-/// when its remaining tasks drop.
+/// Dropping a worker without calling [`run`](Self::run) detaches the thread and cancels queued
+/// tasks. Drop the worker before its thread exits, and do not store it in thread-local storage.
 #[derive(Debug)]
 pub struct Worker {
     inner: asynchronous::Worker,
@@ -50,36 +44,31 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Returns the context of this worker: its scheduler, clock, I/O, and `Thread`.
+    /// Returns the [`Context`] bound to this worker.
     ///
-    /// Use it to start tasks on this worker before or while it runs. The context and its clones stay
-    /// bound to this worker. After the worker drops, the tasks that they start are cancelled, also if
-    /// the same thread attaches again. Use the context of the new `Worker` then.
+    /// Tasks spawned through this context or its clones are cancelled after this worker drops, even
+    /// if the same thread attaches again.
     #[must_use]
     pub fn context(&self) -> &Context {
         &self.context
     }
 
-    /// Returns the waker of this worker.
-    ///
-    /// A woken worker asks its pool for tasks. Wake it after
-    /// [`Pool::submit_remote`](crate::runtime::threads::Pool::submit_remote) received a task for it.
-    /// A wake that arrives before the worker sleeps is not lost.
+    /// Returns the waker that wakes this worker to pull tasks from its
+    /// [`Pool`](crate::runtime::thread::Pool).
     #[must_use]
     pub fn waker(&self) -> &Waker {
         &self.endpoint.waker
     }
 
-    /// Runs this worker on the calling thread until runtime shutdown reaches it.
+    /// Runs this worker on the calling thread until runtime shutdown.
     ///
-    /// The worker runs its tasks, timers, and I/O drivers, and sleeps while nothing is ready. When
-    /// runtime shutdown reaches it, the worker cancels its remaining tasks and returns. A pool cannot
-    /// end the worker earlier. If a [`WorkerRun`](crate::runtime::hook::WorkerRun) callback returns
-    /// an error, the runtime stops with that error, and this method returns.
+    /// The worker drives tasks, timers, and I/O, cancels remaining tasks at shutdown, and then
+    /// returns. If a [`WorkerRun`](crate::runtime::hook::WorkerRun) hook returns an error, the
+    /// runtime stops and this method returns.
     ///
     /// # Panics
     ///
-    /// If the runtime itself panics on this thread, the runtime stops, and the panic continues here.
+    /// If the runtime panics on this thread, the runtime stops and the panic unwinds.
     pub fn run(mut self) {
         let core = self.dispatcher.core();
         core.enter_driving();

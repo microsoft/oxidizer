@@ -8,8 +8,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
-use arty::runtime::hook::{HookFn, WorkerRun};
-use arty::runtime::threads::ThreadError;
+use arty::runtime::hook::{self, HookFn, WorkerRun};
 use arty::runtime::{RuntimeBuilder, RuntimeControl};
 use thread_aware::ThreadAware;
 use tokio::runtime::{Handle, Runtime};
@@ -239,9 +238,9 @@ fn worker_run(tokio: TokioSupport) -> HookFn<WorkerRun<'static>, TokioSupport> {
     HookFn::<WorkerRun, _>::new(tokio, run_in_context)
 }
 
-fn run_in_context(event: &mut WorkerRun<'_>, tokio: &TokioSupport) -> Result<(), ThreadError> {
+fn run_in_context(event: &mut WorkerRun<'_>, tokio: &TokioSupport) -> Result<(), hook::Error> {
     // #[gamma::skip(try.propagate_to_unwrap, reason = "Only a failure to create the Tokio runtime reaches this error, and no test can make that fail.")]
-    let handle = tokio.context_handle().map_err(ThreadError::new)?;
+    let handle = tokio.context_handle().map_err(hook::Error::new)?;
     // The worker runs its tasks inside the context, which ends when the worker stops running.
     let _context = handle.as_ref().map(Handle::enter);
     event.run();

@@ -56,29 +56,17 @@ mod cancellation_tests {
     }
 }
 
-/// A future that returns an async or blocking task's result.
+/// A future that resolves to the result of a spawned task.
 ///
-/// Awaiting it returns `Ok(result)`, or a [`JoinError`] if the task panicked or
-/// shutdown cancelled it. If the task returns its own `Result<T, E>`, awaiting it
-/// produces `Result<Result<T, E>, JoinError>`. The result must be `Send + 'static`.
-///
-/// Dropping this value does not cancel its task or rethrow a task panic. Pending
-/// async tasks complete only while the runtime runs.
-///
-/// Arty relocates the results of
-/// [`Scheduler::spawn_anywhere`](crate::task::Scheduler::spawn_anywhere) and
-/// [`Scheduler::spawn_at`](crate::task::Scheduler::spawn_at) to the Arty async
-/// worker that awaits them. It does not relocate other results, or results
-/// awaited outside an Arty async worker.
+/// Dropping a `JoinHandle` does not cancel its task. When a [`Scheduler`](crate::task::Scheduler)
+/// spawns a task with [`spawn_anywhere`](crate::task::Scheduler::spawn_anywhere) or
+/// [`spawn_at`](crate::task::Scheduler::spawn_at), Arty relocates the result to the worker that
+/// awaits it.
 ///
 /// # Panics
 ///
-/// Panics if polled again after it returns its result. A `JoinHandle` for a
-/// blocking task also panics if another function of the same blocking pool of a
-/// [`ThreadPool`](crate::runtime::ThreadPool) polls it directly, because such a
-/// wait can stop the pool.
-/// Polling also panics if the [`ThreadAware`] implementation of the result panics
-/// during relocation, which the trait forbids.
+/// Panics if polled after completion, or if a blocking task polls another task from the same
+/// blocking pool.
 ///
 /// # Examples
 ///

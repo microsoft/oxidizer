@@ -1,37 +1,27 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Starting tasks, choosing workers, and receiving results.
+//! Starting tasks, choosing workers, and awaiting results.
 //!
-//! Choose the worker of a new task:
+//! Each async task stays on one worker thread. Spawn methods take a factory that builds the future
+//! on the target worker, so the future can hold non-[`Send`] state across awaits.
 //!
-//! - [`RuntimeScheduler`] submits tasks from outside the runtime and lets the
-//!   runtime choose a worker.
-//! - [`Scheduler::spawn`] uses the worker of the scheduler.
-//! - [`Scheduler::spawn_anywhere`] lets the thread pool choose a worker.
-//! - [`Scheduler::spawn_at`] uses a worker from
-//!   [`RuntimeControl::workers`](crate::runtime::RuntimeControl::workers).
+//! Inside a task, use [`Scheduler`] (from [`Context`]) to submit work:
 //!
-//! After a task starts, it stays on its worker. While the task awaits an
-//! operation that is not ready, the worker can poll other ready tasks.
-//! Methods that start async tasks take a factory, a function that creates the
-//! future. The factory runs on the selected worker, so the future can keep
-//! non-[`Send`] state across awaits.
+//! - [`spawn`](Scheduler::spawn) runs a task on the scheduler's worker.
+//! - [`spawn_anywhere`](Scheduler::spawn_anywhere) lets the thread pool pick a worker and relocates
+//!   [`ThreadAware`](crate::core::ThreadAware) inputs and results.
+//! - [`spawn_at`](Scheduler::spawn_at) targets a worker from
+//!   [`RuntimeControl`](crate::runtime::RuntimeControl) and relocates inputs and results.
+//! - [`spawn_blocking`](Scheduler::spawn_blocking) runs a blocking function on the blocking pool.
 //!
-//! Relocation updates the state of a [`ThreadAware`](crate::core::ThreadAware)
-//! value for a selected worker. [`Scheduler::spawn_anywhere`] and
-//! [`Scheduler::spawn_at`] relocate their data before the factory runs, and
-//! relocate the result to the Arty worker that awaits it. Their data and result
-//! must implement `ThreadAware`. [`RuntimeScheduler::spawn_anywhere`] does not
-//! relocate its result.
+//! From synchronous code outside the runtime, use [`RuntimeScheduler`] to
+//! [`block_on`](RuntimeScheduler::block_on) a future or submit work with
+//! [`spawn_anywhere`](RuntimeScheduler::spawn_anywhere) and
+//! [`spawn_blocking`](RuntimeScheduler::spawn_blocking).
 //!
-//! [`Scheduler::spawn_blocking`] and [`RuntimeScheduler::spawn_blocking`] run
-//! synchronous calls that can stop an async worker from running other tasks.
-//! These calls run on the threads of the runtime's
-//! [`Pool`](crate::runtime::threads::Pool).
-//!
-//! Await a [`JoinHandle`] to receive the result or a [`JoinError`]. Dropping a
-//! `JoinHandle` does not cancel its task.
+//! Await a [`JoinHandle`] to receive the result or a [`JoinError`]. Dropping a `JoinHandle` does
+//! not cancel its task.
 //!
 //! # Examples
 //!

@@ -56,14 +56,11 @@ impl<F: Future> Future for ScopedStorage<F> {
     }
 }
 
-/// Submits tasks across an Arty runtime's workers.
+/// Submits tasks to a runtime from synchronous code.
 ///
-/// Borrow it through [`Runtime::scheduler`](crate::runtime::Runtime::scheduler).
-/// You cannot clone it or keep it after the `Runtime` is dropped. To keep child
-/// tasks on the worker of their parent, use [`Context::scheduler`] instead.
-///
-/// The thread pool of the runtime chooses where new tasks start. Tasks can start
-/// and finish in any order. Await required results before you stop the runtime.
+/// Obtain one from [`Runtime`](crate::runtime::Runtime). The thread pool chooses which worker runs
+/// each task. Inside a task, use [`Scheduler`](crate::task::Scheduler) (from [`Context`]) to stay
+/// on the same worker.
 #[derive(Debug)]
 pub struct RuntimeScheduler {
     pub(crate) dispatcher: DispatcherClient,
@@ -74,25 +71,16 @@ impl RuntimeScheduler {
         Self { dispatcher }
     }
 
-    /// Runs a task that borrows the caller's data and waits for it to finish.
+    /// Runs an async task on a worker and waits for it to finish.
     ///
-    /// The factory runs on a worker, not on the calling thread. The factory and
-    /// the future are dropped before this method returns, even if the task fails
-    /// or is cancelled. The factory must be `Send`. The future can borrow the
-    /// caller's data and need not be `Send`. The result must be `Send + 'static`,
-    /// so return owned data or modify borrowed data in place. Arty does not
-    /// relocate captured values or the result. The runtime keeps running after
-    /// this method returns.
+    /// The factory and future can borrow data from the caller and drop before this method returns.
+    /// Arty does not relocate captured values or the result.
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if the factory or future panics, or if shutdown
-    /// cancels or rejects the task. Its underlying error is a
-    /// [`JoinError`](crate::task::JoinError).
-    ///
-    /// Also returns an error, before it submits the task, if called on any Arty
-    /// worker or inside an active `futures` executor. Arty workers include task
-    /// workers, blocking workers, and workers that belong to another runtime.
+    /// Returns an [`Error`] if you call it from an Arty worker or an active executor. Also returns
+    /// an [`Error`] if the task panics, or if runtime shutdown rejects or cancels it. For task
+    /// failures, the error source is a [`JoinError`](crate::task::JoinError).
     ///
     /// # Examples
     ///
@@ -110,7 +98,7 @@ impl RuntimeScheduler {
         F: Future<Output = R> + 'a,
         R: Send + 'static,
     {
-        if crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::threads::BlockingTask::is_running_here() {
+        if crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::thread::BlockingTask::is_running_here() {
             return Err(Error::block_on_from_worker());
         }
         // Validate the ambient executor before any caller-borrowing work is submitted.
@@ -135,19 +123,10 @@ impl RuntimeScheduler {
         futures::executor::block_on(task).map_err(Error::new)
     }
 
-    /// Lets the thread pool choose a worker for an async task, and relocates its data.
+    /// Spawns an async task on a worker that the thread pool chooses, and relocates `data`.
     ///
-    /// Before the task starts, Arty relocates `data` to the chosen worker. It passes
-    /// no source worker, because callers can use this scheduler outside the runtime.
-    /// The function pointer receives a [`Context`] and the data. Its future need not
-    /// be [`Send`]. The result must be `Send` but need not implement `ThreadAware`,
-    /// because Arty does not relocate it. The data, future, and result must be
-    /// `'static`.
-    ///
-    /// Use `()` for tasks without data. Before you wrap data that does not implement
-    /// `ThreadAware`, read the guidance of [`Unaware`](thread_aware::Unaware).
-    /// During shutdown, Arty rejects tasks. The [`JoinHandle`] reports panics in the
-    /// factory or the future.
+    /// Arty relocates `data` to the chosen worker with no source worker before calling
+    /// `future_factory`. Arty does not relocate the result.
     ///
     /// # Examples
     ///
@@ -182,9 +161,10 @@ impl RuntimeScheduler {
         )
     }
 
-    /// Runs a function on a thread from a blocking pool.
+    /// Runs a blocking function on the runtime's blocking pool.
     ///
-    /// Works like [`Scheduler::spawn_blocking`](crate::task::Scheduler::spawn_blocking).
+    /// A panic in `body` returns through the [`JoinHandle`] without invoking
+    /// [`TaskPanic`](crate::runtime::hook::TaskPanic) or stopping the runtime.
     ///
     /// # Examples
     ///
