@@ -14,7 +14,7 @@ pub struct ExecutorBuilder {
     owner_waker: Waker,
     thread: Option<Thread>,
     panic_policy: PanicPolicy,
-    monitoring: Option<seismograph_runtime::asynchronous::Worker>,
+    monitoring: Option<seismograph_runtime::Runtime>,
 }
 
 impl ExecutorBuilder {
@@ -56,9 +56,9 @@ impl ExecutorBuilder {
         self
     }
 
-    /// Attaches the Seismograph worker that owns the executor task lifecycle.
-    pub fn monitoring(mut self, worker: seismograph_runtime::asynchronous::Worker) -> Self {
-        self.monitoring = Some(worker);
+    /// Attaches the Seismograph runtime that owns the executor task lifecycle.
+    pub fn monitoring(mut self, runtime: seismograph_runtime::Runtime) -> Self {
+        self.monitoring = Some(runtime);
         self
     }
 

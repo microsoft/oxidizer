@@ -1132,7 +1132,7 @@ mod tests {
         Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
     };
     use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::{ThreadId, ThreadLog};
     use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
 
@@ -1296,14 +1296,9 @@ mod tests {
     }
 
     fn runtime_event(thread: u64, sequence: u64, kind: EventKind, payload: EventPayload, stack: &[u64]) -> Event {
-        Event {
-            thread_id: ThreadId::new(thread),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence * 100),
-            kind,
-            payload,
-            call_stack: stack.iter().copied().map(Address::new).collect(),
-        }
+        Event::new(ThreadId::new(thread), EventSequence::new(sequence), kind, payload)
+            .timestamp(EventTimestamp::from_ticks(sequence * 100))
+            .call_stack(stack.iter().copied().map(Address::new).collect())
     }
 
     fn representative_capture() -> Box<CapturedSnapshot> {
@@ -1420,37 +1415,28 @@ mod tests {
     fn representative_events() -> Events {
         let allocation_payload = |id| {
             use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
-            EventPayload::Allocation(Allocation {
-                allocation_id: AllocationId::new(id),
-                event_thread_id: EventThreadId::new(1),
-                heap_id: HeapId::new(1),
-                heap_kind: HeapKind::General,
-                freed_after_heap_release: false,
-                address: Address::new(id),
-                size: 0,
-                alignment: 8,
-            })
+            EventPayload::Allocation(
+                Allocation::new(
+                    AllocationId::new(id),
+                    EventThreadId::new(1),
+                    HeapId::new(1),
+                    HeapKind::General,
+                    Address::new(id),
+                )
+                .alignment(8),
+            )
         };
-        let mut events = Events {
-            clock: EventClock::ProcessMonotonic,
-            total_events: 10,
-            lost_events: 1,
-            recording: Policies::default(),
-            threads: vec![
-                ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 7,
-                    lost_events: 1,
-                    name: "producer".into(),
-                },
-                ThreadLog {
-                    thread_id: ThreadId::new(2),
-                    total_events: 3,
-                    lost_events: 0,
-                    name: "consumer".into(),
-                },
-            ],
-            events: vec![
+        let mut events = {
+            let mut value = Events::new();
+            value.clock = EventClock::ProcessMonotonic;
+            value.total_events = 10;
+            value.lost_events = 1;
+            value.recording = Policies::default();
+            value.threads = vec![
+                ThreadLog::new(ThreadId::new(1)).total_events(7).lost_events(1).name("producer"),
+                ThreadLog::new(ThreadId::new(2)).total_events(3).name("consumer"),
+            ];
+            value.events = vec![
                 runtime_event(1, 1, EventKind::ArcClone, EventPayload::Object(ObjectId::new(7)), &[0x1000]),
                 runtime_event(2, 2, EventKind::ArcDeref, EventPayload::Object(ObjectId::new(7)), &[0x3000]),
                 runtime_event(1, 11, EventKind::ArcDrop, EventPayload::Object(ObjectId::new(7)), &[]),
@@ -1460,7 +1446,8 @@ mod tests {
                 runtime_event(2, 6, EventKind::Deallocation, allocation_payload(9), &[0x3000]),
                 runtime_event(1, 12, EventKind::Allocation, allocation_payload(10), &[]),
                 runtime_event(2, 13, EventKind::Deallocation, allocation_payload(10), &[]),
-            ],
+            ];
+            value
         };
         events.events.extend(io_and_cache_events());
         events.events.extend(async_task_events());
@@ -1474,54 +1461,52 @@ mod tests {
                 1,
                 14,
                 EventKind::IoReadStarted,
-                EventPayload::Io(IoEvent {
-                    operation_id: IoOperationId::from_raw(1).unwrap(),
-                    resource_id: IoResourceId::from_raw(2).unwrap(),
-                    buffer_id: BufferId::from_raw(3),
-                    requested_bytes: 4_096,
-                    completed_bytes: 0,
-                    buffer_len: 8_192,
-                    buffer_span_count: 2,
-                    resource_kind: IoResourceKind::File,
-                    outcome: IoOutcome::Pending,
-                }),
+                EventPayload::Io(
+                    IoEvent::new(
+                        IoOperationId::from_raw(1).unwrap(),
+                        IoResourceId::from_raw(2).unwrap(),
+                        IoResourceKind::File,
+                        IoOutcome::Pending,
+                    )
+                    .buffer_id(BufferId::from_raw(3).unwrap())
+                    .requested_bytes(4_096)
+                    .completed_bytes(0)
+                    .buffer_len(8_192)
+                    .buffer_span_count(2),
+                ),
                 &[],
             ),
             runtime_event(
                 1,
                 15,
                 EventKind::IoReadFinished,
-                EventPayload::Io(IoEvent {
-                    operation_id: IoOperationId::from_raw(1).unwrap(),
-                    resource_id: IoResourceId::from_raw(2).unwrap(),
-                    buffer_id: BufferId::from_raw(3),
-                    requested_bytes: 4_096,
-                    completed_bytes: 2_048,
-                    buffer_len: 10_240,
-                    buffer_span_count: 3,
-                    resource_kind: IoResourceKind::File,
-                    outcome: IoOutcome::Success,
-                }),
+                EventPayload::Io(
+                    IoEvent::new(
+                        IoOperationId::from_raw(1).unwrap(),
+                        IoResourceId::from_raw(2).unwrap(),
+                        IoResourceKind::File,
+                        IoOutcome::Success,
+                    )
+                    .buffer_id(BufferId::from_raw(3).unwrap())
+                    .requested_bytes(4_096)
+                    .completed_bytes(2_048)
+                    .buffer_len(10_240)
+                    .buffer_span_count(3),
+                ),
                 &[],
             ),
             runtime_event(
                 2,
                 16,
                 EventKind::CacheHit,
-                EventPayload::Numeric(NumericEvent {
-                    object_id: ObjectId::new(0x1234),
-                    value: 0,
-                }),
+                EventPayload::Numeric(NumericEvent::new(ObjectId::new(0x1234))),
                 &[],
             ),
             runtime_event(
                 2,
                 17,
                 EventKind::CacheMiss,
-                EventPayload::Numeric(NumericEvent {
-                    object_id: ObjectId::new(0x1234),
-                    value: 0,
-                }),
+                EventPayload::Numeric(NumericEvent::new(ObjectId::new(0x1234))),
                 &[],
             ),
         ]
@@ -1533,45 +1518,31 @@ mod tests {
                 1,
                 7,
                 EventKind::TaskSpawned,
-                EventPayload::Runtime(RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: None,
-                    type_id: None,
-                    subject_id: 10,
-                    related_id: 0,
-                    value_0: 11,
-                    value_1: 0,
-                }),
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(10).value_0(11)),
                 &[0x1000],
             ),
             runtime_event(
                 1,
                 8,
                 EventKind::TaskPollStarted,
-                EventPayload::Runtime(RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(2).unwrap()),
-                    type_id: None,
-                    subject_id: 10,
-                    related_id: 0,
-                    value_0: 25,
-                    value_1: 1,
-                }),
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(10)
+                        .value_0(25)
+                        .value_1(1),
+                ),
                 &[],
             ),
             runtime_event(
                 1,
                 9,
                 EventKind::TaskPollFinished,
-                EventPayload::Runtime(RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(2).unwrap()),
-                    type_id: None,
-                    subject_id: 10,
-                    related_id: 0,
-                    value_0: 200,
-                    value_1: 1,
-                }),
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(10)
+                        .value_0(200)
+                        .value_1(1),
+                ),
                 &[],
             ),
         ]
@@ -1583,60 +1554,43 @@ mod tests {
                 3,
                 10,
                 EventKind::WorkerStarted,
-                EventPayload::Runtime(RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(3).unwrap()),
-                    type_id: None,
-                    subject_id: 3,
-                    related_id: 0,
-                    value_0: 2,
-                    value_1: u64::from(u32::MAX),
-                }),
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(3)
+                        .value_0(2)
+                        .value_1(u64::from(u32::MAX)),
+                ),
                 &[],
             ),
             runtime_event(
                 1,
                 11,
-                EventKind::TaskEnqueued,
-                EventPayload::Runtime(RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: None,
-                    type_id: None,
-                    subject_id: 20,
-                    related_id: 10,
-                    value_0: 12,
-                    value_1: 0,
-                }),
+                EventKind::BlockingTaskSpawned,
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(20)
+                        .related_id(10)
+                        .value_0(16),
+                ),
                 &[0x1000],
             ),
             runtime_event(
                 3,
                 12,
-                EventKind::TaskMaterialized,
-                EventPayload::Runtime(RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(3).unwrap()),
-                    type_id: None,
-                    subject_id: 20,
-                    related_id: 0,
-                    value_0: 50,
-                    value_1: 17,
-                }),
+                EventKind::BlockingTaskStarted,
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(20)
+                        .value_0(0)
+                        .value_1(16),
+                ),
                 &[],
             ),
             runtime_event(
                 3,
                 13,
-                EventKind::TaskCompleted,
-                EventPayload::Runtime(RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: Some(WorkerId::from_raw(3).unwrap()),
-                    type_id: None,
-                    subject_id: 20,
-                    related_id: 0,
-                    value_0: 300,
-                    value_1: 0,
-                }),
+                EventKind::BlockingTaskCompleted,
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(20).value_0(1)),
                 &[],
             ),
         ]
@@ -1647,14 +1601,16 @@ mod tests {
         let mut allocator = representative_allocator();
         allocator.native = native.clone().map(std::sync::Arc::new);
         allocator.addresses.clone_from(&addresses);
-        let decoded = seismograph::snapshot::DecodedSnapshot {
-            capture_duration_nanos: 1,
-            events: representative_events(),
-            sources: native
+        let decoded = {
+            let mut value = seismograph::snapshot::DecodedSnapshot::new();
+            value.events = representative_events();
+            value.sources = native
                 .map(|native| crate::mimalloc_view::fixture::source(&native.into()))
                 .into_iter()
-                .collect(),
-            symbols: Vec::new(),
+                .collect();
+            value.symbols = Vec::new();
+            value.capture_duration = std::time::Duration::from_nanos(1);
+            value
         };
         allocator.callers = Some(seismograph_rallocator::events::callers(&decoded.events));
         let deallocated = super::super::data::deallocated_allocations(&allocator);
@@ -1682,9 +1638,10 @@ mod tests {
     }
 
     fn offline_events(tab: MonitorTab, events: Events) -> App {
-        let capture = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-            events,
-            ..Default::default()
+        let capture = super::super::snapshot::prepare({
+            let mut value = seismograph::snapshot::DecodedSnapshot::new();
+            value.events = events;
+            value
         })
         .unwrap();
         let mut app = App::with_io(seismograph_protocol::io::MonitorIo::new_mocked().0);
@@ -1698,18 +1655,16 @@ mod tests {
 
     fn primitive_navigation_app() -> App {
         let primitive = |sequence, kind, address| runtime_event(1, sequence, kind, EventPayload::Object(ObjectId::new(1)), &[address]);
-        offline_events(
-            MonitorTab::Primitives,
-            Events {
-                events: vec![
-                    primitive(1, EventKind::ArcDeref, 0x11),
-                    primitive(2, EventKind::MutexAccess, 0x22),
-                    primitive(3, EventKind::MutexRelease, 0x33),
-                    primitive(4, EventKind::MutexRelease, 0x44),
-                ],
-                ..Default::default()
-            },
-        )
+        offline_events(MonitorTab::Primitives, {
+            let mut value = Events::new();
+            value.events = vec![
+                primitive(1, EventKind::ArcDeref, 0x11),
+                primitive(2, EventKind::MutexAccess, 0x22),
+                primitive(3, EventKind::MutexRelease, 0x33),
+                primitive(4, EventKind::MutexRelease, 0x44),
+            ];
+            value
+        })
     }
 
     #[test]
@@ -1737,13 +1692,7 @@ mod tests {
     fn empty_worker_category_does_not_show_the_previous_worker_activity() {
         use crossterm::event::KeyCode;
 
-        let mut app = offline_events(
-            MonitorTab::Runtime,
-            Events {
-                events: async_task_events().into(),
-                ..Default::default()
-            },
-        );
+        let mut app = offline_events(MonitorTab::Runtime, Events::new().events(async_task_events().into()));
         insta::assert_snapshot!("ui_runtime_async_worker", render(&app));
         app.handle_key(KeyCode::Char('b'));
         insta::assert_snapshot!("ui_runtime_empty_blocking_worker", render(&app));
@@ -1760,15 +1709,7 @@ mod tests {
                 1,
                 sequence,
                 kind,
-                EventPayload::Runtime(RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: WorkerId::from_raw(1),
-                    type_id: None,
-                    subject_id: 1,
-                    related_id: 0,
-                    value_0: value,
-                    value_1: 0,
-                }),
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(1).value_0(value)),
                 &[],
             );
             event.timestamp = EventTimestamp::from_ticks(ticks);
@@ -1793,18 +1734,13 @@ mod tests {
             op(EventKind::ArcDrop, 31, 303, 0x33, &[0x33]),
             boundary(EventKind::TaskPollFinished, 32, 310, 10),
         ]);
-        let mut app = offline_events(
-            MonitorTab::RuntimeTask,
-            Events {
-                clock: EventClock::ProcessMonotonic,
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
-                },
-                events,
-                ..Events::default()
-            },
-        );
+        let mut app = offline_events(MonitorTab::RuntimeTask, {
+            let mut value = Events::new();
+            value.clock = EventClock::ProcessMonotonic;
+            value.recording = Policies::new().runtime_tasks(Policy::enabled());
+            value.events = events;
+            value
+        });
         app.handle_key_with_modifiers(KeyCode::Char('f'), KeyModifiers::CONTROL);
         app.handle_key(KeyCode::Char('1'));
         app.handle_key(KeyCode::Enter);
@@ -2998,13 +2934,15 @@ mod tests {
 
         let thread_capture = |events, threads| {
             std::sync::Arc::new(super::super::filter_index::FilterIndex::new(
-                seismograph::snapshot::DecodedSnapshot {
-                    events: Events {
-                        events,
-                        threads,
-                        ..Default::default()
-                    },
-                    ..Default::default()
+                {
+                    let mut value = seismograph::snapshot::DecodedSnapshot::new();
+                    value.events = {
+                        let mut value = Events::new();
+                        value.threads = threads;
+                        value.events = events;
+                        value
+                    };
+                    value
                 },
                 None,
                 None,
@@ -3015,12 +2953,7 @@ mod tests {
         };
         let capture = thread_capture(
             Vec::new(),
-            vec![ThreadLog {
-                thread_id: ThreadId::new(1),
-                name: "metadata only".into(),
-                total_events: 1,
-                lost_events: 0,
-            }],
+            vec![ThreadLog::new(ThreadId::new(1)).total_events(1).name("metadata only")],
         );
         app.screen = Screen::Connected {
             descriptor: descriptor(),
@@ -3034,16 +2967,17 @@ mod tests {
             1,
             1,
             EventKind::Allocation,
-            EventPayload::Allocation(Allocation {
-                allocation_id: AllocationId::new(1),
-                event_thread_id: EventThreadId::new(1),
-                heap_id: HeapId::new(0),
-                heap_kind: HeapKind::General,
-                freed_after_heap_release: false,
-                address: Address::new(1),
-                size: 8,
-                alignment: 8,
-            }),
+            EventPayload::Allocation(
+                Allocation::new(
+                    AllocationId::new(1),
+                    EventThreadId::new(1),
+                    HeapId::new(0),
+                    HeapKind::General,
+                    Address::new(1),
+                )
+                .size(8)
+                .alignment(8),
+            ),
             &[],
         );
         let capture = thread_capture(vec![allocation], Vec::new());
@@ -3074,28 +3008,31 @@ mod tests {
         assert!(stack_lines.len() >= 4);
 
         let payload = |resource_id| {
-            EventPayload::Io(IoEvent {
-                operation_id: IoOperationId::from_raw(1).unwrap(),
-                resource_id: IoResourceId::from_raw(resource_id).unwrap(),
-                buffer_id: None,
-                requested_bytes: 10,
-                completed_bytes: 10,
-                buffer_len: 10,
-                buffer_span_count: 1,
-                resource_kind: IoResourceKind::File,
-                outcome: IoOutcome::Success,
-            })
+            EventPayload::Io(
+                IoEvent::new(
+                    IoOperationId::from_raw(1).unwrap(),
+                    IoResourceId::from_raw(resource_id).unwrap(),
+                    IoResourceKind::File,
+                    IoOutcome::Success,
+                )
+                .requested_bytes(10)
+                .completed_bytes(10)
+                .buffer_len(10)
+                .buffer_span_count(1),
+            )
         };
         let index = std::sync::Arc::new(super::super::filter_index::FilterIndex::new(
-            seismograph::snapshot::DecodedSnapshot {
-                events: Events {
-                    events: vec![
+            {
+                let mut value = seismograph::snapshot::DecodedSnapshot::new();
+                value.events = {
+                    let mut value = Events::new();
+                    value.events = vec![
                         runtime_event(1, 1, EventKind::IoReadStarted, payload(1), &[]),
                         runtime_event(1, 2, EventKind::IoReadFinished, payload(2), &[]),
-                    ],
-                    ..Default::default()
-                },
-                ..Default::default()
+                    ];
+                    value
+                };
+                value
             },
             None,
             None,
@@ -3139,22 +3076,19 @@ mod tests {
         );
 
         let capture = std::sync::Arc::new(super::super::filter_index::FilterIndex::new(
-            seismograph::snapshot::DecodedSnapshot {
-                events: Events {
-                    events: [7, 8]
+            {
+                let mut value = seismograph::snapshot::DecodedSnapshot::new();
+                value.events = {
+                    let mut value = Events::new();
+                    value.threads = [(7, "worker"), (8, "background-runtime-worker")]
+                        .map(|(id, name)| ThreadLog::new(ThreadId::new(id)).total_events(1).name(name))
+                        .into();
+                    value.events = [7, 8]
                         .map(|id| runtime_event(id, 1, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(1)), &[]))
-                        .into(),
-                    threads: [(7, "worker"), (8, "background-runtime-worker")]
-                        .map(|(id, name)| ThreadLog {
-                            thread_id: ThreadId::new(id),
-                            name: name.into(),
-                            total_events: 1,
-                            lost_events: 0,
-                        })
-                        .into(),
-                    ..Default::default()
-                },
-                ..Default::default()
+                        .into();
+                    value
+                };
+                value
             },
             None,
             None,

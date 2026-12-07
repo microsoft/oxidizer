@@ -374,7 +374,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::layout::{Constraint, Layout};
     use seismograph::recorder::event::{Event, EventKind, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
     use seismograph::snapshot::{DecodedSnapshot, Symbol};
@@ -386,29 +386,31 @@ mod tests {
     use crate::commands::monitor::runtime_timeline::{ExecutionMetrics, Interval};
 
     fn capture(stack: &[u64], symbols: &[(u64, &str)]) -> Box<CapturedSnapshot> {
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                events: vec![Event {
-                    thread_id: ThreadId::new(1),
-                    sequence: EventSequence::new(1),
-                    timestamp: EventTimestamp::from_ticks(1),
-                    kind: EventKind::MutexAccess,
-                    payload: EventPayload::Object(ObjectId::new(1)),
-                    call_stack: stack.iter().copied().map(Address::new).collect(),
-                }],
-                ..Events::default()
-            },
-            symbols: symbols
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = vec![
+                    Event::new(
+                        ThreadId::new(1),
+                        EventSequence::new(1),
+                        EventKind::MutexAccess,
+                        EventPayload::Object(ObjectId::new(1)),
+                    )
+                    .timestamp(EventTimestamp::from_ticks(1))
+                    .call_stack(stack.iter().copied().map(Address::new).collect()),
+                ];
+                value
+            };
+            value.symbols = symbols
                 .iter()
-                .map(|(address, name)| Symbol {
-                    address: Address::new(*address),
-                    name: Some((*name).into()),
-                    filename: None,
-                    line: None,
-                    column: None,
+                .map(|(address, name)| {
+                    let mut value = Symbol::new(Address::new(*address));
+                    value.name = Some((*name).into());
+                    value
                 })
-                .collect(),
-            ..DecodedSnapshot::default()
+                .collect();
+            value
         })
         .unwrap()
     }
@@ -447,68 +449,65 @@ mod tests {
     }
 
     fn task_decoded(clock: EventClock) -> DecodedSnapshot {
-        let boundary = |kind, sequence, ticks| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(ticks),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: WorkerId::from_raw(1),
-                type_id: None,
-                subject_id: 1,
-                related_id: 0,
-                value_0: match kind {
-                    EventKind::WorkerStarted => 1,
-                    EventKind::TaskPollFinished => 60,
-                    _ => 0,
-                },
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
+        let boundary = |kind, sequence, ticks| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(1)
+                        .value_0(match kind {
+                            EventKind::WorkerStarted => 1,
+                            EventKind::TaskPollFinished => 60,
+                            _ => 0,
+                        }),
+                ),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
         };
-        let operation = |kind, sequence, ticks, object, stack: Vec<u64>| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(ticks),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(object)),
-            call_stack: stack.into_iter().map(Address::new).collect(),
+        let operation = |kind, sequence, ticks, object, stack: Vec<u64>| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Object(ObjectId::new(object)),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+            .call_stack(stack.into_iter().map(Address::new).collect())
         };
-        DecodedSnapshot {
-            events: Events {
-                clock,
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
-                },
-                events: vec![
+        {
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.clock = clock;
+                value.recording = Policies::new().runtime_tasks(Policy::enabled());
+                value.events = vec![
                     boundary(EventKind::WorkerStarted, 1, 0),
                     boundary(EventKind::TaskPollStarted, 2, 100),
                     operation(EventKind::MutexAccess, 3, 107, 0x11, vec![0x1000, 0x2000]),
                     operation(EventKind::MutexRelease, 4, 125, 0x11, vec![0x3000]),
                     operation(EventKind::ArcClone, 5, 125, 0x22, vec![0x4000]),
                     boundary(EventKind::TaskPollFinished, 6, 160),
-                ],
-                ..Events::default()
-            },
-            symbols: vec![
-                Symbol {
-                    address: Address::new(0x1000),
-                    name: Some("app::lock".into()),
-                    filename: Some("src/task.rs".into()),
-                    line: Some(10),
-                    column: Some(2),
+                ];
+                value
+            };
+            value.symbols = vec![
+                {
+                    let mut value = Symbol::new(Address::new(0x1000));
+                    value.name = Some("app::lock".into());
+                    value.filename = Some("src/task.rs".into());
+                    value.line = Some(10);
+                    value.column = Some(2);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x2000),
-                    name: Some("runtime::poll".into()),
-                    filename: None,
-                    line: None,
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x2000));
+                    value.name = Some("runtime::poll".into());
+                    value
                 },
-            ],
-            ..DecodedSnapshot::default()
+            ];
+            value
         }
     }
 
@@ -521,7 +520,7 @@ mod tests {
                     .iter()
                     .map(|(start, end, identity)| PollExecution {
                         interval: Interval { start: *start, end: *end },
-                        scheduling_delay_nanos: None,
+                        poll_delay: None,
                         identity: Some(*identity),
                     })
                     .collect(),
@@ -576,42 +575,41 @@ mod tests {
     }
 
     fn multi_poll_snapshot() -> Box<CapturedSnapshot> {
-        let boundary = |kind, sequence, ticks, stack: &[u64]| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(ticks),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: WorkerId::from_raw(1),
-                type_id: None,
-                subject_id: 1,
-                related_id: 0,
-                value_0: match kind {
-                    EventKind::WorkerStarted => 1,
-                    EventKind::TaskPollFinished => 40,
-                    _ => 0,
-                },
-                value_1: 0,
-            }),
-            call_stack: stack.iter().copied().map(Address::new).collect(),
+        let boundary = |kind, sequence, ticks, stack: &[u64]| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(1)
+                        .value_0(match kind {
+                            EventKind::WorkerStarted => 1,
+                            EventKind::TaskPollFinished => 40,
+                            _ => 0,
+                        }),
+                ),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+            .call_stack(stack.iter().copied().map(Address::new).collect())
         };
-        let operation = |kind, sequence, ticks, stack: &[u64]| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(ticks),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(0x11)),
-            call_stack: stack.iter().copied().map(Address::new).collect(),
+        let operation = |kind, sequence, ticks, stack: &[u64]| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Object(ObjectId::new(0x11)),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+            .call_stack(stack.iter().copied().map(Address::new).collect())
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
-                },
-                events: vec![
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.clock = EventClock::ProcessMonotonic;
+                value.recording = Policies::new().runtime_tasks(Policy::enabled());
+                value.events = vec![
                     boundary(EventKind::WorkerStarted, 1, 0, &[]),
                     boundary(EventKind::TaskPollStarted, 2, 100, &[0x2000, 0x3000]),
                     operation(EventKind::MutexAccess, 3, 110, &[0x1000, 0x2000, 0x3000]),
@@ -623,10 +621,10 @@ mod tests {
                     boundary(EventKind::TaskPollFinished, 9, 240, &[0x6000, 0x7000]),
                     boundary(EventKind::TaskPollStarted, 10, 300, &[0x8000]),
                     boundary(EventKind::TaskPollFinished, 11, 340, &[0x8000]),
-                ],
-                ..Events::default()
-            },
-            symbols: [
+                ];
+                value
+            };
+            value.symbols = [
                 (0x1000, "app::first"),
                 (0x2000, "runtime::first"),
                 (0x3000, "executor::first"),
@@ -635,15 +633,13 @@ mod tests {
                 (0x7000, "executor::second"),
             ]
             .into_iter()
-            .map(|(address, name)| Symbol {
-                address: Address::new(address),
-                name: Some(name.into()),
-                filename: None,
-                line: None,
-                column: None,
+            .map(|(address, name)| {
+                let mut value = Symbol::new(Address::new(address));
+                value.name = Some(name.into());
+                value
             })
-            .collect(),
-            ..DecodedSnapshot::default()
+            .collect();
+            value
         })
         .unwrap()
     }
@@ -803,22 +799,26 @@ mod tests {
 
     #[test]
     fn boundary_stacks_preserve_single_events_and_shared_suffixes() {
-        let decoded = DecodedSnapshot {
-            events: Events {
-                events: [(1, vec![1, 2, 3]), (2, vec![9, 2, 3]), (3, vec![7])]
+        let decoded = {
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = [(1, vec![1, 2, 3]), (2, vec![9, 2, 3]), (3, vec![7])]
                     .into_iter()
-                    .map(|(sequence, stack)| Event {
-                        thread_id: ThreadId::new(1),
-                        sequence: EventSequence::new(sequence),
-                        timestamp: EventTimestamp::from_ticks(sequence),
-                        kind: EventKind::MutexAccess,
-                        payload: EventPayload::Object(ObjectId::new(sequence)),
-                        call_stack: stack.into_iter().map(Address::new).collect(),
+                    .map(|(sequence, stack)| {
+                        Event::new(
+                            ThreadId::new(1),
+                            EventSequence::new(sequence),
+                            EventKind::MutexAccess,
+                            EventPayload::Object(ObjectId::new(sequence)),
+                        )
+                        .timestamp(EventTimestamp::from_ticks(sequence))
+                        .call_stack(stack.into_iter().map(Address::new).collect())
                     })
-                    .collect(),
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+                    .collect();
+                value
+            };
+            value
         };
         let snapshot = super::super::snapshot::prepare(decoded).unwrap();
         let events = snapshot.model().capture().events();
@@ -854,24 +854,16 @@ mod tests {
 
     #[test]
     fn frame_formatting_preserves_unknown_names_and_line_only_locations() {
-        let snapshot = super::super::snapshot::prepare(DecodedSnapshot {
-            symbols: vec![
-                Symbol {
-                    address: Address::new(1),
-                    name: None,
-                    filename: None,
-                    line: None,
-                    column: None,
-                },
-                Symbol {
-                    address: Address::new(2),
-                    name: Some("app::line".into()),
-                    filename: Some("src/line.rs".into()),
-                    line: Some(19),
-                    column: None,
-                },
-            ],
-            ..DecodedSnapshot::default()
+        let snapshot = super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.symbols = vec![Symbol::new(Address::new(1)), {
+                let mut value = Symbol::new(Address::new(2));
+                value.name = Some("app::line".into());
+                value.filename = Some("src/line.rs".into());
+                value.line = Some(19);
+                value
+            }];
+            value
         })
         .unwrap();
         assert_eq!(
@@ -927,56 +919,58 @@ mod tests {
     fn event_details_cover_all_special_payloads() {
         use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 
-        let allocation = Allocation {
-            allocation_id: AllocationId::new(1),
-            event_thread_id: EventThreadId::new(1),
-            heap_id: HeapId::new(2),
-            heap_kind: HeapKind::General,
-            freed_after_heap_release: true,
-            address: Address::new(0x1000),
-            size: 64,
-            alignment: 16,
-        };
+        let allocation = Allocation::new(
+            AllocationId::new(1),
+            EventThreadId::new(1),
+            HeapId::new(2),
+            HeapKind::General,
+            Address::new(0x1000),
+        )
+        .freed_after_heap_release(true)
+        .size(64)
+        .alignment(16);
         let events = [
             (EventKind::Allocation, EventPayload::Allocation(allocation)),
             (
                 EventKind::Reallocation,
-                EventPayload::Reallocation(Reallocation {
-                    allocation_id: allocation.allocation_id,
-                    heap_id: allocation.heap_id,
-                    heap_kind: allocation.heap_kind,
-                    old_address: allocation.address,
-                    new_address: allocation.address,
-                    old_size: 64,
-                    new_size: 128,
-                    alignment: 16,
-                }),
+                EventPayload::Reallocation(
+                    Reallocation::new(
+                        allocation.allocation_id,
+                        allocation.heap_id,
+                        allocation.heap_kind,
+                        allocation.address,
+                        allocation.address,
+                    )
+                    .old_size(64)
+                    .new_size(128)
+                    .alignment(16),
+                ),
             ),
             (
                 EventKind::CacheHit,
-                EventPayload::Numeric(NumericEvent {
-                    object_id: ObjectId::new(1),
-                    value: 42,
-                }),
+                EventPayload::Numeric(NumericEvent::new(ObjectId::new(1)).value(42)),
             ),
         ]
         .into_iter()
         .enumerate()
-        .map(|(index, (kind, payload))| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(u64::try_from(index).unwrap() + 1),
-            timestamp: EventTimestamp::from_ticks(1),
-            kind,
-            payload,
-            call_stack: Vec::new(),
+        .map(|(index, (kind, payload))| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(u64::try_from(index).unwrap() + 1),
+                kind,
+                payload,
+            )
+            .timestamp(EventTimestamp::from_ticks(1))
         })
         .collect();
-        let snapshot = super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                events,
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+        let snapshot = super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = events;
+                value
+            };
+            value
         })
         .unwrap();
         let details = snapshot

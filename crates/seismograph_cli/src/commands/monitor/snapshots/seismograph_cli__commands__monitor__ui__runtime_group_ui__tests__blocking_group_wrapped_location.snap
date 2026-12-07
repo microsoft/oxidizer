@@ -4,13 +4,13 @@ expression: buffer_text(&terminal)
 ---
 40x12
 ┌ Task Type Details ───────────────────┐
-│Identity                              │
-│Spawned at        :                   │
-│src/a/long/spawn/location/that/needs/s│
-│everal/lines/tasks.rs:42:5            │
+│Location                              │
+│  src/a/long/spawn/location/that/needs│
+│/several/lines/tasks.rs:42:5          │
 │Outcomes                              │
 │Succeeded         : 0                 │
-└ line 1/17 ───────────────────────────┘
+│Canceled          : 0                 │
+└ line 1/16 ───────────────────────────┘
 ┌ Execution duration ──────────────────┐
 │██1██                                 │
 │ 0ns                                  │

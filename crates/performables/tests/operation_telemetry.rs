@@ -32,11 +32,11 @@ fn count(kind: EventKind) -> usize {
 }
 
 fn record() {
-    seismograph::recorder(seismograph::recorder::Configuration {
-        general_events: seismograph::recorder::Policy::all(false),
-        event_capacity_per_thread: seismograph::recorder::EventBufferCapacity::new(1024),
-        ..Default::default()
-    });
+    seismograph::recorder(
+        seismograph::recorder::Configuration::default()
+            .general_events(seismograph::recorder::Policy::enabled())
+            .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(1024)),
+    );
 }
 
 #[test]

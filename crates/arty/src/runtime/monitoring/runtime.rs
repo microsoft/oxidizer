@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 
 use seismograph::monitor::Monitor;
-use seismograph_runtime::{Runtime, WorkerMetadata, WorkerRole};
+use seismograph_runtime::Runtime;
 
 use crate::runtime::Error;
 use crate::runtime::config::RuntimeConfig;
@@ -22,8 +22,7 @@ pub(crate) struct Monitoring {
 }
 
 impl Monitoring {
-    pub(crate) fn from_config(config: &RuntimeConfig, workers: usize) -> Result<Self, Error> {
-        let workers = u32::try_from(workers).map_err(Error::new)?;
+    pub(crate) fn from_config(config: &RuntimeConfig) -> Result<Self, Error> {
         let monitor = if config.monitor_policy.is_enabled() {
             let monitor_name = if config.name.as_str().is_empty() {
                 "arty"
@@ -40,7 +39,7 @@ impl Monitoring {
             None
         };
         let runtime = if config.monitor_policy.is_enabled() {
-            Runtime::builder(config.name.as_str()).configured_workers(workers).build()
+            Runtime::builder(config.name.as_str()).build()
         } else {
             Runtime::disabled(config.name.as_str())
         };
@@ -118,9 +117,11 @@ impl LateWorkers {
     }
 
     /// Registers the calling thread as a blocking worker, or returns `None` after monitoring stopped.
-    pub(crate) fn register_blocking(&self) -> Option<seismograph_runtime::blocking::Worker> {
+    pub(crate) fn register_blocking(&self) -> Option<Runtime> {
         let runtime = self.lock();
-        Some(runtime.as_ref()?.blocking_worker(WorkerMetadata::new(WorkerRole::Blocking)))
+        let runtime = runtime.as_ref()?.clone();
+        runtime.thread_started();
+        Some(runtime)
     }
 
     /// Returns whether workers can still register.
@@ -161,7 +162,7 @@ mod tests {
         let (io, control) = MonitorIo::new_mocked();
         control.fail_next(IoOperation::CreateDirectory, std::io::Error::other("monitor directory failed"));
 
-        let error = Monitoring::with_test_io(io, || Monitoring::from_config(&config(""), 1)).unwrap_err();
+        let error = Monitoring::with_test_io(io, || Monitoring::from_config(&config(""))).unwrap_err();
 
         let mut source: &dyn std::error::Error = &error;
         while let Some(inner) = source.source() {
@@ -177,7 +178,7 @@ mod tests {
         let mut config = config("disabled");
         config.monitor_policy = MonitorPolicy::disabled();
 
-        let monitoring = Monitoring::with_test_io(io, || Monitoring::from_config(&config, 1)).unwrap();
+        let monitoring = Monitoring::with_test_io(io, || Monitoring::from_config(&config)).unwrap();
 
         assert!(monitoring.monitor.lock().unwrap().is_none());
         monitoring.finish();
@@ -188,7 +189,7 @@ mod tests {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
         let (io, control) = MonitorIo::new_mocked();
         control.fail_next(IoOperation::Accept, std::io::Error::other("monitor listener failed"));
-        let monitoring = Monitoring::with_test_io(io, || Monitoring::from_config(&config(""), 1)).unwrap();
+        let monitoring = Monitoring::with_test_io(io, || Monitoring::from_config(&config(""))).unwrap();
         while monitoring.monitor.lock().unwrap().as_ref().unwrap().last_error().is_none() {
             std::thread::yield_now();
         }
@@ -200,7 +201,7 @@ mod tests {
     fn monitor_connections_keep_named_runtimes_and_supply_an_empty_name_fallback() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
         for (name, connection_name) in [("requests", "requests"), ("", "arty")] {
-            let monitoring = Monitoring::from_config(&config(name), 1).unwrap();
+            let monitoring = Monitoring::from_config(&config(name)).unwrap();
 
             assert_eq!(
                 monitoring.monitor.lock().unwrap().as_ref().unwrap().descriptor().name,
@@ -208,20 +209,5 @@ mod tests {
             );
             monitoring.finish();
         }
-    }
-
-    #[test]
-    fn monitoring_reports_the_configured_worker_count() {
-        let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let monitoring = Monitoring::from_config(&config("workers"), 3).unwrap();
-
-        assert_eq!(monitoring.runtime().capture().configured_workers, 3);
-        monitoring.finish();
-    }
-
-    #[cfg(target_pointer_width = "64")]
-    #[test]
-    fn an_unrepresentable_worker_count_returns_an_error() {
-        Monitoring::from_config(&config(""), usize::MAX).unwrap_err();
     }
 }

@@ -321,7 +321,7 @@ impl App {
                 selected_sort,
                 descending,
                 sort,
-                !matches!(sort, super::app::RuntimeWorkerSort::WorkerId | super::app::RuntimeWorkerSort::State),
+                !matches!(sort, super::app::RuntimeWorkerSort::ThreadId | super::app::RuntimeWorkerSort::State),
             );
             *selected = 0;
             self.runtime_view.asynchronous_task_selected = 0;
