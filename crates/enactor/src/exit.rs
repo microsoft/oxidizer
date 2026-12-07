@@ -34,7 +34,10 @@ pub enum ActorExit {
     /// A drain finished. The actor handled every message in its mailbox, then
     /// stopped.
     Drained,
-    /// A message handler or a receive-loop body panicked.
+    /// The actor panicked: in a message handler, in
+    /// [`Actor::on_start`](crate::Actor::on_start), in the closure of
+    /// [`ActorSystem::spawn_from`](crate::ActorSystem::spawn_from), or in its
+    /// receive-loop body.
     ///
     /// The Arty `TaskPanic` policy decides whether the Arty runtime also shuts down.
     Panicked,

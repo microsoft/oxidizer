@@ -24,9 +24,9 @@ control queue for stop and drain requests. These choices keep the promise:
    it. `Inbox::poll_recv` and `Inbox::finish` use this order to report a
    drain as `ActorExit::Drained`.
 
-`Context::stop` and `Context::drain` do not use the control queue. After the
-handler returns, the actor loop (`run` in [system.rs](../src/system.rs)) gives
-the request to `Inbox::request`.
+`Context::stop` and `Context::drain` do not use the control queue. After
+`Actor::on_start` or a handler returns, the actor loop (`run` in
+[system.rs](../src/system.rs)) gives the request to `Inbox::request`.
 
 The public docs also give the order of timer messages and mailbox messages.
 After a timer message, the `after_timer` field of `Inbox` makes the next

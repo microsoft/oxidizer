@@ -75,6 +75,53 @@ pub trait Actor: 'static {
     /// [`on_shutdown`](Self::on_shutdown) does not run.
     fn handle(&mut self, msg: Self::Message, ctx: &mut Context<Self::Message>) -> impl Future<Output = ()>;
 
+    /// Prepares the actor before it handles its first message.
+    ///
+    /// Enactor calls this hook once, on the worker of the actor, after the
+    /// actor is created and before the first message. Use `ctx` as in a
+    /// handler, for example to start a timer. A [`Context::stop`] or
+    /// [`Context::drain`] request from this hook takes effect before the first
+    /// message.
+    ///
+    /// The hook cannot wait. If setup must wait, for example for I/O, send the
+    /// actor a setup message from this hook with
+    /// [`ActorRef::try_tell`], and wait in the handler of that message. The
+    /// setup message comes after the messages that are already in the mailbox.
+    ///
+    /// The default implementation does nothing. If the hook panics, the actor
+    /// ends with [`ActorExit::Panicked`](crate::ActorExit::Panicked) and
+    /// [`on_shutdown`](Self::on_shutdown) does not run.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use enactor::{Actor, Context};
+    ///
+    /// enum Message {
+    ///     Tick,
+    /// }
+    ///
+    /// struct Heartbeat;
+    ///
+    /// impl Actor for Heartbeat {
+    ///     type Message = Message;
+    ///
+    ///     // Start the interval before the first message arrives.
+    ///     fn on_start(&mut self, ctx: &mut Context<Message>) {
+    ///         ctx.start_interval(Duration::from_secs(1), || Message::Tick);
+    ///     }
+    ///
+    ///     async fn handle(&mut self, message: Message, _ctx: &mut Context<Message>) {
+    ///         match message {
+    ///             Message::Tick => println!("still running"),
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    fn on_start(&mut self, _ctx: &mut Context<Self::Message>) {}
+
     /// Finishes work that the actor owns after its mailbox closes.
     ///
     /// Enactor calls this hook once, after a stop or a drain, before the
@@ -84,8 +131,8 @@ pub trait Actor: 'static {
     /// waits for this hook to return.
     ///
     /// The default implementation does nothing. The hook does not run after a
-    /// handler panic, after the Arty runtime aborts the actor task, or after a
-    /// process abort.
+    /// panic in a handler or in [`on_start`](Self::on_start), after the Arty
+    /// runtime aborts the actor task, or after a process abort.
     ///
     /// # Examples
     ///

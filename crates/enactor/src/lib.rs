@@ -221,13 +221,18 @@
 //!
 //! # Lifecycle and supervision
 //!
+//! Before its first message, an actor runs [`Actor::on_start`] on its worker.
+//! The hook can start timers, or it can stop or drain the actor before any
+//! message.
+//!
 //! An actor ends in one of these ways:
 //!
 //! - [`ActorRef::stop`] or [`Context::stop`] ends it after the current
 //!   message. Messages still in the mailbox are dropped.
 //! - [`ActorRef::drain`] or [`Context::drain`] closes the mailbox, lets the
 //!   actor handle every message already in it, then ends it.
-//! - A handler panics.
+//! - The actor panics: in a handler, in `on_start`, or in the closure of
+//!   `spawn_from`.
 //! - The Arty runtime shuts down.
 //!
 //! After a stop or a drain, the actor runs [`Actor::on_shutdown`] to finish

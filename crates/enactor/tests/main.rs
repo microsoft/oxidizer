@@ -10,6 +10,7 @@ mod basic;
 mod context;
 mod exit;
 mod lifecycle;
+mod on_start;
 mod pinning;
 mod receive_loop;
 mod spawn_from;

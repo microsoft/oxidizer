@@ -479,8 +479,8 @@ where
     }
 }
 
-/// Creates the actor, then runs the actor loop until the inbox closes or the
-/// actor requests stop.
+/// Creates the actor, runs [`Actor::on_start`], then runs the actor loop until
+/// the inbox closes or the actor requests stop.
 async fn run<A, F>(data: TaskData<A::Message, F>) -> Unaware<LoopExit>
 where
     A: Actor,
@@ -491,6 +491,9 @@ where
     let mut actor = make(&system.cx);
     let timers = inbox.timer_starter(system.clock().clone());
     let mut ctx = Context::new(actor_ref, system, timers);
+
+    actor.on_start(&mut ctx);
+    ctx.apply(&inbox);
 
     while let Ok(message) = inbox.recv().await {
         actor.handle(message, &mut ctx).await;

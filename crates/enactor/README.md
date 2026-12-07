@@ -229,21 +229,26 @@ async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + 
 
 ## Lifecycle and supervision
 
+Before its first message, an actor runs [`Actor::on_start`][__link46] on its worker.
+The hook can start timers, or it can stop or drain the actor before any
+message.
+
 An actor ends in one of these ways:
 
-* [`ActorRef::stop`][__link46] or [`Context::stop`][__link47] ends it after the current
+* [`ActorRef::stop`][__link47] or [`Context::stop`][__link48] ends it after the current
   message. Messages still in the mailbox are dropped.
-* [`ActorRef::drain`][__link48] or [`Context::drain`][__link49] closes the mailbox, lets the
+* [`ActorRef::drain`][__link49] or [`Context::drain`][__link50] closes the mailbox, lets the
   actor handle every message already in it, then ends it.
-* A handler panics.
+* The actor panics: in a handler, in `on_start`, or in the closure of
+  `spawn_from`.
 * The Arty runtime shuts down.
 
-After a stop or a drain, the actor runs [`Actor::on_shutdown`][__link50] to finish
+After a stop or a drain, the actor runs [`Actor::on_shutdown`][__link51] to finish
 work that it owns. A stop or drain request returns before the actor ends.
-To wait for the end, use [`SpawnedActor::wait_for_completion`][__link51] or
-[`SpawnedActor::exit`][__link52].
+To wait for the end, use [`SpawnedActor::wait_for_completion`][__link52] or
+[`SpawnedActor::exit`][__link53].
 
-[`ActorSystem::monitor`][__link53] sends the [`ActorExit`][__link54] of one actor to another
+[`ActorSystem::monitor`][__link54] sends the [`ActorExit`][__link55] of one actor to another
 actor as a message. A supervisor actor uses it to start a new actor after a
 panic.
 The monitor task records the source location of the `monitor` call.
@@ -255,19 +260,19 @@ only between two messages. A handler that waits for work that only its own
 actor can do therefore waits forever, and a stop does not end the wait. These
 handlers never finish:
 
-* A handler that asks its own actor through [`Context::actor_ref`][__link55].
+* A handler that asks its own actor through [`Context::actor_ref`][__link56].
 * A handler that tells its own actor while its own mailbox is full.
 * Two handlers of two actors that tell each other while both mailboxes are
   full.
 
-To send to your own actor, use [`ActorRef::try_tell`][__link56], or a timer from
-[`Context::start_timer`][__link57], which needs no mailbox space. Between two actors
+To send to your own actor, use [`ActorRef::try_tell`][__link57], or a timer from
+[`Context::start_timer`][__link58], which needs no mailbox space. Between two actors
 that send to each other, let at least one of them use `try_tell`.
 
 ## Receive loops
 
-An actor can also be an async closure that reads its own [`Inbox`][__link58]. Spawn
-it with [`ActorSystem::spawn_with`][__link59] or [`ActorBuilder::spawn_with`][__link60]. A
+An actor can also be an async closure that reads its own [`Inbox`][__link59]. Spawn
+it with [`ActorSystem::spawn_with`][__link60] or [`ActorBuilder::spawn_with`][__link61]. A
 protocol with several steps then reads as straight-line code. The closure
 can keep worker-local state, such as an `Rc`, across an `.await`. The actor
 ends when the closure returns.
@@ -304,9 +309,9 @@ async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error +
 ## Testing
 
 Run actor tests with `#[arty::test]`, which gives the test an Arty task
-context for [`ActorSystem::new`][__link61]. Methods that take a deadline also take a
-[`Clock`][__link62]. In tests, pass a clock from the
-[`ClockControl`][__link63]
+context for [`ActorSystem::new`][__link62]. Methods that take a deadline also take a
+[`Clock`][__link63]. In tests, pass a clock from the
+[`ClockControl`][__link64]
 type of `tick` (feature `test-util`) to move time forward without a real wait.
 
 Timers use the clock of the Arty runtime. If an `#[arty::test]` function
@@ -315,15 +320,15 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 
 ## Examples
 
-* [`enactor_ping_pong`][__link64]
+* [`enactor_ping_pong`][__link65]
   asks one actor for an answer, then drains it.
-* [`enactor_counter`][__link65]
+* [`enactor_counter`][__link66]
   changes actor state with tells, then reads the state back.
-* [`enactor_worker_pool`][__link66]
+* [`enactor_worker_pool`][__link67]
   uses a router actor that sends each request to the next of two worker actors.
-* [`enactor_supervisor`][__link67]
+* [`enactor_supervisor`][__link68]
   starts a new worker actor after the old one panics.
-* [`enactor_handshake`][__link68]
+* [`enactor_handshake`][__link69]
   runs a protocol with two steps as a receive loop.
 
 
@@ -332,7 +337,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQblaqJwndhHS0bmhUFVaitQvwb4svoIPLiAtAbfzm_YWq8sCRhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbMAGv7OUJgasbazbdBuVTx2Qb9nzulMVZdswbQRbmtSwRnqlhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
  [__link0]: https://crates.io/crates/arty/0.7.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
@@ -374,31 +379,32 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link43]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem::spawn
  [__link44]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem::spawn_from
  [__link45]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorBuilder::spawn_from
- [__link46]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::stop
- [__link47]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::stop
- [__link48]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::drain
- [__link49]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::drain
+ [__link46]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor::on_start
+ [__link47]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::stop
+ [__link48]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::stop
+ [__link49]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::drain
  [__link5]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorBuilder
- [__link50]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor::on_shutdown
- [__link51]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor::wait_for_completion
- [__link52]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor::exit
- [__link53]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem::monitor
- [__link54]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorExit
- [__link55]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::actor_ref
- [__link56]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::try_tell
- [__link57]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::start_timer
- [__link58]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
- [__link59]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem::spawn_with
+ [__link50]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::drain
+ [__link51]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor::on_shutdown
+ [__link52]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor::wait_for_completion
+ [__link53]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor::exit
+ [__link54]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem::monitor
+ [__link55]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorExit
+ [__link56]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::actor_ref
+ [__link57]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::try_tell
+ [__link58]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::start_timer
+ [__link59]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
  [__link6]: https://docs.rs/enactor/0.1.0/enactor/?search=Context
- [__link60]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorBuilder::spawn_with
- [__link61]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem::new
- [__link62]: https://docs.rs/tick/0.10.0/tick/?search=Clock
- [__link63]: https://docs.rs/tick/latest/tick/struct.ClockControl.html
- [__link64]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_ping_pong.rs
- [__link65]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_counter.rs
- [__link66]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_worker_pool.rs
- [__link67]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs
- [__link68]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_handshake.rs
+ [__link60]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem::spawn_with
+ [__link61]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorBuilder::spawn_with
+ [__link62]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem::new
+ [__link63]: https://docs.rs/tick/0.10.0/tick/?search=Clock
+ [__link64]: https://docs.rs/tick/latest/tick/struct.ClockControl.html
+ [__link65]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_ping_pong.rs
+ [__link66]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_counter.rs
+ [__link67]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_worker_pool.rs
+ [__link68]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs
+ [__link69]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_handshake.rs
  [__link7]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorId
  [__link8]: https://docs.rs/enactor/0.1.0/enactor/?search=TimerHandle
  [__link9]: https://docs.rs/enactor/0.1.0/enactor/?search=Reply

@@ -1,7 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Context passed to [`Actor::handle`](crate::Actor::handle).
+//! Context passed to [`Actor::handle`](crate::Actor::handle) and
+//! [`Actor::on_start`](crate::Actor::on_start).
 
 use std::fmt;
 use std::time::Duration;
@@ -20,7 +21,8 @@ const MIN_DELAY: Duration = Duration::from_millis(1);
 /// Gives a handler access to its own actor.
 ///
 /// Enactor passes a `Context` to every call of
-/// [`Actor::handle`](crate::Actor::handle). Use it to get a handle to this
+/// [`Actor::handle`](crate::Actor::handle), and to
+/// [`Actor::on_start`](crate::Actor::on_start). Use it to get a handle to this
 /// actor, to spawn child actors on the same worker, to start timers, or to
 /// stop or drain this actor after the current message.
 ///
@@ -282,7 +284,8 @@ impl<M: Message> Context<M> {
     ///
     /// This works like [`ActorRef::stop`]. Messages that are still in the
     /// mailbox are dropped. A stop wins over an earlier [`drain`](Self::drain)
-    /// in the same handler call.
+    /// in the same handler call. From [`Actor::on_start`](crate::Actor::on_start),
+    /// the actor stops before its first message.
     pub const fn stop(&mut self) {
         self.control = Some(Signal::Stop);
     }
@@ -291,7 +294,9 @@ impl<M: Message> Context<M> {
     ///
     /// This works like [`ActorRef::drain`]. The mailbox closes after the
     /// current message, so new sends fail. A drain does not replace a
-    /// [`stop`](Self::stop) that the handler already requested.
+    /// [`stop`](Self::stop) that the handler already requested. From
+    /// [`Actor::on_start`](crate::Actor::on_start), the mailbox closes before
+    /// the first message.
     pub fn drain(&mut self) {
         if self.control != Some(Signal::Stop) {
             self.control = Some(Signal::Drain);
