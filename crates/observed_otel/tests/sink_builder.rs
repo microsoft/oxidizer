@@ -45,10 +45,8 @@ struct TestRequest {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OTel InMemoryLogExporter calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+    ignore = "opentelemetry_sdk log emission and metric aggregation read the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
-// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
-// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
 fn log_and_metric_destinations_keep_independent_resource_overlays() {
     static ID: SinkId = SinkId::new("builder_log_metric");
 
@@ -128,10 +126,8 @@ fn log_and_metric_destinations_keep_independent_resource_overlays() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OTel InMemoryLogExporter calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+    ignore = "opentelemetry_sdk log emission and metric aggregation read the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
-// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
-// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
 fn extend_resource_on_destination_reaches_its_exports() {
     let log_exporter = InMemoryLogExporter::default();
     let metric_exporter = InMemoryMetricExporter::default();
@@ -202,12 +198,6 @@ fn destination_registration_preserves_initialization_errors() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "OTel MeterProviderBuilder eagerly calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
-)]
-// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
-// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
 fn metric_destination_registration_preserves_initialization_errors() {
     use std::io;
 
@@ -231,7 +221,7 @@ fn metric_destination_registration_preserves_initialization_errors() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "FIXME: pass tick::Clock into Sink so EventView timestamps do not call SystemTime::now() under Miri isolation"
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn metric_description_and_unit_reach_otel_exporter() {
     use observed_otel::builder;
@@ -271,7 +261,7 @@ fn metric_description_and_unit_reach_otel_exporter() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "FIXME: pass tick::Clock into Sink so EventView timestamps do not call SystemTime::now() under Miri isolation"
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn flush_pushes_metrics_to_exporter() {
     let exporter = InMemoryMetricExporter::default();
@@ -306,7 +296,7 @@ fn flush_pushes_metrics_to_exporter() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "FIXME: pass tick::Clock into Sink so EventView timestamps do not call SystemTime::now() under Miri isolation"
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn drop_flushes_metrics_to_exporter() {
     let exporter = InMemoryMetricExporter::default();
@@ -340,10 +330,6 @@ fn drop_flushes_metrics_to_exporter() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "FIXME: pass tick::Clock into Sink so EventView timestamps do not call SystemTime::now() under Miri isolation"
-)]
 fn flush_is_idempotent_and_non_terminating() {
     let exporter = InMemoryMetricExporter::default();
     let sink = observed_otel::builder()
@@ -362,10 +348,8 @@ fn flush_is_idempotent_and_non_terminating() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OTel InMemoryLogExporter calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
-// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
-// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
 fn raw_processors_receive_events_and_flush() {
     // Noop sink has no providers; flush returns Ok.
     let noop = Sink::noop();
@@ -401,7 +385,7 @@ fn raw_processors_receive_events_and_flush() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "FIXME: pass tick::Clock into Sink so EventView timestamps do not call SystemTime::now() under Miri isolation"
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
 fn composite_of_two_emitters_fans_out_to_both() {
     static APP: SinkId = SinkId::new("composite_fanout_app");
@@ -457,10 +441,8 @@ fn composite_of_two_emitters_fans_out_to_both() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OTel InMemoryLogExporter calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
-// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
-// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
 fn composite_enrichment_respects_child_isolation_and_scope() {
     use opentelemetry_sdk::logs::SdkLogRecord;
 
@@ -539,10 +521,8 @@ fn composite_enrichment_respects_child_isolation_and_scope() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OTel InMemoryLogExporter calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
-// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
-// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
 fn extend_redaction_applies_only_to_that_log_destination() {
     use data_privacy::Sensitive;
     use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
@@ -603,10 +583,8 @@ fn extend_redaction_applies_only_to_that_log_destination() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OTel MeterProviderBuilder eagerly calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
-// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
-// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
 fn extend_redaction_applies_only_to_that_metric_destination() {
     use data_privacy::Sensitive;
     use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
@@ -655,10 +633,8 @@ fn extend_redaction_applies_only_to_that_metric_destination() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OTel MeterProviderBuilder eagerly calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
-// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
-// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
 fn extend_redaction_on_metric_destination_applies_to_its_dimensions() {
     use data_privacy::Sensitive;
     use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
@@ -739,10 +715,8 @@ impl EventSampler for DropEvent {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "OTel InMemoryLogExporter calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+    ignore = "opentelemetry_sdk log emission reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
-// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
-// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
 fn second_builder_event_sampler_replaces_first() {
     let logs = InMemoryLogExporter::default();
     let sink = observed_otel::builder()
@@ -773,7 +747,6 @@ fn second_builder_event_sampler_replaces_first() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "OpenTelemetry resource detection uses current_exe, unsupported by isolated Miri")]
 fn log_processors_are_queried_with_log_name_and_empty_target() {
     use std::sync::{Arc, Mutex};
 
