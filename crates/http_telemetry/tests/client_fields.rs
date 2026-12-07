@@ -229,7 +229,6 @@ fn url_full_is_base_uri_without_credentials_and_redacted_path_and_query() {
         common::get_to("https://example.com:443/books/1"),
         common::get_to("http://example.com:80/books/1"),
         common::get_to("http://example.com:8080/books/1"),
-        common::get_to("/books/1"),
     ];
     let url_full = |request| {
         let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::tagging_engine());
@@ -250,29 +249,27 @@ fn url_full_is_base_uri_without_credentials_and_redacted_path_and_query() {
             "https://example.com/<templated_uri/unknown_uri:/books/1>",
             "http://example.com/<templated_uri/unknown_uri:/books/1>",
             "http://example.com:8080/<templated_uri/unknown_uri:/books/1>",
-            "<templated_uri/unknown_uri:/books/1>",
         ]
         .map(|url| Some(Value::from(url)))
     );
 }
 
 #[test]
-fn url_full_is_absent_when_uri_is_only_host_and_port() {
-    let capture = Capture::new(|name| name == CLIENT_COMPLETE);
+fn url_full_is_absent_without_scheme_and_host() {
     let connect = http::Request::connect("example.com:443")
         .body(HttpBodyBuilder::new_fake().empty())
         .unwrap();
 
-    client(common::sink_with(&capture))
-        .layer(common::responding(StatusCode::OK))
-        .execute(connect)
-        .unwrap_ready()
-        .unwrap();
-
-    let event = capture.single();
     assert_eq!(
-        (event.log("url.full"), event.log("server.address"), event.log("server.port")),
-        (None, Some(&Value::from("example.com")), Some(&Value::I64(443)))
+        [connect, common::get_to("/books/1")].map(|request| fields(request, ["url.full", "server.address", "server.port"])),
+        [
+            [
+                (None, None),
+                log_and_metric(Some(Value::from("example.com"))),
+                log_and_metric(Some(Value::I64(443))),
+            ],
+            [(None, None), (None, None), (None, None)],
+        ]
     );
 }
 

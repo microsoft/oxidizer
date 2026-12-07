@@ -259,7 +259,7 @@ Each event has the [attributes](#metric-httpclientrequestduration) of its metric
 |`http.client.request.duration`|double|HTTP request duration in seconds.|`0.012`|In the events other than the total events.|
 |`http.client.request.total_duration`|double|HTTP request duration in seconds.|`0.012`|In the total events.|
 |`http.request.method_original`|string|The method of the request.|`PURGE`|If `http.request.method` is `_OTHER`.|
-|`url.full`|string|The URI of the request, without the port 80 of `http` and the port 443 of `https`. The scheme, the host, the port and the path of the [base URI][__link31] are written as is. The path and the query after them are redacted by the redactor of each processor. Each part of a [templated][__link32] path is redacted according to its data class. A path without a template is redacted as a whole with its query, according to [`Uri::DATA_CLASS`][__link33].|`https://example.com/api/v1/books/1`|If the request URI has a scheme and a host, or a path. A `CONNECT` request to `example.com:443` has neither.|
+|`url.full`|string|The URI of the request, without the port 80 of `http` and the port 443 of `https`. The scheme, the host, the port and the path of the [base URI][__link31] are written as is. The path and the query after them are redacted by the redactor of each processor. Each part of a [templated][__link32] path is redacted according to its data class. A path without a template is redacted as a whole with its query, according to [`Uri::DATA_CLASS`][__link33].|`https://example.com/api/v1/books/1`|If the request URI has a scheme and a host.|
 |`exception.message`|string|The message of the error that the handler returned.|`the review has no text`|If the handler returned an error, and the layer was built with [`log_exception_messages(true)`][__link34].|
 |`http.request.header.<name>`|string|The value of a [configured request header][__link35], as on the server.|`0f3a9c`|If the request has the header when it reaches the layer.|
 |`http.response.header.<name>`|string|The value of a [configured response header][__link36], as on the server.|`120`|If the handler returned a response with the header.|
@@ -356,7 +356,7 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbW6bfT9iYZHMbohrQ9bEB4w4bgVVQBJPFv5obRUJ83qev36thZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb8v8eHcu_UDEbxDhc5wCBoUQb8DsPTz1PW34bWxivuyljDSJhZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
  [__link0]: https://crates.io/crates/observed/0.31.0
  [__link1]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes

@@ -13,16 +13,17 @@ use crate::shared::known_scheme;
 
 /// The URI of a client request: its base URI, and its path and query.
 pub(crate) struct FullUrl {
-    base_uri: Option<BaseUri>,
+    base_uri: BaseUri,
     path_and_query: Option<PathAndQuery>,
 }
 
 impl FullUrl {
-    /// Returns `None` if `uri` has neither a base URI nor a path, as the URI `example.com:443` of a `CONNECT` request.
+    /// Returns `None` if `uri` has no base URI, as the URI `/books/1` or the URI `example.com:443` of a `CONNECT` request,
+    /// because `url.full` is an absolute URL.
     pub(crate) fn new(uri: Uri) -> Option<Self> {
         match uri.into_parts() {
-            (None, None) => None,
-            (base_uri, path_and_query) => Some(Self { base_uri, path_and_query }),
+            (Some(base_uri), path_and_query) => Some(Self { base_uri, path_and_query }),
+            (None, _) => None,
         }
     }
 }
@@ -40,9 +41,7 @@ impl RedactedDisplay for FullUrl {
             Some(path_and_query) => RedactedDisplay::fmt(path_and_query, &path_redactor, f),
             None => Ok(()),
         });
-        let Some(base_uri) = &self.base_uri else {
-            return write!(f, "{path_and_query}");
-        };
+        let base_uri = &self.base_uri;
         write!(f, "{}://{}", base_uri.scheme(), base_uri.host())?;
         let default_port = known_scheme(base_uri.scheme().as_str()).map(|(_, port)| port);
         if let Some(port) = base_uri.port().filter(|port| Some(*port) != default_port) {

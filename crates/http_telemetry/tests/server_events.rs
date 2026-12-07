@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use common::{
     ABANDONED, ACTIVE, CLIENT_ABANDONED, CLIENT_COMPLETE, CLIENT_DURATION, CLIENT_ERROR, COMPLETE, Capture, Captured, DURATION, Echoing,
-    PUBLIC, Probe, REQUEST_ID, Step, TOTAL_ABANDONED, TOTAL_COMPLETE, TOTAL_ERROR, Tenant, client, client_duration, data, duration,
-    poll_frame, scripted, server, sorted, total_duration,
+    PUBLIC, Probe, REQUEST_ID, Step, TOTAL_ABANDONED, TOTAL_COMPLETE, TOTAL_DURATION, TOTAL_ERROR, Tenant, client, client_duration, data,
+    duration, poll_frame, scripted, server, sorted, total_duration,
 };
 use future_assert::{FutureTestExt, poll_once};
 use http::header::{CONTENT_TYPE, RETRY_AFTER};
@@ -212,7 +212,6 @@ fn unknown_method_meters_other_and_logs_original() {
                     ("network.protocol.name", Value::from("http")),
                     ("network.protocol.version", Value::from("1.1")),
                     ("url.template", Value::from("unknown")),
-                    ("url.full", Value::from("/books/1")),
                     ("http.response.status_code", Value::I64(200)),
                     (CLIENT_DURATION, Value::F64(0.0)),
                 ]),
@@ -536,6 +535,52 @@ fn report_total_duration_switches_to_total_events() {
             ],
         ]
     );
+}
+
+#[test]
+fn total_events_have_the_fields_of_the_events_they_replace() {
+    let fields_of = |report_total_duration: bool| {
+        let (sink, capture) = common::capture_sink();
+        let layer = client(sink)
+            .report_total_duration(report_total_duration)
+            .log_exception_messages(true)
+            .dimension("region", "west")
+            .request_header_data_classes([(REQUEST_ID, PUBLIC)])
+            .response_header_data_classes([(RETRY_AFTER, PUBLIC)])
+            .log_request_bodies(["application/json"], PUBLIC)
+            .unwrap()
+            .log_response_bodies(["application/json"], PUBLIC)
+            .unwrap();
+        let request = || {
+            let mut request = common::with_headers(HeaderValue::from_static("120")).map(|_| common::in_memory(b"{}"));
+            *request.method_mut() = Method::from_bytes(b"PURGE").unwrap();
+            request
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            request
+        };
+        for status in [StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE] {
+            common::read_to_end(&layer.layer(Echoing(status)), request());
+        }
+        layer.layer(common::FAILING).execute(request()).unwrap_ready().unwrap_err();
+        // The future is dropped before its first poll.
+        drop(layer.layer(common::NeverResponding).execute(request()));
+        capture
+            .events()
+            .into_iter()
+            .map(|event| {
+                // The total events log the duration under their own key.
+                let logs: Vec<_> = event
+                    .logs
+                    .into_iter()
+                    .map(|(key, value)| (if key == TOTAL_DURATION { CLIENT_DURATION } else { key }, value))
+                    .collect();
+                [sorted(&logs), sorted(&event.dimensions)].map(|fields| fields.into_iter().cloned().collect::<Vec<_>>())
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(fields_of(true), fields_of(false));
 }
 
 #[test]

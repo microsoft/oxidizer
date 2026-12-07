@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use common::{
-    ACTIVE, CLIENT_DURATION, CLIENT_ERROR, COMPLETE, Capture, Captured, DURATION, ERROR, TOTAL_ERROR, client, client_duration, duration,
-    server,
+    ACTIVE, CLIENT_DURATION, CLIENT_ERROR, COMPLETE, Capture, Captured, DURATION, ERROR, Echoing, Step, TOTAL_ERROR, client,
+    client_duration, duration, poll_frame, scripted, server,
 };
 use future_assert::FutureTestExt;
 use http::StatusCode;
@@ -252,12 +252,26 @@ fn error_labels_with_replaces_the_labels_of_handler_errors() {
 fn exception_message_is_logged_only_if_enabled() {
     let messages_of = |enabled: bool| {
         let (server_sink, server_capture) = common::capture_sink();
-        server(server_sink)
-            .log_exception_messages(enabled)
+        let server_layer = server(server_sink).log_exception_messages(enabled);
+        server_layer
             .layer(common::FAILING)
             .execute(common::get())
             .unwrap_ready()
             .unwrap_err();
+        let echoing = server_layer.layer(Echoing(StatusCode::OK));
+        let mut failing_body = echoing
+            .execute(common::get().map(|_| scripted([Step::Error(HttpError::validation("the page is missing"))])))
+            .unwrap_ready()
+            .unwrap()
+            .into_body();
+        let _ = poll_frame(&mut failing_body);
+        let mut panicking_body = echoing
+            .execute(common::get().map(|_| scripted([Step::Panic])))
+            .unwrap_ready()
+            .unwrap()
+            .into_body();
+        catch_unwind(AssertUnwindSafe(|| poll_frame(&mut panicking_body))).unwrap_err();
+        let [handler_error, body_error, body_panic]: [Captured; 3] = server_capture.events().try_into().unwrap();
         let [attempt, total] = [false, true].map(|report_total_duration| {
             let (sink, capture) = common::capture_sink();
             client(sink)
@@ -269,15 +283,21 @@ fn exception_message_is_logged_only_if_enabled() {
                 .unwrap_err();
             capture.single()
         });
-        [server_capture.single(), attempt, total].map(|event| (event.name, event.log("exception.message").cloned()))
+        [handler_error, body_error, body_panic, attempt, total].map(|event| (event.name, event.log("exception.message").cloned()))
     };
     let message = Some(Value::from("the review has no text"));
 
     assert_eq!(
         [messages_of(false), messages_of(true)],
         [
-            [(ERROR, None), (CLIENT_ERROR, None), (TOTAL_ERROR, None)],
-            [(ERROR, message.clone()), (CLIENT_ERROR, message.clone()), (TOTAL_ERROR, message)],
+            [ERROR, ERROR, ERROR, CLIENT_ERROR, TOTAL_ERROR].map(|name| (name, None)),
+            [
+                (ERROR, message.clone()),
+                (ERROR, Some(Value::from("the page is missing"))),
+                (ERROR, None),
+                (CLIENT_ERROR, message.clone()),
+                (TOTAL_ERROR, message)
+            ],
         ]
     );
 }
