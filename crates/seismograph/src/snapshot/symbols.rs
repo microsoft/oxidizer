@@ -3,7 +3,8 @@
 
 use std::collections::HashSet;
 
-use super::{Reader, Writer, validate_count_fits};
+use super::decode::{Reader, validate_count_fits};
+use super::encode::Writer;
 use crate::Error;
 use crate::recorder::event::{Address, Events};
 
