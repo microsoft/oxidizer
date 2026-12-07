@@ -210,7 +210,7 @@ mod tests {
     use crate::testing::{FakeConnector, create_hyper_error, fake_body_builder};
 
     #[test]
-    fn gamma_round2_expired_connection_poisons_hyper_pool_metadata() {
+    fn expired_connection_poisons_hyper_pool_metadata() {
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
             let control = tick::ClockControl::new();
             let clock = control.to_clock();
@@ -233,12 +233,12 @@ mod tests {
         });
     }
 
-    struct GammaBoundedWriter {
+    struct BoundedWriter {
         remaining: usize,
         output: String,
     }
 
-    impl std::fmt::Write for GammaBoundedWriter {
+    impl std::fmt::Write for BoundedWriter {
         fn write_str(&mut self, s: &str) -> std::fmt::Result {
             if s.len() > self.remaining {
                 return Err(std::fmt::Error);
@@ -249,10 +249,10 @@ mod tests {
         }
     }
 
-    fn gamma_check_error_display(error: &HyperError) {
+    fn check_error_display(error: &HyperError) {
         use std::fmt::Write as _;
 
-        let mut writer = GammaBoundedWriter {
+        let mut writer = BoundedWriter {
             remaining: 4096,
             output: String::new(),
         };
@@ -265,7 +265,7 @@ mod tests {
         write!(writer, "{error}").unwrap();
         assert_eq!(writer.output, expected);
         for remaining in 0..expected.len() {
-            let mut writer = GammaBoundedWriter {
+            let mut writer = BoundedWriter {
                 remaining,
                 output: String::new(),
             };
@@ -274,8 +274,8 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_hyper_display_preserves_chain_and_formatter_errors() {
-        gamma_check_error_display(&HyperError::Hyper(create_hyper_error()));
+    fn hyper_display_preserves_chain_and_formatter_errors() {
+        check_error_display(&HyperError::Hyper(create_hyper_error()));
     }
 
     #[tokio::test]
@@ -283,7 +283,7 @@ mod tests {
         miri,
         ignore = "native TLS construction requires OS/OpenSSL; Hyper error formatting retains Miri coverage"
     )]
-    async fn gamma_survivor_legacy_display_preserves_chain_and_formatter_errors() {
+    async fn legacy_display_preserves_chain_and_formatter_errors() {
         let clock = tick::Clock::new_frozen();
         let connector = FakeConnector::new_success(Bytes::from_static(b"NOT HTTP"), clock.clone());
         let mut options = fetch_options::TransportOptions::default();
@@ -298,7 +298,7 @@ mod tests {
         );
         let handler = build_hyper_handler(builder, tls(), fake_body_builder());
         let error = handler.client.request(test_request()).await.unwrap_err();
-        gamma_check_error_display(&HyperError::Legacy(error));
+        check_error_display(&HyperError::Legacy(error));
     }
 
     fn tls() -> TlsBackend {

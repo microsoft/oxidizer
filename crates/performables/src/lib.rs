@@ -36,9 +36,8 @@ pub mod arc;
 pub mod sync;
 
 mod error;
-#[cfg(test)]
-#[cfg(feature = "seismograph")]
-mod gamma_round2_telemetry;
 mod telemetry;
+#[cfg(test)]
+mod telemetry_test_util;
 
 pub use error::Error;

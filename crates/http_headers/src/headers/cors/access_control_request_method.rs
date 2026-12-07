@@ -216,7 +216,7 @@ impl AccessControlRequestMethodOwned {
         self.into()
     }
 
-    #[cfg(all(feature = "serde", feature = "headers-cors"))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-cors")))]
     pub(crate) fn field_value(&self) -> FieldValueRef<'_> {
         match &self.method {
             RequestMethodStore::Registered(method) => FieldValueRef::new(method.as_bytes()),
@@ -381,7 +381,7 @@ impl Field for AccessControlRequestMethod {
     }
 }
 
-#[cfg(feature = "http")]
+#[cfg(any(test, feature = "http"))]
 impl TryFrom<http::Method> for AccessControlRequestMethodOwned {
     type Error = DecodeError;
 
@@ -421,7 +421,7 @@ mod tests {
     use crate::{DecodeErrorKind, FieldName, FieldValue};
 
     #[test]
-    fn gamma_afternoon_method_display_propagates_invalid_extension_storage() {
+    fn method_display_propagates_invalid_extension_storage() {
         let value = AccessControlRequestMethodOwned {
             method: RequestMethodStore::Extension(FieldValue::from_static("bad method")),
         };
@@ -461,7 +461,7 @@ mod tests {
             "CUSTOM"
         );
 
-        #[cfg(feature = "http")]
+        #[cfg(any(test, feature = "http"))]
         assert_eq!(
             AccessControlRequestMethodOwned::try_from(http::Method::PATCH)
                 .expect("HTTP method")

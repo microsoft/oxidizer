@@ -60,7 +60,7 @@ allocator-api2 = { workspace = true, features = ["alloc"] }
 # Legacy `allocator-api2` 0.2 line, used by hashbrown (and other crates) that
 # have not yet migrated to the modern API. `&Arena` implements *both* this and
 # the 0.4 `Allocator` trait so it can back hashbrown collections directly.
-allocator-api2-02 = { package = "allocator-api2", version = "0.2", default-features = false, features = ["alloc"] }
+allocator-api2-02 = { package = "allocator-api2", version = "0.2.0", default-features = false, features = ["alloc"] }
 bytemuck = { workspace = true, features = ["derive"], optional = true }
 bytes = { workspace = true, optional = true }
 bytesbuf = { workspace = true, optional = true }
@@ -88,7 +88,7 @@ bolero = { workspace = true, features = ["std"] }
 bumpalo = { workspace = true, features = ["collections"] }
 bytemuck = { workspace = true, features = ["derive"] }
 bytes = { workspace = true }
-bytesbuf = { path = "../bytesbuf" }
+bytesbuf = { path = "../bytesbuf", features = ["std"] }
 criterion = { workspace = true }
 # Workspace dep declares `default-features = false`; re-enable `default` here
 # because metabench emits the same Gungraun registration code on every
@@ -99,6 +99,7 @@ hashbrown = { workspace = true, features = ["allocator-api2", "default-hasher"] 
 metabench = { path = "../metabench" }
 mimalloc = { workspace = true }
 multitude_macros = { path = "../multitude_macros" }
+ptr_meta = { workspace = true, features = ["derive"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde_json = { workspace = true, features = ["alloc", "raw_value"] }
 widestring = { workspace = true, features = ["alloc"] }
@@ -135,7 +136,131 @@ required-features = ["serde_json"]
 [[test]]
 name = "loom_arena"
 path = "tests/loom_arena.rs"
-required-features = ["loom"]
+required-features = ["loom", "dst", "bytesbuf"]
+
+[[test]]
+name = "alloc_ref"
+required-features = ["stats"]
+
+[[test]]
+name = "arena_arc"
+required-features = ["dst"]
+
+[[test]]
+name = "arena_box"
+required-features = ["dst"]
+
+[[test]]
+name = "arena_rc"
+required-features = ["serde", "utf16", "dst", "bytemuck", "zerocopy"]
+
+[[test]]
+name = "arena_string"
+required-features = ["utf16"]
+
+[[test]]
+name = "arena_vec"
+required-features = ["std", "stats"]
+
+[[test]]
+name = "arena"
+required-features = ["stats", "utf16", "dst", "bytesbuf", "std"]
+
+[[test]]
+name = "bolero_arena"
+required-features = ["utf16", "stats"]
+
+[[test]]
+name = "bytemuck_integration"
+required-features = ["bytemuck"]
+
+[[test]]
+name = "bytes_integration"
+required-features = ["bytes"]
+
+[[test]]
+name = "bytesbuf_integration"
+required-features = ["bytesbuf"]
+
+[[test]]
+name = "cache_class_floor"
+required-features = ["stats"]
+
+[[test]]
+name = "chunk_footprint"
+required-features = ["std"]
+
+[[test]]
+name = "dst"
+required-features = ["dst"]
+
+[[test]]
+name = "allocation_boundaries"
+required-features = ["stats", "utf16", "serde_json"]
+
+[[test]]
+name = "derive_defaults"
+required-features = ["serde_json"]
+
+[[test]]
+name = "deserialization_boundaries"
+required-features = ["serde_json"]
+
+[[test]]
+name = "reservation_failures"
+required-features = ["serde"]
+
+[[test]]
+name = "arena_collections"
+required-features = ["stats", "utf16", "dst", "bytesbuf"]
+
+[[test]]
+name = "serde_callbacks"
+required-features = ["serde"]
+
+[[test]]
+name = "hashbrown"
+required-features = ["hashbrown"]
+
+[[test]]
+name = "pin_support"
+required-features = ["dst"]
+
+[[test]]
+name = "serde"
+required-features = ["serde"]
+
+[[test]]
+name = "serialization_coverage"
+required-features = ["serde_json"]
+
+[[test]]
+name = "serialization"
+required-features = ["serde_json"]
+
+[[test]]
+name = "std_alignment"
+required-features = ["std", "utf16"]
+
+[[test]]
+name = "zerocopy_integration"
+required-features = ["zerocopy"]
+
+[[test]]
+name = "zst_uninit_arc_fix"
+required-features = ["dst"]
+
+[[test]]
+name = "try_and_uninit"
+required-features = ["utf16"]
+
+[[test]]
+name = "unsize"
+required-features = ["dst"]
+
+[[test]]
+name = "utf16"
+required-features = ["utf16", "stats", "serde"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

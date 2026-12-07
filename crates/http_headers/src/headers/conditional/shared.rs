@@ -242,7 +242,7 @@ macro_rules! entity_tag_list_header {
         }
 
         impl $owned {
-            #[cfg(all(feature = "serde", feature = "headers-conditional"))]
+            #[cfg(any(test, all(feature = "serde", feature = "headers-conditional")))]
             pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'_>> + '_ {
                 self.values.iter().map(FieldValue::as_field_value_ref)
             }
@@ -1316,7 +1316,7 @@ mod tests {
     use crate::{DecodeErrorKind, DecodeMode, Field, FieldName, FieldValue, FieldValueRef, SingleValueField};
 
     #[test]
-    fn gamma_round2_imf_calendar_does_not_hide_behind_the_general_parser() {
+    fn imf_calendar_does_not_hide_behind_the_general_parser() {
         for year in 1970_u64..=9999 {
             // March exposes the accumulated leap-day count, including century boundaries.
             let previous = year - 1;
@@ -1345,7 +1345,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_imf_rejects_bad_year_digits_and_calendar_overflows() {
+    fn imf_rejects_bad_year_digits_and_calendar_overflows() {
         for wire in [
             "Thu, 01 Jan 1970 00:00:00 GMT",
             "Tue, 29 Feb 2000 12:34:56 GMT",
@@ -1392,7 +1392,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_relaxed_date_missing_parts_and_decimal_widths() {
+    fn relaxed_date_missing_parts_and_decimal_widths() {
         for wire in [
             "",
             "Thu,",
@@ -1431,7 +1431,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_tag_projection_rejects_malformed_prefixes_and_consumes_empty_tail() {
+    fn tag_projection_rejects_malformed_prefixes_and_consumes_empty_tail() {
         for bytes in [b"w\"tag\"".as_slice(), b"W", b"x\"tag\"", b"\"unfinished", b"Wx\"tag\"", b"Xtag\""] {
             let mut position = 0;
             assert!(matches!(next_list_item(bytes, &mut position), Some(ListItem::Malformed)));
@@ -1446,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_tag_validation_state_retains_empty_tags_and_rejects_star_suffixes() {
+    fn tag_validation_state_retains_empty_tags_and_rejects_star_suffixes() {
         for wire in [b"\"\"".as_slice(), b"W/\"\"", b"\"a\"", b"\"a\",W/\"\""] {
             let state = super::validate_tag_line_with(wire, super::TagListState::EMPTY, crate::DecodeMode::Strict).unwrap();
             assert_eq!(state.0, super::TagListState::TAGGED, "{wire:?}");

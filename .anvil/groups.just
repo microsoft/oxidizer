@@ -77,7 +77,17 @@ anvil-scheduled-advisories: (_anvil-unscoped "scheduled-advisories")
 
 # Run full-workspace Miri profiles on the schedule.
 [group("anvil")]
-anvil-scheduled-runtime-analysis: (_anvil-unscoped "scheduled-runtime-analysis")
+anvil-scheduled-runtime-analysis: _repository-scheduled-runtime-analysis
+
+# Preserve exhaustive scheduled probes until Anvil supports this configuration.
+[private]
+[script("pwsh", "-NoProfile")]
+_repository-scheduled-runtime-analysis:
+    $ErrorActionPreference = 'Stop'
+    $env:ANVIL_IMPACT = 'off'
+    $env:RUSTFLAGS = "--cfg anvil_miri_exhaustive $($env:RUSTFLAGS)".Trim()
+    & '{{ replace(just_executable(), "'", "''") }}' --justfile '{{ replace(justfile(), "'", "''") }}' '_anvil-scheduled-runtime-analysis'
+    exit $LASTEXITCODE
 
 # Run full mutation, feature-combination, and benchmark checks.
 [group("anvil")]

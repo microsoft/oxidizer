@@ -3,40 +3,77 @@
 
 //! Integration tests for the command-line interface.
 
-use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 
-fn directory(name: &str) -> PathBuf {
-    PathBuf::from(format!("target/seismograph-test-{}-{name}", std::process::id()))
+fn seismograph() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_seismograph"));
+    // Plain diagnostics keep the captured stderr independent of the caller's color settings.
+    command.env("NO_COLOR", "1").env_remove("CLICOLOR_FORCE");
+    command
+}
+
+#[cfg(feature = "monitor")]
+/// Formats stable subprocess output for a stored CLI snapshot.
+///
+/// Only Clap's platform-specific executable suffix is normalized.
+fn transcript(invocation: &str, output: &std::process::Output) -> String {
+    // Clap prints the platform executable suffix in usage lines.
+    let usage = format!("Usage: seismograph{} ", std::env::consts::EXE_SUFFIX);
+    format!(
+        "$ seismograph {invocation}\nexit code: {:?}\nstdout: {:?}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr).replace(&usage, "Usage: seismograph "),
+    )
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "terminal detection and subprocess behavior are exercised by native tests")]
-fn monitor_rejects_redirected_output() {
-    let result = Command::new(env!("CARGO_BIN_EXE_seismograph")).arg("monitor").output().unwrap();
-    assert_eq!(result.status.code(), Some(2));
-    assert!(String::from_utf8(result.stderr).unwrap().contains("interactive terminal"));
-    assert!(result.stdout.is_empty());
+#[cfg_attr(miri, ignore = "subprocess behavior is exercised by native tests")]
+fn command_list_matches_enabled_features() {
+    let result = seismograph().arg("--help").output().unwrap();
+    assert!(result.status.success());
+    let help = String::from_utf8(result.stdout).unwrap();
+    let listed = |name| help.lines().any(|line| line.split_whitespace().next() == Some(name));
+    assert!(listed("hotspot"));
+    assert_eq!(listed("monitor"), cfg!(feature = "monitor"));
+    assert_eq!(listed("view"), cfg!(feature = "monitor"));
 }
 
+#[cfg(feature = "monitor")]
 #[test]
-#[cfg_attr(miri, ignore = "filesystem and subprocess behavior is exercised by native tests")]
-fn view_requires_a_path_and_reports_file_errors() {
-    let binary = env!("CARGO_BIN_EXE_seismograph");
-    let missing_argument = Command::new(binary).arg("view").output().unwrap();
-    assert_eq!(missing_argument.status.code(), Some(2));
-    assert!(String::from_utf8(missing_argument.stderr).unwrap().contains("<SNAPSHOT-FILE>"));
+#[cfg_attr(
+    miri,
+    ignore = "terminal detection, filesystem and subprocess behavior are exercised by native tests"
+)]
+fn monitor_and_view_exit_with_code_two_when_the_terminal_or_snapshot_is_unusable() {
+    use std::fs;
+    use std::path::PathBuf;
 
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(directory("offline errors"));
+    let directory =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("target/seismograph-test-{}-offline errors", std::process::id()));
     fs::create_dir_all(&directory).unwrap();
     let path = directory.join("missing capture.seismograph");
-    let result = Command::new(binary).arg("view").arg(&path).output().unwrap();
-    assert_eq!(result.status.code(), Some(2));
-    assert!(String::from_utf8(result.stderr).unwrap().contains(&path.display().to_string()));
+
+    // The operating system words the cause of a missing file, so only the stable prefix is exact.
+    let missing = seismograph().arg("view").arg(&path).output().unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(missing.stdout.is_empty());
+    let stderr = String::from_utf8(missing.stderr).unwrap();
+    assert!(
+        stderr.starts_with(&format!("seismograph: failed to load snapshot '{}': ", path.display())),
+        "{stderr}"
+    );
 
     fs::write(&path, b"invalid native snapshot").unwrap();
-    let result = Command::new(binary).arg("view").arg(&path).output().unwrap();
-    assert_eq!(result.status.code(), Some(2));
+    let transcripts = [
+        transcript("monitor", &seismograph().arg("monitor").output().unwrap()),
+        transcript("view", &seismograph().arg("view").output().unwrap()),
+        transcript(
+            "view <redirected terminal>",
+            &seismograph().arg("view").arg(&path).output().unwrap(),
+        ),
+    ];
     fs::remove_dir_all(directory).unwrap();
+
+    insta::assert_snapshot!("redirected_commands", transcripts.join("\n"));
 }

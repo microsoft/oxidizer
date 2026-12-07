@@ -21,7 +21,7 @@ use alloc::sync::{Arc, Weak};
 use core::cell::UnsafeCell;
 use core::mem;
 use core::ptr::{self, NonNull};
-#[cfg(feature = "stats")]
+#[cfg(any(test, feature = "stats"))]
 use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
@@ -34,8 +34,8 @@ use crate::AllocError;
 use crate::sync_fence::fence;
 
 #[cfg(test)]
-#[path = "gamma_survivor_chunk.rs"]
-mod gamma_survivor;
+#[path = "chunk_lifecycle_tests.rs"]
+mod chunk_lifecycle_tests;
 
 /// A bump-allocation chunk whose allocations can outlive the arena.
 ///
@@ -57,7 +57,7 @@ pub(crate) struct Chunk<A: Allocator + Clone> {
     ///
     /// The field's release/acquire ordering and the last-reference acquire
     /// fence both make the recorded value visible before release.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     wasted_at_retire: AtomicU32,
     /// Bump-payload tail. `[UnsafeCell<u8>]` permits payload writes through
     /// chunk borrows and keeps fat-pointer provenance over the full
@@ -70,7 +70,7 @@ fn credited_refcount(previous: usize, additional: usize) -> Option<usize> {
 }
 
 #[test]
-fn gamma_round2_refcount_credit_accepts_the_exact_maximum_and_rejects_overflow() {
+fn refcount_credit_accepts_the_exact_maximum_and_rejects_overflow() {
     assert_eq!(credited_refcount(1, 0), Some(1));
     assert_eq!(credited_refcount(1, 7), Some(8));
     assert_eq!(credited_refcount(usize::MAX - 7, 7), Some(usize::MAX));
@@ -79,7 +79,7 @@ fn gamma_round2_refcount_credit_accepts_the_exact_maximum_and_rejects_overflow()
 
 impl<A: Allocator + Clone> Chunk<A> {
     /// Reads the wasted-tail count stashed at retire time.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[inline]
     pub(in crate::internal) fn wasted_at_retire(&self) -> u32 {
         // Acquire pairs with `set_wasted_at_retire`'s Release store. The
@@ -91,7 +91,7 @@ impl<A: Allocator + Clone> Chunk<A> {
     ///
     /// `Release` pairs with the release-time acquire load. The last-reference
     /// acquire fence on the refcount provides the primary teardown ordering.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[inline]
     fn set_wasted_at_retire(&self, n: u32) {
         self.wasted_at_retire.store(n, Ordering::Release);
@@ -103,11 +103,11 @@ impl<A: Allocator + Clone> Chunk<A> {
         // Under `stats`, `wasted_at_retire` is the last fixed-size field;
         // otherwise it's `next`. The `[UnsafeCell<u8>]` tail has align 1 and
         // sits flush against whichever it is.
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         {
             mem::offset_of!(Self, wasted_at_retire) + mem::size_of::<AtomicU32>()
         }
-        #[cfg(not(feature = "stats"))]
+        #[cfg(not(any(test, feature = "stats")))]
         {
             mem::offset_of!(Self, next) + mem::size_of::<AtomicPtr<u8>>()
         }
@@ -186,7 +186,7 @@ impl<A: Allocator + Clone> Chunk<A> {
             ptr::write(&raw mut (*fat).capacity, payload_size);
             ptr::write(&raw mut (*fat).ref_count, AtomicUsize::new(1));
             ptr::write(&raw mut (*fat).next, AtomicPtr::new(ptr::null_mut()));
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             ptr::write(&raw mut (*fat).wasted_at_retire, AtomicU32::new(0));
             Ok(NonNull::new_unchecked(fat))
         }
@@ -447,7 +447,7 @@ impl<A: Allocator + Clone> Chunk<A> {
     /// # Safety
     ///
     /// `chunk` must reference a live chunk the caller holds a reference to.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     pub(in crate::internal) unsafe fn record_retire(chunk: NonNull<Self>, wasted: u32) {
         let chunk_ref = &*chunk.as_ptr();
         chunk_ref.set_wasted_at_retire(wasted);
@@ -510,9 +510,9 @@ mod tests {
             + mem::size_of::<AtomicUsize>()
             + mem::size_of::<AtomicPtr<u8>>();
 
-        #[cfg(not(feature = "stats"))]
+        #[cfg(not(any(test, feature = "stats")))]
         assert_eq!(Chunk::<Global>::header_size(), expected);
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         assert_eq!(Chunk::<Global>::header_size(), expected + mem::size_of::<AtomicU32>());
     }
 
@@ -654,7 +654,7 @@ mod tests {
 
     // The test configuration turns pre-credit overflow into a panic.
     #[test]
-    fn gamma_nov4_precredit_accepts_the_exact_maximum_through_its_overflow_check() {
+    fn precredit_accepts_the_exact_maximum_through_its_overflow_check() {
         let chunk = Chunk::<Global>::allocate(Arc::new(Global), Weak::new(), 64).expect("a 64-byte test chunk must fit");
         // SAFETY: This test owns the fresh chunk's only reference.
         let header = unsafe { chunk.as_ref() };

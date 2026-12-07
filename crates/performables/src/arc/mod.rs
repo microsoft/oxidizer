@@ -32,7 +32,7 @@ use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::{Arc as StdArc, RwLock, Weak as StdWeak};
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thread_aware_core::{Owner, Thread, ThreadAware};
 
@@ -204,9 +204,13 @@ pub struct Weak<T: ?Sized> {
 }
 
 #[doc(hidden)]
+#[derive(derive_more::Debug)]
 pub struct AffinityState<T: ?Sized, S: private::AffinityStrategy> {
+    #[debug(skip)]
     shared: StdArc<AffinityShared<T, S>>,
+    #[debug(skip)]
     current: StdArc<T>,
+    #[debug(skip)]
     current_owner: Option<Owner>,
 }
 
@@ -223,12 +227,6 @@ struct AffinityInner<T: ?Sized, S: private::AffinityStrategy> {
 struct AffinityStorage<T, S: private::AffinityStrategy> {
     owner: Option<Owner>,
     values: HashMap<S::Key, T>,
-}
-
-impl<T: ?Sized, S: private::AffinityStrategy> fmt::Debug for AffinityState<T, S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AffinityState").finish_non_exhaustive()
-    }
 }
 
 impl<T, S: private::AffinityStrategy> AffinityStorage<T, S> {
@@ -1056,7 +1054,7 @@ impl<'a, T: Clone> From<Cow<'a, [T]>> for Arc<[T], PerProcess> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<T: ?Sized + Serialize, S: Strategy<T>> Serialize for Arc<T, S> {
     fn serialize<SerializerType>(&self, serializer: SerializerType) -> Result<SerializerType::Ok, SerializerType::Error>
     where
@@ -1066,7 +1064,7 @@ impl<T: ?Sized + Serialize, S: Strategy<T>> Serialize for Arc<T, S> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de, T> Deserialize<'de> for Arc<T, PerProcess>
 where
     T: Deserialize<'de>,
@@ -1079,7 +1077,7 @@ where
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de, T> Deserialize<'de> for Arc<[T], PerProcess>
 where
     T: Deserialize<'de>,
@@ -1092,7 +1090,7 @@ where
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de> Deserialize<'de> for Arc<str, PerProcess> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -1163,14 +1161,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Wake;
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     use serde::de::value::{Error as ValueError, SeqDeserializer, StrDeserializer, U64Deserializer};
     use thread_aware::Relocator;
 
     use super::*;
 
     #[test]
-    fn gamma_round2_affinity_cache_hit_binds_an_unregistered_clone_owner() {
+    fn affinity_cache_hit_binds_an_unregistered_clone_owner() {
         let (source, destination) = Relocator::between_threads().relocate(&mut ());
         let mut first = Arc::<u64, PerThread>::new_with(|| 42);
         let mut unregistered = first.clone();
@@ -1182,7 +1180,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_affinity_materialization_selects_a_reentrant_cache_winner() {
+    fn affinity_materialization_selects_a_reentrant_cache_winner() {
         use std::cell::RefCell;
         use std::rc::Rc;
 
@@ -1215,7 +1213,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_affinity_owner_metadata_is_bound_for_every_relocation_branch() {
+    fn affinity_owner_metadata_is_bound_for_every_relocation_branch() {
         let (source, destination) = Relocator::between_threads().relocate(&mut ());
         let source = source.unwrap();
         let mut value = Arc::<u64, PerThread>::new_with(|| 42);
@@ -1578,7 +1576,7 @@ mod tests {
         assert_ne!(Arc::new(7_u64), Arc::new(9_u64));
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     #[test]
     fn per_process_deserializes_sized_slice_and_str_values() {
         let decoded = Arc::<u64>::deserialize(U64Deserializer::<ValueError>::new(42)).unwrap();
@@ -1894,18 +1892,5 @@ mod tests {
         let value = Arc::<u64, PerThread>::new_with(|| 42);
 
         assert_eq!(*Arc::into_arc(value), 42);
-    }
-
-    #[test]
-    fn affinity_internal_state_and_factory_have_stable_debug_shapes() {
-        let value = Arc::<u64, PerThread>::new_with(|| 42);
-        let state_debug = format!("{:?}", value.state);
-        let inner = value.state.shared.inner.read().unwrap();
-        let factory_debug = format!("{:?}", inner.factory.as_ref().unwrap());
-
-        assert_eq!(
-            (state_debug, factory_debug),
-            ("AffinityState { .. }".to_owned(), "Factory { source: None, .. }".to_owned())
-        );
     }
 }

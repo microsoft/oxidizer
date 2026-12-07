@@ -103,17 +103,17 @@ impl<'a, T: ?Sized> MutexGuard<'a, T, Sync> {
     }
 }
 
-#[cfg(all(test, feature = "seismograph"))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod gamma_round2_tests {
+mod ownership_telemetry_tests {
     use seismograph::recorder::event::EventKind as RecordedKind;
 
     use super::*;
-    use crate::gamma_round2_telemetry::recorded_test_events;
+    use crate::telemetry_test_util::recorded_test_events;
 
     #[test]
-    fn gamma_round2_native_mutex_cold_acquisition_records_the_already_detected_conflict() {
-        crate::gamma_round2_telemetry::enable_recording();
+    fn native_mutex_cold_acquisition_records_the_already_detected_conflict() {
+        crate::telemetry_test_util::enable_recording();
         let mutex = Mutex::new(43);
         let held = mutex.lock();
         assert!(mutex.try_lock().is_none());
@@ -127,8 +127,8 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_native_guard_transfer_records_release_before_handing_off_ownership() {
-        crate::gamma_round2_telemetry::enable_recording();
+    fn native_guard_transfer_records_release_before_handing_off_ownership() {
+        crate::telemetry_test_util::enable_recording();
         let mutex = Mutex::new(41);
         let guard = mutex.lock();
         let before = recorded_test_events(RecordedKind::MutexRelease);

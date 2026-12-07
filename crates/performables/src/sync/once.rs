@@ -232,13 +232,13 @@ mod tests {
 
     use super::OnceLock;
 
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     #[test]
-    fn gamma_survivor_initializing_private_flag_records_exactly_one_contention_event() {
+    fn initializing_private_flag_records_exactly_one_contention_event() {
         use seismograph::recorder::event::EventKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
-        let count = || crate::gamma_round2_telemetry::recorded_test_events(EventKind::OnceContention);
+        crate::telemetry_test_util::enable_recording();
+        let count = || crate::telemetry_test_util::recorded_test_events(EventKind::OnceContention);
         let before = count();
         let cell = OnceLock::new();
         cell.initializing.store(true, Ordering::Release);
@@ -250,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_once_initializing_flag_is_true_only_during_initializer() {
+    fn once_initializing_flag_is_true_only_during_initializer() {
         let cell = OnceLock::new();
         assert!(!cell.initializing.load(Ordering::Acquire));
         assert_eq!(

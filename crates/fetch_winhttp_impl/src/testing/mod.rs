@@ -11,11 +11,10 @@
 //! wall-clock time: a plan that must stay in flight stalls indefinitely and is
 //! aborted at shutdown.
 //!
-//! The module is not part of any supported API. It is reached only through the
-//! `private-test-util` feature, which `fetch_winhttp` turns on in its own
-//! dev-dependency on this crate, so the integration tests, benchmarks and
-//! examples that drive these fixtures can live beside the public API they
-//! exercise. See
+//! The module is not part of any supported API. Unit tests compile it through
+//! `cfg(test)`. `fetch_winhttp` enables the `private-test-util` feature in its
+//! dev-dependency on this crate so that its integration tests, benchmarks and
+//! examples can use the fixtures beside the public API they exercise. See
 //! [`docs/private-test-utils.md`](https://github.com/microsoft/oxidizer/blob/main/docs/private-test-utils.md).
 
 #![expect(
@@ -126,12 +125,12 @@ async fn stop_connections(connections: &mut tokio::task::JoinSet<()>) {
 }
 
 #[cfg(test)]
-mod gamma_round2 {
+mod connection_tests {
     use super::*;
 
-    struct GammaTaskDrop(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    struct TaskDropCounter(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
-    impl Drop for GammaTaskDrop {
+    impl Drop for TaskDropCounter {
         fn drop(&mut self) {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -142,11 +141,11 @@ mod gamma_round2 {
         all(miri, windows),
         ignore = "native Windows tests cover fixture task shutdown; Tokio runtime initialization uses IOCP"
     )]
-    async fn gamma_round2_connection_shutdown_aborts_and_joins_every_task() {
+    async fn connection_shutdown_aborts_and_joins_every_task() {
         let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut tasks = tokio::task::JoinSet::new();
         for _ in 0..3 {
-            let probe = GammaTaskDrop(std::sync::Arc::clone(&drops));
+            let probe = TaskDropCounter(std::sync::Arc::clone(&drops));
             tasks.spawn(async move {
                 let _probe = probe;
                 std::future::pending::<()>().await;
@@ -158,7 +157,7 @@ mod gamma_round2 {
     }
 
     #[test]
-    fn gamma_round2_fixture_builder_sets_only_explicit_http_versions() {
+    fn fixture_builder_sets_only_explicit_http_versions() {
         for (versions, expected) in [
             (vec![], vec![Version::HTTP_11, Version::HTTP_2]),
             (vec![Version::HTTP_3], vec![Version::HTTP_3]),

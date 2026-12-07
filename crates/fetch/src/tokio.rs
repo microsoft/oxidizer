@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and socket option forwarding")]
-    fn november4_public_tokio_builder_forwards_every_socket_option_without_dialing() {
+    fn public_tokio_builder_forwards_every_socket_option_without_dialing() {
         for socket in [
             SocketOptions::default()
                 .no_delay(false)
@@ -427,7 +427,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and ALPN configuration")]
-    fn gamma_round2_tls_backend_preserves_explicit_alpn_preference() {
+    fn tls_backend_preserves_explicit_alpn_preference() {
         for versions in [vec![http::Version::HTTP_2], vec![http::Version::HTTP_11]] {
             let mut options = fetch_options::TransportOptions::default();
             options.supported_http_versions = versions.clone();
@@ -445,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_socket_buffer_sizes_are_forwarded_before_connecting() {
+    fn socket_buffer_sizes_are_forwarded_before_connecting() {
         for options in [
             SocketOptions::default().send_buffer_size(12_345),
             SocketOptions::default().receive_buffer_size(23_456),
@@ -465,7 +465,7 @@ mod tests {
     use crate::{HttpClient, HttpResponseBuilder};
 
     #[test]
-    fn gamma_round2_tokio_builder_factory_receives_the_nondefault_transport_options() {
+    fn tokio_builder_factory_receives_the_nondefault_transport_options() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let observed = Arc::clone(&seen);
         let options =

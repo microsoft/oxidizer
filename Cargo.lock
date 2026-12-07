@@ -242,6 +242,9 @@ name = "argh_shared"
 version = "0.1.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5ade012bac4db278517a0132c8c10c6427025868dca16c801087c28d5a411f1"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "arrayvec"
@@ -562,6 +565,7 @@ dependencies = [
  "rustc_version",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "typespec",
  "typespec_client_core",
@@ -614,6 +618,7 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "tokio",
 ]
 
 [[package]]
@@ -1291,6 +1296,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32fast"
+version = "1.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f97d3416d5337d15c4b0d78c8c91df922ca143f57ec20e2d1c188333047ef04"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "criterion"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1684,6 +1698,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
+name = "enactor"
+version = "0.1.0"
+dependencies = [
+ "arty",
+ "benchmarking",
+ "criterion",
+ "flume",
+ "futures",
+ "ohno 0.5.4",
+ "oneshot",
+ "performables",
+ "thread_aware",
+ "tick",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1970,6 +2000,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-rotate"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e711fbe265749acba5d961df83d88664b0d50c15a398581b14019455480c1d31"
+dependencies = [
+ "flate2",
+ "jiff",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1987,6 +2027,8 @@ version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
 dependencies = [
+ "crc32fast",
+ "miniz_oxide",
  "zlib-rs",
 ]
 
@@ -1997,6 +2039,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "17c704e9dbe1ddd863da1e6ff3567795087b1eb201ce80d8fa81162e1516500d"
 dependencies = [
  "bitflags 1.3.2",
+]
+
+[[package]]
+name = "flume"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da0e4dd2a88388a1f4ccc7c9ce104604dab68d9f408dc34cd45823d5a9069095"
+dependencies = [
+ "futures-core",
+ "futures-sink",
+ "spin",
 ]
 
 [[package]]
@@ -2444,6 +2497,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54b4a22553d4242c49fddb9ba998a99962b5cc6f22cb5a3482bec22522403ce4"
 dependencies = [
  "http",
+]
+
+[[package]]
+name = "health_probe"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures",
+ "http",
+ "libc",
+ "observed",
+ "process_health",
+ "tick",
+ "tokio",
+ "tower",
+ "tower-service",
 ]
 
 [[package]]
@@ -3404,6 +3473,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
+ "simd-adler32",
 ]
 
 [[package]]
@@ -3732,6 +3802,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "observed_destination_file"
+version = "0.1.0"
+dependencies = [
+ "bon",
+ "fakeable",
+ "file-rotate",
+ "flate2",
+ "log",
+ "observed_destination_core",
+ "ohno 0.5.4",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "performables",
+ "tempfile",
+ "tick",
+]
+
+[[package]]
 name = "observed_destination_memory"
 version = "0.1.1"
 dependencies = [
@@ -3885,6 +3973,12 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "oneshot"
+version = "0.1.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "269bca4c2591a28585d6bf10d9ed0332b7d76900a1b02bec41bdc3a2cdcda107"
 
 [[package]]
 name = "oorandom"
@@ -4117,6 +4211,7 @@ version = "0.5.0"
 dependencies = [
  "alloc_tracker",
  "criterion",
+ "derive_more",
  "libc",
  "loom",
  "many_cpus",
@@ -4976,18 +5071,18 @@ dependencies = [
 
 [[package]]
 name = "rstest"
-version = "0.28.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b376e512f30a7686a8dbc6aeaace99b3ade1c26c1c63473473a817ade226dafc"
+checksum = "ddccc32d6bd1be19116efd2c550447d9bfc8f1751afa298ca10b97cf843dbcc7"
 dependencies = [
  "rstest_macros",
 ]
 
 [[package]]
 name = "rstest_macros"
-version = "0.28.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88512dbfb5b73a0dfa38aef7bc73b5657035fce477b923faf12d332dd83051ea"
+checksum = "25018259fbc1cbcb0d01b5b3bc2296c1bbe2e20d0e72efe81dde11e860b7e3b4"
 dependencies = [
  "cfg-if",
  "glob",
@@ -4996,7 +5091,7 @@ dependencies = [
  "regex",
  "relative-path",
  "rustc_version",
- "syn 2.0.119",
+ "syn 3.0.9",
  "unicode-ident",
 ]
 
@@ -5238,6 +5333,7 @@ name = "seismograph"
 version = "0.6.0"
 dependencies = [
  "backtrace",
+ "derive_more",
  "libc",
  "seismograph_protocol",
  "tempfile",
@@ -5250,13 +5346,16 @@ version = "0.6.0"
 dependencies = [
  "clap",
  "crossterm",
+ "insta",
  "jiff",
  "performables",
  "ratatui",
  "seismograph",
+ "seismograph_model",
  "seismograph_protocol",
  "seismograph_rallocator",
  "seismograph_runtime",
+ "serde_json",
 ]
 
 [[package]]
@@ -5264,6 +5363,20 @@ name = "seismograph_io"
 version = "0.6.0"
 dependencies = [
  "seismograph",
+]
+
+[[package]]
+name = "seismograph_model"
+version = "0.1.0"
+dependencies = [
+ "foldhash 0.2.0",
+ "insta",
+ "jiff",
+ "seismograph",
+ "seismograph_rallocator",
+ "seismograph_runtime",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5455,6 +5568,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "simd-adler32"
+version = "0.3.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
 name = "simd_cesu8"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5511,6 +5630,15 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+dependencies = [
+ "lock_api 0.4.14",
 ]
 
 [[package]]
@@ -6242,6 +6370,7 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "tokio",
  "tracing",
  "typespec",
  "typespec_macros",

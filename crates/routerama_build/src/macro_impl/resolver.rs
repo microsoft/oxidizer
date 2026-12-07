@@ -772,7 +772,7 @@ fn to_snake_case(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_round2_static_generator_uses_the_supplied_runtime_alias_everywhere() {
+    fn static_generator_uses_the_supplied_runtime_alias_everywhere() {
         let item: ItemEnum = parse_quote! {
             enum Routes<'p> {
                 #[route(GET, "/{value}")]
@@ -789,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_runtime_alias_paths_normalize_all_hyphens_and_reserved_identifiers() {
+    fn runtime_alias_paths_normalize_all_hyphens_and_reserved_identifiers() {
         use super::{FoundCrate, runtime_path_for, runtime_path_with};
 
         assert_eq!(
@@ -1115,7 +1115,7 @@ mod tests {
     fn conditionally_compiled_variants_and_fields_are_rejected() {
         let variant: ItemEnum = parse_quote! {
             enum Route {
-                #[cfg(feature = "x")]
+                #[cfg(any(test, feature = "x"))]
                 #[route(GET, "/x")]
                 X,
             }
@@ -1127,7 +1127,7 @@ mod tests {
             enum Route<'p> {
                 #[route(GET, "/x/{x}")]
                 X {
-                    #[cfg(feature = "x")]
+                    #[cfg(any(test, feature = "x"))]
                     x: &'p str,
                 },
             }

@@ -12,14 +12,13 @@ use performables::arc::Arc;
 use seismograph_runtime::TaskIdentity;
 use thread_aware::ThreadAware;
 
-use crate::runtime::dispatch::{DispatcherCore, WorkerIndex};
+use crate::runtime::dispatch::{DispatcherCore, WorkerRef};
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::Shutdown;
 use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
 use crate::task::handle::JoinHandle;
-use crate::task::preparation::SpawnOptions;
 
 /// Cheap shared access to one runtime's routing and shutdown state.
 #[derive(Clone)]
@@ -40,32 +39,24 @@ impl DispatcherClient {
         Self { core }
     }
 
-    pub(crate) fn worker_index(&self, thread_id: ThreadId) -> Option<WorkerIndex> {
-        self.core.worker_index(thread_id)
+    pub(crate) fn core(&self) -> &Arc<DispatcherCore> {
+        &self.core
+    }
+
+    pub(crate) fn worker(&self, thread_id: ThreadId) -> Option<WorkerRef> {
+        self.core.worker(thread_id)
+    }
+
+    pub(crate) fn with_worker<R>(&self, thread: &thread_aware::Thread, f: impl FnOnce(Option<&WorkerRef>) -> R) -> R {
+        self.core.with_worker(thread, f)
     }
 
     pub(crate) fn workers(&self) -> Workers {
         self.core.workers()
     }
 
-    pub(crate) fn blocking_worker(&self, worker_index: WorkerIndex) -> Arc<Worker> {
-        self.core.blocking_worker(worker_index)
-    }
-
-    pub(crate) fn wake_worker(&self, worker_index: WorkerIndex) {
-        self.core.wake_worker(worker_index);
-    }
-
-    pub(crate) fn next_blocking_worker(&self) -> Arc<Worker> {
-        self.core.next_blocking_worker()
-    }
-
-    pub(crate) fn spawn_blocking<F, R>(&self, worker: &Worker, body: F, identity: TaskIdentity) -> JoinHandle<R>
-    where
-        F: FnOnce() -> R + Send + 'static,
-        R: Send + 'static,
-    {
-        self.core.spawn_blocking(worker, body, identity)
+    pub(crate) fn runtime_blocking_worker(&self) -> Arc<Worker> {
+        self.core.runtime_blocking_worker()
     }
 
     pub(crate) fn owns(&self, thread: &thread_aware::Thread) -> bool {
@@ -77,53 +68,38 @@ impl DispatcherClient {
     }
 
     /// Submits to a previously resolved worker without discarding destination affinity.
-    pub(crate) fn spawn_on_worker<FF, F>(
-        &self,
-        worker_index: WorkerIndex,
-        future_factory: FF,
-        identity: TaskIdentity,
-    ) -> JoinHandle<F::Output>
+    pub(crate) fn spawn_on_worker<FF, F>(&self, worker: &WorkerRef, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        let options = SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::context(
-                std::mem::size_of::<F>(),
-                crate::runtime::worker::asynchronous::LocalWorker::current_task(),
-            )
-        });
-        self.core.spawn_on_worker(worker_index, future_factory, options)
+        self.core.spawn_on_worker(worker, future_factory, identity)
     }
 
-    pub(crate) fn spawn<FF, F>(&self, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
+    /// Gives a task to the thread pool.
+    pub(crate) fn place<FF, F>(&self, future_factory: FF, options: crate::task::preparation::SpawnOptions) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        self.core.spawn(future_factory, options)
+        self.core.place(future_factory, options)
     }
 
-    pub(crate) fn spawn_relocating<FF, F>(
-        &self,
-        source: &thread_aware::Thread,
-        future_factory: FF,
-        identity: TaskIdentity,
-    ) -> JoinHandle<F::Output>
+    /// Gives a task to the thread pool, and relocates its result.
+    pub(crate) fn place_relocating<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
         F::Output: ThreadAware + 'static,
     {
-        let options = self.spawn_options(identity, std::mem::size_of::<F>());
-        self.core.spawn_relocating(source, future_factory, options)
+        self.core.place_relocating(future_factory, identity)
     }
 
     pub(crate) fn spawn_at_worker_relocating<FF, F>(
         &self,
-        worker_index: WorkerIndex,
+        worker: &WorkerRef,
         future_factory: FF,
         identity: TaskIdentity,
     ) -> JoinHandle<F::Output>
@@ -132,18 +108,11 @@ impl DispatcherClient {
         F: Future + 'static,
         F::Output: ThreadAware + 'static,
     {
-        let options = self.spawn_options(identity, std::mem::size_of::<F>());
-        self.core.spawn_at_worker_relocating(worker_index, future_factory, options)
+        self.core.spawn_at_worker_relocating(worker, future_factory, identity)
     }
 
-    fn spawn_options(&self, identity: TaskIdentity, future_size: usize) -> SpawnOptions {
-        SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::context(future_size, crate::runtime::worker::asynchronous::LocalWorker::current_task())
-        })
-    }
-
-    pub(crate) fn access_io(&self, worker_index: WorkerIndex, access: Box<dyn FnOnce(&Context) + Send>) -> Result<(), Error> {
-        self.core.access_io(worker_index, access)
+    pub(crate) fn access_io(&self, worker: &WorkerRef, access: Box<dyn FnOnce(&Context) + Send>) -> Result<(), Error> {
+        self.core.access_io(worker, access)
     }
 
     pub(crate) fn register_hook(&self, hook: HookRegistration) {
@@ -177,14 +146,12 @@ mod tests {
     use thread_aware::Thread;
 
     use super::*;
-    use crate::runtime::config::RuntimeName;
     use crate::runtime::dispatch::test_threads;
-    use crate::runtime::testing::worker_endpoint;
-    use crate::runtime::worker::blocking::Pool;
+    use crate::runtime::testing::{blocking_worker, worker_endpoint};
     use crate::task::scheduler::Scheduler;
 
     #[test]
-    fn gamma_survivor_private_io_closed_response_returns_error_and_preserves_thread_debug() {
+    fn private_io_closed_response_returns_error_and_preserves_thread_debug() {
         use arty_io_host::IoRuntime;
 
         use crate::io::Io;
@@ -217,12 +184,7 @@ mod tests {
 
         let thread = test_threads(1).remove(0);
         let (tx, rx) = command_channel();
-        let endpoint = worker_endpoint(
-            tx,
-            Waker::noop().clone(),
-            thread.clone(),
-            Worker::new(Pool::new(RuntimeName::default(), None, None), Shutdown::default()),
-        );
+        let endpoint = worker_endpoint(tx, Waker::noop().clone(), thread.clone(), blocking_worker(Shutdown::default()));
         let shutdown = Shutdown::default();
         let dispatcher = DispatcherClient::new(DispatcherCore::new(
             nonempty::NonEmpty::new(endpoint),
@@ -255,7 +217,7 @@ mod tests {
             commands,
             Waker::noop().clone(),
             test_threads(1).pop().unwrap(),
-            Worker::new(Pool::new(RuntimeName::default(), None, None), Shutdown::default()),
+            blocking_worker(Shutdown::default()),
         );
         let client = DispatcherClient::new(DispatcherCore::new(
             nonempty::NonEmpty::new(worker),
@@ -272,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_private_context_and_scheduler_relocation_preserve_clone_and_worker_bindings() {
+    fn private_context_and_scheduler_relocation_preserve_clone_and_worker_bindings() {
         use crate::io::Io;
         use crate::runtime::worker::asynchronous::{SpawnCommand, command_channel};
 
@@ -284,13 +246,13 @@ mod tests {
                 first_tx,
                 Waker::noop().clone(),
                 threads[0].clone(),
-                Worker::new(Pool::new(RuntimeName::default(), None, None), Shutdown::default()),
+                blocking_worker(Shutdown::default()),
             ),
             worker_endpoint(
                 second_tx,
                 Waker::noop().clone(),
                 threads[1].clone(),
-                Worker::new(Pool::new(RuntimeName::default(), None, None), Shutdown::default()),
+                blocking_worker(Shutdown::default()),
             ),
         ])
         .unwrap();
@@ -331,7 +293,7 @@ mod tests {
         let (worker0_tx, worker0_rx) = crate::runtime::worker::asynchronous::command_channel();
         let (worker1_tx, worker1_rx) = crate::runtime::worker::asynchronous::command_channel();
         let threads = test_threads(2);
-        let blocking_worker = Worker::new(Pool::new(RuntimeName::default(), None, None), Shutdown::default());
+        let blocking_worker = blocking_worker(Shutdown::default());
 
         let dispatcher = DispatcherCore::new(
             nonempty::NonEmpty::from_vec(vec![
@@ -368,9 +330,9 @@ mod tests {
     fn relocate_switches_blocking_worker() {
         let threads = test_threads(2);
 
-        let source_worker = Worker::new(Pool::new(RuntimeName::default(), None, None), Shutdown::default());
+        let source_worker = blocking_worker(Shutdown::default());
         let destination_shutdown = Shutdown::default();
-        let destination_worker = Worker::new(Pool::new(RuntimeName::default(), None, None), destination_shutdown.clone());
+        let destination_worker = blocking_worker(destination_shutdown.clone());
         destination_shutdown.begin(ShutdownCause::default());
         let (source_commands, _source_rx) = crate::runtime::worker::asynchronous::command_channel();
         let (destination_commands, _destination_rx) = crate::runtime::worker::asynchronous::command_channel();
@@ -426,7 +388,7 @@ mod tests {
         let threads = test_threads(2);
         let (first_tx, first_rx) = command_channel();
         let (second_tx, second_rx) = command_channel();
-        let blocking_worker = Worker::new(Pool::new(RuntimeName::default(), None, None), Shutdown::default());
+        let blocking_worker = blocking_worker(Shutdown::default());
         let client = DispatcherClient::new(DispatcherCore::new(
             nonempty::NonEmpty::from_vec(vec![
                 worker_endpoint(first_tx, Waker::noop().clone(), threads[0].clone(), Arc::clone(&blocking_worker)),
@@ -439,13 +401,12 @@ mod tests {
         ));
         let identity = TaskIdentity::from_location(std::panic::Location::caller());
 
-        drop(client.spawn_relocating(&threads[0], |_| async {}, identity));
-        let first_received = first_rx.spawn_receiver().try_recv().is_ok();
-        let second_received = second_rx.spawn_receiver().try_recv().is_ok();
-        assert_ne!(first_received, second_received);
+        let first = client.worker(threads[0].id()).unwrap();
+        drop(client.spawn_at_worker_relocating(&first, |_| async {}, identity));
+        first_rx.spawn_receiver().try_recv().unwrap();
 
-        let worker_index = client.worker_index(threads[1].id()).unwrap();
-        drop(client.spawn_at_worker_relocating(worker_index, |_| async {}, identity));
+        let second = client.worker(threads[1].id()).unwrap();
+        drop(client.spawn_at_worker_relocating(&second, |_| async {}, identity));
         second_rx.spawn_receiver().try_recv().unwrap();
         seismograph::recorder(seismograph::recorder::Configuration::default());
     }
@@ -494,7 +455,7 @@ mod tests {
             commands,
             Waker::noop().clone(),
             threads[0].clone(),
-            Worker::new(Pool::new(RuntimeName::default(), None, None), Shutdown::default()),
+            blocking_worker(Shutdown::default()),
         );
         let dispatcher = DispatcherClient::new(DispatcherCore::new(
             nonempty::NonEmpty::new(worker),

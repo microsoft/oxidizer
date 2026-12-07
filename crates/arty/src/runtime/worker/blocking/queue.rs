@@ -4,19 +4,22 @@
 //! Native storage for queued blocking functions and active worker slots.
 
 use std::collections::VecDeque;
-#[cfg(not(all(test, feature = "test-util")))]
+#[cfg(not(test))]
 use std::sync::Condvar;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-#[cfg(all(test, feature = "test-util"))]
+#[cfg(test)]
 use tests::ScriptedCondvar as Condvar;
 
 use crate::runtime::monitoring::BlockingJob;
+use crate::runtime::threads::PoolContext;
 use crate::runtime::worker::blocking::LocalWorker;
 
 pub(super) struct QueuedJob {
     pub(super) body: BlockingJob,
     pub(super) shutdown: Option<crate::runtime::shutdown::Shutdown>,
+    /// The application pool that forwarded the task. Its monitoring applies while the task runs.
+    pub(super) forwarded: Option<Arc<PoolContext>>,
 }
 
 #[derive(Default)]
@@ -38,6 +41,7 @@ impl Queue {
         }
     }
 
+    #[inline]
     pub(super) fn push(&self, mut job: QueuedJob) -> bool {
         let mut state = self
             .state
@@ -56,13 +60,14 @@ impl Queue {
         true
     }
 
+    #[inline]
     pub(super) fn pop(&self) -> Option<QueuedJob> {
         let mut state = self
             .state
             .lock()
             .expect("a blocking queue operation must not panic while holding its lock");
         loop {
-            #[cfg(all(test, feature = "test-util"))]
+            #[cfg(test)]
             self.ready.check_progress();
             if let Some(job) = state.jobs.pop_front() {
                 return Some(job);
@@ -102,11 +107,11 @@ impl Default for Queue {
 }
 
 #[cfg(test)]
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::sync::LockResult;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, LockResult};
 
     use super::*;
 
@@ -169,6 +174,7 @@ mod tests {
         assert!(!queue.push(QueuedJob {
             body: BlockingJob::Plain(Box::new(move || drop(capture))),
             shutdown: None,
+            forwarded: None,
         }));
 
         assert!(lifetime.upgrade().is_none());

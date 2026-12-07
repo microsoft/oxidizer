@@ -48,6 +48,14 @@ The timeout covers each `cargo run` invocation, including any package-specific
 rebuild or Cargo lock wait. It is not a runtime-only limit.
 The PR workflow also uses the unmodified Anvil template.
 
+The scheduled runtime-analysis group retains one repository override.
+It sets `cfg(anvil_miri_exhaustive)` for all four Miri profiles.
+This preserves exhaustive scheduled probes while PR Miri uses reduced inputs.
+Anvil 0.29.6 cannot express this setting through repository configuration.
+The wrapper in `.anvil/groups.just` delegates to the generated group helper.
+Cargo configuration declares this repository-specific flag for lint checks.
+Remove the override when Anvil supports this setting.
+
 Anvil does not install `cargo-semver-checks`.
 The repository release planner still requires this tool to classify API changes.
 The repository owns its version pin in `just setup-release-tools`.
@@ -119,6 +127,13 @@ Both jobs participate in `Required repository checks`.
 The Metabench native contract job selects Rust 1.95 through `RUSTUP_TOOLCHAIN`
 before Anvil setup runs. Setup installs that compiler for both the benchmark
 runner installation and the contract tests.
+
+The workflow uses Anvil's affected package set on Linux, Windows, and macOS
+before it starts test jobs. It reads newline-separated package identities from
+`target/anvil/impact/affected.packages`. An empty file selects no package tests.
+It runs the release script tests when the script
+inputs change. The required check succeeds when selected jobs succeed and
+unselected jobs skip.
 
 The handwritten `repository-checks.yml` also verifies the
 `http_headers_simd` `no_std` contract with package-isolated unit and integration

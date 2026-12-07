@@ -447,9 +447,9 @@ impl<S: BuildHasher> ThreadedLexiconInner<S> {
 mod tests {
     use super::{NUM_SHARDS, ThreadedLexicon};
 
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     #[test]
-    fn gamma_survivor_threaded_deserialize_forwards_exact_entry_hint() {
+    fn threaded_deserialize_forwards_exact_entry_hint() {
         struct EmptyHint(usize);
 
         impl<'de> serde::de::SeqAccess<'de> for EmptyHint {
@@ -477,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_constructor_capacity_forwarding_and_empty_allocations() {
+    fn constructor_capacity_forwarding_and_empty_allocations() {
         let empty = ThreadedLexicon::new();
         assert!(empty.0.shards.iter().all(|shard| shard.capacities() == (0, 1, 0)));
         let hinted = ThreadedLexicon::with_capacity_for_size_hint(NUM_SHARDS * super::MIN_PREALLOCATED_STRINGS_PER_SHARD);
@@ -504,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_snapshot_hook_runs_after_first_copy_exactly_once() {
+    fn snapshot_hook_runs_after_first_copy_exactly_once() {
         use core::cell::Cell;
 
         let lexicon = ThreadedLexicon::new();

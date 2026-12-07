@@ -85,7 +85,7 @@ impl<A: Allocator + Clone> Arena<A> {
     ///
     /// `T` must have `align_of::<T>() <= align_of::<usize>()`; see
     /// module docs.
-    #[cfg(feature = "utf16")]
+    #[cfg(any(test, feature = "utf16"))]
     #[inline(always)]
     pub(in crate::arena) fn impl_alloc_prefixed_shared<T: Copy>(&self, src: &[T]) -> Result<NonNull<T>, AllocError> {
         const {
@@ -245,7 +245,7 @@ fn write_prefixed_payload<T: Copy>(base: NonNull<u8>, src: &[T]) -> NonNull<T> {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod layout_tests {
     use super::*;
 
     fn check<T>() {
@@ -267,7 +267,7 @@ mod gamma_survivor_tests {
     }
 
     #[test]
-    fn gamma_survivor_exact_slice_prefix_geometry_and_overflow() {
+    fn exact_slice_prefix_geometry_and_overflow() {
         check::<()>();
         check::<u8>();
         check::<u16>();

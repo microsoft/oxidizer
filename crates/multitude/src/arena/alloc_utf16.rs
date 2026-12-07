@@ -38,7 +38,7 @@ fn with_prefixed_utf16_layout<T>(exact: usize, allocate: impl FnOnce(usize, usiz
 }
 
 #[test]
-fn gamma_nov4_utf16_count_overflow_is_propagated_before_dispatching_any_allocation() {
+fn utf16_count_overflow_is_propagated_before_dispatching_any_allocation() {
     for exact in [usize::MAX, usize::MAX / 2] {
         assert_eq!(
             with_prefixed_utf16_layout::<()>(exact, |_, _| panic!("overflow cannot dispatch an allocation")),
@@ -56,7 +56,7 @@ fn gamma_nov4_utf16_count_overflow_is_propagated_before_dispatching_any_allocati
 }
 
 #[test]
-fn gamma_round2_utf16_prefix_size_overflow_is_a_recoverable_plan_error() {
+fn utf16_prefix_size_overflow_is_a_recoverable_plan_error() {
     assert_eq!(prefixed_utf16_layout(0).unwrap(), (PREFIX_BYTES + 2, 2));
     assert_eq!(prefixed_utf16_layout(7).unwrap(), (PREFIX_BYTES + 14, 2));
     prefixed_utf16_layout(usize::MAX / 2).unwrap_err();

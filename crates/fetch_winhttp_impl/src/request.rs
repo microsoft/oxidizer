@@ -673,7 +673,7 @@ mod tests {
     use crate::operation::{ContextInstallation, ContextPool};
 
     #[test]
-    fn november4_header_capacity_failures_escape_request_construction_before_native_io() {
+    fn header_capacity_failures_escape_request_construction_before_native_io() {
         for length in [(usize::try_from(u32::MAX).unwrap(), 1), (usize::MAX, 1)] {
             let clock = Clock::new_frozen();
             let memory: OpaqueMemory = crate::testing::MEMORY.clone().into();
@@ -730,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_invalid_response_status_and_required_options_are_errors() {
+    fn invalid_response_status_and_required_options_are_errors() {
         for status in [99, 65_536] {
             let (result, record) = run_lifecycle(
                 request(Method::GET, "https://example.test/"),
@@ -765,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_ambiguous_request_framing_fails_before_native_io() {
+    fn ambiguous_request_framing_fails_before_native_io() {
         let mut request = request(Method::POST, "https://example.test/path");
         request
             .headers_mut()
@@ -781,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_unknown_length_request_finishes_with_one_zero_length_write() {
+    fn unknown_length_request_finishes_with_one_zero_length_write() {
         let body_builder = HttpBodyBuilder::new_fake();
         let body = body_builder.stream(futures::stream::iter([Ok::<_, fetch::HttpError>(BytesView::copied_from_slice(
             b"ab",
@@ -805,7 +805,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_authority_translation_rejects_missing_host_and_inconsistent_parts() {
+    fn authority_translation_rejects_missing_host_and_inconsistent_parts() {
         let root = request(Method::GET, "https://example.test");
         let translated = super::TranslatedRequest::new(&root, root.headers(), &RequestFilter::Https).unwrap();
         assert_eq!(translated.path.to_string().unwrap(), "/");
@@ -2265,7 +2265,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_disconnected_send_and_headers_return_stage_diagnostics() {
+    fn disconnected_send_and_headers_return_stage_diagnostics() {
         for (failure, message) in [
             (LifecycleFailure::SendDisconnected, "the send completion channel disconnected"),
             (LifecycleFailure::ReceiveDisconnected, "the headers completion channel disconnected"),

@@ -13,8 +13,96 @@ permissions:
   contents: read
 
 jobs:
+  # Compute impact on each OS family before any test runner is allocated.
+  # Target-specific Cargo dependencies can change the affected package graph.
+  select-linux:
+    name: "Preparation: Select repository checks (linux)"
+    runs-on: ubuntu-latest
+    outputs:
+      release_script_tests: ${{ steps.select.outputs.release_script_tests }}
+      simd_no_std_arm: ${{ steps.select.outputs.simd_no_std_arm }}
+      simd_no_std_x86: ${{ steps.select.outputs.simd_no_std_x86 }}
+      internity_no_std_serde: ${{ steps.select.outputs.internity_no_std_serde }}
+      feature_regressions_matrix: ${{ steps.select.outputs.feature_regressions_matrix }}
+      feature_regressions: ${{ steps.select.outputs.feature_regressions }}
+      metabench_native_contracts: ${{ steps.select.outputs.metabench_native_contracts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./.anvil/github/actions/impact
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+      - name: Select Linux repository checks
+        id: select
+        shell: pwsh
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          . ./scripts/lib/repository-checks.ps1
+          $changedPaths = @(git diff --name-only --no-renames $env:BASE_REF HEAD --)
+          $selection = Get-RepositoryCheckSelection `
+              -OsFamily linux `
+              -AffectedSelection ([string](Get-Content -LiteralPath target/anvil/impact/affected.packages -Raw)) `
+              -ChangedPath $changedPaths
+          Write-RepositoryCheckSelection -Selection $selection -OutputPath $env:GITHUB_OUTPUT
+
+  select-windows:
+    name: "Preparation: Select repository checks (windows)"
+    runs-on: windows-latest
+    outputs:
+      internity_32_bit_handles: ${{ steps.select.outputs.internity_32_bit_handles }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./.anvil/github/actions/impact
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+      - name: Select Windows repository checks
+        id: select
+        shell: pwsh
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          . ./scripts/lib/repository-checks.ps1
+          $changedPaths = @(git diff --name-only --no-renames $env:BASE_REF HEAD --)
+          $selection = Get-RepositoryCheckSelection `
+              -OsFamily windows `
+              -AffectedSelection ([string](Get-Content -LiteralPath target/anvil/impact/affected.packages -Raw)) `
+              -ChangedPath $changedPaths
+          Write-RepositoryCheckSelection -Selection $selection -OutputPath $env:GITHUB_OUTPUT
+
+  select-macos:
+    name: "Preparation: Select repository checks (macos)"
+    runs-on: macos-15
+    outputs:
+      rallocator_macos: ${{ steps.select.outputs.rallocator_macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./.anvil/github/actions/impact
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+      - name: Select macOS repository checks
+        id: select
+        shell: pwsh
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          . ./scripts/lib/repository-checks.ps1
+          $changedPaths = @(git diff --name-only --no-renames $env:BASE_REF HEAD --)
+          $selection = Get-RepositoryCheckSelection `
+              -OsFamily macos `
+              -AffectedSelection ([string](Get-Content -LiteralPath target/anvil/impact/affected.packages -Raw)) `
+              -ChangedPath $changedPaths
+          Write-RepositoryCheckSelection -Selection $selection -OutputPath $env:GITHUB_OUTPUT
+
   release-script-tests:
     name: "Release script tests (${{ matrix.os }})"
+    needs: select-linux
+    if: needs.select-linux.outputs.release_script_tests == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +128,8 @@ jobs:
 
   simd-no-std-arm:
     name: SIMD no_std contract (native AArch64)
+    needs: select-linux
+    if: needs.select-linux.outputs.simd_no_std_arm == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +141,8 @@ jobs:
 
   simd-no-std-x86:
     name: "SIMD no_std contract (baseline ${{ matrix.target }})"
+    needs: select-linux
+    if: needs.select-linux.outputs.simd_no_std_x86 == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +165,8 @@ jobs:
 
   internity-32-bit-handles:
     name: Internity 32-bit handle restoration
+    needs: select-windows
+    if: needs.select-windows.outputs.internity_32_bit_handles == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,6 +181,8 @@ jobs:
 
   internity-no-std-serde:
     name: Internity no_std serde tests
+    needs: select-linux
+    if: needs.select-linux.outputs.internity_no_std_serde == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,10 +194,12 @@ jobs:
 
   feature-regressions:
     name: "Isolated feature regressions (${{ matrix.package }})"
+    needs: select-linux
+    if: needs.select-linux.outputs.feature_regressions == 'true'
     strategy:
       fail-fast: false
       matrix:
-        package: [compressors, fetch]
+        package: ${{ fromJSON(needs.select-linux.outputs.feature_regressions_matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -114,6 +212,8 @@ jobs:
 
   rallocator-macos:
     name: "Rallocator macOS (${{ matrix.runner }})"
+    needs: select-macos
+    if: needs.select-macos.outputs.rallocator_macos == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -136,6 +236,8 @@ jobs:
 
   metabench-native-contracts:
     name: Metabench native contracts (Linux)
+    needs: select-linux
+    if: needs.select-linux.outputs.metabench_native_contracts == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -170,11 +272,35 @@ jobs:
   required-repository-checks:
     name: Required repository checks
     if: always()
-    needs: [release-script-tests, simd-no-std-arm, simd-no-std-x86, internity-32-bit-handles, internity-no-std-serde, feature-regressions, rallocator-macos, metabench-native-contracts]
+    needs:
+      - select-linux
+      - select-windows
+      - select-macos
+      - release-script-tests
+      - simd-no-std-arm
+      - simd-no-std-x86
+      - internity-32-bit-handles
+      - internity-no-std-serde
+      - feature-regressions
+      - rallocator-macos
+      - metabench-native-contracts
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify repository checks
+        shell: pwsh
         env:
+          SELECT_LINUX: ${{ needs.select-linux.result }}
+          SELECT_WINDOWS: ${{ needs.select-windows.result }}
+          SELECT_MACOS: ${{ needs.select-macos.result }}
+          RUN_RELEASE_SCRIPT_TESTS: ${{ needs.select-linux.outputs.release_script_tests }}
+          RUN_SIMD_NO_STD_ARM: ${{ needs.select-linux.outputs.simd_no_std_arm }}
+          RUN_SIMD_NO_STD_X86: ${{ needs.select-linux.outputs.simd_no_std_x86 }}
+          RUN_INTERNITY_32_BIT_HANDLES: ${{ needs.select-windows.outputs.internity_32_bit_handles }}
+          RUN_INTERNITY_NO_STD_SERDE: ${{ needs.select-linux.outputs.internity_no_std_serde }}
+          RUN_FEATURE_REGRESSIONS: ${{ needs.select-linux.outputs.feature_regressions }}
+          RUN_RALLOCATOR_MACOS: ${{ needs.select-macos.outputs.rallocator_macos }}
+          RUN_METABENCH_NATIVE_CONTRACTS: ${{ needs.select-linux.outputs.metabench_native_contracts }}
           RELEASE_SCRIPT_TESTS: ${{ needs.release-script-tests.result }}
           SIMD_NO_STD_ARM: ${{ needs.simd-no-std-arm.result }}
           SIMD_NO_STD_X86: ${{ needs.simd-no-std-x86.result }}
@@ -184,35 +310,56 @@ jobs:
           RALLOCATOR_MACOS: ${{ needs.rallocator-macos.result }}
           METABENCH_NATIVE_CONTRACTS: ${{ needs.metabench-native-contracts.result }}
         run: |
-          if [[ "$RELEASE_SCRIPT_TESTS" != "success" ]]; then
-            echo "::error::release-script-tests concluded $RELEASE_SCRIPT_TESTS"
-            exit 1
-          fi
-          if [[ "$SIMD_NO_STD_ARM" != "success" ]]; then
-            echo "::error::simd-no-std-arm concluded $SIMD_NO_STD_ARM"
-            exit 1
-          fi
-          if [[ "$SIMD_NO_STD_X86" != "success" ]]; then
-            echo "::error::simd-no-std-x86 concluded $SIMD_NO_STD_X86"
-            exit 1
-          fi
-          if [[ "$INTERNITY_32_BIT_HANDLES" != "success" ]]; then
-            echo "::error::internity-32-bit-handles concluded $INTERNITY_32_BIT_HANDLES"
-            exit 1
-          fi
-          if [[ "$INTERNITY_NO_STD_SERDE" != "success" ]]; then
-            echo "::error::internity-no-std-serde concluded $INTERNITY_NO_STD_SERDE"
-            exit 1
-          fi
-          if [[ "$FEATURE_REGRESSIONS" != "success" ]]; then
-            echo "::error::feature-regressions concluded $FEATURE_REGRESSIONS"
-            exit 1
-          fi
-          if [[ "$RALLOCATOR_MACOS" != "success" ]]; then
-            echo "::error::rallocator-macos concluded $RALLOCATOR_MACOS"
-            exit 1
-          fi
-          if [[ "$METABENCH_NATIVE_CONTRACTS" != "success" ]]; then
-            echo "::error::metabench-native-contracts concluded $METABENCH_NATIVE_CONTRACTS"
-            exit 1
-          fi
+          . ./scripts/lib/repository-checks.ps1
+          Assert-RepositoryCheckSelector -Name select-linux -Result $env:SELECT_LINUX
+          Assert-RepositoryCheckSelector -Name select-windows -Result $env:SELECT_WINDOWS
+          Assert-RepositoryCheckSelector -Name select-macos -Result $env:SELECT_MACOS
+
+          $jobs = @(
+              @{
+                  Name = 'release-script-tests'
+                  Selected = [bool]::Parse($env:RUN_RELEASE_SCRIPT_TESTS)
+                  Result = $env:RELEASE_SCRIPT_TESTS
+              },
+              @{
+                  Name = 'simd-no-std-arm'
+                  Selected = [bool]::Parse($env:RUN_SIMD_NO_STD_ARM)
+                  Result = $env:SIMD_NO_STD_ARM
+              },
+              @{
+                  Name = 'simd-no-std-x86'
+                  Selected = [bool]::Parse($env:RUN_SIMD_NO_STD_X86)
+                  Result = $env:SIMD_NO_STD_X86
+              },
+              @{
+                  Name = 'internity-32-bit-handles'
+                  Selected = [bool]::Parse($env:RUN_INTERNITY_32_BIT_HANDLES)
+                  Result = $env:INTERNITY_32_BIT_HANDLES
+              },
+              @{
+                  Name = 'internity-no-std-serde'
+                  Selected = [bool]::Parse($env:RUN_INTERNITY_NO_STD_SERDE)
+                  Result = $env:INTERNITY_NO_STD_SERDE
+              },
+              @{
+                  Name = 'feature-regressions'
+                  Selected = [bool]::Parse($env:RUN_FEATURE_REGRESSIONS)
+                  Result = $env:FEATURE_REGRESSIONS
+              },
+              @{
+                  Name = 'rallocator-macos'
+                  Selected = [bool]::Parse($env:RUN_RALLOCATOR_MACOS)
+                  Result = $env:RALLOCATOR_MACOS
+              },
+              @{
+                  Name = 'metabench-native-contracts'
+                  Selected = [bool]::Parse($env:RUN_METABENCH_NATIVE_CONTRACTS)
+                  Result = $env:METABENCH_NATIVE_CONTRACTS
+              }
+          )
+          foreach ($job in $jobs) {
+              Assert-RepositoryCheckJob `
+                  -Name $job.Name `
+                  -Selected $job.Selected `
+                  -Result $job.Result
+          }

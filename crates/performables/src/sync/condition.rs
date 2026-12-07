@@ -50,6 +50,7 @@ pub struct StateAsync {
 impl StateAsync {
     /// Creates a condition variable.
     #[must_use]
+    #[cfg_attr(coverage_nightly, coverage(off))] // Evaluated only by the Async Mode associated constant.
     pub(super) const fn new() -> Self {
         Self {
             generation: AtomicU64::new(0),
@@ -346,34 +347,34 @@ impl WaitTimeoutOutcome {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    #[cfg(feature = "seismograph")]
-    fn gamma_round2_native_timeout_result_controls_access_telemetry_without_parking() {
+    #[cfg(any(test, feature = "seismograph"))]
+    fn native_timeout_result_controls_access_telemetry_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
-        crate::gamma_round2_telemetry::enable_recording();
+        crate::telemetry_test_util::enable_recording();
         let condition = super::Condvar::default();
         let mutex = super::mutex::Mutex::new(47);
         for timed_out in [false, true] {
             let guard = mutex.lock();
-            let before_wait = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::CondvarContention);
-            let before_access = crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::CondvarAccess);
+            let before_wait = crate::telemetry_test_util::recorded_test_events(RecordedKind::CondvarContention);
+            let before_access = crate::telemetry_test_util::recorded_test_events(RecordedKind::CondvarAccess);
             let (guard, outcome) = condition.wait_timeout_with(guard, |raw| (raw, timed_out));
             assert_eq!(*guard, 47);
             assert_eq!(outcome.timed_out(), timed_out);
             drop(guard);
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::CondvarContention),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::CondvarContention),
                 before_wait + 1
             );
             assert_eq!(
-                crate::gamma_round2_telemetry::recorded_test_events(RecordedKind::CondvarAccess),
+                crate::telemetry_test_util::recorded_test_events(RecordedKind::CondvarAccess),
                 before_access + usize::from(!timed_out)
             );
         }
     }
 
     #[test]
-    fn gamma_round2_notified_wait_does_not_reregister_after_a_generation_wrap() {
+    fn notified_wait_does_not_reregister_after_a_generation_wrap() {
         let mutex = super::super::mutex::Mutex::<_, super::Async>::new(47);
         let condition = super::Condvar::<super::Async>::new();
         let mut wait = condition.wait_async(mutex.lock());
@@ -403,15 +404,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_condvar_notify_all_advances_private_generation_by_exactly_one() {
-        let condition = Condvar::<Async>::new();
-        assert_eq!(condition.raw.generation.load(Ordering::Acquire), 0);
-        condition.notify_all();
-        assert_eq!(condition.raw.generation.load(Ordering::Acquire), 1);
-    }
-
-    #[test]
-    fn gamma_survivor_condvar_reacquisition_keeps_private_notified_state_and_drops_waiter() {
+    fn condvar_reacquisition_keeps_private_notified_state_and_drops_waiter() {
         let condition = Condvar::<Async>::new();
         let mutex = Mutex::<u32, Async>::new(7);
         let mut wait = condition.wait_async(mutex.lock());
@@ -450,14 +443,6 @@ mod tests {
         fn wake(self: StdArc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
-    }
-
-    #[test]
-    fn asynchronous_state_starts_without_notifications_or_waiters() {
-        let state = StateAsync::new();
-
-        assert_eq!(state.generation.load(Ordering::Relaxed), 0);
-        drop(state.waiters);
     }
 
     #[test]

@@ -120,11 +120,97 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync"]
 
 [[test]]
 name = "io"
+required-features = ["rt", "macros"]
 path = "tests/io/main.rs"
 
 [[test]]
 name = "panic"
+required-features = ["rt", "macros"]
 path = "tests/panic/main.rs"
+
+[[test]]
+name = "behavior_contracts"
+required-features = ["rt", "macros", "test-util"]
+
+[[test]]
+name = "block_on_spawn"
+required-features = ["rt"]
+
+[[test]]
+name = "blocking_wait_cycles"
+required-features = ["rt"]
+
+[[test]]
+name = "builder_contracts"
+required-features = ["rt"]
+
+[[test]]
+name = "construction"
+required-features = ["rt"]
+
+[[test]]
+name = "join_failures"
+required-features = ["rt", "macros"]
+
+[[test]]
+name = "public_paths"
+required-features = ["rt"]
+
+[[test]]
+name = "public_surface"
+required-features = ["test-util"]
+
+[[test]]
+name = "relocation"
+required-features = ["rt"]
+
+[[test]]
+name = "runtime_contracts"
+required-features = ["rt", "macros", "test-util"]
+
+[[test]]
+name = "runtime_hooks"
+required-features = ["rt"]
+
+[[test]]
+name = "scheduler"
+required-features = ["rt", "macros"]
+
+[[test]]
+name = "scoped_destruction"
+required-features = ["rt"]
+
+[[test]]
+name = "spawning"
+required-features = ["rt", "macros"]
+
+[[test]]
+name = "stop"
+required-features = ["rt"]
+
+[[test]]
+name = "task_monitoring"
+required-features = ["rt"]
+
+[[test]]
+name = "test_macro"
+required-features = ["rt", "macros", "test-util"]
+
+[[test]]
+name = "thread_teardown"
+required-features = ["rt"]
+
+[[test]]
+name = "time"
+required-features = ["rt", "macros"]
+
+[[test]]
+name = "worker_pool"
+required-features = ["rt"]
+
+[[test]]
+name = "worker_wait_guards"
+required-features = ["rt"]
 
 [[bench]]
 name = "arty_scheduling"
@@ -165,6 +251,10 @@ required-features = ["macros"]
 [[example]]
 name = "arty_monitoring"
 required-features = ["macros"]
+
+[[example]]
+name = "arty_worker_pool"
+required-features = ["rt"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

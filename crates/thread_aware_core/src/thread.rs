@@ -200,7 +200,7 @@ impl Owner {
 }
 
 #[cfg(test)]
-mod gamma_round2_tests {
+mod owner_identity_tests {
     use std::panic::catch_unwind;
 
     use super::*;
@@ -215,7 +215,7 @@ mod gamma_round2_tests {
     }
 
     #[test]
-    fn gamma_round2_owner_identity_reserves_exactly_one_counter_value_including_the_last_available_slot() {
+    fn owner_identity_reserves_exactly_one_counter_value_including_the_last_available_slot() {
         let next = AtomicUsize::new(41);
         assert_eq!(Owner::from_counter(&next).id, 41);
         assert_eq!(Owner::from_counter(&next).id, 42);

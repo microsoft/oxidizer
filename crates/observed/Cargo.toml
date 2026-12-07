@@ -61,7 +61,7 @@ tick = { path = "../tick", features = ["test-util", "tokio"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync"] }
 
 [[test]]
-name = "gamma_round2_context"
+name = "context_contracts"
 required-features = ["test-util"]
 
 [[bench]]

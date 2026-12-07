@@ -68,7 +68,7 @@ impl<S: BuildHasher> LocalLexicon<S> {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 impl<S: BuildHasher> crate::ThreadedLexicon<S> {
     /// Deserialize a value, interning its [`Sym`](crate::Sym) fields concurrently.
     ///
@@ -109,11 +109,11 @@ impl<S: BuildHasher> crate::ThreadedLexicon<S> {
 }
 
 #[cfg(test)]
-mod gamma_survivor_tests {
+mod capacity_tests {
     use super::cautious_capacity;
 
     #[test]
-    fn gamma_survivor_zero_sized_capacity_is_bounded_without_dividing_by_zero() {
+    fn zero_sized_capacity_is_bounded_without_dividing_by_zero() {
         assert_eq!(cautious_capacity::<()>(None), 0);
         assert_eq!(cautious_capacity::<()>(Some(7)), 7);
         assert_eq!(cautious_capacity::<()>(Some(usize::MAX)), 1024 * 1024);

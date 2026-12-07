@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
-// CLI behavior remains tested, but interactive presentation is not a required coverage metric.
 #![cfg_attr(coverage_nightly, coverage(off))]
 #![deny(unsafe_code)]
 #![expect(
@@ -10,18 +9,56 @@
     reason = "Display implementations use descriptive formatter names"
 )]
 
-//! The Seismograph CLI shows thread activity, task execution, and memory allocations in your terminal.
-//! For live data, [start a monitor in your application](https://github.com/microsoft/oxidizer/blob/main/crates/seismograph/README.md#live-monitoring)
-//! before running `seismograph monitor`.
-//! To open a saved snapshot, run `seismograph view capture.seismograph`.
+//! Command-line access to Seismograph monitoring and snapshot data.
+//!
+//! The `hotspot` command is available with or without default features.
+//! The default `monitor` feature adds the interactive `monitor` and `view` commands.
+//! Call [`execute`] to run the same parser from another Rust application.
+//!
+//! The `monitor` command opens a live terminal UI. The `view` command opens a
+//! saved snapshot in the same UI.
+//!
+//! The `hotspot` command analyzes a saved snapshot and writes a Markdown report
+//! to standard output. It does not need an interactive terminal:
+//!
+//! ```text
+//! seismograph hotspot capture.seismograph > hotspots.md
+//! seismograph hotspot capture.seismograph --config analyzer.json > hotspots.md
+//! ```
+//!
+//! Each finding gives the observed evidence, its location, and a next step.
+//! A runtime location identifies where the task was spawned, not where it spent CPU time.
+//! The report groups runtime samples from the same spawn site across workers.
+//!
+//! The optional configuration file contains a JSON object. Its keys match the
+//! fields of `seismograph_model::hotspot::Config`. Omitted fields keep their
+//! defaults. Durations use Jiff strings such as `"5ms"`.
+//! Counts and sizes are nonnegative integers. Size fields use bytes, and
+//! percentage fields use whole percentages.
+//! Unknown fields and invalid values produce an error. For example:
+//!
+//! ```json
+//! {
+//!   "contention_events": 25,
+//!   "long_async_poll": "5ms",
+//!   "max_findings": 40
+//! }
+//! ```
 
+#[cfg(test)]
 mod allocation_identities;
+#[cfg(test)]
 mod allocator_sources;
+#[cfg(test)]
 mod allocator_topology;
+#[cfg(test)]
 mod allocator_view;
 mod commands;
+#[cfg(any(test, feature = "monitor"))]
 mod mimalloc_view;
+#[cfg(test)]
 mod snapshot_error;
+#[cfg(any(test, feature = "monitor"))]
 mod snapshot_symbols;
 
 #[cfg(test)]
@@ -35,7 +72,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "seismograph", version, about)]
+#[command(name = "seismograph", version, about, subcommand_required = true)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -44,15 +81,19 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Opens the live application monitor.
+    #[cfg(any(test, feature = "monitor"))]
     Monitor(commands::monitor::VerbArgs),
     /// Opens a saved native snapshot in the read-only interactive viewer.
+    #[cfg(any(test, feature = "monitor"))]
     View(commands::monitor::ViewArgs),
+    /// Writes a Markdown hotspot report for a saved snapshot.
+    Hotspot(commands::hotspot::VerbArgs),
 }
 
 /// Runs the command-line interface with explicit process arguments.
 ///
-/// The first argument names the executable. Commands use the host terminal
-/// and filesystem. Errors are printed with the same format as the executable.
+/// The first argument names the executable. Commands use the filesystem.
+/// Interactive commands also use the host terminal.
 #[must_use]
 pub fn execute(args: Vec<OsString>) -> ExitCode {
     let program = program_name(&args).to_owned();
@@ -61,12 +102,10 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
         Err(error) => {
             let code = error.exit_code();
             let _ = error.print();
-            // clap returns 0 or 2, so the conversion fallback cannot be selected.
-            // #[gamma::skip(fallback.unwrap_or_to_default, literal.int_decrement, literal.int_increment)]
             return ExitCode::from(u8::try_from(code).unwrap_or(1));
         }
     };
-    ExitCode::from(exit_code(run(cli, commands::monitor::verb, commands::monitor::view), &program))
+    ExitCode::from(exit_code(run(cli), &program))
 }
 
 fn program_name(args: &[OsString]) -> &str {
@@ -86,97 +125,65 @@ fn exit_code(result: Result<(), Box<dyn std::error::Error>>, program: &str) -> u
     }
 }
 
-fn run(
-    cli: Cli,
-    run_monitor: impl FnOnce(commands::monitor::VerbArgs) -> Result<(), commands::monitor::Error>,
-    run_view: impl FnOnce(commands::monitor::ViewArgs) -> Result<(), commands::monitor::Error>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
-        Command::Monitor(args) => run_monitor(args).map_err(Into::into),
-        Command::View(args) => run_view(args).map_err(Into::into),
+        #[cfg(any(test, feature = "monitor"))]
+        Command::Monitor(args) => commands::monitor::verb(args).map_err(Into::into),
+        #[cfg(any(test, feature = "monitor"))]
+        Command::View(args) => commands::monitor::view(args).map_err(Into::into),
+        Command::Hotspot(args) => commands::hotspot::verb(args),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command, run};
+    use clap::Parser as _;
+
+    use super::Cli;
 
     #[test]
     fn diagnostics_use_the_executable_stem_not_a_command_argument() {
         let executable = std::path::Path::new("tools").join("renamed.exe").into_os_string();
-        let args = [executable, "view".into(), "capture.seismograph".into()];
+        let args = [executable, "unknown".into()];
 
         assert_eq!(super::program_name(&args), "renamed");
         assert_eq!(super::program_name(&[]), "seismograph");
     }
 
     #[test]
-    fn removed_html_export_is_not_a_command() {
-        use clap::Parser;
+    fn informational_and_invalid_invocations_use_standard_parser_results() {
+        use clap::error::ErrorKind;
 
-        let error = Cli::try_parse_from(["seismograph", "snapshot", "html", "capture.seismograph"])
-            .err()
-            .unwrap();
-
-        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
-    }
-
-    #[test]
-    fn help_version_and_unknown_commands_use_standard_parser_results() {
-        use clap::Parser;
-
-        for (argument, expected) in [
-            ("--help", clap::error::ErrorKind::DisplayHelp),
-            ("--version", clap::error::ErrorKind::DisplayVersion),
-            ("unknown", clap::error::ErrorKind::InvalidSubcommand),
+        for (args, expected) in [
+            (&["--help"][..], ErrorKind::DisplayHelp),
+            (&["--version"][..], ErrorKind::DisplayVersion),
+            (&["unknown"][..], ErrorKind::InvalidSubcommand),
+            (&["view"][..], ErrorKind::MissingRequiredArgument),
+            (&["hotspot"][..], ErrorKind::MissingRequiredArgument),
+            (&["hotspot", "capture.seismograph", "--config"][..], ErrorKind::InvalidValue),
         ] {
-            let error = Cli::try_parse_from(["seismograph", argument]).err().unwrap();
-            assert_eq!(error.kind(), expected);
+            let error = Cli::try_parse_from(std::iter::once("seismograph").chain(args.iter().copied()))
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), expected, "{args:?}");
         }
     }
 
     #[test]
-    #[cfg_attr(coverage_nightly, coverage(off))] // Wrong-command panic callbacks are test-only failure paths.
-    fn monitor_command_dispatches_and_propagates_failures() {
-        let result = run(
-            Cli {
-                command: Command::Monitor(crate::commands::monitor::VerbArgs { terminal_error: None }),
-            },
-            |_| Ok(()),
-            |_| panic!("monitor must not dispatch view"),
-        );
-        assert_eq!(super::exit_code(result, "seismograph"), 0);
+    fn hotspot_accepts_a_snapshot_path_and_an_optional_configuration_path() {
+        let cli = Cli::try_parse_from([
+            "seismograph",
+            "hotspot",
+            "capture with spaces.seismograph",
+            "--config",
+            "analyzer.json",
+        ])
+        .unwrap();
+        let super::Command::Hotspot(args) = cli.command else {
+            panic!("expected hotspot command");
+        };
 
-        let error = run(
-            Cli {
-                command: Command::Monitor(crate::commands::monitor::VerbArgs { terminal_error: None }),
-            },
-            |_| Err(crate::commands::monitor::Error::UnexpectedResponse),
-            |_| panic!("monitor must not dispatch view"),
-        )
-        .unwrap_err();
-        assert_eq!(error.to_string(), "monitor returned an unexpected response");
-    }
-
-    #[test]
-    #[cfg_attr(coverage_nightly, coverage(off))] // Wrong-command panic callbacks are test-only failure paths.
-    fn view_parses_and_dispatches_a_required_path_with_spaces() {
-        use clap::Parser;
-        let path = r"C:\capture files\blob.seismograph";
-        let cli = Cli::try_parse_from(["seismograph", "view", path]).unwrap();
-        let error = run(
-            cli,
-            |_| panic!("view must not dispatch monitor"),
-            |args| {
-                assert_eq!(args.snapshot_file, std::path::PathBuf::from(path));
-                Err(crate::commands::monitor::Error::UnexpectedResponse)
-            },
-        )
-        .unwrap_err();
-        assert_eq!(super::exit_code(Err(error), "seismograph"), 2);
-        assert_eq!(
-            Cli::try_parse_from(["seismograph", "view"]).err().unwrap().kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
+        assert_eq!(args.snapshot_file, std::path::Path::new("capture with spaces.seismograph"));
+        assert_eq!(args.config.as_deref(), Some(std::path::Path::new("analyzer.json")));
     }
 }

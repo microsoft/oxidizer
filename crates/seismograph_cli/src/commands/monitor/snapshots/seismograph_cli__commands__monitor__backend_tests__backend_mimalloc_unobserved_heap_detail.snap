@@ -1,0 +1,65 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/backend_tests.rs
+expression: "render(&app, 180, 60)"
+---
+180x60
+┌ backend-fixture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Mimalloc state · b switches backend when both exist ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Mimalloc · session 7 · round 5 · capture 100 ns · publication enabled                                                                                                             │
+│Heap owners: 10 / 12 · inventory PARTIAL / bounded, truncated · active 8 · exited 2                                                                                               │
+│Contributed this round 1 · busy 2 · unobserved 2 · unavailable 1                                                                                                                  │
+│Arena scan: 2 arenas · PARTIAL / bounded, truncated · OS reservation 10240 B (arenas + direct OS, metadata already included)                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Mimalloc ────────────────────┐┌ Classes ─────────────┐┌ Heap #12 · class 0 · F1 ─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Global backend              ││› Class  0 · UNKNOWN  ││Heap #12 · active · UNOBSERVED · unknown / unobserved                                                                     │
+│  Heap #11 · active · publishe││  Class  1 · UNKNOWN  ││The owner did not publish readable state. State is UNOBSERVED, not measured zero.                                         │
+│› Heap #12 · active · UNOBSERV││  Class  2 · UNKNOWN  ││Pages, block capacity, used blocks and free lists are UNKNOWN, not zero.                                                  │
+│  Heap #13 · active · UNAVAILA││  Class  3 · UNKNOWN  ││                                                                                                                          │
+│  Heap #14 · active · BUSY · u││  Class  4 · UNKNOWN  ││                                                                                                                          │
+│  Heap #15 · active · BUSY · o││  Class  5 · UNKNOWN  ││                                                                                                                          │
+│  Heap #16 · exited · publishe││  Class  6 · UNKNOWN  ││                                                                                                                          │
+│  Heap #17 · active · publishe││  Class  7 · UNKNOWN  ││                                                                                                                          │
+│  Heap #18 · active · publishe││  Class  8 · UNKNOWN  ││                                                                                                                          │
+│  Heap #19 · active · publishe││  Class  9 · UNKNOWN  ││                                                                                                                          │
+│  Heap #20 · exited · UNOBSERV││  Class 10 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 11 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 12 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 13 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 14 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 15 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 16 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 17 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 18 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 19 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 20 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 21 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 22 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 23 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 24 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 25 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 26 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 27 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 28 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 29 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 30 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 31 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 32 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 33 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 34 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 35 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 36 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 37 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 38 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 39 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 40 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 41 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 42 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 43 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 44 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 45 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 46 · UNKNOWN  ││                                                                                                                          │
+│                              ││  Class 47 · UNKNOWN  ││                                                                                                                          │
+└──────────────────────────────┘└──────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

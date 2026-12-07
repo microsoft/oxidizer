@@ -115,7 +115,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// Free byte count between the bump cursor and the payload end.
     /// Stats helper; empty-mutator sentinels saturate to 0. Reported as `u32`
     /// because chunk capacity is far below `u32::MAX`.
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[inline]
     pub(crate) fn wasted_tail_for_stats(&self) -> u32 {
         let top = self.end.get().as_ptr() as usize;
@@ -534,7 +534,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     /// DST form of [`Self::try_alloc_arc_value`]. The caller writes metadata
     /// before the returned value pointer and initializes the payload.
     #[inline]
-    #[cfg(feature = "dst")]
+    #[cfg(any(test, feature = "dst"))]
     pub(crate) fn try_alloc_arc_dst<S: super::thin_dst::Strong>(
         &self,
         payload_bytes: usize,
@@ -670,7 +670,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
     #[inline]
     pub(crate) fn forget_into_chunk(self) -> Option<NonNull<Chunk<A>>> {
         let chunk = self.chunk;
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         if let Some(chunk) = chunk {
             // SAFETY: chunk is live; the mutator still holds its +1
             // (ownership transfers to the caller via `mem::forget` below).
@@ -693,7 +693,7 @@ impl<A: Allocator + Clone> ChunkMutator<A> {
         let Some(chunk) = self.chunk else {
             return;
         };
-        #[cfg(feature = "stats")]
+        #[cfg(any(test, feature = "stats"))]
         {
             // SAFETY: the mutator still owns its +1 and the chunk is live.
             unsafe { Chunk::<A>::record_retire(chunk, self.wasted_tail_for_stats()) };
@@ -716,7 +716,7 @@ impl<A: Allocator + Clone> Drop for ChunkMutator<A> {
         };
         // SAFETY: chunk is live; we hold one refcount ticket.
         unsafe {
-            #[cfg(feature = "stats")]
+            #[cfg(any(test, feature = "stats"))]
             {
                 // Record wasted tail before `dec_ref`; release may happen
                 // immediately and subtract the stashed value.
@@ -765,7 +765,7 @@ fn align_up(value: usize, align: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn gamma_round2_prefixed_byte_slice_preserves_an_odd_cursor_without_padding() {
+    fn prefixed_byte_slice_preserves_an_odd_cursor_without_padding() {
         let arena = crate::Arena::builder().with_capacity(1024).build();
         let _ = arena.alloc(0_u8);
         let mutator = arena.current();
@@ -780,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_round2_nonlocal_freezable_tickets_reserve_exact_payload_and_prefix_bytes() {
+    fn nonlocal_freezable_tickets_reserve_exact_payload_and_prefix_bytes() {
         let arena = crate::Arena::builder().with_capacity(1024).build();
         let _ = arena.alloc(0_u8);
         let mutator = arena.current();
@@ -799,9 +799,9 @@ mod tests {
         assert!(empty.try_alloc_prefixed_slice_payload::<u8>(usize::MAX).is_none());
     }
 
-    #[cfg(feature = "dst")]
+    #[cfg(any(test, feature = "dst"))]
     #[test]
-    fn gamma_round2_dst_reservations_and_growth_rejection_preserve_the_exact_cursor() {
+    fn dst_reservations_and_growth_rejection_preserve_the_exact_cursor() {
         use crate::internal::thin_dst::AtomicStrong;
 
         let arena = crate::Arena::builder().with_capacity(1024).build();
@@ -827,7 +827,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamma_survivor_mutator_exact_cursor_probe_and_reclaim() {
+    fn mutator_exact_cursor_probe_and_reclaim() {
         let empty = empty_mutator();
         assert_eq!(empty.bump.get().as_ptr() as usize, 2);
         assert_eq!(empty.end.get().as_ptr() as usize, 1);
@@ -881,7 +881,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_mutator_alignment_independent_integer_oracle() {
+    fn mutator_alignment_independent_integer_oracle() {
         for align in [1_usize, 2, 4, 8, 16, 256, 4096] {
             for value in [0_usize, 1, align - 1, align, align + 1, usize::MAX - align, usize::MAX] {
                 let rounded = (value as u128).div_ceil(align as u128) * (align as u128);
@@ -895,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_mutator_prefixed_slice_tickets_and_local_markers() {
+    fn mutator_prefixed_slice_tickets_and_local_markers() {
         use crate::internal::thin_dst::AtomicStrong;
 
         fn check_prefix<T, A: Allocator + Clone>(mutator: &ChunkMutator<A>) {
@@ -995,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_survivor_mutator_exact_strong_prefix_and_overflow() {
+    fn mutator_exact_strong_prefix_and_overflow() {
         use crate::internal::thin_dst::{AtomicStrong, LocalStrong};
 
         let arena = crate::Arena::builder().with_capacity(1024).build();
@@ -1040,9 +1040,9 @@ mod tests {
         assert_eq!(mutator.bump.get(), before);
     }
 
-    #[cfg(feature = "stats")]
+    #[cfg(any(test, feature = "stats"))]
     #[test]
-    fn gamma_survivor_mutator_wasted_tail_saturates_without_dereferencing_sentinels() {
+    fn mutator_wasted_tail_saturates_without_dereferencing_sentinels() {
         let empty = empty_mutator();
         assert_eq!(empty.wasted_tail_for_stats(), 0);
         if let Ok(end) = usize::try_from(u64::from(u32::MAX) + 9) {

@@ -18,9 +18,8 @@ use std::task::{Context as PollContext, Poll, Waker};
 use std::thread;
 use std::time::Duration;
 
-use arty::runtime::Runtime;
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::policy::{BlockingPoolPolicy, WorkersPolicy};
+use arty::runtime::{Runtime, ThreadPool};
 #[cfg(all(feature = "macros", feature = "test-util"))]
 use arty::task::Context;
 use arty::task::JoinError;
@@ -35,8 +34,7 @@ use tick::FutureExt;
 #[cfg(test)]
 fn runtime(workers: usize) -> Runtime {
     Runtime::builder()
-        .workers(WorkersPolicy::exactly(workers))
-        .blocking_pool(BlockingPoolPolicy::shared().max(1))
+        .thread_pool(ThreadPool::new().async_workers(workers).max_blocking_threads(1))
         .build()
         .unwrap()
 }
@@ -322,8 +320,7 @@ fn factory_and_poll_panics_return_errors_and_preserve_runtime_usability() {
         panic_any(Payload(1))
     }
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(1))
-        .blocking_pool(BlockingPoolPolicy::shared().max(1))
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(1))
         .on(TaskPanic::ignore())
         .build()
         .unwrap();
@@ -369,25 +366,22 @@ fn scoped_borrowed_storage_is_destroyed_before_success_or_error() {
 
 #[test]
 fn dropping_a_runtime_on_a_blocking_worker_panics() {
-    for policy in [BlockingPoolPolicy::per_worker(), BlockingPoolPolicy::shared().max(1)] {
-        let runtime = Runtime::builder()
-            .workers(WorkersPolicy::exactly(1))
-            .blocking_pool(policy)
-            .build()
-            .unwrap();
-        let scheduler = runtime
-            .scheduler()
-            .spawn_anywhere((), |cx, ()| async move { cx.scheduler().clone() })
-            .join()
-            .unwrap();
-        let error = scheduler.spawn_blocking(move || drop(runtime)).join().unwrap_err();
-        assert!(error.is_panic());
-    }
+    let runtime = Runtime::builder()
+        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(1))
+        .build()
+        .unwrap();
+    let scheduler = runtime
+        .scheduler()
+        .spawn_anywhere((), |cx, ()| async move { cx.scheduler().clone() })
+        .join()
+        .unwrap();
+    let error = scheduler.spawn_blocking(move || drop(runtime)).join().unwrap_err();
+    assert!(error.is_panic());
 }
 
 #[test]
 fn repeated_stop_requests_do_not_break_shutdown() {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let control = support::runtime_control(&runtime);
     control.shutdown();
     control.shutdown();

@@ -27,6 +27,31 @@ fn empty_observation_defaults_and_freshness_labels_preserve_unknown_state() {
 }
 
 #[test]
+fn observation_sources_have_display_labels() {
+    assert_eq!(
+        [
+            ObservationSource::Unobserved,
+            ObservationSource::Published,
+            ObservationSource::IdleInspection,
+            ObservationSource::Busy,
+            ObservationSource::Unavailable,
+        ]
+        .map(ObservationSource::label),
+        ["Unobserved", "Published", "Idle inspection", "Busy", "Unavailable"]
+    );
+    assert_eq!(
+        [
+            seismograph_rallocator::mimalloc::ObservationSource::Unobserved,
+            seismograph_rallocator::mimalloc::ObservationSource::Published,
+            seismograph_rallocator::mimalloc::ObservationSource::Busy,
+            seismograph_rallocator::mimalloc::ObservationSource::Unavailable,
+        ]
+        .map(seismograph_rallocator::mimalloc::ObservationSource::label),
+        ["Unobserved", "Published", "Busy", "Unavailable"]
+    );
+}
+
+#[test]
 fn inventory_validation_rejects_zero_ids_missing_observations_and_oversized_rows() {
     let mut snapshot = Snapshot {
         owner_count: 1,
@@ -193,7 +218,7 @@ fn fixture() -> Snapshot {
 }
 
 #[test]
-fn gamma_survivor_codec_rejects_invalid_borrowed_inventory_before_writing() {
+fn codec_rejects_invalid_borrowed_inventory_before_writing() {
     let snapshot = Snapshot {
         owner_count: 1,
         owners_complete: true,
@@ -207,7 +232,7 @@ fn gamma_survivor_codec_rejects_invalid_borrowed_inventory_before_writing() {
 }
 
 #[test]
-fn gamma_survivor_codec_display_propagates_formatter_failure() {
+fn codec_display_propagates_formatter_failure() {
     use std::fmt::Write as _;
     struct Reject;
     impl std::fmt::Write for Reject {
@@ -220,7 +245,7 @@ fn gamma_survivor_codec_display_propagates_formatter_failure() {
 }
 
 #[test]
-fn gamma_survivor_codec_overwrites_poison_and_preserves_borrowed_fields() {
+fn codec_overwrites_poison_and_preserves_borrowed_fields() {
     let snapshot = fixture();
     let length = encoded_len(&snapshot).unwrap();
     assert_eq!(length, 12122);
@@ -248,7 +273,7 @@ fn gamma_survivor_codec_overwrites_poison_and_preserves_borrowed_fields() {
 }
 
 #[test]
-fn gamma_survivor_duplicate_validation_crosses_stack_chunk_boundary() {
+fn duplicate_validation_crosses_stack_chunk_boundary() {
     let mut snapshot = Snapshot {
         owner_count: 1025,
         owners_complete: true,
@@ -272,7 +297,7 @@ fn gamma_survivor_duplicate_validation_crosses_stack_chunk_boundary() {
 }
 
 #[test]
-fn gamma_survivor_codec_errors_have_exact_context() {
+fn codec_errors_have_exact_context() {
     let good = bytes(&fixture());
     for (kind, message) in [
         (ErrorKind::InvalidMagic, "the magic bytes are invalid"),
@@ -302,7 +327,7 @@ fn gamma_survivor_codec_errors_have_exact_context() {
 }
 
 #[test]
-fn gamma_survivor_freshness_compares_zero_and_historical_sessions() {
+fn freshness_compares_zero_and_historical_sessions() {
     let mut snapshot = Snapshot {
         session_id: 0,
         round: 11,

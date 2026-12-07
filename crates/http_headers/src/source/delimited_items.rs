@@ -223,7 +223,7 @@ impl<'a> Iterator for DelimitedItems<'a> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    fn gamma_round2_delimited_budget_error_terminates_without_a_second_item() {
+    fn delimited_budget_error_terminates_without_a_second_item() {
         let lines = crate::source::FieldLines::single(&crate::FieldName::Vary, b"a,b");
         let mut items = super::DelimitedItems::new(&lines, b',');
         items.item_count = super::MAX_CUSTOM_LIST_ITEMS;
@@ -272,7 +272,7 @@ mod tests {
         let borrowed: Vec<_> = bytes.into_iter().map(FieldValueRef::new).collect();
         assert_validated_iteration_matches_checked(&FieldLines::from_borrowed(&FieldName::Accept, &borrowed).unwrap());
 
-        #[cfg(feature = "http")]
+        #[cfg(any(test, feature = "http"))]
         {
             let mut map = http::HeaderMap::new();
             for line in bytes {

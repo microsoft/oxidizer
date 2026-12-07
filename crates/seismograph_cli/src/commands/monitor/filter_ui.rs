@@ -25,12 +25,10 @@ pub(super) struct Filters {
     pending: Option<FilterSpec>,
     queued: bool,
     receiver: Option<Receiver<FilterCompletion>>,
-    generation: u64,
     started_at: Option<Instant>,
 }
 
 struct FilterCompletion {
-    generation: u64,
     index: Arc<FilterIndex>,
     spec: FilterSpec,
     snapshot: Box<CapturedSnapshot>,
@@ -52,7 +50,7 @@ impl FilterPopup {
             includes: spec.includes().to_owned(),
             excludes: spec.excludes().to_owned(),
             show_unknown: spec.show_unknown(),
-            runtime_stack: spec.runtime_stack,
+            runtime_stack: spec.runtime_stack().clone(),
             selected: 0,
             error: None,
         }
@@ -66,7 +64,7 @@ impl FilterPopup {
                 if self.selected == 2 {
                     self.show_unknown = !self.show_unknown;
                 } else {
-                    self.runtime_stack = match self.runtime_stack {
+                    self.runtime_stack = match &self.runtime_stack {
                         RuntimeStackMode::Event => RuntimeStackMode::Spawn,
                         RuntimeStackMode::Spawn => RuntimeStackMode::Event,
                     };
@@ -93,14 +91,22 @@ impl FilterPopup {
     }
 
     fn parse(&self) -> Result<FilterSpec, super::filter::FilterParseError> {
-        FilterSpec::parse(&self.includes, &self.excludes, self.show_unknown, self.runtime_stack)
+        FilterSpec::parse(&self.includes, &self.excludes, self.show_unknown, self.runtime_stack.clone())
     }
 }
 
 impl Filters {
+    pub(super) const fn is_running(&self) -> bool {
+        self.started_at.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_running(&mut self, started_at: Instant) {
+        self.started_at = Some(started_at);
+    }
+
     /// Cancel publication, but retain the worker slot until its CPU work finishes.
     pub(super) fn invalidate(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
         self.pending = None;
         self.queued = false;
     }
@@ -111,7 +117,6 @@ impl Filters {
             .as_ref()
             .ok_or("This snapshot has no filter index; capture a new snapshot or reopen the native file.")?;
         if self.receiver.is_some() {
-            self.generation = self.generation.wrapping_add(1);
             self.pending = Some(spec);
             self.queued = true;
             return Ok(());
@@ -120,9 +125,9 @@ impl Filters {
         let captured_at = capture.captured_at;
         let captured_instant = capture.captured_instant;
         let heap_error = capture.heap_error.clone();
-        let generation = self.generation.wrapping_add(1);
         let worker_spec = spec.clone();
         let (sender, receiver) = unbounded();
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
         thread::Builder::new()
             .name("seismograph-filter".into())
             .spawn(move || {
@@ -131,7 +136,6 @@ impl Filters {
                 snapshot.captured_instant = captured_instant;
                 snapshot.heap_error = heap_error;
                 let completion = FilterCompletion {
-                    generation,
                     index,
                     spec: worker_spec,
                     snapshot,
@@ -140,7 +144,6 @@ impl Filters {
                 let _receiver_closed = sender.send(completion);
             })
             .map_err(|error| format!("Failed to start filter worker: {error}"))?;
-        self.generation = generation;
         self.pending = Some(spec);
         self.receiver = Some(receiver);
         self.started_at = Some(now);
@@ -235,14 +238,16 @@ impl App {
         }
     }
 
-    pub(super) fn poll_filter(&mut self) {
+    pub(super) fn poll_filter(&mut self) -> bool {
         let Some(result) = self.filters.poll() else {
-            return;
+            return false;
         };
         let pending = self.filters.pending.take();
         let queued = std::mem::take(&mut self.filters.queued);
         match result {
-            Ok(completion) => self.finish_filter(completion),
+            // Only a request that was neither canceled nor replaced can publish its result.
+            Ok(completion) if !queued && pending.is_some() => self.finish_filter(completion),
+            Ok(_) => {}
             Err(error) => self.status = error,
         }
         if queued
@@ -251,6 +256,7 @@ impl App {
         {
             self.status = error;
         }
+        true
     }
 
     fn finish_filter(&mut self, completion: FilterCompletion) {
@@ -258,11 +264,10 @@ impl App {
             Screen::Connected { snapshot, .. } | Screen::Offline { snapshot, .. } => snapshot,
             Screen::Browse => return,
         };
-        if completion.generation != self.filters.generation
-            || !snapshot
-                .as_ref()
-                .and_then(|capture| capture.filter_index.as_ref())
-                .is_some_and(|index| Arc::ptr_eq(index, &completion.index))
+        if !snapshot
+            .as_ref()
+            .and_then(|capture| capture.filter_index.as_ref())
+            .is_some_and(|index| Arc::ptr_eq(index, &completion.index))
         {
             return;
         }
@@ -292,6 +297,7 @@ impl App {
     }
 
     pub(super) fn draw_filter_banner(&self, frame: &mut ratatui::Frame<'_>, area: Rect) {
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "The early return avoids building text; a zero-height area cannot display it.")]
         if area.height == 0 {
             return;
         }
@@ -302,22 +308,22 @@ impl App {
                 " {state}... {:.1}s - current view remains available",
                 self.io.instant().saturating_duration_since(start).as_secs_f64()
             )));
-        } else if self.filter_capture().is_some_and(|capture| capture.filter_summary.active) {
+        } else if self.filter_capture().is_some_and(|capture| capture.model().selection().active) {
             lines.push(Line::from(" Stack filters active (F to edit)"));
         } else {
             lines.push(Line::from(" Stack filter rules retained - current view is unfiltered (F to retry)"));
         }
         if let Some(capture) = self.filter_capture() {
-            let summary = capture.filter_summary;
-            let count = |name, counts: super::filter_index::FilterCounts| {
-                format!("{name} {}/{} (unknown {})", counts.shown, counts.total, counts.unknown)
+            let summary = capture.model().selection();
+            let count = |name, counts: &seismograph_model::filter::SelectionCounts| {
+                format!("{name} {}/{} (unknown {})", counts.selected, counts.reported, counts.unknown)
             };
             lines.push(Line::from(format!(
                 " {} | {}",
-                count("Events", summary.events),
-                count("Allocations", summary.allocations)
+                count("Events", &summary.events),
+                count("Allocations", &summary.allocations)
             )));
-            lines.push(Line::from(format!(" {}", count("Tasks", summary.tasks))));
+            lines.push(Line::from(format!(" {}", count("Tasks", &summary.tasks))));
         } else {
             lines.push(Line::from(" Waiting for an indexed snapshot."));
             lines.push(Line::default());
@@ -365,14 +371,7 @@ impl App {
             ("Include", popup.includes.clone()),
             ("Exclude", popup.excludes.clone()),
             ("Unknown stacks", if popup.show_unknown { "show" } else { "hide" }.into()),
-            (
-                "Runtime stack",
-                match popup.runtime_stack {
-                    RuntimeStackMode::Event => "event stack (left/right to change)",
-                    RuntimeStackMode::Spawn => "spawn provenance (left/right to change)",
-                }
-                .into(),
-            ),
+            ("Runtime stack", format!("{} (left/right to change)", popup.runtime_stack.label())),
         ];
         for (index, (label, value)) in rows.into_iter().enumerate() {
             let y = fields.y.saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
@@ -423,25 +422,34 @@ fn visible_tail(value: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::time::{Duration, SystemTime};
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+    use seismograph::recorder::thread::ThreadId;
+    use seismograph::snapshot::DecodedSnapshot;
+    use seismograph_protocol::message::RecordingConfiguration;
+    use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor};
+    use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
+
+    use super::super::app::MonitorTab;
+    use super::super::test_ui::buffer_text;
+    use super::*;
+
     #[test]
-    fn gamma_survivor_filter_popup_width_is_exactly_one_hundred_columns() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
+    fn filter_popup_width_is_exactly_one_hundred_columns() {
         let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
-        let mut app = super::App::with_io(io);
-        app.filters.popup = Some(super::FilterPopup::new(&super::FilterSpec::default()));
+        let mut app = App::with_io(io);
+        app.filters.popup = Some(FilterPopup::new(&FilterSpec::default()));
         let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
         terminal.draw(|frame| app.draw_filter_popup(frame)).unwrap();
-        let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(10, 4)].symbol(), "┌");
-        assert_eq!(buffer[(109, 4)].symbol(), "┐");
-        assert_eq!(buffer[(9, 4)].symbol(), " ");
-        assert_eq!(buffer[(110, 4)].symbol(), " ");
+        insta::assert_snapshot!("filter_popup_default", buffer_text(&terminal));
     }
 
     #[test]
-    fn gamma_survivor_popup_editing_respects_field_boundaries_and_clears_errors() {
-        use super::{FilterPopup, FilterSpec, KeyCode, RuntimeStackMode};
+    fn popup_editing_respects_field_boundaries_and_clears_errors() {
         let mut popup = FilterPopup::new(&FilterSpec::default());
         popup.error = Some("bad rule".into());
         popup.edit(KeyCode::Char('a'));
@@ -485,19 +493,6 @@ mod tests {
         popup.edit(KeyCode::BackTab);
         assert_eq!(popup.selected, 3);
     }
-
-    use std::collections::HashSet;
-    use std::time::{Duration, SystemTime};
-
-    use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
-    use seismograph::recorder::thread::ThreadId;
-    use seismograph::snapshot::DecodedSnapshot;
-    use seismograph_protocol::message::RecordingConfiguration;
-    use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor};
-    use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
-
-    use super::super::app::MonitorTab;
-    use super::*;
 
     fn capture() -> Box<CapturedSnapshot> {
         let events = (1..=2)
@@ -550,11 +545,13 @@ mod tests {
 
     fn wait_for_filter(app: &mut App) {
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut completion_reported = false;
         while app.filters.receiver.is_some() {
             assert!(Instant::now() < deadline, "filter worker did not complete");
-            app.poll_filter();
+            completion_reported |= app.poll_filter();
             thread::yield_now();
         }
+        assert!(completion_reported);
     }
 
     fn include_app() -> FilterSpec {
@@ -615,13 +612,11 @@ mod tests {
     #[test]
     fn applying_filter_resets_panel_positions_but_preserves_display_options() {
         use super::super::app::{
-            CacheFocus, GroupHistogram, HeapFocus, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus,
-            TaskEventsFocus, ThreadFocus,
+            CacheFocus, GroupHistogram, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus, ThreadFocus,
         };
         use super::super::data::AllocationStackFilter;
 
         let mut app = offline();
-        app.heap_view.stack_filter = AllocationStackFilter::All;
         app.allocation_view.descending = false;
         app.allocation_view.stack_filter = AllocationStackFilter::All;
         app.primitive_view.descending = false;
@@ -638,10 +633,6 @@ mod tests {
             app.io_view,
             app.cache_view,
         );
-        app.heap_view.focus = HeapFocus::Hotspots;
-        app.heap_view.bucket_selected = 4;
-        app.heap_view.hotspot_selected = 3;
-        app.heap_view.stack_scroll = 2;
         app.allocation_view.selected = 4;
         app.allocation_view.stack_scroll = 2;
         app.primitive_view.focus = PrimitiveFocus::Hotspots;
@@ -664,8 +655,6 @@ mod tests {
         app.runtime_view.task_selected = 3;
         app.runtime_view.task_selected_explicitly = true;
         app.runtime_view.activity_scroll = 2;
-        app.runtime_view.events.focus = TaskEventsFocus::Occurrences;
-        app.runtime_view.events.operation_selected = 4;
         app.runtime_view.events.event_selected = 3;
         app.runtime_view.events.stack_scroll = 2;
         app.runtime_view.events.stack_horizontal_scroll = 1;
@@ -719,6 +708,14 @@ mod tests {
     }
 
     #[test]
+    fn animated_status_tracks_filter_workers_without_a_capture() {
+        let mut app = App::new();
+        app.filters.started_at = Some(app.io.instant());
+
+        assert!(app.has_animated_status());
+    }
+
+    #[test]
     fn no_snapshot_is_an_actionable_error() {
         let mut app = App::offline("example.seismograph".into());
         app.open_filter_popup();
@@ -751,15 +748,18 @@ mod tests {
 
     #[test]
     fn missing_index_errors_propagate_through_popup_snapshot_and_queue_paths() {
+        let expected = "This snapshot has no filter index; capture a new snapshot or reopen the native file.";
         let mut app = offline();
         offline_snapshot_mut(&mut app).as_mut().unwrap().filter_index = None;
         app.filters.popup = Some(FilterPopup::new(&include_app()));
         app.handle_filter_key(KeyCode::Enter);
-        assert!(app.filters.popup.as_ref().unwrap().error.is_some());
+        assert_eq!(app.filters.popup.as_ref().unwrap().error.as_deref(), Some(expected));
+        assert_eq!(app.status, expected);
 
         app.filters.applied = include_app();
+        app.status.clear();
         app.filter_snapshot_arrived();
-        assert!(app.status.contains("no filter index"));
+        assert_eq!(app.status, expected);
 
         let (sender, receiver) = unbounded::<FilterCompletion>();
         drop(sender);
@@ -768,7 +768,7 @@ mod tests {
         app.filters.queued = true;
         app.filters.pending = Some(include_app());
         app.poll_filter();
-        assert!(app.status.contains("no filter index"));
+        assert_eq!(app.status, expected);
     }
 
     #[test]
@@ -776,11 +776,11 @@ mod tests {
         let mut app = offline();
         let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
         let completion = FilterCompletion {
-            generation: app.filters.generation,
             snapshot: index.render(&include_app()),
             index,
             spec: include_app(),
         };
+        app.filters.started_at = Some(app.io.instant());
         app.screen = Screen::Browse;
 
         app.finish_filter(completion);
@@ -795,9 +795,12 @@ mod tests {
         let original_index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
         assert!(!app.handle_key(KeyCode::Char('F')));
         assert!(!app.handle_key(KeyCode::Char('q')));
-        assert_eq!(app.filters.popup.as_ref().unwrap().includes, "q");
         assert!(!app.handle_key(KeyCode::Enter));
-        assert!(app.filters.popup.as_ref().unwrap().error.is_some());
+        let mut terminal = Terminal::new(TestBackend::new(120, 25)).unwrap();
+        terminal.draw(|frame| app.draw_filter_popup(frame)).unwrap();
+        insta::assert_snapshot!("filter_popup_invalid_rule_error", buffer_text(&terminal));
+        // This is the first visible character of the validation error.
+        assert_eq!(terminal.backend().buffer()[(11, 14)].style().fg, Some(Color::Red));
         assert!(!app.handle_key(KeyCode::Esc));
         assert!(app.filters.popup.is_none());
         assert_eq!(app.filters.applied, FilterSpec::default());
@@ -811,6 +814,7 @@ mod tests {
     #[test]
     fn offline_apply_reset_preserves_capture_times_and_draft_text() {
         let mut app = offline();
+        offline_snapshot_mut(&mut app).as_mut().unwrap().heap_error = Some("Allocator data is unavailable.".into());
         let original = app.filter_capture().unwrap();
         let times = (original.captured_at, original.captured_instant);
         app.handle_key(KeyCode::Char('F'));
@@ -819,10 +823,13 @@ mod tests {
         }
         app.handle_key(KeyCode::Enter);
         assert!(app.filters.popup.is_none());
+        assert_eq!(app.status, "Filtering snapshot in background; current view remains available.");
+        assert_eq!(app.filter_banner_height(), 4);
         wait_for_filter(&mut app);
         let filtered = app.filter_capture().unwrap();
-        assert_eq!(filtered.filter_summary.events.shown, 1);
+        assert_eq!(filtered.model().selection().events.selected, 1);
         assert_eq!((filtered.captured_at, filtered.captured_instant), times);
+        assert_eq!(filtered.heap_error.as_deref(), Some("Allocator data is unavailable."));
         app.handle_key(KeyCode::Char('F'));
         assert_eq!(app.filters.popup.as_ref().unwrap().includes, "crate:app");
         for _ in 0.."crate:app".len() {
@@ -830,29 +837,24 @@ mod tests {
         }
         app.handle_key(KeyCode::Enter);
         wait_for_filter(&mut app);
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
         assert!(!app.filters.applied.is_active());
+        assert_eq!(app.status, "Stack filters cleared; all captured records are shown.");
+        assert_eq!(app.filter_banner_height(), 0);
     }
 
     #[test]
-    fn stale_generation_and_index_cannot_replace_the_current_capture() {
+    fn a_result_for_an_old_index_cannot_replace_the_current_capture() {
         let mut app = offline();
         let original_index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
-        let original_generation = app.filters.generation;
         app.finish_offline_load(capture());
         let current_index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
-        for (generation, index) in [
-            (original_generation, Arc::clone(&current_index)),
-            (app.filters.generation, original_index),
-        ] {
-            app.finish_filter(FilterCompletion {
-                generation,
-                snapshot: index.render(&include_app()),
-                index,
-                spec: include_app(),
-            });
-            assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
-        }
+        app.finish_filter(FilterCompletion {
+            snapshot: original_index.render(&include_app()),
+            index: original_index,
+            spec: include_app(),
+        });
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
         assert!(Arc::ptr_eq(
             app.filter_capture().unwrap().filter_index.as_ref().unwrap(),
             &current_index
@@ -863,30 +865,26 @@ mod tests {
     fn disconnect_reconnect_invalidates_even_the_same_index() {
         let mut app = offline();
         let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
-        let original_generation = app.filters.generation;
-        let stale = FilterCompletion {
-            generation: app.filters.generation,
-            index: Arc::clone(&index),
-            spec: include_app(),
-            snapshot: index.render(&include_app()),
-        };
+        let (sender, receiver) = unbounded();
+        app.filters.pending = Some(include_app());
+        app.filters.receiver = Some(receiver);
         app.filters.invalidate();
         app.screen = Screen::Browse;
-        app.finish_filter(stale);
-        assert!(matches!(app.screen, Screen::Browse));
-        assert_eq!(app.filters.applied, FilterSpec::default());
         app.screen = Screen::Offline {
             path: "reopened.seismograph".into(),
             tab: MonitorTab::Info,
             snapshot: Some(index.render(&FilterSpec::default())),
         };
-        app.finish_filter(FilterCompletion {
-            generation: original_generation,
-            snapshot: index.render(&include_app()),
-            index,
-            spec: include_app(),
-        });
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+        sender
+            .send(FilterCompletion {
+                snapshot: index.render(&include_app()),
+                index,
+                spec: include_app(),
+            })
+            .unwrap_or_else(|_| panic!("disconnecting must retain the active worker receiver"));
+        assert!(app.poll_filter());
+        assert_eq!(app.filters.applied, FilterSpec::default());
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
     }
 
     #[test]
@@ -900,7 +898,7 @@ mod tests {
             app.filter_capture().unwrap().filter_index.as_ref().unwrap(),
             &replacement
         ));
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 1);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
         app.screen = Screen::Connected {
             descriptor: MonitorDescriptor {
                 name: "test".into(),
@@ -924,7 +922,7 @@ mod tests {
         app.filter_snapshot_arrived();
         wait_for_filter(&mut app);
         assert_eq!(app.filters.applied, include_app());
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 1);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
     }
 
     #[test]
@@ -936,14 +934,13 @@ mod tests {
         app.finish_offline_load(capture());
         assert!(!app.filters.applied.is_active());
         wait_for_filter(&mut app);
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 2);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
     }
 
     #[test]
     fn busy_filter_requests_coalesce_without_replacing_the_worker_slot() {
         let mut app = offline();
         let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
-        let original_generation = app.filters.generation;
         let (sender, receiver) = unbounded();
         app.filters.receiver = Some(receiver);
         app.filters.started_at = Some(Instant::now());
@@ -951,6 +948,7 @@ mod tests {
         app.start_filter(FilterSpec::default()).unwrap();
         let latest = FilterSpec::parse("crate:noise", "", false, RuntimeStackMode::Spawn).unwrap();
         app.start_filter(latest.clone()).unwrap();
+        assert_eq!(app.status, "Latest filter queued; waiting for the current filter worker to finish.");
         app.open_filter_popup();
         assert_eq!(app.filters.popup.as_ref().unwrap().parse().unwrap(), latest);
         app.handle_filter_key(KeyCode::Esc);
@@ -959,22 +957,28 @@ mod tests {
         assert!(matches!(app.filters.receiver.as_ref().unwrap().try_recv(), Err(error) if error.is_empty()));
         sender
             .send(FilterCompletion {
-                generation: original_generation,
-                snapshot: index.render(&FilterSpec::default()),
+                snapshot: index.render(&include_app()),
                 index,
-                spec: FilterSpec::default(),
+                spec: include_app(),
             })
             .unwrap_or_else(|_| panic!("queuing requests must retain the active worker receiver"));
+        assert!(app.poll_filter());
+        assert_eq!(app.filters.applied, FilterSpec::default());
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
+
         wait_for_filter(&mut app);
         assert_eq!(app.filters.applied, latest);
-        assert_eq!(app.filter_capture().unwrap().filter_summary.events.shown, 1);
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
+        assert_eq!(
+            app.status,
+            "Stack filters applied; source accepted/overwritten and global counters, and heap topology are unfiltered."
+        );
     }
 
     #[test]
     fn snapshot_and_connection_invalidation_retain_the_busy_worker_slot() {
         let mut app = offline();
         let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
-        let original_generation = app.filters.generation;
         let (sender, receiver) = unbounded();
         app.filters.receiver = Some(receiver);
         app.filters.started_at = Some(Instant::now());
@@ -985,6 +989,7 @@ mod tests {
         app.screen = Screen::Browse;
         assert!(app.filters.receiver.is_some());
         assert!(!app.filters.queued);
+        assert!(app.filters.pending.is_none());
         app.screen = Screen::Offline {
             path: "reopened.seismograph".into(),
             tab: MonitorTab::Info,
@@ -994,7 +999,6 @@ mod tests {
         app.start_filter(include_app()).unwrap();
         sender
             .send(FilterCompletion {
-                generation: original_generation,
                 snapshot: index.render(&FilterSpec::default()),
                 index,
                 spec: FilterSpec::default(),
@@ -1016,6 +1020,17 @@ mod tests {
         assert!(app.filters.popup.is_none());
         assert!(app.status.contains("no filter index"));
         assert!(app.start_filter(include_app()).is_err());
+    }
+
+    #[test]
+    fn starting_a_filter_without_a_snapshot_explains_how_to_continue() {
+        let mut app = offline();
+        *offline_snapshot_mut(&mut app) = None;
+
+        let error = app.start_filter(include_app()).unwrap_err();
+
+        assert_eq!(error, "No snapshot to filter; capture a snapshot or open a native file first.");
+        assert!(!app.filters.is_running());
     }
 
     #[test]
@@ -1043,73 +1058,56 @@ mod tests {
 
     #[test]
     fn filter_popup_and_summary_are_visible_in_the_terminal() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-
         let mut app = offline();
+        *offline_tab_mut(&mut app) = MonitorTab::Primitives;
         app.start_filter(include_app()).unwrap();
         wait_for_filter(&mut app);
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
-        let mut rendered = String::new();
-        let read_terminal = |terminal: &Terminal<TestBackend>, text: &mut String| {
-            text.clear();
-            text.extend(terminal.backend().buffer().content().iter().map(ratatui::buffer::Cell::symbol));
-        };
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        read_terminal(&terminal, &mut rendered);
-        assert!(rendered.contains("Events 1/2 (unknown 0)"));
-        assert!(rendered.contains("Unfiltered: source accepted/overwritten counters, whole-process counters and heap topology."));
+        insta::assert_snapshot!("filter_banner_active", buffer_text(&terminal));
+
+        let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
+        *offline_snapshot_mut(&mut app) = Some(index.render(&FilterSpec::default()));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        insta::assert_snapshot!("filter_banner_retained_unfiltered", buffer_text(&terminal));
+
         app.handle_key(KeyCode::Char('F'));
         app.filters.popup.as_mut().unwrap().runtime_stack = RuntimeStackMode::Spawn;
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        read_terminal(&terminal, &mut rendered);
-        assert!(rendered.contains("Include: crate:app|"));
-        assert!(rendered.contains("Stack filters - whole records"));
-        assert!(rendered.contains("Enter apply | Esc cancel"));
-        assert!(rendered.contains("Comma/space-separated: crate:name"));
-        assert!(rendered.contains("Edit text at end."));
-        assert!(rendered.contains("Exclude:"));
-        assert!(rendered.contains("Unknown stacks: hide"));
-        assert!(rendered.contains("spawn provenance"));
+        insta::assert_snapshot!("filter_popup_spawn_hide_unknown", buffer_text(&terminal));
 
         app.filters.popup.as_mut().unwrap().show_unknown = true;
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        read_terminal(&terminal, &mut rendered);
-        assert!(rendered.contains("Unknown stacks: show"));
+        insta::assert_snapshot!("filter_popup_spawn_show_unknown", buffer_text(&terminal));
 
+        let (io, _) = seismograph_protocol::io::MonitorIo::new_mocked();
         let mut no_capture = offline();
+        no_capture.io = io.clone();
         *offline_snapshot_mut(&mut no_capture) = None;
-        no_capture.filters.started_at = Some(Instant::now());
+        no_capture.filters.started_at = Some(io.instant());
         no_capture.filters.queued = true;
-        terminal
-            .draw(|frame| no_capture.draw_filter_banner(frame, Rect::new(0, 0, 100, 4)))
+        let mut banner = Terminal::new(TestBackend::new(100, 4)).unwrap();
+        banner.draw(|frame| no_capture.draw_filter_banner(frame, frame.area())).unwrap();
+        insta::assert_snapshot!("filter_banner_queued_waiting", buffer_text(&banner));
+
+        let mut compact_banner = Terminal::new(TestBackend::new(100, 1)).unwrap();
+        compact_banner
+            .draw(|frame| no_capture.draw_filter_banner(frame, frame.area()))
             .unwrap();
-        read_terminal(&terminal, &mut rendered);
-        assert!(rendered.contains("Latest filter queued"));
-        assert!(rendered.contains("Waiting for an indexed snapshot."));
+        insta::assert_snapshot!("filter_banner_queued_compact", buffer_text(&compact_banner));
     }
 
     #[test]
     fn filter_progress_uses_the_selected_clock() {
-        use ratatui::Terminal;
-        use ratatui::backend::TestBackend;
-
         let (io, control) = seismograph_protocol::io::MonitorIo::new_mocked();
         let mut app = offline();
         app.io = io.clone();
         app.start_filter(include_app()).unwrap();
         assert_eq!(app.filters.started_at, Some(io.instant()));
-        control.advance_time(std::time::Duration::from_secs(5));
+        control.advance_time(Duration::from_secs(5));
         let mut terminal = Terminal::new(TestBackend::new(120, 4)).unwrap();
         terminal.draw(|frame| app.draw_filter_banner(frame, frame.area())).unwrap();
-        let rendered = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(rendered.contains("Filtering... 5.0s"));
+        insta::assert_snapshot!("filter_banner_progress_5s", buffer_text(&terminal));
         wait_for_filter(&mut app);
     }
 

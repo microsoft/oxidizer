@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
+expression: buffer_text(&terminal)
+---
+96x12
+┌ Runtime ─────────────────────────────────────┐┌ Runtime ─────────────────────────────────────┐
+│No runtimes are retained in this capture.     ││No runtimes are retained in this capture.     │
+│                                              ││                                              │
+└──────────────────────────────────────────────┘│                                              │
+┌ Runtime ─────────────────────────────────────┐│                                              │
+│No runtimes are retained in this capture.     │└──────────────────────────────────────────────┘
+│                                              │┌ Runtime ─────────────────────────────────────┐
+└──────────────────────────────────────────────┘│No runtimes are retained in this capture.     │
+┌ Runtime ─────────────────────────────────────┐│                                              │
+│No runtimes are retained in this capture.     ││                                              │
+│                                              ││                                              │
+└──────────────────────────────────────────────┘└──────────────────────────────────────────────┘

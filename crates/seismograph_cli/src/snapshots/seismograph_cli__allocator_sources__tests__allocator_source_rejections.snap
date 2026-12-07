@@ -1,0 +1,12 @@
+---
+source: crates/seismograph_cli/src/allocator_sources.rs
+expression: transcript
+---
+mimalloc payload under the snmalloc id: allocator source snmalloc contains a mimalloc payload
+snmalloc payload under the mimalloc id: allocator source mimalloc contains a snmalloc payload
+snmalloc source with the previous outer schema: unsupported allocator source schema 3
+mimalloc source with the previous outer schema: unsupported allocator source schema 3
+unknown outer schema without payload bytes: unsupported allocator source schema 99
+previous payload under the current outer schema: invalid allocator snapshot: native allocator payload: schema 3 is unsupported by this decoder
+truncated mimalloc payload: invalid allocator snapshot: native allocator payload: the payload ended before all fields were available
+unknown backend tag: invalid allocator snapshot: native allocator payload: backend tag 255 is unsupported

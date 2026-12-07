@@ -29,8 +29,8 @@ use syn::{Data, DataEnum, DeriveInput, Field, Fields, GenericParam, Generics, Id
 mod attrs;
 
 #[cfg(test)]
-#[path = "gamma_survivor_generator.rs"]
-mod gamma_survivor_tests;
+#[path = "generator_tests.rs"]
+mod generator_tests;
 
 use attrs::{ContainerAttrs, DefaultValue, FieldAttrs, RenameRule, parse_container, parse_field, parse_variant};
 
