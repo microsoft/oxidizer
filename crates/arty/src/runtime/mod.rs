@@ -67,7 +67,6 @@ pub(crate) use shutdown::{Shutdown, ShutdownState};
 pub use shutdown_cause::ShutdownCause;
 #[doc(inline)]
 pub use thread_pool::ThreadPool;
-pub(crate) use thread_pool::available_processors;
 #[doc(inline)]
 pub use workers::Workers;
 

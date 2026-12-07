@@ -91,7 +91,7 @@ impl Runtime {
     /// # Errors
     ///
     /// Returns an [`Error`] if a worker panicked, a hook returned an error, or an I/O driver
-    /// failed.
+    /// failed during startup or normal operation (I/O driver shutdown failures are not returned).
     ///
     /// # Panics
     ///

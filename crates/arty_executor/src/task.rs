@@ -3,7 +3,6 @@
 
 use std::cell::{Cell, OnceCell, UnsafeCell};
 use std::fmt::Debug;
-use std::marker::PhantomPinned;
 use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -33,14 +32,7 @@ pub(crate) struct TaskLinks {
 /// The executor usually accesses it through [`TypeErasedTask`] because only the
 /// task needs its concrete types.
 #[derive(Debug)]
-struct Task<F, T, I = (), M = Unmonitored>
-where
-    F: Future + 'static,
-    F::Output: 'static,
-    T: TaskCompletion<F::Output>,
-    I: TaskObserver,
-    M: MonitoringState,
-{
+struct Task<F, T, I = (), M = Unmonitored> {
     /// Empty after the task completes or the executor abandons it during shutdown.
     ///
     /// We use `UnsafeCell` to allow the `Task` to be accessed from multiple viewpoints, with the
@@ -56,8 +48,6 @@ where
     handle_slot: TaskHandleSlot,
 
     links: TaskLinks,
-
-    _requires_pin: PhantomPinned,
 }
 
 #[expect(
@@ -112,7 +102,6 @@ where
             wake_signal: OnceCell::new(),
             handle_slot: TaskHandleSlot::new(),
             links: TaskLinks::default(),
-            _requires_pin: PhantomPinned,
         }
     }
 }
@@ -173,18 +162,12 @@ where
     M: MonitoringState,
 {
     fn poll(self: Pin<&Self>, shared: &ExecutorShared) -> task::Poll<()> {
-        _ = self.pinned_wake_signal().take_ready();
-        self.poll_with(shared, M::poll_silent_started, M::poll_silent_finished)
+        self.poll_with::<false>(shared)
     }
 
     fn poll_recorded(self: Pin<&Self>, shared: &ExecutorShared) -> task::Poll<()> {
         self.pinned_wake_signal().mark_recorded_poll();
-        let ready_at = self.pinned_wake_signal().take_ready();
-        self.poll_with(
-            shared,
-            |monitoring, identity, shared| M::poll_recorded_started(monitoring, identity, shared, ready_at),
-            M::poll_recorded_finished,
-        )
+        self.poll_with::<true>(shared)
     }
 
     fn links(&self) -> &TaskLinks {
@@ -233,11 +216,10 @@ where
     I: TaskObserver,
     M: MonitoringState,
 {
-    fn poll_with<A, S, E>(self: Pin<&Self>, shared: &ExecutorShared, start: S, finish: E) -> task::Poll<()>
-    where
-        S: FnOnce(&mut M, TaskIdentity, &ExecutorShared) -> A,
-        E: FnOnce(&mut M, A, Option<seismograph_runtime::TaskOutcome>),
-    {
+    fn poll_with<const RECORD: bool>(self: Pin<&Self>, shared: &ExecutorShared) -> task::Poll<()> {
+        let wake_signal = self.pinned_wake_signal();
+        let ready_at = wake_signal.take_ready();
+
         // SAFETY: The `Task` is single-threaded and we only ever create temporary references
         // to `payload` that do not escape `Task` methods, so we know there cannot be a conflicting
         // reference to this field.
@@ -251,9 +233,9 @@ where
         // `Pin` annotation just gets lost in the type layering. We add it back here.
         let mut future_as_mut_pinned = unsafe { Pin::new_unchecked(&mut payload.future) };
         let observer = &mut payload.observer;
-        let monitoring_poll = start(&mut payload.monitoring, payload.identity, shared);
-
-        let wake_signal = self.pinned_wake_signal();
+        if RECORD {
+            M::poll_recorded_started(&mut payload.monitoring, payload.identity, shared, ready_at);
+        }
 
         let poll_result = {
             // SAFETY: The borrowed polling waker cannot escape this block. Clones retain the
@@ -265,29 +247,25 @@ where
             shared.with_current(payload.identity, || future_as_mut_pinned.as_mut().poll_observed(observer, &mut cx))
         };
 
+        let outcome = match &poll_result {
+            Err(_) => Some(seismograph_runtime::TaskOutcome::Panicked),
+            Ok(task::Poll::Ready(_)) => Some(seismograph_runtime::TaskOutcome::Completed),
+            Ok(task::Poll::Pending) => None,
+        };
+        if RECORD {
+            M::poll_recorded_finished(&mut payload.monitoring, payload.identity, shared, outcome);
+        } else {
+            M::poll_silent_finished(&mut payload.monitoring, outcome);
+        }
+
         match poll_result {
-            Err(panic) => {
-                finish(
-                    &mut payload.monitoring,
-                    monitoring_poll,
-                    Some(seismograph_runtime::TaskOutcome::Panicked),
-                );
-                Self::finish_panicked(payload_slot, wake_signal, panic, shared)
-            }
+            Err(panic) => Self::finish_panicked(payload_slot, wake_signal, panic, shared),
             Ok(task::Poll::Ready(result)) => {
-                finish(
-                    &mut payload.monitoring,
-                    monitoring_poll,
-                    Some(seismograph_runtime::TaskOutcome::Completed),
-                );
-                _ = wake_signal.retire();
+                wake_signal.retire();
                 Self::finish_succeeded(payload_slot, result);
                 task::Poll::Ready(())
             }
-            Ok(task::Poll::Pending) => {
-                finish(&mut payload.monitoring, monitoring_poll, None);
-                task::Poll::Pending
-            }
+            Ok(task::Poll::Pending) => task::Poll::Pending,
         }
     }
 }
@@ -314,7 +292,7 @@ where
     ) -> task::Poll<()> {
         let payload = payload_slot.as_mut().expect("a polled task retains its payload");
         let result_target = payload.result_target.take().expect("a polled task retains its result target");
-        _ = wake_signal.retire();
+        wake_signal.retire();
         // SAFETY: The future remains pinned with its task and is destroyed in place.
         if let Err(disposal) = unsafe { Pin::new_unchecked(&mut payload.future) }.destroy_pinned() {
             discard_task_panic_payload(disposal);
@@ -397,14 +375,7 @@ pub(crate) fn on_unhandled_task_panic(panic: TaskPanicPayload) -> ! {
 }
 
 /// Stores the future and completion target for a task.
-struct Payload<F, T, I, M>
-where
-    F: Future + 'static,
-    F::Output: 'static,
-    T: TaskCompletion<F::Output>,
-    I: TaskObserver,
-    M: MonitoringState,
-{
+struct Payload<F, T, I, M> {
     identity: TaskIdentity,
 
     /// The future that will be polled by the executor to progress the task.
@@ -441,39 +412,24 @@ impl<P> PayloadSlot<P> {
         })
     }
 
-    #[cfg(test)]
-    fn retire(self: Pin<&mut Self>) -> Result<(), TaskPanicPayload> {
-        // SAFETY: The slot remains pinned with Task. Clearing occupied before
-        // drop prevents its Drop implementation from retrying a panicking
-        // user destructor.
-        let this = unsafe { self.get_unchecked_mut() };
-        if !std::mem::replace(&mut this.occupied, false) {
-            return Ok(());
-        }
-        catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: occupied was true, so payload is initialized. The value
-            // is dropped in place and the flag already records it as retired.
-            unsafe { this.payload.assume_init_drop() };
-        }))
-    }
-
     fn retire_without_containment(self: Pin<&mut Self>) {
         // SAFETY: The slot remains pinned with Task. The caller uses this only
         // after removing user values whose destructors require containment.
         let this = unsafe { self.get_unchecked_mut() };
-        if std::mem::replace(&mut this.occupied, false) {
+        this.drop_if_occupied();
+    }
+
+    fn drop_if_occupied(&mut self) {
+        if std::mem::replace(&mut self.occupied, false) {
             // SAFETY: occupied was true, so payload is initialized.
-            unsafe { this.payload.assume_init_drop() };
+            unsafe { self.payload.assume_init_drop() };
         }
     }
 }
 
 impl<P> Drop for PayloadSlot<P> {
     fn drop(&mut self) {
-        if self.occupied {
-            // SAFETY: occupied is true only while payload is initialized.
-            unsafe { self.payload.assume_init_drop() };
-        }
+        self.drop_if_occupied();
     }
 }
 
@@ -603,8 +559,6 @@ pub(crate) trait TypeErasedTask: Send + Sync {
     ///
     /// Panics if called more than once.
     fn initialize(self: Pin<&Self>, wake_signal: WakeSignal);
-
-    // Keep diagnostics last so they do not shift ordinary hot-path vtable entries.
 }
 
 #[cfg(test)]
@@ -647,15 +601,18 @@ mod tests {
         handle
     }
 
+    fn executor_shared() -> ExecutorShared {
+        ExecutorShared::new_with_monitoring(Waker::noop().clone(), std::thread::current().id(), crate::PanicPolicy::IGNORE, None)
+    }
+
     #[test]
     fn abort_is_idempotent_after_the_payload_is_cleared() {
         let pool = MultiPool::new();
         let handle = initialized_task(&pool, std::future::pending::<()>());
+        let shared = executor_shared();
         // SAFETY: The handle owns the task on its creating thread.
         let task = unsafe { handle.as_task() };
 
-        let shared =
-            ExecutorShared::new_with_monitoring(Waker::noop().clone(), std::thread::current().id(), crate::PanicPolicy::IGNORE, None);
         task.abort(ShutdownCause::default(), &shared);
         task.abort(ShutdownCause::default(), &shared);
 
@@ -704,10 +661,9 @@ mod tests {
             Unmonitored,
             TestCompletion,
         );
+        let shared = executor_shared();
         let task = handle.as_ref();
 
-        let shared =
-            ExecutorShared::new_with_monitoring(Waker::noop().clone(), std::thread::current().id(), crate::PanicPolicy::IGNORE, None);
         task.abort(ShutdownCause::default(), &shared);
         drop(handle);
 
@@ -788,9 +744,9 @@ mod tests {
         let drops = Arc::new(AtomicUsize::new(0));
         {
             let mut slot = pin!(PayloadSlot::new(PanickingDrop(Arc::clone(&drops))));
-            let panic = slot.as_mut().retire().unwrap_err();
+            let panic = catch_unwind(AssertUnwindSafe(|| slot.as_mut().retire_without_containment())).unwrap_err();
             discard_task_panic_payload(panic);
-            slot.as_mut().retire().unwrap();
+            slot.as_mut().retire_without_containment();
         }
 
         assert_eq!(drops.load(Ordering::Relaxed), 1);

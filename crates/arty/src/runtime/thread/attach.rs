@@ -9,7 +9,6 @@ use std::task::Waker;
 use arty_executor::discard_task_panic_payload;
 use arty_io_host::IoRuntime;
 use performables::arc::Arc;
-use seismograph_runtime::{WorkerMetadata, WorkerRole};
 use thread_aware::{Thread, ThreadAware};
 use tick::runtime::InactiveClock;
 
@@ -116,6 +115,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.dispatcher.core().unregister(&self.endpoint);
         self.inner.detach();
+        asynchronous::LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_stopped));
         asynchronous::LocalWorker::detach();
     }
 }
@@ -217,8 +217,8 @@ pub(crate) fn attach(dispatcher: &DispatcherClient) -> Result<Worker, Error> {
         asynchronous::LocalWorker::abandon();
     });
     let hooks = core.register(&endpoint)?;
-    // `Runtime::stop` waits for this attach before it stops monitoring, so the registration cannot fail.
-    let monitoring = dispatcher.monitoring().async_worker(WorkerMetadata::new(WorkerRole::Core));
+    // `Runtime::stop` waits for this attach before it stops monitoring.
+    let monitoring = dispatcher.monitoring().clone();
 
     let io = Io::new(io_runtime.clone(), dispatcher.clone(), current.clone());
     let (driver_host, driver_waker) = RuntimeDriverHost::new(&io_runtime, dispatcher.clone(), &current, Signal::waker(&signal));
@@ -231,12 +231,13 @@ pub(crate) fn attach(dispatcher: &DispatcherClient) -> Result<Worker, Error> {
         io,
         clock,
         WorkerSignal(signal),
-        monitoring,
+        monitoring.clone(),
         driver_host,
         hooks,
     );
     scopeguard::ScopeGuard::into_inner(partial);
     let context = worker.context().clone();
+    monitoring.thread_started();
     Ok(Worker {
         inner: worker,
         context,

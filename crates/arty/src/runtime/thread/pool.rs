@@ -16,8 +16,9 @@ use crate::runtime::thread::{BlockingTask, Error, Registry, RemoteRequest, Remot
 /// [`request_remote`](Self::request_remote), and blocking functions arrive in
 /// [`execute_blocking`](Self::execute_blocking).
 ///
-/// The runtime drops the pool during shutdown after every worker and pool call finishes. Release
-/// pool threads in `Drop`.
+/// The runtime drops the pool during shutdown after every
+/// [`run`](crate::runtime::thread::Worker::run) and pool call returns. Release pool threads in
+/// `Drop`.
 ///
 /// # Examples
 ///
@@ -95,7 +96,7 @@ pub trait Pool: Send + Sync + 'static {
 
     /// Runs a blocking function from `spawn_blocking`.
     ///
-    /// Return quickly and do not block. Call [`run`](BlockingTask::run) on an appropriate thread.
-    /// Dropping the task cancels it.
+    /// Return quickly and do not block. Call [`run`](BlockingTask::run) on a dedicated blocking
+    /// thread, not inline on an attached Arty async worker thread. Dropping the task cancels it.
     fn execute_blocking(&self, task: BlockingTask);
 }

@@ -4,10 +4,10 @@ expression: buffer_text(&terminal)
 ---
 180x8
 ┌ Tasks · 1-25 of 30 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│Task▲                 State       Spawn                        Ops        Polls     Max poll                                                                                      │
-│#21                   Waiting     not retained                   0            1          1ns                                                                                      │
-│#22                   Waiting     not retained                   0            1          1ns                                                                                      │
-│#23                   Waiting     not retained                   0            1          1ns                                                                                      │
-│#24                   Waiting     not retained                   0            1          1ns                                                                                      │
-│#25                   Waiting     not retained                   0            1          1ns                                                                                      │
+│Task▲                 State           Ops        Polls     Max poll                                                                                                               │
+│#21                   Waiting           0            1          1ns                                                                                                               │
+│#22                   Waiting           0            1          1ns                                                                                                               │
+│#23                   Waiting           0            1          1ns                                                                                                               │
+│#24                   Waiting           0            1          1ns                                                                                                               │
+│#25                   Waiting           0            1          1ns                                                                                                               │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

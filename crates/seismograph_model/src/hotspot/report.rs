@@ -40,9 +40,9 @@ pub enum FindingKind {
     SlowTaskPoll,
     /// A group with long asynchronous polls.
     LongAsyncPoll,
-    /// A group with long scheduling delays.
-    LongSchedulingDelay,
-    /// A blocking group with long queue delays.
+    /// A group with long poll delays.
+    LongPollDelay,
+    /// A blocking group with long queue times.
     BlockingQueue,
     /// Cache operation errors.
     CacheErrors,
@@ -59,7 +59,7 @@ impl FindingKind {
         match self {
             Self::Allocation => Category::Allocation,
             Self::Contention => Category::Contention,
-            Self::SlowTaskPoll | Self::LongAsyncPoll | Self::LongSchedulingDelay => Category::AsyncRuntime,
+            Self::SlowTaskPoll | Self::LongAsyncPoll | Self::LongPollDelay => Category::AsyncRuntime,
             Self::BlockingQueue => Category::BlockingRuntime,
             Self::CacheErrors | Self::CacheMisses => Category::Cache,
             Self::IoFailures => Category::Io,

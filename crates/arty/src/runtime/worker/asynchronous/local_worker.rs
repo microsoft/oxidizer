@@ -34,7 +34,7 @@ static LOCAL_RUN_HOOK: LocalHook<WorkerRun<'static>> = LocalHook { hooks: &RUN_H
 #[derive(Debug)]
 pub(crate) struct LocalWorker {
     /// The monitoring worker. `install_scheduler` sets it after the thread attached.
-    monitoring: Option<seismograph_runtime::asynchronous::Worker>,
+    monitoring: Option<seismograph_runtime::Runtime>,
     scheduler: Option<SchedulerContext>,
     driver_host: Option<RuntimeDriverHost>,
     spawn_hooks: Option<LocalHookGuard<TaskSpawn>>,
@@ -100,7 +100,7 @@ impl LocalWorker {
     /// Attaches this thread if needed and installs a worker, for tests that create workers directly.
     #[cfg(test)]
     pub(crate) fn install(
-        monitoring: seismograph_runtime::asynchronous::Worker,
+        monitoring: seismograph_runtime::Runtime,
         context: Context,
         tasks: TaskSet,
         executor_shutdown: ExecutorShutdown,
@@ -133,7 +133,7 @@ impl LocalWorker {
     /// `run_hooks_changed` becomes `true` when a [`WorkerRun`] hook arrives, so
     /// that the worker can leave its run and enter it again inside the new hook.
     pub(super) fn install_scheduler(
-        monitoring: seismograph_runtime::asynchronous::Worker,
+        monitoring: seismograph_runtime::Runtime,
         context: Context,
         tasks: TaskSet,
         executor_shutdown: ExecutorShutdown,
@@ -184,7 +184,7 @@ impl LocalWorker {
         Self::with_scheduler(|current| current.and_then(|current| current.tasks().current()))
     }
 
-    pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::asynchronous::Worker>) -> R) -> R {
+    pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::Runtime>) -> R) -> R {
         Self::with_current(|current| run(current.and_then(|current| current.monitoring.as_ref())))
     }
 
@@ -485,10 +485,8 @@ mod tests {
     use crate::runtime::testing::{JobQueue, QueuePool, blocking_worker, worker_endpoint};
     use crate::runtime::thread::{RemoteTask, SharedPool};
 
-    fn monitoring_worker() -> seismograph_runtime::asynchronous::Worker {
-        seismograph_runtime::Runtime::builder("")
-            .build()
-            .async_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Core))
+    fn monitoring_worker() -> seismograph_runtime::Runtime {
+        seismograph_runtime::Runtime::builder("").build()
     }
 
     #[derive(Clone)]

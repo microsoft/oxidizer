@@ -578,17 +578,15 @@ mod tests {
 
     #[test]
     fn unsupported_io_kinds_do_not_change_operation_counts() {
-        let payload = IoEvent {
-            operation_id: IoOperationId::from_raw(1).unwrap(),
-            resource_id: IoResourceId::from_raw(1).unwrap(),
-            buffer_id: None,
-            requested_bytes: 10,
-            completed_bytes: 0,
-            buffer_len: 10,
-            buffer_span_count: 1,
-            resource_kind: IoResourceKind::Other,
-            outcome: IoOutcome::Pending,
-        };
+        let payload = IoEvent::new(
+            IoOperationId::from_raw(1).unwrap(),
+            IoResourceId::from_raw(1).unwrap(),
+            IoResourceKind::Other,
+            IoOutcome::Pending,
+        )
+        .requested_bytes(10)
+        .buffer_len(10)
+        .buffer_span_count(1);
         let event = CompactEvent {
             thread_id: ThreadId::new(1),
             sequence: EventSequence::new(1),

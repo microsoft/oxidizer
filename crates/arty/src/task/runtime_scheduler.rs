@@ -81,9 +81,9 @@ impl RuntimeScheduler {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if you call it from an Arty worker or an active executor. Also returns
-    /// an [`Error`] if the task panics, or if runtime shutdown rejects or cancels it. For task
-    /// failures, the error source is a [`JoinError`](crate::task::JoinError).
+    /// Returns an [`Error`] if you call it from an Arty worker or an active `futures` executor.
+    /// Also returns an [`Error`] if the task panics, or if runtime shutdown rejects or cancels it.
+    /// For task failures, the error source is a [`JoinError`](crate::task::JoinError).
     ///
     /// # Examples
     ///

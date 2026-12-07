@@ -4,6 +4,7 @@
 //! Retained execution evidence. Gaps are unobserved, never proof of an idle executor.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TimeWindow {
@@ -20,7 +21,7 @@ pub(super) struct Interval {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PollExecution {
     pub(super) interval: Interval,
-    pub(super) scheduling_delay_nanos: Option<u64>,
+    pub(super) poll_delay: Option<Duration>,
     pub(super) identity: Option<PollIdentity>,
 }
 
@@ -202,12 +203,12 @@ mod tests {
             poll_executions: vec![
                 PollExecution {
                     interval: Interval { start: 5, end: 10 },
-                    scheduling_delay_nanos: Some(2),
+                    poll_delay: Some(Duration::from_nanos(2)),
                     identity: None,
                 },
                 PollExecution {
                     interval: Interval { start: 1, end: 6 },
-                    scheduling_delay_nanos: None,
+                    poll_delay: None,
                     identity: None,
                 },
             ],
@@ -222,12 +223,12 @@ mod tests {
             [
                 PollExecution {
                     interval: Interval { start: 1, end: 6 },
-                    scheduling_delay_nanos: None,
+                    poll_delay: None,
                     identity: None,
                 },
                 PollExecution {
                     interval: Interval { start: 5, end: 10 },
-                    scheduling_delay_nanos: Some(2),
+                    poll_delay: Some(Duration::from_nanos(2)),
                     identity: None,
                 }
             ]

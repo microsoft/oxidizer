@@ -23,11 +23,11 @@ fn initialized_access_drops_the_unused_initializer_before_recording_access() {
     let once = Box::new(OnceLock::from(7_u64));
     let id = ObjectId::from_ptr(std::ptr::from_ref(&*once).cast::<()>());
     let captured = RecordOnDrop(id);
-    seismograph::recorder(Configuration {
-        general_events: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Default::default()
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .general_events(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64)),
+    );
     let value = *once.get_or_init(move || {
         drop(captured);
         panic!("an initialized cell must not invoke its initializer");

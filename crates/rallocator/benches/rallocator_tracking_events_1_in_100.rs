@@ -8,13 +8,6 @@ mod workloads;
 rallocator::rallocator!();
 
 fn main() {
-    seismograph::recorder(seismograph::recorder::Configuration {
-        allocations: seismograph::recorder::Policy {
-            enabled: true,
-            event_sampling: seismograph::recorder::EventSampling::one_in(100).expect("100 is within the supported nonzero sampling range"),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().allocations(seismograph::recorder::Policy::enabled().event_sampling(seismograph::recorder::EventSampling::one_in(100).expect("100 is within the supported nonzero sampling range"))));
     workloads::run("rallocator_tracking_events_1_in_100");
 }

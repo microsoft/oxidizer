@@ -5,7 +5,6 @@ use arty_io_host::IoRuntime;
 use thread_aware::ThreadBuilder;
 use tick::runtime::InactiveClock;
 
-use crate::runtime::available_processors;
 use crate::runtime::config::{PoolChoice, RuntimeConfig};
 use crate::runtime::dispatch::{DispatcherClient, DispatcherCore};
 use crate::runtime::error::Error;
@@ -16,13 +15,8 @@ use crate::runtime::thread::{BlockingSetup, SharedPool, WorkerServices};
 
 pub(crate) fn build(config: RuntimeConfig, clock: &InactiveClock) -> Result<Runtime, Error> {
     config.name.validate()?;
-    let configured_workers = match &config.pool {
-        // Monitoring reports the worker count of a `ThreadPool`.
-        PoolChoice::Default(pool) => pool.async_worker_count().placements(&available_processors()).len(),
-        PoolChoice::Custom(_) => 0,
-    };
     let monitored = config.monitor_policy.is_enabled();
-    let monitoring = Monitoring::from_config(&config, configured_workers)?;
+    let monitoring = Monitoring::from_config(&config)?;
     let RuntimeConfig {
         name,
         pool,

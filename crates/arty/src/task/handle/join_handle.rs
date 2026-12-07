@@ -66,7 +66,7 @@ mod cancellation_tests {
 /// # Panics
 ///
 /// Panics if polled after completion, or if a blocking task polls another task from the same
-/// blocking pool.
+/// blocking pool when the runtime uses [`ThreadPool`](crate::runtime::ThreadPool) directly.
 ///
 /// # Examples
 ///
