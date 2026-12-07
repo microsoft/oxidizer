@@ -7,7 +7,7 @@
 //!
 //! Run with:
 //! ```sh
-//! cargo run -p observed_otel --example log_format_config
+//! cargo run -p observed_otel --example observed_log_format_config
 //! ```
 
 use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};

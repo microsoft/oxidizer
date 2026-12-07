@@ -43,8 +43,7 @@ To fan an event through multiple emitters in one `emit!`, build each
 sink independently and compose them with [`observed::Sink::composite`][__link3].
 
 Each sink owns its own enrichment slot; entries pushed on one sink
-are not automatically visible on another. See the “Limitations” section
-of the API usability analysis for the tradeoff and workarounds.
+are not automatically visible on another.
 
 ### Custom meter providers
 
@@ -118,7 +117,7 @@ delivery uses that context rather than the caller’s. See
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_otel">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbDuH8kPNFxxobFolTYqVl7dwb8ra0wZlxsF8biAgS_QyypixhZIOCaG9ic2VydmVkZjAuMzEuMIJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS4zgm1vYnNlcnZlZF9vdGVsZTAuMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbC2hG3haqI-0bCMikhCzotMEbis2XRaAKvbEb8nEk30a1LwNhZIOCaG9ic2VydmVkZjAuMzEuMIJ4GW9ic2VydmVkX2Rlc3RpbmF0aW9uX2NvcmVmMC4yOS4zgm1vYnNlcnZlZF9vdGVsZTAuMS4w
  [__link0]: https://docs.rs/observed/0.31.0/observed/?search=Sink
  [__link1]: builder()
  [__link10]: https://docs.rs/observed/0.31.0/observed/?search=Sink::flush

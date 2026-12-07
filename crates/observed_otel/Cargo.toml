@@ -43,7 +43,6 @@ all-features = true
 
 [dependencies]
 data_privacy = { workspace = true }
-log = { workspace = true }
 observed = { workspace = true }
 observed_destination_core = { workspace = true }
 observed_utils = { workspace = true }
@@ -56,6 +55,7 @@ thread_local = { workspace = true }
 tick = { workspace = true }
 
 [dev-dependencies]
+log = { workspace = true }
 observed_destination_file = { path = "../observed_destination_file" }
 observed_destination_memory = { path = "../observed_destination_memory" }
 observed_destination_stdout = { path = "../observed_destination_stdout" }

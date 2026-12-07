@@ -40,8 +40,7 @@
 //! sink independently and compose them with [`observed::Sink::composite`].
 //!
 //! Each sink owns its own enrichment slot; entries pushed on one sink
-//! are not automatically visible on another. See the "Limitations" section
-//! of the API usability analysis for the tradeoff and workarounds.
+//! are not automatically visible on another.
 //!
 //! ## Custom meter providers
 //!
