@@ -35,6 +35,14 @@ enum Route<'p> {
     GetReview { book: &'p str, review: &'p str },
     #[route(PURGE, "/cache/{key}")]
     Purge { key: &'p str },
+    #[route(GET, "/files/{path=**}")]
+    GetFile { path: &'p str },
+    #[route(GET, "/static/**")]
+    GetStatic,
+    #[route(GET, "/img-{id}.png")]
+    GetImage { id: &'p str },
+    #[route(GET, "/books/{book}/files/**")]
+    GetBookFile { book: &'p str },
     /// A route that `resolver` adds at run time.
     Plugin { name: String },
 }
@@ -66,6 +74,7 @@ fn matched_route_event_has_route_and_parameters() {
     let dimensions = vec![
         ("http.request.method", Value::from("GET")),
         ("url.scheme", Value::from("http")),
+        ("network.protocol.name", Value::from("http")),
         ("network.protocol.version", Value::from("1.1")),
         ("server.address", Value::from("example.com")),
         ("server.port", Value::I64(80)),
@@ -74,6 +83,7 @@ fn matched_route_event_has_route_and_parameters() {
     ];
     let mut logs = dimensions.clone();
     logs.extend([
+        ("url.path", Value::from("/books/rust%20book/reviews/42")),
         (DURATION, Value::F64(0.0)),
         ("http.route.parameter.book", Value::from("rust%20book")),
     ]);
@@ -114,6 +124,37 @@ fn http_route_is_template_of_route_that_matches_method_text_and_path() {
         rows.map(|(method, uri, _)| route(method, uri)),
         rows.map(|(.., template)| template.map(Value::from))
     );
+}
+
+#[test]
+fn url_path_redacts_each_route_parameter_else_whole_path() {
+    let rows = [
+        (
+            "/books/rust/reviews/42?sort=new",
+            "/books/<test/public:rust>/reviews/<templated_uri/unknown_uri:42>",
+        ),
+        ("/files/a/b.txt", "/files/<templated_uri/unknown_uri:a/b.txt>"),
+        ("/img-cat.png", "/img-<templated_uri/unknown_uri:cat>.png"),
+        ("/files", "<templated_uri/unknown_uri:/files>"),
+        ("/static/a/b", "<templated_uri/unknown_uri:/static/a/b>"),
+        (
+            "/books/rust/files/a.txt",
+            "/books/<test/public:rust><templated_uri/unknown_uri:/files/a.txt>",
+        ),
+        ("/missing?sort=new", "<templated_uri/unknown_uri:/missing>"),
+    ];
+    let url_path = |uri| {
+        let capture = Capture::with_engine(|name| name == COMPLETE, common::tagging_engine());
+        routed(common::sink_with(&capture))
+            .route_parameter_data_classes([("book", PUBLIC)])
+            .layer(common::responding(StatusCode::OK))
+            .execute(common::get_to(uri))
+            .unwrap_ready()
+            .unwrap();
+        capture.single().log("url.path").cloned()
+    };
+
+    assert_eq!(rows.map(|(uri, _)| url_path(uri)), rows.map(|(_, path)| Some(Value::from(path))));
 }
 
 #[test]
@@ -189,14 +230,17 @@ fn parameters_configured_before_resolver_are_logged() {
 }
 
 #[test]
-fn processor_that_stops_at_parameter_visits_no_later_field() {
-    let stop = StopAt::new("http.route.parameter.");
-    routed(common::stop_sink(&stop))
-        .route_parameter_data_classes([("book", PUBLIC), ("review", PUBLIC)])
-        .layer(common::responding(StatusCode::OK))
-        .execute(common::get_to("/books/rust/reviews/42"))
-        .unwrap_ready()
-        .unwrap();
+fn processor_that_stops_at_url_path_or_parameter_visits_no_later_field() {
+    let after_stop = |prefix| {
+        let stop = StopAt::new(prefix);
+        routed(common::stop_sink(&stop))
+            .route_parameter_data_classes([("book", PUBLIC), ("review", PUBLIC)])
+            .layer(common::responding(StatusCode::OK))
+            .execute(common::get_to("/books/rust/reviews/42"))
+            .unwrap_ready()
+            .unwrap();
+        stop.after_stop()
+    };
 
-    assert_eq!(stop.after_stop(), Some(vec![]));
+    assert_eq!(["url.path", "http.route.parameter."].map(after_stop), [Some(vec![]), Some(vec![])]);
 }
