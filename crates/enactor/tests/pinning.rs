@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use std::thread;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox, NoStream, Reply, SpawnedActor, WithStream};
+use enactor::{Actor, ActorBuilder, ActorRef, ActorSystem, Context, Inbox, NoStream, Reply, SpawnedActor, WithStream};
 use thread_aware::{Unaware, unaware};
 
 enum ThreadMessage {
@@ -106,6 +106,8 @@ async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
     let plain = format!("{:?}", system.builder());
     let streamed = format!("{:?}", system.builder().stream(futures::stream::empty::<ThreadMessage>()));
 
+    // The name has no module path, like a derived `Debug`.
+    assert!(plain.starts_with(short_type_name::<ActorBuilder<'static>>()), "{plain}");
     assert!(plain.contains(no_stream) && !plain.contains(with_stream), "{plain}");
     assert!(streamed.contains(with_stream) && !streamed.contains(no_stream), "{streamed}");
 }

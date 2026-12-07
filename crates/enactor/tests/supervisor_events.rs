@@ -182,6 +182,20 @@ async fn panic_in_on_start_sends_only_ended(cx: TaskContext) {
     assert_eq!(next(&reports, 1).await, [ended(ActorExit::Panicked)]);
 }
 
+#[arty::test]
+async fn factory_actor_sends_started_then_ended(cx: TaskContext) {
+    let system = ActorSystem::new(&cx);
+    let (supervisor, reports) = spawn_reporter(&system);
+    let child = system
+        .builder()
+        .supervisor(supervisor.actor(), Report::Child)
+        .spawn_from(|_cx| Child::default());
+
+    child.stop().await.unwrap();
+
+    assert_eq!(next(&reports, 2).await, [STARTED, ended(ActorExit::Stopped)]);
+}
+
 #[arty::test(panic = ignore)]
 async fn panic_in_the_factory_sends_only_ended(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
