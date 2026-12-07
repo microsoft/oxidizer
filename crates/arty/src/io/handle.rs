@@ -181,7 +181,6 @@ mod tests {
     use arty_io_core::{Cycle, Driver, DriverOptions};
 
     use super::*;
-    use crate::runtime::worker::WorkerMarker;
 
     thread_local! {
         static IO_ON_DROP: RefCell<Option<IoOnDrop>> = const { RefCell::new(None) };
@@ -279,7 +278,7 @@ mod tests {
             IO_ON_DROP.with(|owner| {
                 assert!(owner.replace(Some(IoOnDrop { io, completed })).is_none());
             });
-            WorkerMarker::attach();
+            LocalWorker::attach();
             scheduler.spawn(async |_| {}).join().unwrap();
         })
         .join()

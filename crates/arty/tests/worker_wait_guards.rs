@@ -117,7 +117,7 @@ fn stop_waits_for_blocking_worker_thread_teardown() {
         .unwrap();
 
     runtime.stop().unwrap();
-    received.recv_timeout(TEST_TIMEOUT).unwrap();
+    received.try_recv().unwrap();
 }
 
 #[test]

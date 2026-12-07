@@ -15,12 +15,12 @@ use crate::runtime::hook::{
     ErasedHookFn, HookRegistration, LocalHook, LocalHookGuard, LocalHookStorage, TaskObservers, TaskPanic, TaskSpawn, WorkerRun,
 };
 use crate::runtime::threads::ThreadError;
-use crate::runtime::worker::{self, WorkerMarker};
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
 use crate::task::preparation::{DeferredTaskFactory, SpawnOptions};
 
 thread_local! {
+    static ATTACHED: Cell<bool> = const { Cell::new(false) };
     static CURRENT: RefCell<Option<LocalWorker>> = const { RefCell::new(None) };
     static SPAWN_HOOKS: LocalHookStorage<TaskSpawn> = const { RefCell::new(None) };
     static PANIC_HOOKS: LocalHookStorage<TaskPanic> = const { RefCell::new(None) };
@@ -56,7 +56,7 @@ impl LocalWorker {
     }
 
     pub(crate) fn attach() {
-        worker::WorkerMarker::attach();
+        assert!(!ATTACHED.replace(true), "a local worker is already attached to this thread");
         CURRENT.with_borrow_mut(|current| {
             assert!(current.is_none(), "a task local worker is already attached to this thread");
             *current = Some(Self::new());
@@ -76,7 +76,8 @@ impl LocalWorker {
             );
             drop(local);
         }
-        worker::WorkerMarker::detach();
+        // Thread-local teardown can run after this cell is gone; nothing remains to clear then.
+        _ = ATTACHED.try_with(|attached| attached.set(false));
     }
 
     /// Removes what an attach that failed part way installed on this thread, then detaches it.
@@ -143,8 +144,15 @@ impl LocalWorker {
         }
     }
 
+    /// Returns whether this thread is marked as an attached async worker, including during
+    /// thread-local teardown.
+    pub(crate) fn is_attached() -> bool {
+        ATTACHED.get()
+    }
+
+    /// Returns whether this thread currently holds a live local worker state.
     pub(crate) fn is_current() -> bool {
-        CURRENT.try_with(|current| current.borrow().is_some()).unwrap_or(false)
+        ATTACHED.get() && CURRENT.try_with(|current| current.borrow().is_some()).unwrap_or(false)
     }
 
     pub(crate) fn current_thread() -> Option<Thread> {
@@ -296,7 +304,7 @@ impl LocalWorker {
     }
 
     pub(crate) fn try_with_driver_host<R>(f: impl FnOnce(&RuntimeDriverHost) -> R) -> Option<R> {
-        only_on_worker(WorkerMarker::is_current(), || {
+        only_on_worker(Self::is_attached(), || {
             Self::with_current(|current| current.and_then(|current| current.driver_host.as_ref().map(f)))
         })
     }

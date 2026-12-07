@@ -682,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn same_destination_scheduler_relocation_does_not_clone_a_replacement_blocking_binding() {
+    fn same_destination_scheduler_relocation_does_not_clone_a_replacement_worker_binding() {
         use seismograph::recorder::EventBufferCapacity;
         use seismograph::recorder::event::{EventKind, ObjectId};
         use thread_aware::ThreadAware as _;

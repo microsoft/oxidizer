@@ -16,7 +16,7 @@ use crate::runtime::config::RuntimeName;
 use crate::runtime::dispatch::{DispatcherClient, WorkerEndpoint, WorkerRef};
 use crate::runtime::error::Error;
 use crate::runtime::threads::BlockingTask;
-use crate::runtime::worker::{self, LocalWorker, RunOutcome, Signal, WorkerMarker, WorkerSignal, command_channel};
+use crate::runtime::worker::{self, LocalWorker, RunOutcome, Signal, WorkerSignal, command_channel};
 use crate::task::Context;
 
 /// The async worker of the calling thread.
@@ -137,7 +137,7 @@ pub(crate) struct WorkerServices {
 
 /// Makes the calling thread an async worker of `dispatcher`'s runtime.
 pub(crate) fn attach(dispatcher: &DispatcherClient) -> Result<Worker, Error> {
-    if WorkerMarker::is_current() || BlockingTask::is_running_here() {
+    if LocalWorker::is_attached() || BlockingTask::is_running_here() {
         return Err(Error::thread_already_attached());
     }
     let core = dispatcher.core();

@@ -11,8 +11,8 @@ use std::thread;
 
 use many_cpus::{ProcessorSet, SystemHardware};
 use performables::sync::channel;
-use vicinal::worker_policy::{BindContext, BindError, BoundPolicy, WorkerGroup, WorkerGroupId, WorkerGroups, WorkerPolicy};
 
+use crate::runtime::blocking::BlockingPool;
 use crate::runtime::config::RuntimeName;
 use crate::runtime::error::Error;
 use crate::runtime::threads::{self, BlockingTask, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
@@ -20,12 +20,6 @@ use crate::runtime::threads::{self, BlockingTask, RemoteTask, ThreadError, Threa
 /// The default stack size of an async worker thread. A larger `RUST_MIN_STACK` value overrides it.
 // Match Rust's Tier-1 thread-stack baseline instead of platform-native defaults.
 const DEFAULT_STACK_SIZE: NonZeroUsize = NonZeroUsize::new(2 * 1024 * 1024).expect("the default stack size is nonzero");
-
-/// Default thread limit for the blocking pool.
-const DEFAULT_MAX_BLOCKING_THREADS: NonZeroUsize = NonZeroUsize::new(64).expect("the default blocking thread limit is nonzero");
-
-/// Queued tasks per worker that trigger adding another blocking thread.
-const MAX_TASKS_PER_THREAD: usize = 5;
 
 /// The thread pool that Arty provides.
 ///
@@ -36,9 +30,9 @@ const MAX_TASKS_PER_THREAD: usize = 5;
 /// there are more workers than processors. The pool gives placed tasks to its workers in turn, and
 /// each worker runs its queue in order.
 ///
-/// Blocking functions run on a `vicinal` pool with a dynamic scaling policy. The pool starts with
-/// zero blocking threads and adds threads as functions queue up, up to
-/// [`max_blocking_threads`](Self::max_blocking_threads). Monitoring records these functions.
+/// Blocking functions run on a `vicinal` pool that starts with zero blocking threads and adds
+/// threads on demand, up to [`max_blocking_threads`](Self::max_blocking_threads) (by default, the
+/// number of available processors). Blocking threads stay active until the runtime stops.
 ///
 /// # Examples
 ///
@@ -57,13 +51,14 @@ pub struct ThreadPool {
     // `start` only appends threads that started, and `drop` joins them. A panic
     // between these steps leaves a list of real threads, so the pool stays usable.
     threads: Mutex<Vec<thread::JoinHandle<()>>>,
-    // Lazily created on the first blocking task using a dynamic `vicinal` pool.
-    blocking: AssertUnwindSafe<OnceLock<vicinal::Pool>>,
+    // Lazily created on the first blocking task using a dynamically scaled `vicinal` pool.
+    blocking: AssertUnwindSafe<OnceLock<BlockingPool>>,
     placement: Placement,
 }
 
 impl ThreadPool {
-    /// Creates a pool with one async worker and up to 64 blocking threads.
+    /// Creates a pool with one async worker and a blocking thread limit equal to the available
+    /// processor count.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -99,7 +94,8 @@ impl ThreadPool {
         self
     }
 
-    /// Limits the number of blocking threads. The default limit is 64.
+    /// Limits the number of blocking threads. The default limit is the number of available
+    /// processors.
     ///
     /// # Panics
     ///
@@ -126,22 +122,11 @@ impl ThreadPool {
         self
     }
 
-    fn blocking_pool(&self) -> &vicinal::Pool {
+    fn blocking_pool(&self) -> &BlockingPool {
         self.blocking.get_or_init(|| {
             let name = self.runtime_name.get().cloned().unwrap_or_default();
             let stack_size = self.stack_size.map(|size| select_stack_size(size, |key| std::env::var(key).ok()));
-            let max_workers = self.max_blocking_threads.unwrap_or(DEFAULT_MAX_BLOCKING_THREADS);
-            let policy = DynamicScalingPolicy {
-                name: name.clone(),
-                stack_size,
-                max_workers,
-            };
-            vicinal::Pool::builder()
-                .name(name.as_str())
-                .hardware(available_hardware())
-                .worker_policy(policy)
-                .build()
-                .expect("dynamic scaling policy starts zero workers and cannot fail binding")
+            BlockingPool::new(name, stack_size, self.max_blocking_threads, available_hardware())
         })
     }
 
@@ -206,7 +191,7 @@ impl threads::Pool for ThreadPool {
     }
 
     fn execute_blocking(&self, task: BlockingTask) {
-        self.blocking_pool().scheduler().spawn_and_forget(move || task.run());
+        self.blocking_pool().execute(task);
     }
 }
 
@@ -366,69 +351,6 @@ impl AsyncWorkers {
             Self::Count(count) => processors.iter().cycle().take(count).cloned().collect(),
             Self::PerProcessor => processors,
         }
-    }
-}
-
-/// Starts with zero blocking threads and adds workers as backlog grows up to `max_workers`.
-#[derive(Debug)]
-struct DynamicScalingPolicy {
-    name: RuntimeName,
-    stack_size: Option<usize>,
-    max_workers: NonZeroUsize,
-}
-
-impl WorkerPolicy for DynamicScalingPolicy {
-    fn bind(self, context: BindContext<'_>) -> Result<impl BoundPolicy, BindError> {
-        let group = context.groups().add(self.name.as_str().to_owned());
-        Ok(BoundDynamicScalingPolicy {
-            group,
-            name: self.name,
-            stack_size: self.stack_size,
-            max_workers: self.max_workers.get(),
-            spawned: AtomicUsize::new(0),
-        })
-    }
-}
-
-#[derive(Debug)]
-struct BoundDynamicScalingPolicy {
-    group: WorkerGroup,
-    name: RuntimeName,
-    stack_size: Option<usize>,
-    max_workers: usize,
-    spawned: AtomicUsize,
-}
-
-impl BoundDynamicScalingPolicy {
-    fn should_grow(&self, current: usize) -> bool {
-        current == 0 || self.group.queue_len() >= current.saturating_mul(MAX_TASKS_PER_THREAD)
-    }
-
-    #[cold]
-    fn try_spawn_worker(&self) {
-        let Ok(index) = self.spawned.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            (current < self.max_workers && self.should_grow(current)).then(|| current + 1)
-        }) else {
-            return;
-        };
-        let worker = self.group.add_worker();
-        let mut builder = thread::Builder::new().name(self.name.blocking_worker(index));
-        if let Some(stack_size) = self.stack_size {
-            builder = builder.stack_size(stack_size);
-        }
-        builder
-            .spawn(move || worker.run())
-            .expect("blocking worker thread creation must succeed");
-    }
-}
-
-impl BoundPolicy for BoundDynamicScalingPolicy {
-    fn select_group(&self, _groups: &WorkerGroups) -> WorkerGroupId {
-        let current = self.spawned.load(Ordering::Acquire);
-        if current < self.max_workers && self.should_grow(current) {
-            self.try_spawn_worker();
-        }
-        self.group.id()
     }
 }
 

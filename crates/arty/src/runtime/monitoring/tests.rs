@@ -135,11 +135,11 @@ fn monitored_jobs_run_both_monitored_and_unmonitored_bodies() {
     let runtime = seismograph_runtime::Runtime::builder("blocking-job-transitions").build();
     let monitoring = runtime.blocking_task(seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()));
     let pool = crate::task::handle::JoinHandlePool::new(crate::runtime::shutdown::Shutdown::default());
-    let (job, handle) = crate::task::preparation::prepare_blocking(&pool, || 1, monitoring);
-    job();
+    let (job, handle) = crate::runtime::threads::BlockingTask::prepare(&pool, || 1, monitoring, None);
+    job.run();
     assert_eq!(futures::executor::block_on(handle).unwrap(), 1);
-    let (job, handle) = crate::task::preparation::prepare_blocking(&pool, || 2, None);
-    job();
+    let (job, handle) = crate::runtime::threads::BlockingTask::prepare(&pool, || 2, None, None);
+    job.run();
     assert_eq!(futures::executor::block_on(handle).unwrap(), 2);
 }
 
@@ -155,7 +155,7 @@ fn dropping_a_monitored_job_records_cancellation() {
         task.spawned(seismograph_runtime::TaskProperties::default);
     }
     let pool = crate::task::handle::JoinHandlePool::new(crate::runtime::shutdown::Shutdown::default());
-    let (job, _handle) = crate::task::preparation::prepare_blocking(&pool, || 1, monitoring);
+    let (job, _handle) = crate::runtime::threads::BlockingTask::prepare(&pool, || 1, monitoring, None);
 
     drop(job);
 

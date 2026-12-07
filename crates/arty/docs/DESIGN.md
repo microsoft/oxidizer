@@ -68,21 +68,19 @@ Then the runtime drops the pool, even when tasks keep a scheduler. So handles
 that tasks keep do not keep pool threads alive. A pool that owns its threads can
 join them when it is dropped.
 
-If the application registers a `ThreadPool` directly, the runtime runs the
-blocking functions on its own implementation. Its threads appear in monitoring
-from the start, monitoring also lists the functions in its queue, and a blocking
-function that waits for another function of the same pool panics. In a pool that
-the application implements, `BlockingTask::run` records the function in
-monitoring, but only from inside the pool. A thread appears in monitoring when it
-runs its first function, and stays there until it exits. Monitoring does not see
-the queue of the pool. Arty does not detect waits in such a pool, because a wait
-is safe in a pool that runs each function on the calling thread or on a new
-thread.
+If monitoring is enabled, Arty attaches a Seismograph blocking task to each
+`BlockingTask` before passing it to `Pool::execute_blocking`. The task records
+its spawn, start, and terminal events regardless of which pool runs it.
+`ThreadPool` runs blocking tasks on a `vicinal` pool that starts with zero
+blocking threads and adds threads on demand up to `max_blocking_threads` (by
+default, the number of available processors). When the runtime drops
+`ThreadPool`, `ThreadPool` stops the `vicinal` pool and joins its blocking
+threads.
 
 On Linux, a new thread copies the processor affinity of the thread that creates
-it. So the built-in pool resets the affinity of each of its threads to all
-processors of the process. Otherwise, a pool thread that a pinned async worker
-starts can use only the processor of that worker.
+it. So `ThreadPool` resets the affinity of each new blocking thread to all
+processors of the process. Otherwise, a blocking thread that a pinned async
+worker starts can use only the processor of that worker.
 
 ## Choosing workers and updating state
 

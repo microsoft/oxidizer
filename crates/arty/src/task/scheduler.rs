@@ -243,10 +243,10 @@ impl Scheduler {
     /// Shutdown rejects new functions and cancels queued ones. Running functions
     /// cannot be interrupted and can finish.
     ///
-    /// The function must not synchronously poll a [`JoinHandle`] of another task in
-    /// its pool. This panics in the blocking pool of a [`ThreadPool`](crate::runtime::ThreadPool).
+    /// Do not synchronously wait for another blocking task of the same pool, because
+    /// the pool can deadlock if all blocking threads are waiting.
     /// [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on)
-    /// also returns an error when a blocking function calls it.
+    /// returns an error when a blocking function calls it.
     ///
     /// # Examples
     ///

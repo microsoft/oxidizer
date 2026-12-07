@@ -72,10 +72,7 @@ mod cancellation_tests {
 ///
 /// # Panics
 ///
-/// Panics if polled again after it returns its result. A `JoinHandle` for a
-/// blocking task also panics if another function of the same blocking pool of a
-/// [`ThreadPool`](crate::runtime::ThreadPool) polls it directly, because such a
-/// wait can stop the pool.
+/// Panics if polled again after it returns its result.
 /// Polling also panics if the [`ThreadAware`] implementation of the result panics
 /// during relocation, which the trait forbids.
 ///

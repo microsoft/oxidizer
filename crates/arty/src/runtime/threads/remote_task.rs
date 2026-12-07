@@ -7,7 +7,7 @@ use std::fmt;
 use arty_executor::TaskSet;
 use thread_aware::Owner;
 
-use super::as_blocking_task;
+use crate::runtime::blocking::as_blocking_task;
 use crate::runtime::worker::QueuedFactory;
 use crate::task::Context;
 

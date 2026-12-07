@@ -52,11 +52,7 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// See [`RuntimeBuilder::build`]. The default worker count and blocking-pool limit are valid.
-    ///
-    /// # Panics
-    ///
-    /// Panics if worker creation or initialization fails.
+    /// See [`RuntimeBuilder::build`].
     pub fn new() -> Result<Self, Error> {
         RuntimeBuilder::new().build()
     }
@@ -189,7 +185,7 @@ impl Runtime {
 /// Returns whether the calling thread is an Arty async worker or runs a blocking function.
 fn on_runtime_thread() -> bool {
     // #[gamma::skip(logical.or_remove_right, tag = "timeout", reason = "Without the blocking check, a runtime that a blocking function drops waits for that function, so the regression test hangs.")]
-    crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::threads::BlockingTask::is_running_here()
+    crate::runtime::worker::LocalWorker::is_attached() || crate::runtime::threads::BlockingTask::is_running_here()
 }
 
 impl Drop for Runtime {

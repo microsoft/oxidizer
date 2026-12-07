@@ -25,7 +25,7 @@ use crate::runtime::worker::{CommandSender, LocalWorker, QueuedFactory, QueuedIo
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{RemoteFutureFactory, SpawnOptions, prepare_blocking, prepare_remote, prepare_remote_relocating};
+use crate::task::preparation::{RemoteFutureFactory, SpawnOptions, prepare_remote, prepare_remote_relocating};
 
 #[derive(Debug)]
 pub(crate) struct WorkerEndpoint {
@@ -567,18 +567,16 @@ impl DispatcherCore {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        let runtime_shutdown = self.remote_results.shutdown();
+        if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
+            crate::task::preparation::discard_panicking_drop(body);
+            return join_handle;
+        }
         let mut monitoring = self.monitoring().blocking_task(identity);
         if let Some(task) = &mut monitoring {
             task.spawned(|| SpawnOptions::context(size_of::<F>(), LocalWorker::current_task()));
         }
-        let (task, join_handle) = prepare_blocking(&self.remote_results, body, monitoring);
-        if matches!(runtime_shutdown.state(), ShutdownState::Started) {
-            drop(task);
-            return join_handle;
-        }
-        self.pool
-            .execute_blocking(BlockingTask::new(task, runtime_shutdown.clone(), worker));
+        let (task, join_handle) = BlockingTask::prepare(&self.remote_results, body, monitoring, worker);
+        self.pool.execute_blocking(task);
         join_handle
     }
 
