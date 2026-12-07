@@ -4,10 +4,11 @@
 //! Private Postcard data transfer objects and semantic validation.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use foldhash::{HashMap, HashMapExt};
 use serde::{Deserialize, Serialize};
 
 use super::{DecodedSnapshot, SourceId, SourceSnapshot, Symbol};

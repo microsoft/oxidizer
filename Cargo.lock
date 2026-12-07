@@ -5336,6 +5336,7 @@ version = "0.6.0"
 dependencies = [
  "backtrace",
  "derive_more",
+ "foldhash 0.2.0",
  "insta",
  "libc",
  "postcard",
