@@ -21,13 +21,14 @@ use crate::{Actor, ActorBuilder, ActorExit, ActorId, ActorRef, Context, Inbox, M
 /// Values moved into the task that runs one actor.
 ///
 /// The task gets the actor system, the actor's inbox, its behavior, and a
-/// handle to itself. The behavior is a boxed [`Actor`] or a receive-loop body.
+/// handle to itself. The behavior is a closure that creates a boxed [`Actor`]
+/// on the worker, or a receive-loop body.
 /// When the actor runs on another worker, Arty relocates the system there, so
 /// the actor's own spawns that set no thread stay on its worker.
 ///
-/// An actor is boxed: every layer between the spawn call and the actor loop
-/// keeps its own slot for these values until the task ends, so an inline actor
-/// would be stored once per layer.
+/// A ready actor is boxed before it moves: every layer between the spawn call
+/// and the actor loop keeps its own slot for these values until the task ends,
+/// so an inline actor would be stored once per layer.
 pub(crate) type TaskData<M, B> = (ActorSystem, Unaware<(Inbox<M>, B, ActorRef<M>)>);
 
 /// A spawned actor: its handle, its worker, and its task.
@@ -185,6 +186,9 @@ impl ActorSystem {
 
     /// Spawns an actor on the worker that this system is bound to.
     ///
+    /// The actor moves to its worker as it is, so it must be [`Send`]. To
+    /// create the actor on its worker, use [`spawn_from`](Self::spawn_from).
+    ///
     /// The returned handle cannot wait for the actor to end. To wait, spawn
     /// with [`builder`](Self::builder), which returns a [`SpawnedActor`].
     ///
@@ -194,9 +198,74 @@ impl ActorSystem {
     #[track_caller]
     pub fn spawn<A>(&self, actor: A) -> ActorRef<A::Message>
     where
-        A: Actor,
+        A: Actor + Send,
     {
         self.dispatch(None, self.capacity, actor, None).0
+    }
+
+    /// Spawns an actor that `make` creates on the worker that this system is
+    /// bound to.
+    ///
+    /// Only `make` moves to the worker, so the actor need not be [`Send`]. Use
+    /// this method for an actor with state that cannot move between threads,
+    /// such as an `Rc`, or with state that belongs to one worker, such as Arty
+    /// I/O. `make` runs inside the actor task, before the actor gets any
+    /// message. It gets the Arty task context of that worker. If `make`
+    /// panics, the actor ends with [`ActorExit::Panicked`].
+    ///
+    /// To put the actor on another worker, use [`ActorBuilder::spawn_from`].
+    /// Arty records the source location of this call for the actor task.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::cell::RefCell;
+    /// use std::rc::Rc;
+    ///
+    /// use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
+    ///
+    /// enum Message {
+    ///     Push(String),
+    ///     Len(Reply<usize>),
+    /// }
+    ///
+    /// // An `Rc` cannot move between threads, so `spawn` does not accept this actor.
+    /// struct Log {
+    ///     lines: Rc<RefCell<Vec<String>>>,
+    /// }
+    ///
+    /// impl Actor for Log {
+    ///     type Message = Message;
+    ///
+    ///     async fn handle(&mut self, message: Message, _ctx: &mut Context<Message>) {
+    ///         match message {
+    ///             Message::Push(line) => self.lines.borrow_mut().push(line),
+    ///             // The caller can stop waiting, so a failed reply is not an error.
+    ///             Message::Len(reply) => {
+    ///                 let _ = reply.send(self.lines.borrow().len());
+    ///             }
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ///     let log: ActorRef<Message> = ActorSystem::new(&cx).spawn_from(|_cx| Log {
+    ///         lines: Rc::default(),
+    ///     });
+    ///
+    ///     log.tell(Message::Push("started".to_owned())).await?;
+    ///     assert_eq!(log.ask(Message::Len).await?, 1);
+    ///     Ok(())
+    /// }
+    /// ```
+    #[track_caller]
+    pub fn spawn_from<A, F>(&self, make: F) -> ActorRef<A::Message>
+    where
+        A: Actor,
+        F: FnOnce(&TaskContext) -> A + Send + 'static,
+    {
+        self.dispatch_from(None, self.capacity, make, None).0
     }
 
     /// Spawns an actor written as a receive loop on the worker that this system
@@ -237,9 +306,27 @@ impl ActorSystem {
         stream: Option<MessageStream<A::Message>>,
     ) -> Dispatched<A::Message>
     where
-        A: Actor,
+        A: Actor + Send,
     {
-        self.dispatch_task(thread, capacity, stream, Box::new(actor), run::<A>)
+        let actor = Box::new(actor);
+        self.dispatch_task(thread, capacity, stream, move |_: &TaskContext| actor, run::<A, _>)
+    }
+
+    /// Spawns an actor that `make` creates on its worker, with the same
+    /// options as [`dispatch`](Self::dispatch).
+    #[track_caller]
+    pub(crate) fn dispatch_from<A, F>(
+        &self,
+        thread: Option<Thread>,
+        capacity: NonZeroUsize,
+        make: F,
+        stream: Option<MessageStream<A::Message>>,
+    ) -> Dispatched<A::Message>
+    where
+        A: Actor,
+        F: FnOnce(&TaskContext) -> A + Send + 'static,
+    {
+        self.dispatch_task(thread, capacity, stream, move |cx: &TaskContext| Box::new(make(cx)), run::<A, _>)
     }
 
     /// Spawns a receive-loop body with the same options as [`dispatch`](Self::dispatch).
@@ -392,13 +479,16 @@ where
     }
 }
 
-/// Runs the actor loop until the inbox closes or the actor requests stop.
-async fn run<A>(data: TaskData<A::Message, Box<A>>) -> Unaware<LoopExit>
+/// Creates the actor, then runs the actor loop until the inbox closes or the
+/// actor requests stop.
+async fn run<A, F>(data: TaskData<A::Message, F>) -> Unaware<LoopExit>
 where
     A: Actor,
+    F: FnOnce(&TaskContext) -> Box<A>,
 {
     let (system, local) = data;
-    let (mut inbox, mut actor, actor_ref) = local.into_inner();
+    let (mut inbox, make, actor_ref) = local.into_inner();
+    let mut actor = make(&system.cx);
     let timers = inbox.timer_starter(system.clock().clone());
     let mut ctx = Context::new(actor_ref, system, timers);
 

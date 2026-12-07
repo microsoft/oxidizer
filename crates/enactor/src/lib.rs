@@ -166,22 +166,24 @@
 //! In a handler, call `ctx.system().spawn(child)` to run a child actor on the
 //! same worker as its parent. See [`Context::system`].
 //!
-//! Arty records the source location of each `spawn` or `spawn_with` call for
-//! the actor task, including calls through a builder or to another worker.
+//! Arty records the source location of each `spawn`, `spawn_from`, or
+//! `spawn_with` call for the actor task, including calls through a builder or
+//! to another worker.
 //! The debug output of [`TaskSpawn`](arty::runtime::hook::TaskSpawn) shows the
 //! spawn call site, not an internal Enactor line.
 //! Wrappers around these methods must use `#[track_caller]` to preserve their caller's location.
 //!
-//! An actor value moves to its worker as it is: Enactor relocates only its own
-//! context. Create state that belongs to a worker, such as Arty I/O, on that
-//! worker. Start an Arty task there with `spawn_at`, which relocates the task
-//! context and the [`ActorSystem`] that you pass to it, and spawn the actor
-//! from that task:
+//! [`ActorSystem::spawn`] moves the actor value to its worker as it is, so the
+//! actor must be `Send`. Enactor relocates only its own context. To create
+//! the actor on its worker, use [`ActorSystem::spawn_from`] or
+//! [`ActorBuilder::spawn_from`]. They run a closure on that worker, inside the
+//! actor task, and pass it the Arty task context of that worker. The actor
+//! need not be `Send`. Use them for state that cannot move between threads,
+//! such as an `Rc`, or for state that belongs to one worker, such as Arty I/O:
 //!
 //! ```
 //! use arty::task::Context as TaskContext;
-//! use enactor::{Actor, ActorRef, ActorSystem, Context};
-//! use thread_aware::{Unaware, unaware};
+//! use enactor::{Actor, ActorSystem, Context};
 //!
 //! /// State that must be created on the worker that uses it.
 //! struct Socket;
@@ -200,24 +202,18 @@
 //!     async fn handle(&mut self, _request: u32, _ctx: &mut Context<u32>) {}
 //! }
 //!
-//! // Runs on the destination worker, where Arty relocated `cx` and `system`.
-//! async fn start_client((cx, system): (TaskContext, ActorSystem)) -> Unaware<ActorRef<u32>> {
-//!     unaware(system.spawn(Client(Socket::open(&cx))))
-//! }
-//!
 //! #[arty::main]
 //! async fn main(cx: TaskContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//!     let system = ActorSystem::new(&cx);
 //!     let worker = cx
 //!         .control()
 //!         .workers()
 //!         .last()
 //!         .expect("an Arty runtime has at least one worker");
-//!     let client = cx
-//!         .scheduler()
-//!         .spawn_at(&worker, (cx.clone(), system), start_client)
-//!         .await?
-//!         .into_inner();
+//!     // The closure runs on `worker` and gets the task context of that worker.
+//!     let client = ActorSystem::new(&cx)
+//!         .builder()
+//!         .thread(worker)
+//!         .spawn_from(|cx| Client(Socket::open(cx)));
 //!     client.tell(1).await?;
 //!     Ok(())
 //! }

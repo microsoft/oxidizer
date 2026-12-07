@@ -1,0 +1,127 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+//! Tests for actors that a closure creates on their worker.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::thread;
+
+use arty::task::Context as TaskContext;
+use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Reply};
+use performables::sync::channel;
+use static_assertions::assert_not_impl_any;
+
+use crate::support::within_turns;
+
+enum LogMessage {
+    Push(String),
+    Lines(Reply<Vec<String>>),
+}
+
+/// An actor that is not `Send`, because it holds an `Rc`.
+struct Log {
+    lines: Rc<RefCell<Vec<String>>>,
+}
+
+assert_not_impl_any!(Log: Send);
+
+impl Log {
+    fn new() -> Self {
+        Self { lines: Rc::default() }
+    }
+}
+
+impl Actor for Log {
+    type Message = LogMessage;
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "the actor holds an Rc, so its handler future cannot move between threads"
+    )]
+    async fn handle(&mut self, message: LogMessage, _ctx: &mut Context<LogMessage>) {
+        match message {
+            LogMessage::Push(line) => self.lines.borrow_mut().push(line),
+            LogMessage::Lines(reply) => {
+                let _ = reply.send(self.lines.borrow().clone());
+            }
+        }
+    }
+}
+
+/// Adds each value it gets, and sends each new total to the test.
+struct Summer {
+    total: Rc<Cell<u32>>,
+    totals: channel::Sender<u32>,
+}
+
+impl Actor for Summer {
+    type Message = u32;
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "the actor holds an Rc, so its handler future cannot move between threads"
+    )]
+    async fn handle(&mut self, value: u32, _ctx: &mut Context<u32>) {
+        self.total.set(self.total.get() + value);
+        self.totals
+            .try_send(self.total.get())
+            .expect("the test keeps the receiver until the actor ends");
+    }
+}
+
+#[arty::test]
+async fn spawn_from_runs_an_actor_that_is_not_send(cx: TaskContext) {
+    let log: ActorRef<LogMessage> = ActorSystem::new(&cx).spawn_from(|_cx| Log::new());
+
+    log.tell(LogMessage::Push("first".to_owned())).await.unwrap();
+    log.tell(LogMessage::Push("second".to_owned())).await.unwrap();
+
+    assert_eq!(log.ask(LogMessage::Lines).await.unwrap(), ["first", "second"]);
+}
+
+#[arty::test(workers = 2)]
+async fn factory_runs_on_the_worker_that_the_builder_sets(cx: TaskContext) {
+    let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
+    let (seen_tx, seen) = oneshot::channel();
+
+    let spawned = ActorSystem::new(&cx).builder().thread(other.clone()).spawn_from(move |cx| {
+        let _ = seen_tx.send((cx.thread().clone(), thread::current().id()));
+        Log::new()
+    });
+
+    let (factory_worker, factory_thread) = seen.await.unwrap();
+    assert_eq!(&factory_worker, spawned.thread());
+    assert_eq!(factory_thread, other.id());
+    spawned.tell(LogMessage::Push("ready".to_owned())).await.unwrap();
+    assert_eq!(spawned.ask(LogMessage::Lines).await.unwrap(), ["ready"]);
+}
+
+#[arty::test]
+async fn spawn_from_with_a_stream_gets_the_stream_items(cx: TaskContext) {
+    let (totals_tx, totals) = channel::unbounded();
+
+    let _summer = ActorSystem::new(&cx)
+        .builder()
+        .stream(futures::stream::iter([1_u32, 2, 3]))
+        .spawn_from(move |_cx| Summer {
+            total: Rc::default(),
+            totals: totals_tx,
+        });
+
+    let mut received = Vec::new();
+    for _ in 0..3 {
+        received.push(within_turns(totals.recv_async()).await.unwrap());
+    }
+    assert_eq!(received, [1, 3, 6]);
+}
+
+#[arty::test(panic = ignore)]
+async fn factory_panic_ends_the_actor_as_panicked(cx: TaskContext) {
+    let spawned = ActorSystem::new(&cx)
+        .builder()
+        .spawn_from(|_cx| -> Log { panic!("factory failure") });
+
+    assert_eq!(spawned.exit().await, ActorExit::Panicked);
+    spawned.ask(LogMessage::Lines).await.unwrap_err();
+}

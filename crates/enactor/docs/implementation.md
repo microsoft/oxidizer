@@ -86,9 +86,10 @@ clone of it, and `monitor` waits on one too. These choices keep the promises:
 
 These choices carry no public guarantee:
 
-- `ActorSystem` boxes an `Actor` before it spawns the task, so each future
-  layer does not store its own copy of the actor. See `TaskData` in
-  [system.rs](../src/system.rs).
+- `ActorSystem::spawn` boxes an `Actor` before it spawns the task, so each
+  future layer does not store its own copy of the actor. `spawn_from` boxes
+  the actor that its closure creates, so the actor loop handles both in the
+  same way. See `TaskData` in [system.rs](../src/system.rs).
 - The timers of an actor live in one map, ordered by deadline, and the inbox
   waits on one delay for the earliest deadline ([timer.rs](../src/timer.rs)).
 - `Inbox::recv` yields to the other tasks on the worker once every 64 calls

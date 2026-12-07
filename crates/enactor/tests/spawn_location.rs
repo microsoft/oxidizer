@@ -70,6 +70,11 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
     actor.stop().await.unwrap();
 
     let line = line!() + 1;
+    let actor = system.spawn_from(|_cx| Idle);
+    assert_location(&locations, line, 24);
+    actor.stop().await.unwrap();
+
+    let line = line!() + 1;
     let actor = spawn_through_wrapper(&system);
     assert_location(&locations, line, 17);
     actor.stop().await.unwrap();
@@ -90,9 +95,23 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
         actor.stop().await.unwrap();
         actor.exit().await;
 
+        let builder = system.builder().thread(worker.clone());
+        let line = line!() + 1;
+        let actor = builder.spawn_from(|_cx| Idle);
+        assert_location(&locations, line, 29);
+        actor.stop().await.unwrap();
+        actor.exit().await;
+
         let builder = system.builder().thread(worker.clone()).stream(empty());
         let line = line!() + 1;
         let actor = builder.spawn(Idle);
+        assert_location(&locations, line, 29);
+        actor.stop().await.unwrap();
+        actor.exit().await;
+
+        let builder = system.builder().thread(worker.clone()).stream(empty());
+        let line = line!() + 1;
+        let actor = builder.spawn_from(|_cx| Idle);
         assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;

@@ -19,6 +19,19 @@ use crate::Message;
 /// actor state without a lock. The next message waits until the current
 /// handler returns, including every `.await` inside it.
 ///
+/// # Worker threads
+///
+/// An actor runs on one worker for its whole life, so the actor and the
+/// futures of its handlers need not be [`Send`]. The spawn method decides what
+/// must be `Send`. [`ActorSystem::spawn`](crate::ActorSystem::spawn) moves a
+/// ready actor to its worker, so the actor must be `Send`.
+/// [`ActorSystem::spawn_from`](crate::ActorSystem::spawn_from) moves a closure
+/// to the worker, and the closure creates the actor there. Only the closure
+/// must be `Send`.
+///
+/// Use `spawn_from` for state that cannot move between threads, such as an
+/// `Rc`, or for state that belongs to one worker, such as Arty I/O.
+///
 /// # Examples
 ///
 /// ```
@@ -48,7 +61,7 @@ use crate::Message;
 ///     }
 /// }
 /// ```
-pub trait Actor: Send + 'static {
+pub trait Actor: 'static {
     /// The message type that this actor accepts, usually an enum.
     type Message: Message;
 
@@ -60,7 +73,7 @@ pub trait Actor: Send + 'static {
     /// If the handler panics, the actor ends with
     /// [`ActorExit::Panicked`](crate::ActorExit::Panicked) and
     /// [`on_shutdown`](Self::on_shutdown) does not run.
-    fn handle(&mut self, msg: Self::Message, ctx: &mut Context<Self::Message>) -> impl Future<Output = ()> + Send;
+    fn handle(&mut self, msg: Self::Message, ctx: &mut Context<Self::Message>) -> impl Future<Output = ()>;
 
     /// Finishes work that the actor owns after its mailbox closes.
     ///
@@ -103,7 +116,7 @@ pub trait Actor: Send + 'static {
     ///     }
     /// }
     /// ```
-    fn on_shutdown(&mut self) -> impl Future<Output = ()> + Send {
+    fn on_shutdown(&mut self) -> impl Future<Output = ()> {
         async {}
     }
 }

@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use arty::core::Thread;
-use arty::task::{JoinError, JoinHandle};
+use arty::task::{Context as TaskContext, JoinError, JoinHandle};
 use futures::future::{Either, Map, Shared, select};
 use futures::{FutureExt, Stream};
 use thread_aware::Unaware;
@@ -26,8 +26,8 @@ use crate::{
 /// Sets spawn options for one actor.
 ///
 /// Get a builder from [`ActorSystem::builder`]. Set the options you need,
-/// then call `spawn` for an [`Actor`] or `spawn_with` for a receive loop.
-/// Each spawn returns a [`SpawnedActor`].
+/// then call `spawn` or `spawn_from` for an [`Actor`], or `spawn_with` for a
+/// receive loop. Each spawn returns a [`SpawnedActor`].
 ///
 /// | Option | Default |
 /// | --- | --- |
@@ -150,6 +150,9 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
 
     /// Spawns `actor` with the options of this builder.
     ///
+    /// `actor` moves to its worker as it is, so it must be [`Send`]. To create
+    /// the actor on its worker, use [`spawn_from`](Self::spawn_from).
+    ///
     /// Arty records the source location of this call for the actor task,
     /// not the location where the builder was created.
     ///
@@ -157,9 +160,32 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     #[track_caller]
     pub fn spawn<A>(self, actor: A) -> SpawnedActor<A::Message>
     where
-        A: Actor,
+        A: Actor + Send,
     {
         SpawnedActor::new(self.system.dispatch(self.thread, self.capacity, actor, None))
+    }
+
+    /// Spawns an actor that `make` creates on its worker, with the options of
+    /// this builder.
+    ///
+    /// Only `make` moves to the worker, so the actor need not be [`Send`].
+    /// `make` runs inside the actor task, before the actor gets any message.
+    /// It gets the Arty task context of the worker of the actor, so state that
+    /// it creates belongs to that worker. If `make` panics, the actor ends with
+    /// [`ActorExit::Panicked`].
+    ///
+    /// Arty records the source location of this call for the actor task,
+    /// not the location where the builder was created.
+    ///
+    /// [Worker threads](crate#worker-threads) has an example.
+    /// [`ActorSystem::spawn_from`] has an example of an actor that is not `Send`.
+    #[track_caller]
+    pub fn spawn_from<A, F>(self, make: F) -> SpawnedActor<A::Message>
+    where
+        A: Actor,
+        F: FnOnce(&TaskContext) -> A + Send + 'static,
+    {
+        SpawnedActor::new(self.system.dispatch_from(self.thread, self.capacity, make, None))
     }
 
     /// Spawns an actor written as a receive loop.
@@ -245,6 +271,7 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
 impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     /// Spawns `actor` with the options of this builder, including the stream.
     ///
+    /// `actor` moves to its worker as it is, so it must be [`Send`].
     /// Arty records the source location of this call for the actor task,
     /// not the location where the builder was created.
     ///
@@ -252,9 +279,24 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     #[track_caller]
     pub fn spawn<A>(self, actor: A) -> SpawnedActor<M>
     where
-        A: Actor<Message = M>,
+        A: Actor<Message = M> + Send,
     {
         SpawnedActor::new(self.system.dispatch(self.thread, self.capacity, actor, Some(self.stream.0)))
+    }
+
+    /// Spawns an actor that `make` creates on its worker, with the options of
+    /// this builder, including the stream.
+    ///
+    /// [`ActorBuilder::spawn_from`] describes how `make` runs.
+    /// Arty records the source location of this call for the actor task,
+    /// not the location where the builder was created.
+    #[track_caller]
+    pub fn spawn_from<A, F>(self, make: F) -> SpawnedActor<M>
+    where
+        A: Actor<Message = M>,
+        F: FnOnce(&TaskContext) -> A + Send + 'static,
+    {
+        SpawnedActor::new(self.system.dispatch_from(self.thread, self.capacity, make, Some(self.stream.0)))
     }
 
     /// Spawns a receive loop with the options of this builder, including the stream.
@@ -292,9 +334,10 @@ impl<S> ActorBuilder<'_, S> {
     /// [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers).
     /// Otherwise Arty rejects the task, and messages to the actor fail.
     ///
-    /// The actor value moves to that worker as it is. Enactor relocates only
-    /// its own context. For an actor with state that belongs to a worker, such
-    /// as Arty I/O, see [Worker threads](crate#worker-threads).
+    /// With `spawn`, the actor value moves to that worker as it is. Enactor
+    /// relocates only its own context. For an actor with state that belongs to
+    /// a worker, such as Arty I/O, use `spawn_from`, which creates the actor on
+    /// that worker. See [Worker threads](crate#worker-threads).
     #[must_use]
     pub fn thread(mut self, thread: Thread) -> Self {
         self.thread = Some(thread);
