@@ -131,10 +131,7 @@ impl Case {
             collector
         });
         if matches!(mode, Mode::Recording) {
-            seismograph::recorder(Configuration {
-                runtime_tasks: Policy::all(false),
-                ..Configuration::default()
-            });
+            seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
         }
         let mut case = Self {
             runtime,

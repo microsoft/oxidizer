@@ -489,7 +489,7 @@ fn validate_range(range: &Range<Instant>) -> Result<(), Error> {
 mod tests {
     use std::time::Duration;
 
-    use seismograph::recorder::event::{Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+    use seismograph::recorder::event::{Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, ObjectId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::snapshot::DecodedSnapshot;
 
@@ -533,23 +533,20 @@ mod tests {
 
     #[test]
     fn collections_preserve_exact_lengths_and_half_open_boundaries() {
-        let events = [(10, 0, 0), (30, 1, 30), (20, 1, 20)].map(|(ticks, thread, sequence)| Event {
-            thread_id: ThreadId::new(thread),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(ticks),
-            kind: EventKind::MutexAccess,
-            payload: EventPayload::Object(ObjectId::new(ticks)),
-            call_stack: vec![seismograph::recorder::event::Address::new(ticks)],
+        let events = [(10, 0, 0), (30, 1, 30), (20, 1, 20)].map(|(ticks, thread, sequence)| {
+            Event::new(
+                ThreadId::new(thread),
+                EventSequence::new(sequence),
+                EventKind::MutexAccess,
+                EventPayload::Object(ObjectId::new(ticks)),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+            .call_stack(vec![seismograph::recorder::event::Address::new(ticks)])
         });
-        let model = Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                events: events.into(),
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
-        })
-        .unwrap();
+        let mut snapshot = DecodedSnapshot::new();
+        snapshot.events.clock = EventClock::ProcessMonotonic;
+        snapshot.events.events = events.into();
+        let model = Model::from_snapshot(snapshot).unwrap();
         let collection = model.capture().events();
         assert_eq!(collection.iter().size_hint(), (3, Some(3)));
         assert_eq!(collection.len(), 3);
@@ -590,22 +587,18 @@ mod tests {
 
     #[test]
     fn reversed_ranges_return_errors_in_both_entry_points() {
-        let model = Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                events: vec![Event {
-                    thread_id: ThreadId::new(1),
-                    sequence: EventSequence::new(1),
-                    timestamp: EventTimestamp::from_ticks(1),
-                    kind: EventKind::MutexAccess,
-                    payload: EventPayload::Object(ObjectId::new(1)),
-                    call_stack: Vec::new(),
-                }],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
-        })
-        .unwrap();
+        let mut snapshot = DecodedSnapshot::new();
+        snapshot.events.clock = EventClock::ProcessMonotonic;
+        snapshot.events.events = vec![
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(1),
+                EventKind::MutexAccess,
+                EventPayload::Object(ObjectId::new(1)),
+            )
+            .timestamp(EventTimestamp::from_ticks(1)),
+        ];
+        let model = Model::from_snapshot(snapshot).unwrap();
         let anchor = model.capture().instant_anchor().unwrap();
         let later = anchor + Duration::from_nanos(1);
         assert!(model.capture().events().in_range(later..anchor).unwrap_err().is_invalid_range());

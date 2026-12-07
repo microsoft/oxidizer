@@ -408,7 +408,7 @@ mod tests {
     #[test]
     fn empty_storage_and_mutable_access_are_supported() {
         let empty = SystemSlice::<u32>::from_fn(0, |_| unreachable!());
-        assert_eq!(&*empty, &[]);
+        assert_eq!(&*empty, &[] as &[u32]);
         drop(empty);
 
         let mut storage = SystemSlice::from_fn(2, |index| index);

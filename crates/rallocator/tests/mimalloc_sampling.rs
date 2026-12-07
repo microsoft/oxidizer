@@ -12,15 +12,8 @@ rallocator::rallocator!(backend = mimalloc);
 
 #[test]
 fn sampled_lifetimes_match_the_recorders_public_selection_decision() {
-    let policy = Policy {
-        event_sampling: EventSampling::one_in(2).unwrap(),
-        ..Policy::all(false)
-    };
-    seismograph::recorder(Configuration {
-        allocations: policy,
-        general_events: policy,
-        ..Default::default()
-    });
+    let policy = { Policy::enabled().event_sampling(EventSampling::one_in(2).unwrap()) };
+    seismograph::recorder(Configuration::default().allocations(policy).general_events(policy));
     let layout = Layout::from_size_align(257, 16).unwrap();
     let mut allocations = [std::ptr::null_mut::<u8>(); 32];
     for pointer in &mut allocations {

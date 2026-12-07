@@ -7,10 +7,10 @@ expression: buffer_text(&terminal)
 │Execution samples : 1                 │
 │Execution total   : 0ns               │
 │Execution median  : 0ns               │
-│Queue wait samples: 0                 │
-│Queue wait total  : -                 │
-│Queue wait median : -                 │
-└ line 12/17 ──────────────────────────┘
+│Queue time samples: 0                 │
+│Queue time total  : -                 │
+│Queue time median : -                 │
+└ line 11/16 ──────────────────────────┘
 ┌ Execution duration ──────────────────┐
 │██1██                                 │
 │ 0ns                                  │

@@ -450,30 +450,30 @@ mod tests {
     }
 
     fn populated_snapshot() -> Box<CapturedSnapshot> {
-        let event = |sequence, kind, tier, fallback| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind,
-            payload: EventPayload::Numeric(NumericEvent {
-                object_id: ObjectId::new(tier),
-                value: u64::from(fallback),
-            }),
-            call_stack: Vec::new(),
+        let event = |sequence, kind, tier, fallback| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Numeric(NumericEvent::new(ObjectId::new(tier)).value(u64::from(fallback))),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 5,
-                lost_events: 1,
-                events: vec![
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 5;
+                value.lost_events = 1;
+                value.events = vec![
                     event(1, EventKind::CacheHit, 0x2a, false),
                     event(2, EventKind::CacheMiss, 0x2a, false),
                     event(3, EventKind::CacheGetError, 0x2a, false),
                     event(4, EventKind::CacheRefreshHit, 0x2b, true),
-                ],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+                ];
+                value
+            };
+            value
         })
         .unwrap()
     }

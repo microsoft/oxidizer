@@ -62,7 +62,7 @@ pub(in crate::commands::monitor) fn draw_worker_activity(
             frame,
             chart,
             ("Poll duration", &worker.metrics.poll_samples),
-            ("Scheduling delay", &worker.scheduling_samples),
+            ("Poll delay", &worker.poll_delay_samples),
         );
         return;
     }
@@ -74,7 +74,7 @@ pub(in crate::commands::monitor) fn draw_worker_activity(
         )),
         Line::from(format!("Queue samples: {}", format_count(worker.blocking.queue_time.samples))),
         Line::from(format!(
-            "Total queue wait: {}",
+            "Total queue time: {}",
             duration((worker.blocking.queue_time.samples != 0).then_some(worker.blocking.queue_time.total_nanos))
         )),
         Line::from(format!(
