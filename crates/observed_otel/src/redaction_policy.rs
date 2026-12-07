@@ -54,6 +54,7 @@ impl RedactionPolicy {
     /// Creates an empty policy. With no entries, every `DataClass` falls
     /// through to the upstream default fallback redactor (erase).
     #[must_use]
+    // #[gamma::skip(fn_value.default, tag = "equivalent", reason = "The constructor body is already exactly Self::default()")]
     pub fn new() -> Self {
         Self::default()
     }

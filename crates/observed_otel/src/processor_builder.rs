@@ -22,6 +22,7 @@ pub fn processor_builder() -> ProcessorBuilder {
         processors: Vec::new(),
         log_destinations: Vec::new(),
         metric_destinations: Vec::new(),
+        // #[gamma::skip(option.none_to_some, tag = "equivalent", reason = "Building resolves an absent baseline to the same empty default policy.")]
         redaction: None,
         resource: None,
     }
@@ -235,6 +236,7 @@ impl<T: IntoLogDestination> From<T> for ErasedLogDestination {
         let log_destination = destination.into_log_destination();
         Self {
             resource_overlay: None,
+            // #[gamma::skip(option.none_to_some, tag = "equivalent", reason = "An empty overlay merges onto the baseline policy without changing it.")]
             redaction_overlay: None,
             sampler: None,
             apply: Box::new(|builder| log_destination.register(builder)),
@@ -265,6 +267,7 @@ impl<T: IntoMetricDestination> From<T> for ErasedMetricDestination {
         let metric_destination = destination.into_metric_destination();
         Self {
             resource_overlay: None,
+            // #[gamma::skip(option.none_to_some, tag = "equivalent", reason = "An empty overlay merges onto the baseline policy without changing it.")]
             redaction_overlay: None,
             scope_override: None,
             apply: Box::new(|builder| metric_destination.register(builder)),

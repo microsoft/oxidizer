@@ -314,3 +314,103 @@ fn sink_drop_exports_pending_metrics_and_keeps_shared_provider_usable() {
     assert!((sum.data_points().next().unwrap().value() - 2.0).abs() < f64::EPSILON);
     provider.shutdown().unwrap();
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "SDK resource detection uses current_exe")]
+fn metric_processor_declines_events_without_metrics() {
+    use observed::Event;
+    use observed::processing::EventProcessor;
+
+    #[event("test.log_only")]
+    #[info]
+    struct LogOnly;
+
+    let processor = MetricEventProcessor::new(SdkMeterProvider::builder().build(), RedactionEngine::builder().build(), None);
+
+    // A sink skips processors that decline an event, so log-only events never reach the metric pipeline.
+    assert!(!processor.is_interested(&LogOnly::DESCRIPTION));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "SDK resource detection uses current_exe")]
+fn enrichment_dimensions_are_redacted_once_per_recorded_event() {
+    use std::fmt;
+    use std::ops::ControlFlow;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use data_privacy::{Redactor, Sensitive};
+    use observed::VisitFields;
+    use observed::processing::FieldVisitorFn;
+
+    /// Counts the values it redacts.
+    #[derive(Clone, Default)]
+    struct CountingRedactor(StdArc<AtomicUsize>);
+
+    impl Redactor for CountingRedactor {
+        fn redacts(&self, _: &DataClass) -> bool {
+            true
+        }
+
+        fn redact(&self, _: &DataClass, value: &str, output: &mut dyn fmt::Write) -> fmt::Result {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            output.write_str(value)
+        }
+    }
+
+    /// A flattened part that may carry measurements, but carries none.
+    struct NoMeasurements;
+
+    impl VisitFields for NoMeasurements {
+        const CONTAINS_METRICS: bool = true;
+
+        fn visit_fields(&self, _: &mut FieldVisitorFn<'_>) -> ControlFlow<()> {
+            ControlFlow::Continue(())
+        }
+    }
+
+    #[event("test.unmeasured")]
+    struct Unmeasured {
+        #[flatten]
+        measurements: NoMeasurements,
+    }
+
+    #[event("test.measured")]
+    #[counter]
+    struct Measured;
+
+    #[derive(Enrichment)]
+    struct Tenant {
+        #[dimension(metric = "tenant")]
+        tenant: Sensitive<&'static str>,
+    }
+
+    let redactions = CountingRedactor::default();
+    let sink = observed_otel::builder()
+        .processor(MetricEventProcessor::new(
+            SdkMeterProvider::builder().build(),
+            RedactionEngine::builder().add_class_redactor(PRIVATE, redactions.clone()).build(),
+            None,
+        ))
+        .clock(SimpleClock::new_frozen())
+        .build()
+        .unwrap();
+
+    (|| {
+        emit!(
+            sink,
+            Unmeasured {
+                measurements: NoMeasurements
+            }
+        );
+        emit!(sink, Measured);
+    })
+    .enrich(
+        &sink,
+        Tenant {
+            tenant: Sensitive::new("contoso", PRIVATE),
+        },
+    )();
+
+    // Both events run in the tenant scope, but only the counter records a measurement that needs the dimension.
+    assert_eq!(redactions.0.load(Ordering::Relaxed), 1);
+}

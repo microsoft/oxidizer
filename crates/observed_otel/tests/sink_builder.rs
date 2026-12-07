@@ -126,6 +126,47 @@ fn log_and_metric_destinations_keep_independent_resource_overlays() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel InMemoryLogExporter calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+)]
+// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
+// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
+fn extend_resource_on_destination_reaches_its_exports() {
+    let log_exporter = InMemoryLogExporter::default();
+    let metric_exporter = InMemoryMetricExporter::default();
+    let service = |name: &'static str| {
+        Resource::builder_empty()
+            .with_attribute(KeyValue::new("service.name", name))
+            .build()
+    };
+
+    // One overlay call per destination, so only the extension trait decides each resource.
+    let sink = observed_otel::builder()
+        .log(memory_logs(log_exporter.clone()).extend_resource(service("logs")))
+        .metric(memory_metrics(metric_exporter.clone()).extend_resource(service("metrics")))
+        .clock(tick::SimpleClock::new_frozen())
+        .build()
+        .unwrap();
+
+    emit!(
+        sink,
+        TestRequest {
+            duration_ms: 2.5,
+            status: 200,
+            request_id: 1
+        }
+    );
+    sink.flush().unwrap();
+
+    let service_name = Key::from_static_str("service.name");
+    let logs = log_exporter.get_emitted_logs().unwrap();
+    let metrics = metric_exporter.get_finished_metrics().unwrap();
+    assert_eq!(logs[0].resource.as_ref().get(&service_name), Some("logs".into()));
+    assert_eq!(metrics[0].resource().get(&service_name), Some("metrics".into()));
+}
+
+#[test]
 fn destination_registration_preserves_initialization_errors() {
     #[derive(Debug)]
     struct InitializationError {
@@ -158,6 +199,33 @@ fn destination_registration_preserves_initialization_errors() {
     // The builder must preserve both the concrete error type and its payload.
     let error = error.downcast_ref::<InitializationError>().unwrap();
     assert_eq!(error.code, 42);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel MeterProviderBuilder eagerly calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+)]
+// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
+// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
+fn metric_destination_registration_preserves_initialization_errors() {
+    use std::io;
+
+    use observed_destination_core::MetricDestination;
+    use opentelemetry_sdk::metrics::MeterProviderBuilder;
+
+    #[derive(Debug)]
+    struct FailingMetricDestination;
+
+    impl MetricDestination for FailingMetricDestination {
+        fn register(self, _builder: MeterProviderBuilder) -> DestinationResult<MeterProviderBuilder> {
+            Err(io::Error::other("metric backend unavailable").into())
+        }
+    }
+
+    let error = observed_otel::builder().metric(FailingMetricDestination).build().unwrap_err();
+
+    assert_eq!(error.to_string(), "metric backend unavailable");
 }
 
 #[test]
@@ -584,6 +652,47 @@ fn extend_redaction_applies_only_to_that_metric_destination() {
     assert_eq!(read_metric_secret(&erase_metrics), Value::from(""));
 }
 
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "OTel MeterProviderBuilder eagerly calls current_exe (readlink/GetModuleFileNameW), unsupported by Miri isolation"
+)]
+// TODO: Re-enable under Miri after upgrading opentelemetry_sdk to a release containing
+// https://github.com/open-telemetry/opentelemetry-rust/pull/3525.
+fn extend_redaction_on_metric_destination_applies_to_its_dimensions() {
+    use data_privacy::Sensitive;
+    use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
+
+    #[event("redacted.event")]
+    #[counter]
+    struct RedactedEvent {
+        #[dimension(metric = "secret")]
+        secret: Sensitive<&'static str>,
+    }
+
+    const TEST_DC: DataClass = DataClass::new("test", "sensitive");
+
+    let exporter = InMemoryMetricExporter::default();
+    let passthrough = RedactionPolicy::new().class(TEST_DC, SimpleRedactor::with_mode(SimpleRedactorMode::Passthrough));
+
+    // Without this overlay, the default fallback redactor would erase the dimension.
+    let sink = observed_otel::builder()
+        .metric(memory_metrics(exporter.clone()).extend_redaction(passthrough))
+        .clock(tick::SimpleClock::new_frozen())
+        .build()
+        .unwrap();
+
+    emit!(
+        sink,
+        RedactedEvent {
+            secret: Sensitive::new("plaintext-secret", TEST_DC),
+        }
+    );
+    sink.flush().unwrap();
+
+    assert_eq!(read_metric_secret(&exporter), Value::from("plaintext-secret"));
+}
+
 #[expect(clippy::panic, reason = "test helper: a metric that is not a counter is a test failure")]
 fn read_metric_secret(exporter: &InMemoryMetricExporter) -> Value {
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
@@ -661,4 +770,69 @@ fn second_builder_event_sampler_replaces_first() {
         .map(|log| log.record.event_name().unwrap())
         .collect();
     assert_eq!(log_names, ["test.request"]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "OpenTelemetry resource detection uses current_exe, unsupported by isolated Miri")]
+fn log_processors_are_queried_with_log_name_and_empty_target() {
+    use std::sync::{Arc, Mutex};
+
+    use opentelemetry::InstrumentationScope;
+    use opentelemetry::logs::Severity;
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::logs::{LogProcessor, SdkLogRecord};
+
+    /// The arguments of one `event_enabled` query.
+    #[derive(Debug, PartialEq)]
+    struct Query {
+        level: Severity,
+        target: String,
+        name: Option<String>,
+    }
+
+    /// Records each `event_enabled` query and declines every record.
+    #[derive(Clone, Debug, Default)]
+    struct QueryProbe(Arc<Mutex<Vec<Query>>>);
+
+    impl LogDestination for QueryProbe {
+        fn register(self, builder: LoggerProviderBuilder) -> DestinationResult<LoggerProviderBuilder> {
+            Ok(builder.with_log_processor(self))
+        }
+    }
+
+    impl LogProcessor for QueryProbe {
+        fn emit(&self, _: &mut SdkLogRecord, _: &InstrumentationScope) {}
+
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn event_enabled(&self, level: Severity, target: &str, name: Option<&str>) -> bool {
+            self.0.lock().unwrap().push(Query {
+                level,
+                target: target.to_owned(),
+                name: name.map(str::to_owned),
+            });
+            false
+        }
+    }
+
+    let probe = QueryProbe::default();
+    let sink = observed_otel::builder()
+        .log(probe.clone())
+        .clock(tick::SimpleClock::new_frozen())
+        .build()
+        .unwrap();
+
+    emit!(sink, HealthCheck);
+
+    // Processors can filter on what the emitted record would carry: its log name and no target.
+    assert_eq!(
+        *probe.0.lock().unwrap(),
+        [Query {
+            level: Severity::Info,
+            target: String::new(),
+            name: Some("health.check".to_owned()),
+        }]
+    );
 }

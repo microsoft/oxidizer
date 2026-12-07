@@ -91,6 +91,7 @@ impl InstrumentId {
             description: Cow::Borrowed(metric.description()),
             kind,
             unit: Cow::Borrowed(metric.unit()),
+            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "equivalent", reason = "Instrument only builds f64 instruments, so every key carries the same number and it never distinguishes cache entries.")]
             number: Cow::Borrowed("f64"),
         };
         id.normalize();
