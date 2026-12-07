@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! How an actor ended.
+//! How an actor started and ended.
 
 use std::fmt;
 
@@ -9,7 +9,8 @@ use std::fmt;
 ///
 /// Get it from [`SpawnedActor::exit`](crate::SpawnedActor::exit),
 /// or receive it in a supervisor through
-/// [`ActorSystem::monitor`](crate::ActorSystem::monitor). New variants can
+/// [`ActorSystem::monitor`](crate::ActorSystem::monitor) or
+/// [`ActorEvent::Ended`]. New variants can
 /// be added later, so a `match` needs a wildcard arm.
 ///
 /// # Examples
@@ -57,6 +58,41 @@ impl fmt::Display for ActorExit {
             Self::Aborted => "runtime aborted the actor task",
         })
     }
+}
+
+/// An event in the life of an actor, sent to its supervisor.
+///
+/// [`ActorBuilder::supervisor`](crate::ActorBuilder::supervisor) sets the
+/// supervisor that gets these events. For one actor, `Started` always arrives
+/// before `Ended`. An actor that ends before it starts, for example after a
+/// panic in [`Actor::on_start`](crate::Actor::on_start), sends only `Ended`.
+/// New variants can be added later, so a `match` needs a wildcard arm.
+///
+/// # Examples
+///
+/// ```
+/// use enactor::{ActorEvent, ActorExit};
+///
+/// // Restart only actors that failed.
+/// fn should_restart(event: ActorEvent) -> bool {
+///     matches!(
+///         event,
+///         ActorEvent::Ended(ActorExit::Panicked | ActorExit::Aborted)
+///     )
+/// }
+/// ```
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActorEvent {
+    /// The actor started and gets its first message next.
+    ///
+    /// An [`Actor`](crate::Actor) sends this event after
+    /// [`Actor::on_start`](crate::Actor::on_start) returns. A receive loop
+    /// sends it before its body runs.
+    Started,
+    /// The actor ended. The value is the exit that
+    /// [`SpawnedActor::exit`](crate::SpawnedActor::exit) reports.
+    Ended(ActorExit),
 }
 
 /// How an actor loop returned.

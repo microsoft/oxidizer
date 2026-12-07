@@ -64,13 +64,14 @@ A replacement channel must also keep these properties:
 
 The `SpawnedActor::exit` and `SpawnedActor::wait_for_completion` docs promise
 that every clone and every later call sees the same `ActorExit`, and that a
-wait never panics. `ActorSystem::monitor` sends the same value to a
-supervisor.
+wait never panics. `ActorSystem::monitor` and the `ActorEvent::Ended` event of
+`ActorBuilder::supervisor` send the same value to a supervisor.
 
 [spawn.rs](../src/spawn.rs) keeps one `Completion` for each actor. It is the
 Arty `JoinHandle` of the actor task, mapped to an `ActorExit` by `exit_of`, and
 wrapped in `futures::future::Shared`. Every clone of a `SpawnedActor` holds a
-clone of it, and `monitor` waits on one too. These choices keep the promises:
+clone of it. `monitor` and the task that sends `Ended` wait on one too. These
+choices keep the promises:
 
 - `Shared` gives the same value to every waiter, also after the task ended.
 - A wait that times out, or that the caller drops, releases only its own
@@ -81,6 +82,26 @@ clone of it, and `monitor` waits on one too. These choices keep the promises:
   hook, so `exit_of` drops it.
 - The actor loop returns a `LoopExit`, which can only be stopped or drained.
   Panics and aborts come only from the join result.
+
+## A supervisor gets Started before Ended
+
+The `ActorBuilder::supervisor` docs promise that `ActorEvent::Started` arrives
+before `ActorEvent::Ended`, and that an actor that ends before it starts sends
+only `Ended`. These choices keep the promise:
+
+1. The actor task sends `Started` itself, with an awaited `tell`, after
+   `Actor::on_start` and before the actor loop (`run` and `run_with` in
+   [system.rs](../src/system.rs)). So `Started` is in the supervisor mailbox
+   before the task can end.
+2. `SpawnedActor::new` in [spawn.rs](../src/spawn.rs) starts a separate task
+   that waits for the `Completion` of the actor, and only then sends `Ended`.
+   A mailbox keeps the order of its messages, so `Ended` comes second.
+3. A panic in the closure of `spawn_from` or in `on_start` ends the task
+   before it reaches the send of `Started`.
+
+`Supervisor` in [supervisor.rs](../src/supervisor.rs) hides the message type
+of the supervisor behind a closure, so the actor task needs no type parameter
+for it.
 
 ## Details that you can change
 

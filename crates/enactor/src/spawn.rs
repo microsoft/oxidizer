@@ -17,10 +17,11 @@ use tick::Clock;
 
 use crate::exit::LoopExit;
 use crate::inbox::MessageStream;
+use crate::supervisor::Supervisor;
 use crate::system::Dispatched;
 use crate::{
-    Actor, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, Inbox, Message, Reply, TellError,
-    TryTellError,
+    Actor, ActorEvent, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, Inbox, Message, Reply,
+    TellError, TryTellError,
 };
 
 /// Sets spawn options for one actor.
@@ -34,6 +35,7 @@ use crate::{
 /// | [`thread`](Self::thread) | The worker that the system is bound to |
 /// | [`capacity`](Self::capacity) | [`ActorSystem::capacity`] |
 /// | [`stream`](Self::stream) | No stream |
+/// | [`supervisor`](Self::supervisor) | No supervisor |
 ///
 /// # Examples
 ///
@@ -74,6 +76,7 @@ pub struct ActorBuilder<'sys, S = NoStream> {
     system: &'sys ActorSystem,
     thread: Option<Thread>,
     capacity: NonZeroUsize,
+    supervisor: Option<Supervisor>,
     stream: S,
 }
 
@@ -82,6 +85,7 @@ impl<S: fmt::Debug> fmt::Debug for ActorBuilder<'_, S> {
         f.debug_struct(short_type_name::<Self>())
             .field("thread", &self.thread)
             .field("capacity", &self.capacity)
+            .field("supervisor", &self.supervisor)
             .field("stream", &self.stream)
             .finish_non_exhaustive()
     }
@@ -94,6 +98,7 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
             system,
             thread: None,
             capacity: system.capacity(),
+            supervisor: None,
             stream: NoStream,
         }
     }
@@ -144,6 +149,7 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
             system: self.system,
             thread: self.thread,
             capacity: self.capacity,
+            supervisor: self.supervisor,
             stream: WithStream(Box::pin(stream)),
         }
     }
@@ -162,7 +168,10 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     where
         A: Actor + Send,
     {
-        SpawnedActor::new(self.system.dispatch(self.thread, self.capacity, actor, None))
+        let dispatched = self
+            .system
+            .dispatch(self.thread, self.capacity, actor, None, self.supervisor.clone());
+        SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 
     /// Spawns an actor that `make` creates on its worker, with the options of
@@ -185,7 +194,10 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
         A: Actor,
         F: FnOnce(&TaskContext) -> A + Send + 'static,
     {
-        SpawnedActor::new(self.system.dispatch_from(self.thread, self.capacity, make, None))
+        let dispatched = self
+            .system
+            .dispatch_from(self.thread, self.capacity, make, None, self.supervisor.clone());
+        SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 
     /// Spawns an actor written as a receive loop.
@@ -264,7 +276,10 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
         M: Message,
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        SpawnedActor::new(self.system.dispatch_with(self.thread, self.capacity, body, None))
+        let dispatched = self
+            .system
+            .dispatch_with(self.thread, self.capacity, body, None, self.supervisor.clone());
+        SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 }
 
@@ -281,7 +296,10 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     where
         A: Actor<Message = M> + Send,
     {
-        SpawnedActor::new(self.system.dispatch(self.thread, self.capacity, actor, Some(self.stream.0)))
+        let dispatched = self
+            .system
+            .dispatch(self.thread, self.capacity, actor, Some(self.stream.0), self.supervisor.clone());
+        SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 
     /// Spawns an actor that `make` creates on its worker, with the options of
@@ -296,7 +314,10 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
         A: Actor<Message = M>,
         F: FnOnce(&TaskContext) -> A + Send + 'static,
     {
-        SpawnedActor::new(self.system.dispatch_from(self.thread, self.capacity, make, Some(self.stream.0)))
+        let dispatched = self
+            .system
+            .dispatch_from(self.thread, self.capacity, make, Some(self.stream.0), self.supervisor.clone());
+        SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 
     /// Spawns a receive loop with the options of this builder, including the stream.
@@ -310,7 +331,10 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     where
         F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
     {
-        SpawnedActor::new(self.system.dispatch_with(self.thread, self.capacity, body, Some(self.stream.0)))
+        let dispatched = self
+            .system
+            .dispatch_with(self.thread, self.capacity, body, Some(self.stream.0), self.supervisor.clone());
+        SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 }
 
@@ -341,6 +365,97 @@ impl<S> ActorBuilder<'_, S> {
     #[must_use]
     pub fn thread(mut self, thread: Thread) -> Self {
         self.thread = Some(thread);
+        self
+    }
+
+    /// Sends the start and end events of the actor to `supervisor`.
+    ///
+    /// `notify` turns each [`ActorEvent`] into a message for the supervisor.
+    /// Capture in it which actor the event is about, as with
+    /// [`ActorSystem::monitor`]. A second call replaces the first.
+    ///
+    /// The actor sends [`ActorEvent::Started`] after
+    /// [`Actor::on_start`](crate::Actor::on_start) returns and before its first
+    /// message. A receive loop sends it before its body runs. The actor waits
+    /// for space in the supervisor mailbox, so a full supervisor mailbox
+    /// delays the first message.
+    ///
+    /// After the actor ends, a task on the worker that the system is bound to
+    /// sends [`ActorEvent::Ended`] with the [`ActorExit`] that
+    /// [`SpawnedActor::exit`] reports. This task also waits for mailbox space.
+    /// Arty records the source location of the spawn call for this task.
+    ///
+    /// For one actor, `Started` always arrives before `Ended`. An actor that
+    /// ends before it starts sends only `Ended`. For example, a panic in
+    /// `on_start` or in the closure of `spawn_from` has this result. If the
+    /// supervisor mailbox is closed, the events are dropped, and the actor runs
+    /// as usual.
+    ///
+    /// [`ActorSystem::monitor`] watches an actor that already runs, and it
+    /// sends only the end. This option applies from the spawn, so the
+    /// supervisor also learns when the actor starts.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use enactor::{Actor, ActorEvent, ActorSystem, Context};
+    ///
+    /// struct Worker;
+    ///
+    /// impl Actor for Worker {
+    ///     type Message = u32;
+    ///
+    ///     async fn handle(&mut self, _job: u32, _ctx: &mut Context<u32>) {}
+    /// }
+    ///
+    /// /// An event of one worker.
+    /// struct Report {
+    ///     worker: u32,
+    ///     event: ActorEvent,
+    /// }
+    ///
+    /// struct Supervisor;
+    ///
+    /// impl Actor for Supervisor {
+    ///     type Message = Report;
+    ///
+    ///     async fn handle(&mut self, report: Report, ctx: &mut Context<Report>) {
+    ///         match report.event {
+    ///             ActorEvent::Started => println!("worker {} started", report.worker),
+    ///             ActorEvent::Ended(exit) => {
+    ///                 println!("worker {}: {exit}", report.worker);
+    ///                 // This supervisor watches one worker, so it ends with it.
+    ///                 ctx.drain();
+    ///             }
+    ///             // A later version of Enactor can add events.
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// #[arty::main]
+    /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ///     let system = ActorSystem::new(&cx);
+    ///     let supervisor = system.builder().spawn(Supervisor);
+    ///     let worker = system
+    ///         .builder()
+    ///         .supervisor(supervisor.actor(), |event| Report { worker: 1, event })
+    ///         .spawn(Worker);
+    ///
+    ///     worker.tell(7).await?;
+    ///     worker.drain().await?;
+    ///     // The supervisor ends after it gets the end of the worker.
+    ///     supervisor.exit().await;
+    ///     Ok(())
+    /// }
+    /// ```
+    #[must_use]
+    pub fn supervisor<N, F>(mut self, supervisor: &ActorRef<N>, notify: F) -> Self
+    where
+        N: Message,
+        F: Fn(ActorEvent) -> N + Send + Sync + 'static,
+    {
+        self.supervisor = Some(Supervisor::new(supervisor, notify));
         self
     }
 }
@@ -421,12 +536,21 @@ impl<M: Message> Clone for SpawnedActor<M> {
 }
 
 impl<M: Message> SpawnedActor<M> {
-    fn new((actor, thread, task): Dispatched<M>) -> Self {
-        Self {
+    /// Wraps a new actor in a handle.
+    ///
+    /// If the actor has a supervisor, this function also starts the task that
+    /// sends the end of the actor to the supervisor.
+    #[track_caller]
+    fn new(system: &ActorSystem, (actor, thread, task): Dispatched<M>, supervisor: Option<Supervisor>) -> Self {
+        let spawned = Self {
             actor,
             thread,
             completion: completion(task),
+        };
+        if let Some(supervisor) = supervisor {
+            system.report_end(spawned.exit(), supervisor);
         }
+        spawned
     }
 
     /// Returns the [`ActorRef`] inside this handle.

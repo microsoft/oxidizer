@@ -65,7 +65,8 @@
 //! - Request and reply ("ask") without a hand-made reply channel.
 //! - Stop and drain requests that do not wait behind a full mailbox.
 //! - Timers that send messages to their own actor and end with it.
-//! - A report of how each actor ended, which a supervisor actor can receive.
+//! - A report of how each actor started and ended, which a supervisor actor
+//!   can receive.
 //!
 //! # Overview
 //!
@@ -77,8 +78,8 @@
 //!   Clones of a handle share the same mailbox.
 //! - [`SpawnedActor`] is the handle that a builder spawn returns. It also
 //!   knows the worker thread of the actor and can wait for the actor to end.
-//! - [`ActorBuilder`] sets the worker thread, the mailbox capacity, or an extra
-//!   message stream before a spawn.
+//! - [`ActorBuilder`] sets the worker thread, the mailbox capacity, an extra
+//!   message stream, or a supervisor before a spawn.
 //! - [`Context`] gives a handler its own handle, its [`ActorId`], the actor
 //!   system for child actors, timers, and stop and drain requests.
 //! - [`TimerHandle`] cancels a timer.
@@ -86,6 +87,8 @@
 //! - [`Inbox`] is the receive interface of a receive-loop actor. It reads the
 //!   mailbox, the timers, and the stream of the actor.
 //! - [`ActorExit`] tells how an actor ended.
+//! - [`ActorEvent`] is a start or end event that an actor sends to its
+//!   supervisor.
 //!
 //! ## Errors
 //!
@@ -245,6 +248,14 @@
 //! panic.
 //! The monitor task records the source location of the `monitor` call.
 //!
+//! [`ActorBuilder::supervisor`] sets a supervisor before the spawn. The new
+//! actor then sends it an [`ActorEvent`] when it starts and when it ends.
+//! `Started` comes after `on_start` and before the first message. `Ended`
+//! carries the same [`ActorExit`] that `monitor` sends. Use `monitor` for an
+//! actor that already runs, and `supervisor` to also learn when an actor
+//! starts. The task that sends `Ended` records the source location of the
+//! spawn call.
+//!
 //! # Waits that never end
 //!
 //! An actor handles one message at a time, and it reads stop and drain requests
@@ -256,6 +267,9 @@
 //! - A handler that tells its own actor while its own mailbox is full.
 //! - Two handlers of two actors that tell each other while both mailboxes are
 //!   full.
+//! - A handler that spawns an actor with its own actor as supervisor, then
+//!   waits for the new actor while its own mailbox is full. The new actor
+//!   handles no message before its `Started` event finds mailbox space.
 //!
 //! To send to your own actor, use [`ActorRef::try_tell`], or a timer from
 //! [`Context::start_timer`], which needs no mailbox space. Between two actors
@@ -333,13 +347,14 @@ mod macros;
 mod message;
 mod reply;
 mod spawn;
+mod supervisor;
 mod system;
 mod timer;
 
 #[doc(inline)]
 pub use actor::{Actor, ActorId, ActorRef, Context, TryTellError};
 pub use error::{AskError, CompletionTimeoutError, RecvError, TellError};
-pub use exit::ActorExit;
+pub use exit::{ActorEvent, ActorExit};
 pub use inbox::Inbox;
 #[doc(inline)]
 pub use message::Message;

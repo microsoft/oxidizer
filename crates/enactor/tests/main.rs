@@ -17,5 +17,6 @@ mod spawn_from;
 mod spawn_location;
 mod stream;
 mod supervision;
+mod supervisor_events;
 mod support;
 mod timers;
