@@ -110,6 +110,20 @@ async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
     assert!(streamed.contains(with_stream) && !streamed.contains(no_stream), "{streamed}");
 }
 
+#[arty::test]
+async fn debug_output_shows_the_worker_and_whether_a_supervisor_is_set(cx: TaskContext) {
+    let system = ActorSystem::new(&cx);
+    let supervisor: ActorRef<()> = system.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
+
+    let printed_system = format!("{system:?}");
+    let plain = format!("{:?}", system.builder());
+    let supervised = format!("{:?}", system.builder().supervisor(&supervisor, |_event| ()));
+
+    assert!(printed_system.contains(&format!("{:?}", cx.thread())), "{printed_system}");
+    assert!(!plain.contains("Supervisor"), "{plain}");
+    assert!(supervised.contains("Supervisor"), "{supervised}");
+}
+
 #[arty::test(workers = 2)]
 async fn receive_loop_runs_on_the_thread_that_the_spawn_sets(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
