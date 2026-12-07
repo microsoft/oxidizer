@@ -229,6 +229,19 @@ fn decompression_rejects_output_above_the_budget() {
 }
 
 #[test]
+fn encoding_rejects_bodies_above_the_decode_budget() {
+    validate_expansion(17, 1, 16).unwrap_err();
+    validate_expansion(16, 1, 16).unwrap();
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn expansion_budget_allows_multi_gigabyte_snapshots() {
+    let four_gib = 4_usize * 1024 * 1024 * 1024;
+    validate_expansion(four_gib, 4 * 1024 * 1024, MAX_DECOMPRESSION_RATIO).unwrap();
+}
+
+#[test]
 fn unsupported_versions_are_rejected() {
     let encoded = encode_snapshot(&DecodedSnapshot {
         events: Events {

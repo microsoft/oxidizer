@@ -29,7 +29,7 @@ use crate::system::SystemSlice;
 const MAGIC: [u8; 8] = *b"SEISMOG\0";
 const FORMAT_VERSION: u16 = 13;
 const HEADER_LEN: usize = 12;
-const MAX_DECOMPRESSED_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
+const MAX_DECOMPRESSION_RATIO: usize = 1_024;
 
 static SOURCES: AtomicPtr<Source> = AtomicPtr::new(ptr::null_mut());
 
@@ -456,6 +456,7 @@ fn encode_snapshot(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(1));
     encoder.write_all(&body).map_err(|_error| Error::snapshot_encoding_failed())?;
     let compressed = encoder.finish().map_err(|_error| Error::snapshot_encoding_failed())?;
+    validate_expansion(body.len(), compressed.len(), MAX_DECOMPRESSION_RATIO)?;
     // Prefix the compressed body with the private container envelope.
     let total_len = HEADER_LEN.checked_add(compressed.len()).ok_or_else(Error::allocation_failed)?;
     let mut bytes = Vec::new();
@@ -484,7 +485,8 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedSnapshot, Error> {
     }
     // Expand the zlib stream before Postcard decoding. The decoder's byte
     // count also rejects data appended after the end of the zlib stream.
-    let body = decompress_body(&bytes[HEADER_LEN..], MAX_DECOMPRESSED_SNAPSHOT_BYTES)?;
+    let compressed = &bytes[HEADER_LEN..];
+    let body = decompress_body(compressed, expansion_limit(compressed.len(), MAX_DECOMPRESSION_RATIO))?;
     // Postcard must consume the complete body. Conversion from the private DTO
     // then validates stack IDs, event payloads, sources, and symbols.
     let (wire, remaining) = postcard::take_from_bytes::<wire::WireSnapshot<'_>>(&body).map_err(|_error| Error::invalid_format())?;
@@ -492,6 +494,17 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedSnapshot, Error> {
         return Err(Error::invalid_format());
     }
     wire::into_snapshot(wire)
+}
+
+fn validate_expansion(expanded_bytes: usize, compact_bytes: usize, maximum_ratio: usize) -> Result<(), Error> {
+    if expanded_bytes > expansion_limit(compact_bytes, maximum_ratio) {
+        return Err(Error::invalid_format());
+    }
+    Ok(())
+}
+
+const fn expansion_limit(compact_bytes: usize, maximum_ratio: usize) -> usize {
+    compact_bytes.saturating_mul(maximum_ratio)
 }
 
 fn decompress_body(compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, Error> {
