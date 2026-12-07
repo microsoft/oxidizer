@@ -154,12 +154,13 @@ pub(crate) fn source(snapshot: &Snapshot) -> SourceSnapshot {
 pub(crate) fn container(sources: &[SourceSnapshot]) -> Vec<u8> {
     // Current container: one recorder thread and one ArcClone with a captured stack.
     let mut bytes = b"SEISMOG\0".to_vec();
-    bytes.extend_from_slice(&12_u16.to_le_bytes());
+    bytes.extend_from_slice(&13_u16.to_le_bytes());
     bytes.extend_from_slice(&0_u16.to_le_bytes());
     bytes.extend_from_slice(&0_u64.to_le_bytes());
     bytes.extend_from_slice(&1_u32.to_le_bytes());
     bytes.extend_from_slice(&1_u32.to_le_bytes());
     bytes.extend_from_slice(&u32::try_from(sources.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
     for _ in 0..6 {
         bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
     }
@@ -170,13 +171,14 @@ pub(crate) fn container(sources: &[SourceSnapshot]) -> Vec<u8> {
     bytes.extend_from_slice(&1_u64.to_le_bytes());
     bytes.extend_from_slice(&0_u64.to_le_bytes());
     bytes.extend_from_slice(&0_u16.to_le_bytes());
+    bytes.push(1);
+    bytes.extend_from_slice(&0x1234_u64.to_le_bytes());
     bytes.extend_from_slice(&41_u64.to_le_bytes());
     bytes.extend_from_slice(&1_u64.to_le_bytes());
     bytes.extend_from_slice(&1_u64.to_le_bytes());
-    bytes.extend_from_slice(&[2, 1, 1, 0]); // ArcClone, object payload, one stack frame.
+    bytes.extend_from_slice(&[2, 1]); // ArcClone, object payload.
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
     bytes.extend_from_slice(&7_u64.to_le_bytes());
-    bytes.extend_from_slice(&[0; 7 * 8]);
-    bytes.extend_from_slice(&0x1234_u64.to_le_bytes());
     for source in sources {
         bytes.extend_from_slice(&source.id.get().to_le_bytes());
         bytes.extend_from_slice(&source.schema_version.to_le_bytes());
