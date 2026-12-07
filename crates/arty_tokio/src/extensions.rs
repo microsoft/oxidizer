@@ -317,6 +317,7 @@ impl Future for TokioCompat {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without waiter registration, a worker can install Tokio after the initial yield without waking this future, so the awaiting task stalls.")]
         self.installation.register(cx.waker());
         let live = self.control.workers().map(|worker| worker.id()).collect::<HashSet<_>>();
         let all_live_workers_installed = self
