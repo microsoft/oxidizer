@@ -67,17 +67,17 @@ task on the thread of the scheduler.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbsVNgwoyq7yob2BAXouCjNGMba-1GBhVdWsMbeJmY-W_VWodhZIKCZGFydHllMC43LjCCa2FydHlfbWFjcm9zZTAuNy4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbsVNgwoyq7yob2BAXouCjNGMba-1GBhVdWsMbeJmY-W_VWodhZIKCZGFydHllMC44LjCCa2FydHlfbWFjcm9zZTAuOC4w
  [__link0]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
- [__link1]: https://docs.rs/arty/0.7.0/arty/?search=core::ThreadAware
- [__link10]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=main
- [__link11]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=test
- [__link12]: https://docs.rs/arty/0.7.0/arty/?search=time::ClockControl
- [__link2]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=main
- [__link3]: https://docs.rs/arty/0.7.0/arty/?search=task::Scheduler::spawn
- [__link4]: https://docs.rs/arty/0.7.0/arty/runtime/index.html
- [__link5]: https://docs.rs/arty/0.7.0/arty/task/index.html
- [__link6]: https://docs.rs/arty/0.7.0/arty/time/index.html
- [__link7]: https://docs.rs/arty/0.7.0/arty/io/index.html
- [__link8]: https://docs.rs/arty/0.7.0/arty/core/index.html
- [__link9]: https://docs.rs/arty/0.7.0/arty/?search=runtime::policy::MonitorPolicy
+ [__link1]: https://docs.rs/arty/0.8.0/arty/?search=core::ThreadAware
+ [__link10]: https://docs.rs/arty_macros/0.8.0/arty_macros/?search=main
+ [__link11]: https://docs.rs/arty_macros/0.8.0/arty_macros/?search=test
+ [__link12]: https://docs.rs/arty/0.8.0/arty/?search=time::ClockControl
+ [__link2]: https://docs.rs/arty_macros/0.8.0/arty_macros/?search=main
+ [__link3]: https://docs.rs/arty/0.8.0/arty/?search=task::Scheduler::spawn
+ [__link4]: https://docs.rs/arty/0.8.0/arty/runtime/index.html
+ [__link5]: https://docs.rs/arty/0.8.0/arty/task/index.html
+ [__link6]: https://docs.rs/arty/0.8.0/arty/time/index.html
+ [__link7]: https://docs.rs/arty/0.8.0/arty/io/index.html
+ [__link8]: https://docs.rs/arty/0.8.0/arty/core/index.html
+ [__link9]: https://docs.rs/arty/0.8.0/arty/?search=runtime::policy::MonitorPolicy

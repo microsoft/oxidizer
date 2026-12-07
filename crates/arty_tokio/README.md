@@ -39,7 +39,7 @@ Arty.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_tokio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbA2QSN2bzd4IbD1DZzwfgfl4bDFMIbwXcreMbDujmupTC0vJhZIKCZGFydHllMC43LjCCamFydHlfdG9raW9lMC4zLjA
- [__link0]: https://crates.io/crates/arty/0.7.0
- [__link1]: https://docs.rs/arty_tokio/0.3.0/arty_tokio/?search=TokioCompatExt
- [__link2]: https://docs.rs/arty/0.7.0/arty/?search=task::Context
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbA2QSN2bzd4IbD1DZzwfgfl4bDFMIbwXcreMbDujmupTC0vJhZIKCZGFydHllMC44LjCCamFydHlfdG9raW9lMC40LjA
+ [__link0]: https://crates.io/crates/arty/0.8.0
+ [__link1]: https://docs.rs/arty_tokio/0.4.0/arty_tokio/?search=TokioCompatExt
+ [__link2]: https://docs.rs/arty/0.8.0/arty/?search=task::Context

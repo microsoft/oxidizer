@@ -316,8 +316,8 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbjhj9h304flwbFmDD5L8LArkb45QmBCUN0YsbqSKmCxGF9RFhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
- [__link0]: https://crates.io/crates/arty/0.7.0
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbjhj9h304flwbFmDD5L8LArkb45QmBCUN0YsbqSKmCxGF9RFhZIOCZGFydHllMC44LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4x
+ [__link0]: https://crates.io/crates/arty/0.8.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox
  [__link11]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorExit
@@ -352,9 +352,9 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link38]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorBuilder::thread
  [__link39]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor::thread
  [__link4]: https://docs.rs/enactor/0.1.0/enactor/?search=SpawnedActor
- [__link40]: https://docs.rs/arty/0.7.0/arty/?search=runtime::RuntimeControl::workers
+ [__link40]: https://docs.rs/arty/0.8.0/arty/?search=runtime::RuntimeControl::workers
  [__link41]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::system
- [__link42]: https://docs.rs/arty/0.7.0/arty/?search=runtime::hook::TaskSpawn
+ [__link42]: https://docs.rs/arty/0.8.0/arty/?search=runtime::hook::TaskSpawn
  [__link43]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem
  [__link44]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorRef::stop
  [__link45]: https://docs.rs/enactor/0.1.0/enactor/?search=Context::stop
@@ -374,7 +374,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link58]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorBuilder::spawn_with
  [__link59]: https://docs.rs/enactor/0.1.0/enactor/?search=ActorSystem::new
  [__link6]: https://docs.rs/enactor/0.1.0/enactor/?search=Context
- [__link60]: https://docs.rs/tick/0.10.0/tick/?search=Clock
+ [__link60]: https://docs.rs/tick/0.10.1/tick/?search=Clock
  [__link61]: https://docs.rs/tick/latest/tick/struct.ClockControl.html
  [__link62]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_ping_pong.rs
  [__link63]: https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_counter.rs

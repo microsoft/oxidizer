@@ -55,5 +55,5 @@ Unknown fields and invalid values produce an error. For example:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_cli">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbCkM4T--IBi8brI9n5OHBWTUbbk7ksMWGPH8btueof2D6mTdhZIGCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMA
- [__link0]: https://docs.rs/seismograph_cli/0.6.0/seismograph_cli/fn.execute.html
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbCkM4T--IBi8brI9n5OHBWTUbbk7ksMWGPH8btueof2D6mTdhZIGCb3NlaXNtb2dyYXBoX2NsaWUwLjcuMA
+ [__link0]: https://docs.rs/seismograph_cli/0.7.0/seismograph_cli/fn.execute.html
