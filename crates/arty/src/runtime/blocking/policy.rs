@@ -1,28 +1,27 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc;
 
 use vicinal::worker_policy::{BindContext, BindError, BoundPolicy, WorkerGroup, WorkerGroupId, WorkerGroups, WorkerPolicy};
 
 /// Registers one `vicinal` worker group with zero initial workers and routes every task to it.
 #[derive(Debug)]
 pub(super) struct StaticGroupPolicy {
-    name: String,
-    group: Arc<OnceLock<WorkerGroup>>,
+    group: mpsc::Sender<WorkerGroup>,
 }
 
 impl StaticGroupPolicy {
-    pub(super) const fn new(name: String, group: Arc<OnceLock<WorkerGroup>>) -> Self {
-        Self { name, group }
+    pub(super) const fn new(group: mpsc::Sender<WorkerGroup>) -> Self {
+        Self { group }
     }
 }
 
 impl WorkerPolicy for StaticGroupPolicy {
     fn bind(self, context: BindContext<'_>) -> Result<impl BoundPolicy, BindError> {
-        let group = context.groups().add(self.name);
+        let group = context.groups().add(context.pool_name().to_owned());
         let id = group.id();
-        _ = self.group.set(group);
+        _ = self.group.send(group);
         Ok(StaticGroup(id))
     }
 }

@@ -3,7 +3,6 @@
 
 use std::cell::Cell;
 use std::num::NonZeroUsize;
-use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::Waker;
@@ -30,11 +29,11 @@ const DEFAULT_STACK_SIZE: NonZeroUsize = NonZeroUsize::new(2 * 1024 * 1024).expe
 /// there are more workers than processors. The pool gives placed tasks to its workers in turn, and
 /// each worker runs its queue in order.
 ///
-/// Blocking functions run on a `vicinal` pool that starts with zero blocking threads and adds
+/// Blocking functions run on an internal pool that starts with zero blocking threads and adds
 /// threads on demand, up to [`max_blocking_threads`](Self::max_blocking_threads) (by default, the
 /// number of available processors). Blocking threads stay active until the runtime stops. Arty
-/// provides only minimal configuration for this blocking pool. If you need deeper control over how
-/// blocking tasks are scheduled, use a dedicated crate such as `vicinal` directly or through a custom
+/// provides only minimal configuration for this blocking pool. If you need more control over
+/// blocking schedules, use a dedicated crate such as `vicinal` directly or in a custom
 /// [`Pool`](crate::runtime::threads::Pool).
 ///
 /// # Examples
@@ -55,7 +54,7 @@ pub struct ThreadPool {
     // between these steps leaves a list of real threads, so the pool stays usable.
     threads: Mutex<Vec<thread::JoinHandle<()>>>,
     // Lazily created on the first blocking task using a dynamically scaled `vicinal` pool.
-    blocking: AssertUnwindSafe<OnceLock<BlockingPool>>,
+    blocking: OnceLock<BlockingPool>,
     placement: Placement,
 }
 
@@ -70,7 +69,7 @@ impl ThreadPool {
             stack_size: None,
             runtime_name: OnceLock::new(),
             threads: Mutex::new(Vec::new()),
-            blocking: AssertUnwindSafe(OnceLock::new()),
+            blocking: OnceLock::new(),
             placement: Placement::new(),
         }
     }

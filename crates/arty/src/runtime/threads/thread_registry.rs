@@ -43,6 +43,6 @@ impl ThreadRegistry {
     }
 
     pub(crate) fn runtime_name(&self) -> RuntimeName {
-        self.dispatcher.core().with_services(|services| services.name.clone())
+        self.dispatcher.core().services().name.clone()
     }
 }

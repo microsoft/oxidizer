@@ -15,7 +15,7 @@ use crate::io::RuntimeDriverHost;
 use crate::runtime::dispatch::{DispatcherClient, DispatcherCore, WorkerEndpoint};
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::Shutdown;
-use crate::runtime::threads::{BlockingTask, RemoteTask, SharedPool, ThreadError, ThreadRegistry, WorkRequest};
+use crate::runtime::threads::{BlockingTask, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
 use crate::runtime::worker::{CommandSender, LocalWorker, command_channel};
 use crate::task::Context;
 
@@ -87,14 +87,7 @@ pub(crate) fn worker_endpoint(commands: CommandSender, waker: Waker, thread: Thr
     WorkerEndpoint::new(commands, waker, thread)
 }
 
-pub(crate) fn released_pool() -> std::sync::Arc<SharedPool> {
-    let pool = SharedPool::new(Box::new(crate::runtime::ThreadPool::new().async_workers(0)));
-    pool.release();
-    std::sync::Arc::new(pool)
-}
-
 pub(crate) fn install_local_worker(
-    monitoring: seismograph_runtime::Runtime,
     context: Context,
     tasks: TaskSet,
     executor_shutdown: ExecutorShutdown,
@@ -104,13 +97,5 @@ pub(crate) fn install_local_worker(
     if !LocalWorker::is_current() {
         LocalWorker::attach();
     }
-    LocalWorker::install_scheduler(
-        monitoring,
-        context,
-        tasks,
-        executor_shutdown,
-        driver_host,
-        hook_registrations,
-        Rc::default(),
-    );
+    LocalWorker::install_scheduler(context, tasks, executor_shutdown, driver_host, hook_registrations, Rc::default());
 }

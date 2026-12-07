@@ -15,7 +15,7 @@ use crate::io::{Io, RuntimeDriverHost};
 use crate::runtime::config::RuntimeName;
 use crate::runtime::dispatch::{DispatcherClient, WorkerEndpoint, WorkerRef};
 use crate::runtime::error::Error;
-use crate::runtime::threads::BlockingTask;
+use crate::runtime::on_runtime_thread;
 use crate::runtime::worker::{self, LocalWorker, RunOutcome, Signal, WorkerSignal, command_channel};
 use crate::task::Context;
 
@@ -122,7 +122,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.dispatcher.core().unregister(&self.endpoint);
         self.inner.detach();
-        LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_stopped));
+        self.dispatcher.monitoring().thread_stopped();
         LocalWorker::detach();
     }
 }
@@ -137,7 +137,7 @@ pub(crate) struct WorkerServices {
 
 /// Makes the calling thread an async worker of `dispatcher`'s runtime.
 pub(crate) fn attach(dispatcher: &DispatcherClient) -> Result<Worker, Error> {
-    if LocalWorker::is_attached() || BlockingTask::is_running_here() {
+    if on_runtime_thread() {
         return Err(Error::thread_already_attached());
     }
     let core = dispatcher.core();
@@ -151,7 +151,8 @@ pub(crate) fn attach(dispatcher: &DispatcherClient) -> Result<Worker, Error> {
         .clone()
         .with_numa_node(current_numa_node())
         .build(std::thread::current().id());
-    let (clock, io_runtime) = core.with_services(|services| (services.clock.clone(), services.io_runtime.clone()));
+    let services = core.services();
+    let (clock, io_runtime) = (services.clock.clone(), services.io_runtime.clone());
 
     LocalWorker::attach();
     let clock = prepare_worker_clock(clock, &current);

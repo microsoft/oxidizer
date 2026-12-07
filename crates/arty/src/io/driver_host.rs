@@ -164,13 +164,12 @@ mod tests {
         let thread = ThreadBuilder::default().build(std::thread::current().id());
         let runtime = IoRuntime::new(observed::Sink::noop());
         let dispatcher = DispatcherClient::for_test(&thread);
-        let monitoring = dispatcher.monitoring().clone();
         let io = Io::new(runtime.clone(), dispatcher.clone(), thread.clone());
         let (clock, _clock_driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
         let context = Context::new(dispatcher.clone(), clock, io, thread.clone());
         let executor = Executor::builder().thread(thread.clone()).build();
         let (driver_host, _driver_waker) = RuntimeDriverHost::new(&runtime, dispatcher, &thread, Waker::noop().clone());
-        crate::runtime::testing::install_local_worker(monitoring, context, executor.tasks(), executor.shutdown(), driver_host, Vec::new());
+        crate::runtime::testing::install_local_worker(context, executor.tasks(), executor.shutdown(), driver_host, Vec::new());
         (
             runtime,
             thread,

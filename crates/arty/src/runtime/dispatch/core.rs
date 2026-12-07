@@ -3,6 +3,7 @@
 
 //! Shared worker routing and shutdown state.
 
+use std::panic::Location;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc as StdArc, Condvar, Mutex, OnceLock};
 use std::task::Waker;
@@ -53,7 +54,6 @@ struct Registry {
     /// Every hook in registration order, for workers that attach later. The
     /// records are shared, so that reading them under the lock runs no hook code.
     hooks: Vec<StdArc<Mutex<HookRegistration>>>,
-    closed: bool,
 }
 
 /// Directs commands to specific workers.
@@ -82,13 +82,13 @@ pub(crate) struct DispatcherCore {
     retained_hooks: RetainedHooks,
 
     /// Decides which worker runs each task that the runtime places.
-    pool: StdArc<SharedPool>,
+    pool: SharedPool,
 
     remote_results: JoinHandlePool,
     monitoring: Monitoring,
 
     #[debug(ignore)]
-    services: Option<Mutex<WorkerServices>>,
+    services: Option<WorkerServices>,
 
     /// Number of threads inside `Worker::run` or `ThreadRegistry::attach_worker`.
     driving: Mutex<usize>,
@@ -107,13 +107,7 @@ impl DispatcherCore {
         hook_registrations: Vec<HookRegistration>,
         monitoring: Option<Monitoring>,
     ) -> Arc<Self> {
-        Self::with_pool(
-            worker_endpoints,
-            shutdown,
-            hook_registrations,
-            monitoring,
-            crate::runtime::testing::released_pool(),
-        )
+        Self::with_pool(worker_endpoints, shutdown, hook_registrations, monitoring, SharedPool::released())
     }
 
     /// Creates a dispatcher whose given endpoints are attached, with the thread pool `pool`.
@@ -123,7 +117,7 @@ impl DispatcherCore {
         shutdown: Shutdown,
         hook_registrations: Vec<HookRegistration>,
         monitoring: Option<Monitoring>,
-        pool: StdArc<SharedPool>,
+        pool: SharedPool,
     ) -> Arc<Self> {
         let owner = worker_endpoints.first().thread.owner().clone();
         assert!(
@@ -161,7 +155,7 @@ impl DispatcherCore {
         hook_registrations: Vec<HookRegistration>,
         monitoring: Option<Monitoring>,
         services: WorkerServices,
-        pool: StdArc<SharedPool>,
+        pool: SharedPool,
     ) -> Arc<Self> {
         let owner = thread_builder.build(std::thread::current().id()).owner().clone();
         Self::with_owner(
@@ -170,7 +164,7 @@ impl DispatcherCore {
             shutdown,
             hook_registrations,
             monitoring,
-            Some(Mutex::new(services)),
+            Some(services),
             pool,
         )
     }
@@ -181,8 +175,8 @@ impl DispatcherCore {
         shutdown: Shutdown,
         hook_registrations: Vec<HookRegistration>,
         monitoring: Option<Monitoring>,
-        services: Option<Mutex<WorkerServices>>,
-        pool: StdArc<SharedPool>,
+        services: Option<WorkerServices>,
+        pool: SharedPool,
     ) -> Arc<Self> {
         Arc::new(Self {
             shutdown_signaled: AtomicBool::new(false),
@@ -231,12 +225,10 @@ impl DispatcherCore {
         &self.thread_builder
     }
 
-    pub(crate) fn with_services<R>(&self, f: impl FnOnce(&mut WorkerServices) -> R) -> R {
-        let services = self
-            .services
+    pub(crate) fn services(&self) -> &WorkerServices {
+        self.services
             .as_ref()
-            .expect("only runtimes that a builder created attach threads or release a blocking pool, and those have services");
-        f(&mut services.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+            .expect("only runtimes that a builder created attach threads, and those have services")
     }
 
     /// Registers an attached worker and returns every hook that it must install, in order.
@@ -319,7 +311,15 @@ impl DispatcherCore {
         self.monitoring.runtime()
     }
 
-    pub(crate) fn finish_monitoring(&self) {
+    pub(crate) fn finish_teardown(&self) {
+        // Threads that drive a worker stop it on their own thread. A worker that
+        // no thread drives stops when its thread drives it again or drops it.
+        // #[gamma::skip(stmt.delete_call, reason = "Without the wait, stop can return before a thread leaves run or attach; no test can observe that order without timing.")]
+        self.wait_until_idle();
+        // Dropping the pool releases its threads. A `ThreadPool` joins its async
+        // worker threads and shuts down its blocking pool here.
+        self.pool.release();
+        self.release_retained_hooks();
         self.monitoring.finish();
     }
 
@@ -333,11 +333,10 @@ impl DispatcherCore {
             return cause;
         }
 
-        // Close the registry first, so that every worker either receives the
-        // broadcast or fails to attach.
+        // Snapshot attached workers under the registry lock after shutdown started,
+        // so every worker either receives the broadcast or fails to attach.
         let endpoints: Vec<WorkerRef> = {
-            let mut registry = self.lock_registry();
-            registry.closed = true;
+            let registry = self.lock_registry();
             registry.attached.iter().map(Arc::clone).collect()
         };
         for endpoint in &endpoints {
@@ -358,7 +357,7 @@ impl DispatcherCore {
     }
 
     /// Returns the thread pool, which decides where placed tasks run.
-    pub(crate) const fn pool(&self) -> &StdArc<SharedPool> {
+    pub(crate) const fn pool(&self) -> &SharedPool {
         &self.pool
     }
 
@@ -509,7 +508,7 @@ impl DispatcherCore {
         // attached earlier, in one step. Each worker receives the hook once.
         let endpoints: Vec<WorkerRef> = {
             let mut registry = self.lock_registry();
-            if registry.closed {
+            if matches!(self.shutdown().state(), ShutdownState::Started) {
                 return;
             }
             registry.hooks.push(logged);
@@ -562,7 +561,7 @@ impl DispatcherCore {
     }
 
     /// Submits a blocking task to the runtime's thread pool.
-    pub(crate) fn spawn_blocking<F, R>(&self, body: F, identity: TaskIdentity, worker: Option<Thread>) -> JoinHandle<R>
+    pub(crate) fn spawn_blocking<F, R>(&self, body: F, location: &'static Location<'static>, worker: Option<Thread>) -> JoinHandle<R>
     where
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
@@ -571,10 +570,15 @@ impl DispatcherCore {
             crate::task::preparation::discard_panicking_drop(body);
             return join_handle;
         }
-        let mut monitoring = self.monitoring().blocking_task(identity);
-        if let Some(task) = &mut monitoring {
-            task.spawned(|| SpawnOptions::context(size_of::<F>(), LocalWorker::current_task()));
-        }
+        let monitoring = if self.monitoring().is_recording() {
+            let mut task = self.monitoring().blocking_task(TaskIdentity::from_location(location));
+            if let Some(task) = &mut task {
+                task.spawned(|| SpawnOptions::context(size_of::<F>(), LocalWorker::current_task()));
+            }
+            task
+        } else {
+            None
+        };
         let (task, join_handle) = BlockingTask::prepare(&self.remote_results, body, monitoring, worker);
         self.pool.execute_blocking(task);
         join_handle
@@ -741,7 +745,7 @@ mod tests {
     fn placed_tasks_go_to_the_pool() {
         let threads = test_threads(1);
         let jobs = StdArc::new(Mutex::new(Vec::new()));
-        let pool = StdArc::new(SharedPool::new(Box::new(Recording(StdArc::clone(&jobs)))));
+        let pool = SharedPool::new(Box::new(Recording(StdArc::clone(&jobs))));
         let core = DispatcherCore::with_pool(NonEmpty::new(endpoint(&threads[0]).0), Shutdown::default(), Vec::new(), None, pool);
 
         let _outside = spawn_for_test(&core, |_| async {});

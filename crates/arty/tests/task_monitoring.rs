@@ -461,22 +461,27 @@ fn blocking_tasks_record_queue_execution_timing_and_terminal_outcomes() {
     for events in tasks.values() {
         assert_queue_and_execution_timing(events, true);
         let started = events.iter().find(|event| event.kind == EventKind::BlockingTaskStarted);
-        let terminal = events.iter().find(|event| {
-            matches!(
-                event.kind,
-                EventKind::BlockingTaskCompleted | EventKind::BlockingTaskPanicked | EventKind::BlockingTaskCanceled
-            )
-        });
-        match terminal.map(|event| event.kind) {
-            Some(EventKind::BlockingTaskCompleted) => completed_tasks += 1,
-            Some(EventKind::BlockingTaskPanicked) => panicked_tasks += 1,
-            Some(EventKind::BlockingTaskCanceled) => {
+        let terminals: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.kind,
+                    EventKind::BlockingTaskCompleted | EventKind::BlockingTaskPanicked | EventKind::BlockingTaskCanceled
+                )
+            })
+            .collect();
+        assert_eq!(terminals.len(), 1, "each blocking task records exactly one terminal event");
+        let terminal = terminals[0];
+        match terminal.kind {
+            EventKind::BlockingTaskCompleted => completed_tasks += 1,
+            EventKind::BlockingTaskPanicked => panicked_tasks += 1,
+            EventKind::BlockingTaskCanceled => {
                 canceled_tasks += 1;
                 assert!(started.is_none(), "a canceled queued task never starts execution");
             }
-            _ => {}
+            _ => unreachable!("filtered to terminal blocking task events"),
         }
-        if let (Some(started), Some(terminal)) = (started, terminal) {
+        if let Some(started) = started {
             let payload = terminal.runtime().unwrap();
             assert_eq!(payload.value_0, terminal.timestamp.ticks() - started.timestamp.ticks());
             assert_eq!(terminal.thread_id, started.thread_id);

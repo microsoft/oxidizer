@@ -3,7 +3,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread;
 
 use many_cpus::SystemHardware;
@@ -35,18 +35,17 @@ impl BlockingPool {
         hardware: SystemHardware,
     ) -> Self {
         let max_workers = max_blocking_threads.map_or_else(|| hardware.processors().len(), NonZeroUsize::get);
-        let group_slot = Arc::new(OnceLock::new());
+        let (group_tx, group_rx) = mpsc::channel();
         let pool = vicinal::Pool::builder()
             .name(name.as_str())
             .hardware(hardware)
-            .worker_policy(StaticGroupPolicy::new(name.as_str().to_owned(), Arc::clone(&group_slot)))
+            .worker_policy(StaticGroupPolicy::new(group_tx))
             .build()
             .expect("the static group policy starts zero workers and cannot fail binding");
         let scheduler = pool.scheduler();
-        let group = Arc::into_inner(group_slot)
-            .expect("StaticGroupPolicy is dropped during PoolBuilder::build")
-            .into_inner()
-            .expect("vicinal binds the worker policy during PoolBuilder::build");
+        let group = group_rx
+            .try_recv()
+            .expect("vicinal binds the worker policy synchronously during PoolBuilder::build");
         Self {
             pool: Some(pool),
             scheduler,
@@ -74,11 +73,9 @@ impl BlockingPool {
     #[cold]
     fn try_grow(&self) -> bool {
         self.try_grow_with(|builder, worker| {
-            builder.spawn(move || {
-                reset_affinity();
-                BlockingTask::mark_worker_thread();
-                worker.run();
-            })
+            #[cfg(all(target_os = "linux", not(miri)))]
+            let worker = worker.on_update(reset_affinity);
+            builder.spawn(move || worker.run())
         })
     }
 
@@ -123,10 +120,9 @@ impl Drop for BlockingPool {
 /// On Linux, a new thread copies the affinity mask of the thread that creates it. Blocking pools
 /// often grow on a pinned async worker, so without this reset every new blocking thread would
 /// share that worker's processor.
-// #[gamma::skip(fn_value.unit, reason = "The reset changes nothing outside Linux, and blocking_threads_do_not_inherit_the_affinity_of_a_pinned_worker checks it on Linux.")]
+#[cfg(all(target_os = "linux", not(miri)))]
 #[cold]
 fn reset_affinity() {
-    #[cfg(all(target_os = "linux", not(miri)))]
     SystemHardware::current().all_processors().pin_current_thread_to();
 }
 
@@ -135,8 +131,11 @@ fn reset_affinity() {
 // Public runtime construction cannot inject fake hardware or thread creation failures.
 mod tests {
     use many_cpus::fake::HardwareBuilder;
+    use testing_aids::TEST_TIMEOUT;
 
     use super::*;
+    use crate::runtime::shutdown::Shutdown;
+    use crate::task::handle::JoinHandlePool;
 
     fn fake_hardware(count: usize) -> SystemHardware {
         SystemHardware::fake(HardwareBuilder::from_counts(
@@ -159,8 +158,12 @@ mod tests {
     #[test]
     fn blocking_pool_spawn_failure_does_not_poison_or_advance_worker_count() {
         let pool = BlockingPool::new(RuntimeName::default(), None, NonZeroUsize::new(2), fake_hardware(2));
-
-        let started = pool.try_grow_with(|_, _| Err(std::io::Error::other("spawn failed")));
+        let mut first_called = false;
+        let started = pool.try_grow_with(|_, _| {
+            first_called = true;
+            Err(std::io::Error::other("spawn failed"))
+        });
+        assert!(first_called);
         assert!(!started);
         assert_eq!(pool.spawned.load(Ordering::Acquire), 0);
         assert!(!pool.pool.as_ref().unwrap().is_poisoned());
@@ -168,9 +171,37 @@ mod tests {
         assert!(pool.try_grow());
         assert_eq!(pool.spawned.load(Ordering::Acquire), 1);
 
-        let kept_running = pool.try_grow_with(|_, _| Err(std::io::Error::other("second spawn failed")));
+        // Hold worker 0 busy and queue another task so the second growth attempt exercises `spawn`.
+        let results = JoinHandlePool::new(Shutdown::default());
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (blocker, blocker_handle) = BlockingTask::prepare(
+            &results,
+            move || {
+                started_tx.send(()).unwrap();
+                release_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+            },
+            None,
+            None,
+        );
+        pool.scheduler.spawn_and_forget(move || blocker.run());
+        started_rx.recv_timeout(TEST_TIMEOUT).unwrap();
+
+        let (queued, queued_handle) = BlockingTask::prepare(&results, || 42, None, None);
+        pool.scheduler.spawn_and_forget(move || queued.run());
+
+        let mut second_called = false;
+        let kept_running = pool.try_grow_with(|_, _| {
+            second_called = true;
+            Err(std::io::Error::other("second spawn failed"))
+        });
+        assert!(second_called);
         assert!(kept_running);
         assert_eq!(pool.spawned.load(Ordering::Acquire), 1);
         assert!(!pool.pool.as_ref().unwrap().is_poisoned());
+
+        release_tx.send(()).unwrap();
+        blocker_handle.join().unwrap();
+        assert_eq!(queued_handle.join().unwrap(), 42);
     }
 }

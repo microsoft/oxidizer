@@ -105,6 +105,10 @@ pub(crate) struct Sender<R: Send + 'static> {
 }
 
 impl<R: Send + 'static> Sender<R> {
+    pub(crate) fn is_shutdown_started(&self) -> bool {
+        matches!(self.shutdown.state(), ShutdownState::Started)
+    }
+
     fn publish(mut self, result: Result<R, JoinError>) {
         let tx = self.tx.take().expect("an Arty result sender publishes at most one result");
         discard_unwind(|| tx.send(result));
@@ -146,7 +150,13 @@ pub(crate) fn worker_detached() -> ShutdownCause {
 }
 
 fn is_worker_detached(cause: &ShutdownCause) -> bool {
-    cause.clone().into_error().is_some_and(|error| error.inner().is::<WorkerDetached>())
+    cause.as_error().is_some_and(|error| error.inner().is::<WorkerDetached>())
+}
+
+pub(super) fn disconnect_error(shutdown: &Shutdown) -> JoinError {
+    shutdown
+        .cause()
+        .map_or_else(JoinError::cancelled, |cause| JoinError::shutdown(cause.into_error()))
 }
 
 impl<R: Send + 'static> Drop for Sender<R> {
@@ -157,10 +167,7 @@ impl<R: Send + 'static> Drop for Sender<R> {
         // A sender drops without a result when a pool drops a blocking function, or
         // when a worker discards a submission. The error records whether the runtime
         // stopped at this moment, so a later shutdown does not change it.
-        let error = match self.shutdown.state() {
-            ShutdownState::Started => JoinError::shutdown(self.shutdown.error()),
-            ShutdownState::Running => JoinError::cancelled(),
-        };
+        let error = disconnect_error(&self.shutdown);
         discard_unwind(|| tx.send(Err(error)));
     }
 }

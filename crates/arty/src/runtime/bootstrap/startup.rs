@@ -22,7 +22,7 @@ pub(crate) fn build(config: RuntimeConfig, clock: &InactiveClock) -> Result<Runt
         hook_registrations,
         ..
     } = config;
-    let pool = std::sync::Arc::new(SharedPool::new(pool));
+    let pool = SharedPool::new(pool);
     let hook_registrations = hook_registrations.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     let shutdown = Shutdown::default();
     let services = WorkerServices {
@@ -36,11 +36,11 @@ pub(crate) fn build(config: RuntimeConfig, clock: &InactiveClock) -> Result<Runt
         hook_registrations,
         Some(monitoring),
         services,
-        std::sync::Arc::clone(&pool),
+        pool,
     );
     let dispatcher = DispatcherClient::new(core);
     let runtime = Runtime::with_dispatcher(dispatcher);
-    match pool.start(runtime.registry()) {
+    match runtime.scheduler().dispatcher.core().pool().start(runtime.registry()) {
         Ok(()) => Ok(runtime),
         // Dropping the runtime stops the workers that attached and releases the
         // thread pool before the error returns.

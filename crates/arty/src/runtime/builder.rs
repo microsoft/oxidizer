@@ -36,11 +36,11 @@ pub struct RuntimeBuilder {
 impl RuntimeBuilder {
     /// Sets the runtime name used in worker thread names and monitoring.
     ///
-    /// The default name is `arty`. A [`ThreadPool`] names its async threads `<name>-async-<index>`,
-    /// with indices that start at zero, and its blocking threads `<name>-blocking-<thread index>`.
-    /// Other pools name their own threads. Empty names are valid. [`build`](Self::build) rejects a
-    /// name that contains a null character (`\0`). Operating systems can truncate thread names in
-    /// diagnostic tools.
+    /// The default name is `arty`. A [`ThreadPool`](crate::runtime::ThreadPool) names its async
+    /// threads `<name>-async-<index>`, with indices that start at zero, and its blocking threads
+    /// `<name>-blocking-<thread index>`. Other pools name their own threads. Empty names are valid.
+    /// [`build`](Self::build) rejects a name that contains a null character (`\0`). Operating
+    /// systems can truncate thread names in diagnostic tools.
     #[must_use]
     pub fn name(mut self, name: impl AsRef<str>) -> Self {
         self.config.name = RuntimeName::new(name);
@@ -136,14 +136,14 @@ impl RuntimeBuilder {
 
     /// Starts the thread pool and returns the runtime.
     ///
-    /// Calls [`Pool::start`] on the calling thread. A [`ThreadPool`] returns after its workers are
-    /// ready to receive tasks.
+    /// Calls [`Pool::start`] on the calling thread. A [`ThreadPool`](crate::runtime::ThreadPool)
+    /// returns after its workers are ready to receive tasks.
     ///
     /// # Errors
     ///
     /// Returns [`Error`] if the runtime name contains a null character (`\0`), if the thread pool
     /// fails to start, or if monitoring is enabled and the local monitor cannot start. A
-    /// [`ThreadPool`] fails when it cannot start a thread.
+    /// [`ThreadPool`](crate::runtime::ThreadPool) fails when it cannot start a thread.
     pub fn build(self) -> Result<Runtime, Error> {
         bootstrap::build(self.config, &self.clock)
     }

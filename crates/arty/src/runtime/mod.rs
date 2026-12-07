@@ -37,8 +37,8 @@
 //! - The same pool runs the blocking functions. It starts with zero blocking threads and adds
 //!   threads on demand up to the number of available processors by default. Use
 //!   [`ThreadPool::max_blocking_threads`] to set another limit. Arty provides only minimal
-//!   configuration for its blocking pool. If you need deeper control over how blocking tasks are
-//!   scheduled, use an external crate such as `vicinal`.
+//!   configuration for its blocking pool. If you need more control over how a pool schedules
+//!   blocking functions, use an external crate such as `vicinal`.
 //! - The clock follows real time.
 //! - [`MonitorPolicy::auto`](policy::MonitorPolicy::auto) disables monitoring for tests,
 //!   doctests, documentation examples, and Miri. It enables monitoring in other environments.
@@ -109,6 +109,7 @@ pub use control::RuntimeControl;
 pub use error::Error;
 #[doc(inline)]
 pub use handle::Runtime;
+pub(crate) use handle::on_runtime_thread;
 pub(crate) use shutdown::{Shutdown, ShutdownState};
 #[doc(inline)]
 pub use shutdown_cause::ShutdownCause;

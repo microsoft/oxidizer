@@ -113,7 +113,7 @@ impl RuntimeScheduler {
         F: Future<Output = R> + 'a,
         R: Send + 'static,
     {
-        if LocalWorker::is_attached() || crate::runtime::threads::BlockingTask::is_running_here() {
+        if crate::runtime::on_runtime_thread() {
             return Err(Error::block_on_from_worker());
         }
         // Validate the ambient executor before any caller-borrowing work is submitted.
@@ -203,8 +203,7 @@ impl RuntimeScheduler {
         B: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        let identity = TaskIdentity::from_location(Location::caller());
-        self.dispatcher.spawn_blocking(body, identity, None)
+        self.dispatcher.spawn_blocking(body, Location::caller(), None)
     }
 }
 

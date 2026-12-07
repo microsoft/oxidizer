@@ -128,36 +128,20 @@ fn blocking_tasks_use_the_execution_worker_for_terminal_events() {
 }
 
 #[test]
-fn monitored_jobs_run_both_monitored_and_unmonitored_bodies() {
+fn dropping_a_monitored_task_records_cancellation() {
     let _monitoring = super::TEST_LOCK.lock().unwrap();
     let _recording = RecorderGuard::new();
     seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
-    let runtime = seismograph_runtime::Runtime::builder("blocking-job-transitions").build();
-    let monitoring = runtime.blocking_task(seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()));
-    let pool = crate::task::handle::JoinHandlePool::new(crate::runtime::shutdown::Shutdown::default());
-    let (job, handle) = crate::runtime::threads::BlockingTask::prepare(&pool, || 1, monitoring, None);
-    job.run();
-    assert_eq!(futures::executor::block_on(handle).unwrap(), 1);
-    let (job, handle) = crate::runtime::threads::BlockingTask::prepare(&pool, || 2, None, None);
-    job.run();
-    assert_eq!(futures::executor::block_on(handle).unwrap(), 2);
-}
-
-#[test]
-fn dropping_a_monitored_job_records_cancellation() {
-    let _monitoring = super::TEST_LOCK.lock().unwrap();
-    let _recording = RecorderGuard::new();
-    seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
-    let runtime = seismograph_runtime::Runtime::builder("blocking-job-cancellation").build();
+    let runtime = seismograph_runtime::Runtime::builder("blocking-task-cancellation").build();
     let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
     let mut monitoring = runtime.blocking_task(identity);
     if let Some(task) = &mut monitoring {
         task.spawned(seismograph_runtime::TaskProperties::default);
     }
     let pool = crate::task::handle::JoinHandlePool::new(crate::runtime::shutdown::Shutdown::default());
-    let (job, _handle) = crate::runtime::threads::BlockingTask::prepare(&pool, || 1, monitoring, None);
+    let (task, _handle) = crate::runtime::threads::BlockingTask::prepare(&pool, || 1, monitoring, None);
 
-    drop(job);
+    drop(task);
 
     let encoded = seismograph::snapshot(SnapshotOptions::new()).unwrap();
     let decoded = seismograph::snapshot::decode(encoded.as_bytes()).unwrap();

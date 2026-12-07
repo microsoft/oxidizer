@@ -5,6 +5,7 @@
 
 use std::any::type_name;
 use std::fmt::Debug;
+use std::panic::Location;
 use std::thread::ThreadId;
 
 use arty_executor::ShutdownCause;
@@ -30,10 +31,6 @@ impl DispatcherClient {
         self.core.monitoring()
     }
 
-    pub(crate) fn finish_monitoring(&self) {
-        self.core.finish_monitoring();
-    }
-
     pub(crate) const fn new(core: Arc<DispatcherCore>) -> Self {
         Self { core }
     }
@@ -54,12 +51,17 @@ impl DispatcherClient {
         self.core.workers()
     }
 
-    pub(crate) fn spawn_blocking<F, R>(&self, body: F, identity: TaskIdentity, worker: Option<thread_aware::Thread>) -> JoinHandle<R>
+    pub(crate) fn spawn_blocking<F, R>(
+        &self,
+        body: F,
+        location: &'static Location<'static>,
+        worker: Option<thread_aware::Thread>,
+    ) -> JoinHandle<R>
     where
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.core.spawn_blocking(body, identity, worker)
+        self.core.spawn_blocking(body, location, worker)
     }
 
     pub(crate) fn owns(&self, thread: &thread_aware::Thread) -> bool {
@@ -124,10 +126,6 @@ impl DispatcherClient {
 
     pub(crate) fn stop(&self, cause: impl Into<ShutdownCause>) -> ShutdownCause {
         self.core.stop_inner(cause.into())
-    }
-
-    pub(crate) fn release_retained_hooks(&self) {
-        self.core.release_retained_hooks();
     }
 }
 

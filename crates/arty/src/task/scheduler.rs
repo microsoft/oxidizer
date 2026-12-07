@@ -237,7 +237,7 @@ impl Scheduler {
     /// `Send + 'static`. The runtime's blocking pool runs the function. Configure it
     /// with [`RuntimeBuilder::thread_pool`](crate::runtime::RuntimeBuilder::thread_pool).
     /// Arty provides only minimal configuration for its default blocking pool. If you
-    /// need deeper control over how blocking tasks are scheduled, use an external
+    /// need more control over how a pool schedules blocking functions, use an external
     /// crate such as `vicinal`.
     ///
     /// The [`JoinHandle`] reports a panic in the function. The panic does not invoke
@@ -245,8 +245,8 @@ impl Scheduler {
     /// Shutdown rejects new functions and cancels queued ones. Running functions
     /// cannot be interrupted and can finish.
     ///
-    /// Do not synchronously wait for another blocking task of the same pool, because
-    /// the pool can deadlock if all blocking threads are waiting.
+    /// Do not synchronously wait for another blocking function in the same pool. If
+    /// every blocking thread waits, the pool deadlocks.
     /// [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on)
     /// returns an error when a blocking function calls it.
     ///
@@ -274,11 +274,8 @@ impl Scheduler {
         B: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.dispatcher.spawn_blocking(
-            body,
-            TaskIdentity::from_location(Location::caller()),
-            Some(self.binding.thread.clone()),
-        )
+        self.dispatcher
+            .spawn_blocking(body, Location::caller(), Some(self.binding.thread.clone()))
     }
 }
 

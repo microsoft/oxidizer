@@ -9,7 +9,7 @@ use events_once::PooledReceiver;
 use thread_aware::{Thread, ThreadAware};
 
 use super::JoinError;
-use super::channel::Located;
+use super::channel::{Located, disconnect_error};
 use crate::runtime::Shutdown;
 use crate::runtime::worker::LocalWorker;
 
@@ -183,10 +183,7 @@ where
 /// A sender that drops without a result publishes its own error. The channel
 /// closes without a value only if that publication fails.
 fn disconnected(shutdown: &Shutdown) -> JoinError {
-    match shutdown.state() {
-        crate::runtime::ShutdownState::Started => JoinError::shutdown(shutdown.error()),
-        crate::runtime::ShutdownState::Running => JoinError::cancelled(),
-    }
+    disconnect_error(shutdown)
 }
 
 impl<R> Future for JoinHandle<R>

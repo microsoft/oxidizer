@@ -8,7 +8,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use arty_executor::TaskCompletion;
 use thread_aware::Thread;
 
-use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::task::handle::{JoinHandle, JoinHandlePool, Sender};
 use crate::task::preparation::discard_panicking_drop;
 
@@ -18,11 +17,15 @@ thread_local! {
 }
 
 trait BlockingBody: Send {
-    fn run(self: Box<Self>, monitoring: Option<seismograph_runtime::blocking::Task>);
+    fn run(self: Box<Self>);
+    fn cancel(self: Box<Self>);
 }
 
 struct BlockingFunction<F, R: Send + 'static> {
-    pending: Option<(F, Sender<R>)>,
+    // Dropped before `result_tx` so a waiter observing cancellation sees the monitoring event.
+    monitoring: Option<seismograph_runtime::blocking::Task>,
+    body: F,
+    result_tx: Sender<R>,
 }
 
 impl<F, R> BlockingBody for BlockingFunction<F, R>
@@ -30,8 +33,16 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    fn run(mut self: Box<Self>, mut monitoring: Option<seismograph_runtime::blocking::Task>) {
-        let (body, result_tx) = self.pending.take().expect("a blocking task is consumed exactly once");
+    fn run(self: Box<Self>) {
+        if self.result_tx.is_shutdown_started() {
+            self.cancel();
+            return;
+        }
+        let Self {
+            mut monitoring,
+            body,
+            result_tx,
+        } = *self;
         if let Some(monitoring) = &mut monitoring {
             monitoring.started();
         }
@@ -50,13 +61,14 @@ where
             }
         }
     }
-}
 
-impl<F, R: Send + 'static> Drop for BlockingFunction<F, R> {
-    fn drop(&mut self) {
-        let Some((body, result_tx)) = self.pending.take() else {
-            return;
-        };
+    fn cancel(self: Box<Self>) {
+        let Self {
+            monitoring,
+            body,
+            result_tx,
+        } = *self;
+        drop(monitoring);
         discard_panicking_drop(body);
         drop(result_tx);
     }
@@ -67,13 +79,10 @@ impl<F, R: Send + 'static> Drop for BlockingFunction<F, R> {
 /// A [`Pool`](crate::runtime::threads::Pool) receives the task, and calls [`run`](Self::run) on the
 /// thread that must run the function. The task is `Send`. Dropping it without running it cancels it.
 /// If the function owns the last [`Runtime`](crate::runtime::Runtime), the drop stops the runtime as
-/// a running function would.
+/// a running function does.
 pub struct BlockingTask {
-    /// The function and result channel, until `run` or `drop` takes them.
+    /// The function, monitoring handle, and result channel, until `run` or `drop` takes them.
     body: Option<Box<dyn BlockingBody>>,
-    /// Attached monitoring task when runtime monitoring is enabled.
-    monitoring: Option<seismograph_runtime::blocking::Task>,
-    shutdown: Shutdown,
     /// The async worker whose scheduler submitted the task.
     worker: Option<Thread>,
 }
@@ -92,10 +101,10 @@ impl BlockingTask {
         let (handle, result_tx) = result_pool.handle();
         let task = Self {
             body: Some(Box::new(BlockingFunction {
-                pending: Some((body, result_tx)),
+                monitoring,
+                body,
+                result_tx,
             })),
-            monitoring,
-            shutdown: result_pool.shutdown().clone(),
             worker,
         };
         (task, handle)
@@ -132,54 +141,31 @@ impl BlockingTask {
     /// While the function runs, [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on)
     /// rejects calls on this thread.
     ///
-    /// With monitoring on, Arty records the function's spawn and execution lifecycle.
+    /// When monitoring and runtime-task recording are on at submission, Arty records the spawn,
+    /// start, and end events of the function.
     pub fn run(mut self) {
-        if matches!(self.shutdown.state(), ShutdownState::Started) {
-            // Dropping the task records cancellation and cancels the function.
-            return;
-        }
         let Some(body) = self.body.take() else {
             return;
         };
-        let monitoring = self.monitoring.take();
         let _running = RunningTask::enter();
-        body.run(monitoring);
+        body.run();
     }
 
     /// Returns whether the calling thread runs a blocking task now.
     pub(crate) fn is_running_here() -> bool {
-        RUNNING_BLOCKING.try_with(Cell::get).unwrap_or(false)
-    }
-
-    /// Marks the calling thread as a blocking worker thread through thread teardown.
-    pub(crate) fn mark_worker_thread() {
-        RUNNING_BLOCKING.set(true);
+        RUNNING_BLOCKING.get()
     }
 }
 
 impl Drop for BlockingTask {
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Without the cancellation, a runtime that the dropped function owns waits for the execute call that drops it, so the regression test hangs.")]
     fn drop(&mut self) {
-        // Drop monitoring before the result channel so a waiter observing cancellation sees the event.
-        drop(self.monitoring.take());
         if let Some(body) = self.body.take() {
-            // #[gamma::skip(call_result.default, reason = "cancel returns unit; default_after preserves its side effects and unit result.")]
+            // #[gamma::skip(call_result.default, reason = "as_blocking_task returns unit; default_after preserves its side effects and unit result.")]
             // #[gamma::skip(call.replace_with_default, stmt.delete_call, tag = "timeout", reason = "Without the cancellation, a runtime that the dropped function owns waits for the execute call that drops it, so the regression test hangs.")]
-            cancel(body);
+            as_blocking_task(|| body.cancel());
         }
     }
-}
-
-/// Drops a function that does not run, as if it ran on the calling thread.
-///
-/// The function can own the last `Runtime`. Its drop then releases the pool on
-/// another thread, instead of waiting for the pool's `execute_blocking` call that drops the
-/// function. The drop of the function contains the panic that such a `Runtime`
-/// drop raises, as it contains any panic from dropping a function.
-// #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Without the marker, a runtime that the dropped function owns waits for the execute call that drops it, so the regression test hangs.")]
-fn cancel(body: Box<dyn BlockingBody>) {
-    let _running = RunningTask::enter();
-    drop(body);
 }
 
 /// Runs `f` on the calling thread as if a blocking task ran there.
@@ -210,6 +196,6 @@ impl RunningTask {
 
 impl Drop for RunningTask {
     fn drop(&mut self) {
-        _ = RUNNING_BLOCKING.try_with(|running| running.set(self.0));
+        RUNNING_BLOCKING.set(self.0);
     }
 }
