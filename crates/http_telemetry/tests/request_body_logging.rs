@@ -17,8 +17,8 @@ use std::time::Duration;
 use bytesbuf::BytesView;
 use bytesbuf::mem::GlobalPool;
 use common::{
-    ABANDONED, CLIENT_ABANDONED, CLIENT_COMPLETE, CLIENT_ERROR, COMPLETE, Capture, ERROR, Echoing, Step, client, data, poll_frame,
-    scripted, server,
+    ABANDONED, CLIENT_ABANDONED, CLIENT_COMPLETE, CLIENT_ERROR, COMPLETE, Capture, ERROR, Echoing, PUBLIC, SECRET, Step, client, data,
+    poll_frame, scripted, server,
 };
 use future_assert::{FutureTestExt, poll_once};
 use futures::{StreamExt, stream};
@@ -38,7 +38,7 @@ static MEMORY: LazyLock<GlobalPool> = LazyLock::new(GlobalPool::new);
 
 /// A server layer that logs the request bodies of `types`.
 fn logging(types: &[&'static str]) -> impl FnOnce(TelemetryLayer<Server>) -> TelemetryLayer<Server> {
-    move |layer| layer.request_body_media_types(types.iter().copied()).unwrap()
+    move |layer| layer.log_request_bodies(types.iter().copied(), PUBLIC).unwrap()
 }
 
 /// Sends `request` through a server layer that `configure` sets up, to `handler`, which responds at the first poll.
@@ -62,14 +62,14 @@ fn sides<H: RequestHandler>(types: &[&'static str], handler: impl Fn() -> H) -> 
     [
         (
             server(server_sink)
-                .request_body_media_types(types.iter().copied())
+                .log_request_bodies(types.iter().copied(), PUBLIC)
                 .unwrap()
                 .layer(handler()),
             server_capture,
         ),
         (
             client(client_sink)
-                .request_body_media_types(types.iter().copied())
+                .log_request_bodies(types.iter().copied(), PUBLIC)
                 .unwrap()
                 .layer(handler()),
             client_capture,
@@ -173,6 +173,41 @@ fn matching_body_is_log_only_field() {
 }
 
 #[test]
+fn each_processor_redacts_request_bodies_with_its_own_redactor() {
+    let (sink, captures) = common::printing_erasing_and_tagging_sink();
+    let services = [
+        server(sink.clone())
+            .log_request_bodies(["application/json"], SECRET)
+            .unwrap()
+            .layer(common::responding(StatusCode::OK)),
+        client(sink)
+            .log_request_bodies(["application/json"], SECRET)
+            .unwrap()
+            .layer(common::responding(StatusCode::OK)),
+    ];
+
+    for service in services {
+        service
+            .execute(request("application/json", HttpBodyBuilder::new_fake().text(r#"{"stars":5}"#)))
+            .unwrap_ready()
+            .unwrap();
+    }
+
+    let bodies = |capture: Capture| -> Vec<_> {
+        capture
+            .events()
+            .iter()
+            .map(|event| (event.name, event.log(BODY).cloned()))
+            .collect()
+    };
+    let logged = |text: &'static str| vec![(COMPLETE, Some(Value::from(text))), (CLIENT_COMPLETE, Some(Value::from(text)))];
+    assert_eq!(
+        captures.map(bodies),
+        [logged(r#"{"stars":5}"#), logged(""), logged(r#"<test/secret:{"stars":5}>"#)]
+    );
+}
+
+#[test]
 fn body_is_logged_only_for_covered_type() {
     let logged = |types: &[&'static str], content_type: &'static str, text: &'static str| {
         respond_both(
@@ -223,8 +258,8 @@ fn body_read_before_middleware_logs_empty_text() {
 #[test]
 fn invalid_media_type_returns_error() {
     let errors = [
-        Telemetry::server(Sink::noop()).request_body_media_types(["json"]).unwrap_err(),
-        Telemetry::client(Sink::noop()).request_body_media_types(["json"]).unwrap_err(),
+        Telemetry::server(Sink::noop()).log_request_bodies(["json"], PUBLIC).unwrap_err(),
+        Telemetry::client(Sink::noop()).log_request_bodies(["json"], PUBLIC).unwrap_err(),
     ];
 
     assert_eq!(

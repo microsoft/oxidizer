@@ -99,9 +99,9 @@ fn hedge_loser_reports_abandoned_and_total_reports_once() {
     assert_eq!(
         events,
         [
-            (ATTEMPT_COMPLETE.to_owned(), Some(Severity::Debug), None),
+            (ATTEMPT_COMPLETE.to_owned(), Some(Severity::Info), None),
             (ATTEMPT_ABANDONED.to_owned(), Some(Severity::Warn), Some("abandoned".to_owned())),
-            (TOTAL_COMPLETE.to_owned(), Some(Severity::Debug), None),
+            (TOTAL_COMPLETE.to_owned(), Some(Severity::Info), None),
         ]
     );
 }

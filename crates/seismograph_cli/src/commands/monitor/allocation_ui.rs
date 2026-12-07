@@ -507,38 +507,39 @@ mod tests {
     use super::*;
 
     fn allocation(id: u64, event_thread: u64, address: u64, size: u64) -> Allocation {
-        Allocation {
-            allocation_id: AllocationId::new(id),
-            event_thread_id: EventThreadId::new(event_thread),
-            heap_id: HeapId::new(9),
-            heap_kind: HeapKind::General,
-            freed_after_heap_release: false,
-            address: Address::new(address),
-            size,
-            alignment: 16,
-        }
+        Allocation::new(
+            AllocationId::new(id),
+            EventThreadId::new(event_thread),
+            HeapId::new(9),
+            HeapKind::General,
+            Address::new(address),
+        )
+        .size(size)
+        .alignment(16)
     }
 
     fn event(index: usize, kind: EventKind, payload: EventPayload, address: u64) -> Event {
-        Event {
-            thread_id: ThreadId::new(u64::try_from(index).unwrap() + 11),
-            sequence: EventSequence::new(u64::try_from(index).unwrap() + 1),
-            timestamp: EventTimestamp::from_ticks(u64::try_from(index).unwrap() + 1),
+        Event::new(
+            ThreadId::new(u64::try_from(index).unwrap() + 11),
+            EventSequence::new(u64::try_from(index).unwrap() + 1),
             kind,
             payload,
-            call_stack: vec![Address::new(address)],
-        }
+        )
+        .timestamp(EventTimestamp::from_ticks(u64::try_from(index).unwrap() + 1))
+        .call_stack(vec![Address::new(address)])
     }
 
     fn prepared_snapshot(events: Vec<Event>, symbols: Vec<Symbol>) -> Box<CapturedSnapshot> {
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: u64::try_from(events.len()).unwrap(),
-                events,
-                ..Events::default()
-            },
-            symbols,
-            ..DecodedSnapshot::default()
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = u64::try_from(events.len()).unwrap();
+                value.events = events;
+                value
+            };
+            value.symbols = symbols;
+            value
         })
         .unwrap()
     }
@@ -549,16 +550,18 @@ mod tests {
             (EventKind::Allocation, EventPayload::Allocation(initial), 0x100),
             (
                 EventKind::Reallocation,
-                EventPayload::Reallocation(Reallocation {
-                    allocation_id: initial.allocation_id,
-                    heap_id: initial.heap_id,
-                    heap_kind: initial.heap_kind,
-                    old_address: initial.address,
-                    new_address: Address::new(0x2000),
-                    old_size: initial.size,
-                    new_size: 128,
-                    alignment: initial.alignment,
-                }),
+                EventPayload::Reallocation(
+                    Reallocation::new(
+                        initial.allocation_id,
+                        initial.heap_id,
+                        initial.heap_kind,
+                        initial.address,
+                        Address::new(0x2000),
+                    )
+                    .old_size(initial.size)
+                    .new_size(128)
+                    .alignment(initial.alignment),
+                ),
                 0x200,
             ),
             (
@@ -572,44 +575,46 @@ mod tests {
                 0x400,
             ),
         ];
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 5,
-                lost_events: 1,
-                events: raw
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 5;
+                value.lost_events = 1;
+                value.events = raw
                     .into_iter()
                     .enumerate()
                     .map(|(index, (kind, payload, address))| event(index, kind, payload, address))
-                    .collect(),
-                ..Events::default()
-            },
-            symbols: [0x100, 0x200, 0x300, 0x400]
+                    .collect();
+                value
+            };
+            value.symbols = [0x100, 0x200, 0x300, 0x400]
                 .into_iter()
-                .map(|address| Symbol {
-                    address: Address::new(address),
-                    name: Some(format!("app::frame_{address:x}")),
-                    filename: Some(format!("src/frame_{address:x}.rs")),
-                    line: Some(u32::try_from(address).unwrap()),
-                    column: None,
+                .map(|address| {
+                    let mut value = Symbol::new(Address::new(address));
+                    value.name = Some(format!("app::frame_{address:x}"));
+                    value.filename = Some(format!("src/frame_{address:x}.rs"));
+                    value.line = Some(u32::try_from(address).unwrap());
+                    value
                 })
-                .collect(),
-            ..DecodedSnapshot::default()
+                .collect();
+            value
         })
         .unwrap()
     }
 
     fn unmatched_snapshot() -> Box<CapturedSnapshot> {
         let allocation = allocation(1, 21, 0x1000, 64);
-        let orphan_resize = Reallocation {
-            allocation_id: AllocationId::new(99),
-            heap_id: HeapId::new(9),
-            heap_kind: HeapKind::General,
-            old_address: Address::new(0x5000),
-            new_address: Address::new(0x6000),
-            old_size: 32,
-            new_size: 48,
-            alignment: 16,
-        };
+        let orphan_resize = Reallocation::new(
+            AllocationId::new(99),
+            HeapId::new(9),
+            HeapKind::General,
+            Address::new(0x5000),
+            Address::new(0x6000),
+        )
+        .old_size(32)
+        .new_size(48)
+        .alignment(16);
         prepared_snapshot(
             vec![
                 event(0, EventKind::Allocation, EventPayload::Allocation(allocation), 0x100),
@@ -617,12 +622,12 @@ mod tests {
             ],
             [(0x100, "app::allocate"), (0x200, "app::resize_without_allocation")]
                 .into_iter()
-                .map(|(address, name)| Symbol {
-                    address: Address::new(address),
-                    name: Some(name.into()),
-                    filename: Some("src/allocation.rs".into()),
-                    line: Some(7),
-                    column: None,
+                .map(|(address, name)| {
+                    let mut value = Symbol::new(Address::new(address));
+                    value.name = Some(name.into());
+                    value.filename = Some("src/allocation.rs".into());
+                    value.line = Some(7);
+                    value
                 })
                 .collect(),
         )
@@ -644,12 +649,12 @@ mod tests {
                     0x100,
                 ),
             ],
-            vec![Symbol {
-                address: Address::new(0x100),
-                name: Some(symbol.into()),
-                filename: Some("src/allocation.rs".into()),
-                line: Some(7),
-                column: None,
+            vec![{
+                let mut value = Symbol::new(Address::new(0x100));
+                value.name = Some(symbol.into());
+                value.filename = Some("src/allocation.rs".into());
+                value.line = Some(7);
+                value
             }],
         )
     }
@@ -665,12 +670,12 @@ mod tests {
         prepared_snapshot(
             vec![allocation],
             (0x100..0x106)
-                .map(|address| Symbol {
-                    address: Address::new(address),
-                    name: Some(format!("app::frame_{address:x}")),
-                    filename: Some("src/allocation.rs".into()),
-                    line: Some(u32::try_from(address - 0xff).unwrap()),
-                    column: None,
+                .map(|address| {
+                    let mut value = Symbol::new(Address::new(address));
+                    value.name = Some(format!("app::frame_{address:x}"));
+                    value.filename = Some("src/allocation.rs".into());
+                    value.line = Some(u32::try_from(address - 0xff).unwrap());
+                    value
                 })
                 .collect(),
         )
@@ -700,12 +705,12 @@ mod tests {
             ],
             [(0x100, "app::many_small"), (0x200, "app::one_large")]
                 .into_iter()
-                .map(|(address, name)| Symbol {
-                    address: Address::new(address),
-                    name: Some(name.into()),
-                    filename: Some("src/allocation.rs".into()),
-                    line: Some(7),
-                    column: None,
+                .map(|(address, name)| {
+                    let mut value = Symbol::new(Address::new(address));
+                    value.name = Some(name.into());
+                    value.filename = Some("src/allocation.rs".into());
+                    value.line = Some(7);
+                    value
                 })
                 .collect(),
         )

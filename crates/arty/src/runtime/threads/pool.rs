@@ -125,8 +125,10 @@ pub trait Pool: Send + Sync + 'static {
     /// Takes one function from `spawn_blocking`.
     ///
     /// Arty calls this method on the thread that calls `spawn_blocking`, usually a worker, so return
-    /// quickly. Run the task with [`BlockingTask::run`] on any thread, now or later. Dropping the task
-    /// cancels it, and its `JoinHandle` reports
+    /// quickly. Run the task with [`BlockingTask::run`] on a dedicated blocking thread, now or later.
+    /// Do not run [`BlockingTask::run`] inline on an attached Arty async worker thread: running
+    /// blocking work on an async worker is an anti-pattern that stalls polling and interferes with
+    /// worker lifecycle monitoring. Dropping the task cancels it, and its `JoinHandle` reports
     /// [`JoinError::is_cancelled`](crate::task::JoinError::is_cancelled). If runtime shutdown started
     /// before the drop, for example because the pool keeps the task until the runtime drops the pool,
     /// the `JoinHandle` reports [`JoinError::is_shutdown`](crate::task::JoinError::is_shutdown) instead.

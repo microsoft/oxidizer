@@ -49,9 +49,7 @@ mod tests {
         const CACHE_NAME: CacheName = "seismograph-cache-event-test";
 
         seismograph::recorder(Configuration::default());
-        let release = SnapshotOptions {
-            event_buffers: EventBufferDisposition::Release,
-        };
+        let release = SnapshotOptions::default().event_buffers(EventBufferDisposition::Release);
         seismograph::snapshot(release).unwrap();
         record_event(CACHE_NAME, false, EventKind::CacheHit);
         let snapshot = seismograph::snapshot(release).unwrap();
@@ -66,10 +64,7 @@ mod tests {
             0
         );
 
-        seismograph::recorder(Configuration {
-            cache: Policy::all(false),
-            ..Configuration::default()
-        });
+        seismograph::recorder(Configuration::default().cache(Policy::enabled()));
         record_event(CACHE_NAME, false, EventKind::CacheHit);
         record_event(CACHE_NAME, true, EventKind::CacheMiss);
 
@@ -86,7 +81,7 @@ mod tests {
 
         assert_eq!(events, vec![(EventKind::CacheHit, Some(0)), (EventKind::CacheMiss, Some(1))]);
         assert_aggregate_state_is_consistent(&decoded.events);
-        assert_eq!(decoded.events.recording.cache, Policy::all(false));
+        assert_eq!(decoded.events.recording.cache, Policy::enabled());
         assert_eq!(EventKind::CacheHit.class(), EventClass::Cache);
         seismograph::recorder(Configuration::default());
     }
@@ -103,13 +98,8 @@ mod tests {
 
         const CACHE_NAME: CacheName = "aggregate-cache-event-test";
         let telemetry = CacheTelemetry::new();
-        seismograph::recorder(Configuration {
-            cache: Policy::all(false),
-            ..Configuration::default()
-        });
-        let _ = seismograph::snapshot(SnapshotOptions {
-            event_buffers: EventBufferDisposition::Release,
-        });
+        seismograph::recorder(Configuration::default().cache(Policy::enabled()));
+        let _ = seismograph::snapshot(SnapshotOptions::default().event_buffers(EventBufferDisposition::Release));
 
         telemetry.record_compute_succeeded(CACHE_NAME);
         telemetry.record_compute_failed(CACHE_NAME);
@@ -119,10 +109,7 @@ mod tests {
         telemetry.record_promotion_failed(CACHE_NAME);
         telemetry.record_refresh_suppressed(CACHE_NAME);
 
-        let snapshot = seismograph::snapshot(SnapshotOptions {
-            event_buffers: EventBufferDisposition::Release,
-        })
-        .unwrap();
+        let snapshot = seismograph::snapshot(SnapshotOptions::default().event_buffers(EventBufferDisposition::Release)).unwrap();
         let decoded = seismograph::snapshot::decode(snapshot.as_bytes()).unwrap();
         let tier_id = ObjectId::new(cache_name_id(CACHE_NAME));
         assert_aggregate_state_is_consistent(&decoded.events);

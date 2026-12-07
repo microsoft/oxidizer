@@ -7,9 +7,11 @@ use seismograph::recorder::event::{EventClock, EventKind, EventPayload, EventTim
 use seismograph::recorder::io::{IoOutcome, IoResourceKind};
 use seismograph::snapshot::{SourceData, SourceId, decode};
 
+const FORMAT_VERSION: u16 = 12;
+
 #[test]
 fn source_extent_cannot_consume_the_trailing_symbol_section() {
-    let mut bytes = header(11, 0, 0, 1);
+    let mut bytes = header(FORMAT_VERSION, 0, 0, 1);
     let length_offset = bytes.len() + 12;
     source(&mut bytes, 17, b"source", b"\x12\x34\x56");
     let bytes = finish(bytes);
@@ -28,7 +30,7 @@ fn source_extent_cannot_consume_the_trailing_symbol_section() {
 
 #[test]
 fn variable_first_source_cannot_hide_a_truncated_second_header_or_name() {
-    let mut bytes = header(11, 0, 0, 2);
+    let mut bytes = header(FORMAT_VERSION, 0, 0, 2);
     source(&mut bytes, 17, &[b'a'; 64], &[0x12; 64]);
     let second = bytes.len();
     source(&mut bytes, 19, b"second", &[]);
@@ -47,7 +49,7 @@ fn variable_first_source_cannot_hide_a_truncated_second_header_or_name() {
 
 #[test]
 fn unsupported_versions_and_unknown_event_kinds_are_errors_not_panics() {
-    for version in 0..10 {
+    for version in 0..FORMAT_VERSION {
         assert_eq!(
             decode(&finish(header(version, 0, 0, 0))).unwrap_err().to_string(),
             "the seismograph snapshot is malformed or unsupported"
@@ -107,7 +109,7 @@ fn finish(mut bytes: Vec<u8>) -> Vec<u8> {
 
 #[cfg(test)]
 fn event(tag: u8, kind: EventKind, fields: [u64; 8]) -> Vec<u8> {
-    let mut bytes = header(11, 0, 1, 0);
+    let mut bytes = header(FORMAT_VERSION, 0, 1, 0);
     for value in [0x102, 0x304, 0x506] {
         bytes.extend_from_slice(&u64::to_le_bytes(value));
     }
@@ -133,7 +135,7 @@ fn wire_kind(kind: EventKind) -> u8 {
 
 #[test]
 fn headers_and_sources_preserve_distinct_fields() {
-    let mut bytes = header(11, 1, 0, 2);
+    let mut bytes = header(FORMAT_VERSION, 1, 0, 2);
     for value in [0x102_u64, 29, 11] {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
@@ -143,7 +145,7 @@ fn headers_and_sources_preserve_distinct_fields() {
     source(&mut bytes, 23, b"second", &[2, 4]);
     let bytes = finish(bytes);
     let decoded = decode(&bytes).unwrap();
-    assert_eq!(decoded.capture_duration_nanos, 0x0807_0605_0403_0201);
+    assert_eq!(decoded.capture_duration, std::time::Duration::from_nanos(0x0807_0605_0403_0201));
     assert_eq!((decoded.events.total_events, decoded.events.lost_events), (29, 11));
     assert_eq!(decoded.events.threads[0].thread_id.get(), 0x102);
     assert_eq!(decoded.events.threads[0].name, "λab");
@@ -183,7 +185,7 @@ fn io_identifiers_advance_by_one() {
 
 #[test]
 fn minimum_thread_and_source_records_are_admitted() {
-    let mut thread = header(11, 1, 0, 0);
+    let mut thread = header(FORMAT_VERSION, 1, 0, 0);
     for value in [13_u64, 17, 19] {
         thread.extend_from_slice(&value.to_le_bytes());
     }
@@ -193,18 +195,18 @@ fn minimum_thread_and_source_records_are_admitted() {
     thread[name_len..].copy_from_slice(&1_u16.to_le_bytes());
     thread.push(255);
     decode(&finish(thread)).unwrap_err();
-    let mut bytes = header(11, 0, 0, 1);
+    let mut bytes = header(FORMAT_VERSION, 0, 0, 1);
     source(&mut bytes, 13, b"", b"");
     assert_eq!(decode(&finish(bytes)).unwrap().sources.len(), 1);
 }
 
 #[test]
 fn variable_sections_reach_each_later_truncated_record() {
-    let mut sources = header(11, 0, 0, 2);
+    let mut sources = header(FORMAT_VERSION, 0, 0, 2);
     source(&mut sources, 17, &[b'a'; 64], &[1; 64]);
     let source_end = sources.len();
     source(&mut sources, 19, b"last", &[2; 7]);
-    let mut threads = header(11, 2, 0, 0);
+    let mut threads = header(FORMAT_VERSION, 2, 0, 0);
     for value in [13_u64, 17, 19] {
         threads.extend_from_slice(&value.to_le_bytes());
     }
@@ -215,7 +217,7 @@ fn variable_sections_reach_each_later_truncated_record() {
         threads.extend_from_slice(&value.to_le_bytes());
     }
     threads.extend_from_slice(&0_u16.to_le_bytes());
-    let mut events = header(11, 0, 2, 0);
+    let mut events = header(FORMAT_VERSION, 0, 2, 0);
     let mut first = event(4, EventKind::TaskSpawned, [13, 17, 19, 23, 29, 31, 0, 0]);
     first[118] = 24;
     let symbols = first.len() - 4;
@@ -244,14 +246,7 @@ fn payloads_decode_every_nonzero_field() {
     );
     assert_eq!(value.call_stack.iter().map(|frame| frame.get()).collect::<Vec<_>>(), [0x708, 0x90a]);
     let payload = value.runtime().unwrap();
-    assert_eq!(
-        (
-            payload.runtime_id.get(),
-            payload.worker_id.unwrap().get(),
-            payload.type_id.unwrap().get()
-        ),
-        (13, 17, 37)
-    );
+    assert_eq!((payload.runtime_id.get(), payload.type_id.unwrap().get()), (13, 37));
     assert_eq!(
         (payload.subject_id, payload.related_id, payload.value_0, payload.value_1),
         (19, 23, 29, 31)
@@ -320,12 +315,12 @@ fn validation_changes_one_valid_field_at_a_time() {
         bytes[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         decode(&bytes).unwrap_err();
         for bit in [0, 8, 16, 24] {
-            let mut empty = finish(header(11, 0, 0, 0));
+            let mut empty = finish(header(FORMAT_VERSION, 0, 0, 0));
             empty[offset..offset + 4].copy_from_slice(&(1_u32 << bit).to_le_bytes());
             decode(&empty).unwrap_err();
         }
     }
-    let mut bytes = header(11, 0, 0, 1);
+    let mut bytes = header(FORMAT_VERSION, 0, 0, 1);
     source(&mut bytes, 17, b"ok", &[1]);
     let mut bytes = finish(bytes);
     for offset in [92, 112, 116] {
@@ -333,7 +328,7 @@ fn validation_changes_one_valid_field_at_a_time() {
         invalid[offset] = if offset == 92 { 0 } else { 255 };
         decode(&invalid).unwrap_err();
     }
-    let mut duplicate = header(11, 0, 0, 2);
+    let mut duplicate = header(FORMAT_VERSION, 0, 0, 2);
     source(&mut duplicate, 17, b"a", &[1]);
     source(&mut duplicate, 17, b"b", &[2]);
     decode(&finish(duplicate)).unwrap_err();
