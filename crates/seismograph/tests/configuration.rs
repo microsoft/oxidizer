@@ -106,7 +106,7 @@ fn explicit_defaults_are_preserved_in_output() {
             "capture_backtraces": false,
             "event_sampling": 1
         },
-        "event_capacity_per_thread": 65536
+        "event_capacity_per_thread": EventBufferCapacity::DEFAULT.get()
     }))
     .unwrap();
     assert_eq!(configuration, Configuration::default());
