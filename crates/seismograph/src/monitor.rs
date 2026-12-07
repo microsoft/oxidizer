@@ -1238,6 +1238,8 @@ mod tests {
             ),
             (configuration, 1, true, 1, false)
         );
+        crate::recorder::configure(crate::recorder::Configuration::default());
+        crate::recorder::clear_buffers().unwrap();
     }
 
     #[test]
