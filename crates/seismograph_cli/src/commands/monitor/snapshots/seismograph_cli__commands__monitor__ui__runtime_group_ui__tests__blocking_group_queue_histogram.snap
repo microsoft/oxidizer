@@ -1,0 +1,21 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_group_ui.rs
+expression: buffer_text(&wide)
+---
+100x16
+┌ Task Type Details ───────────────────────────────────────────────────────────────────────────────┐
+│Location                                                                                          │
+│  src/a/long/spawn/location/that/needs/several/lines/tasks.rs:42:5                                │
+│Outcomes                                                                                          │
+│Succeeded         : 0                                                                             │
+│Canceled          : 0                                                                             │
+│Panicked          : 0                                                                             │
+│Execution                                                                                         │
+│Workers           : 0                                                                             │
+│Runs              : 0                                                                             │
+└ line 1/15 ───────────────────────────────────────────────────────────────────────────────────────┘
+┌ Queue time ──────────────────────────────────────────────────────────────────────────────────────┐
+│█████                                                                                             │
+│██1██                                                                                             │
+│ 5ns                                                                                              │
+└ n=1 · min 5ns · mean 5ns · max 5ns ──────────────────────────────────────────────────────────────┘

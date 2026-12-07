@@ -8,11 +8,11 @@ expression: buffer_text(&terminal)
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 Runtime: runtime #1 (#1) | Async workers | Blocking workers                                                 ┌ Async Worker Activity ───────────────────────────────────────────────┐
 ┌ Async Workers · 1-1 of 1 · 0 live tasks ─────────────────────────────────────────────────────────────────┐│Thread       : producer                                               │
-│Worker ID▲ State    ypes Tasks  Polls   Max poll  Avg sched  Max sched                                    ││Current task : -                                                      │
-│#2         Unknown     1     1      0          -          -          -                                    ││Park events  : 0                                                      │
+│Thread▲            State    ypes Tasks  Polls   Max poll  Avg delay  Max delay                            ││Current task : -                                                      │
+│producer           Unknown     1     1      0          -          -          -                            ││Park events  : 0                                                      │
 │                                                                                                          ││Unpark events: 0                                                      │
 │                                                                                                          │└──────────────────────────────────────────────────────────────────────┘
-│                                                                                                          │┌ Poll duration ───────────────────┐┌ Scheduling delay ────────────────┐
+│                                                                                                          │┌ Poll duration ───────────────────┐┌ Poll delay ──────────────────────┐
 │                                                                                                          ││No completed duration samples.    ││No completed duration samples.    │
 │                                                                                                          ││                                  ││                                  │
 │                                                                                                          ││                                  ││                                  │
@@ -27,8 +27,8 @@ Runtime: runtime #1 (#1) | Async workers | Blocking workers                     
 │                                                                                                          ││                                  ││                                  │
 │                                                                                                          ││                                  ││                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘└ n=0 · min - · mean - · max - ────┘└ n=0 · min - · mean - · max - ────┘
-┌ Async Task Types · #2 · 1-1 of 1 · 1 spawned ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│Spawned at                                   Future B    Total     Live     Polls▼    Avg sched    Max sched     Avg poll     Max poll                                            │
+┌ Async Task Types · producer · 1-1 of 1 · 1 spawned ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Location                                     Future B    Total     Live     Polls▼    Avg delay    Max delay     Avg poll     Max poll                                            │
 │#11                                                 -        1        0          0            -            -            -            -                                            │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
@@ -38,8 +38,8 @@ Runtime: runtime #1 (#1) | Async workers | Blocking workers                     
 │                                                                                                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Tasks · 1-1 of 1 ───────────────────────────────────────────────────────────────────────────────┐┌ Selection Details ────────────────────────────────────────────────────────────┐
-│Task▲    State       Spawn                Ops        Polls     Max poll                          ││Select a task type or task.                                                    │
-│#10      Completed   not retained           0            0            -                          ││                                                                               │
+│Task▲    State           Ops        Polls     Max poll                                           ││Select a task type or task.                                                    │
+│#10      Completed         0            0            -                                           ││                                                                               │
 │                                                                                                 ││                                                                               │
 │                                                                                                 ││                                                                               │
 │                                                                                                 ││                                                                               │

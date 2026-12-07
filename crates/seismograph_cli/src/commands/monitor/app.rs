@@ -101,7 +101,10 @@ impl RecordingMode {
     }
 
     fn adjusted(self, direction: isize) -> Self {
-        let index = Self::ALL.iter().position(|mode| *mode == self).unwrap_or(0);
+        let index = Self::ALL
+            .iter()
+            .position(|mode| *mode == self)
+            .expect("ALL contains every recording mode");
         Self::ALL[index.saturating_add_signed(direction).min(Self::ALL.len() - 1)]
     }
 }
@@ -290,6 +293,7 @@ impl RecordingConfigurationPopup {
     }
 
     pub(super) fn fields(self) -> Vec<RecordingConfigurationField> {
+        // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, tag = "equivalent", reason = "This is only the initial allocation size; the list grows as fields are added.")]
         let mut fields = Vec::with_capacity(19);
         for (recorder, mode, group) in [
             (
@@ -801,10 +805,10 @@ impl RuntimeViewState {
             focus: RuntimeWorkersFocus::Asynchronous,
             section: RuntimeSectionFocus::Workers,
             asynchronous_selected: 0,
-            asynchronous_worker_sort: RuntimeWorkerSort::WorkerId,
+            asynchronous_worker_sort: RuntimeWorkerSort::ThreadId,
             asynchronous_worker_descending: false,
             blocking_selected: 0,
-            blocking_worker_sort: RuntimeWorkerSort::WorkerId,
+            blocking_worker_sort: RuntimeWorkerSort::ThreadId,
             blocking_worker_descending: false,
             asynchronous_task_selected: 0,
             blocking_task_selected: 0,
@@ -857,7 +861,7 @@ pub(super) enum RuntimeWorkersFocus {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RuntimeWorkerSort {
-    WorkerId,
+    ThreadId,
     State,
     Types,
     Tasks,
@@ -866,8 +870,8 @@ pub(super) enum RuntimeWorkerSort {
     Unparks,
     MedianPoll,
     MaxPoll,
-    AverageScheduling,
-    MaximumScheduling,
+    AveragePollDelay,
+    MaximumPollDelay,
     Runs,
     Succeeded,
     Canceled,
@@ -910,7 +914,7 @@ impl GroupHistogram {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RuntimeTaskTypeSort {
-    SpawnedAt,
+    Location,
     BodySize,
     Total,
     Live,
@@ -925,7 +929,6 @@ pub(super) enum RuntimeTaskTypeSort {
 pub(super) enum RuntimeTaskRowSort {
     Task,
     State,
-    Spawn,
     Operations,
     Polls,
     MaximumPoll,
@@ -937,7 +940,7 @@ pub(super) enum RuntimeTaskRowSort {
 pub(super) enum TaskPollSort {
     Order,
     Duration,
-    SchedulingDelay,
+    PollDelay,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1693,8 +1696,6 @@ impl App {
 
     fn connect_selected_instance(&mut self) {
         if let Some(instance) = self.instances.get(self.selected) {
-            self.filters.invalidate();
-            self.connection_generation += 1;
             self.statistics_receiver = None;
             self.discovery_receiver = None;
             self.next_refresh = self.io.instant();
@@ -1731,14 +1732,8 @@ impl App {
             KeyCode::Down => {
                 popup.selected = advance_selection(popup.selected, popup.fields().len());
             }
-            KeyCode::Left => {
-                popup.field().adjust(popup, -1);
-                popup.selected = popup.selected.min(popup.fields().len().saturating_sub(1));
-            }
-            KeyCode::Right | KeyCode::Char(' ') => {
-                popup.field().adjust(popup, 1);
-                popup.selected = popup.selected.min(popup.fields().len().saturating_sub(1));
-            }
+            KeyCode::Left => popup.field().adjust(popup, -1),
+            KeyCode::Right | KeyCode::Char(' ') => popup.field().adjust(popup, 1),
             KeyCode::Esc => self.recording_configuration_popup = None,
             _ => {}
         }
@@ -1852,8 +1847,7 @@ impl App {
                 self.instances = discovery.instances;
                 self.selected = selected_id
                     .and_then(|id| self.instances.iter().position(|instance| instance.descriptor.instance_id == id))
-                    .unwrap_or(0)
-                    .min(self.instances.len().saturating_sub(1));
+                    .unwrap_or(0);
                 self.status = if self.instances.is_empty() {
                     "No reachable Seismograph monitors found".into()
                 } else {
@@ -1968,8 +1962,10 @@ impl App {
         let (sender, receiver) = unbounded();
         let instance_id = descriptor.instance_id;
         let io = self.io.clone();
-        match thread::Builder::new().name("seismograph-snapshot".into()).spawn(move || {
-            let result = capture_connected_snapshot(&io, &descriptor, mode, &sender);
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
+        let worker = thread::Builder::new().name("seismograph-snapshot".into());
+        match worker.spawn(move || {
+            let result = capture_connected_snapshot(&io, &descriptor, mode, |message| send_capture_progress(&sender, message));
             let _receiver_closed = sender.send(CaptureMessage::Complete(result));
         }) {
             Ok(_worker) => {
@@ -2021,12 +2017,13 @@ impl App {
         let (sender, receiver) = unbounded();
         let instance_id = descriptor.instance_id;
         let io = self.io.clone();
-        match thread::Builder::new().name("seismograph-clear".into()).spawn(move || {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
+        let worker = thread::Builder::new().name("seismograph-clear".into());
+        match worker.spawn(move || {
             let result = clear_event_buffers(&io, &descriptor).map_err(|error| error.to_string());
             let recording = handshake(&io, &descriptor).map_err(|error| error.to_string());
-            if sender.send(CaptureMessage::Recording(recording)).is_ok() {
-                let _receiver_closed = sender.send(CaptureMessage::Cleared(result));
-            }
+            let _receiver_closed = sender.send(CaptureMessage::Recording(recording));
+            let _receiver_closed = sender.send(CaptureMessage::Cleared(result));
         }) {
             Ok(_worker) => {
                 self.capture_generation = self.connection_generation;
@@ -2107,7 +2104,9 @@ impl App {
         F: FnOnce(&MonitorDescriptor, RecordingConfiguration) -> Result<RecordingConfiguration, super::Error> + Send + 'static,
     {
         let (sender, receiver) = unbounded();
-        match thread::Builder::new().name("seismograph-recording".into()).spawn(move || {
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
+        let worker = thread::Builder::new().name("seismograph-recording".into());
+        match worker.spawn(move || {
             let result = set_recording(&descriptor, configuration)
                 .map(|configuration| RecordingUpdate { descriptor, configuration })
                 .map_err(|error| error.to_string());
@@ -2178,6 +2177,7 @@ fn handle_info_key(code: KeyCode, selected: &mut usize, count: usize) -> bool {
         KeyCode::Down => *selected = selected.saturating_add(1).min(last),
         KeyCode::PageUp => *selected = selected.saturating_sub(8).min(last),
         KeyCode::PageDown => *selected = selected.saturating_add(8).min(last),
+        // #[gamma::skip(assign_value.default, tag = "equivalent", reason = "The selected index is usize and its default is zero.")]
         KeyCode::Home => *selected = 0,
         KeyCode::End => *selected = last,
         _ => return false,
@@ -2203,11 +2203,6 @@ fn receive_worker_result<T>(receiver: Option<&Receiver<Result<T, String>>>, work
         None => None,
         Some(Err(_)) => Some(Err(format!("{worker} worker stopped unexpectedly"))),
     }
-}
-
-#[cfg(test)]
-const fn workers_are_idle(capturing: bool, fetching_statistics: bool, updating_recording: bool) -> bool {
-    !capturing && !fetching_statistics && !updating_recording
 }
 
 fn activity_rate(previous_total: u64, current_total: u64, elapsed: Duration) -> u64 {
@@ -2685,7 +2680,7 @@ fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
             *current = cycle(
                 *current,
                 &[
-                    RuntimeWorkerSort::WorkerId,
+                    RuntimeWorkerSort::ThreadId,
                     RuntimeWorkerSort::State,
                     RuntimeWorkerSort::Types,
                     RuntimeWorkerSort::Tasks,
@@ -2694,8 +2689,8 @@ fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
                     RuntimeWorkerSort::Unparks,
                     RuntimeWorkerSort::MedianPoll,
                     RuntimeWorkerSort::MaxPoll,
-                    RuntimeWorkerSort::AverageScheduling,
-                    RuntimeWorkerSort::MaximumScheduling,
+                    RuntimeWorkerSort::AveragePollDelay,
+                    RuntimeWorkerSort::MaximumPollDelay,
                     RuntimeWorkerSort::Runs,
                     RuntimeWorkerSort::Succeeded,
                     RuntimeWorkerSort::Canceled,
@@ -2712,7 +2707,7 @@ fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
             view.task_type_sort = cycle(
                 view.task_type_sort,
                 &[
-                    RuntimeTaskTypeSort::SpawnedAt,
+                    RuntimeTaskTypeSort::Location,
                     RuntimeTaskTypeSort::BodySize,
                     RuntimeTaskTypeSort::Total,
                     RuntimeTaskTypeSort::Live,
@@ -2731,7 +2726,6 @@ fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
                 &[
                     RuntimeTaskRowSort::Task,
                     RuntimeTaskRowSort::State,
-                    RuntimeTaskRowSort::Spawn,
                     RuntimeTaskRowSort::Operations,
                     RuntimeTaskRowSort::Polls,
                     RuntimeTaskRowSort::MaximumPoll,
@@ -2777,7 +2771,7 @@ pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, vi
                 .end
                 .saturating_sub(left.interval.start)
                 .cmp(&right.interval.end.saturating_sub(right.interval.start)),
-            TaskPollSort::SchedulingDelay => compare_scheduling_delays(left.scheduling_delay_nanos, right.scheduling_delay_nanos),
+            TaskPollSort::PollDelay => compare_poll_delays(left.poll_delay, right.poll_delay),
         };
         let ordering = if view.poll_descending { ordering.reverse() } else { ordering };
         ordering.then_with(|| left_order.cmp(right_order))
@@ -2785,7 +2779,7 @@ pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, vi
     polls.into_iter().map(|(order, _)| order).collect()
 }
 
-fn compare_scheduling_delays(left: Option<u64>, right: Option<u64>) -> std::cmp::Ordering {
+fn compare_poll_delays(left: Option<std::time::Duration>, right: Option<std::time::Duration>) -> std::cmp::Ordering {
     match (left, right) {
         (Some(left), Some(right)) => left.cmp(&right),
         (Some(_), None) => std::cmp::Ordering::Less,
@@ -2875,7 +2869,7 @@ fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &supe
     if matches!(code, KeyCode::Char('[' | ']')) {
         view.poll_sort = cycle(
             view.poll_sort,
-            &[TaskPollSort::Order, TaskPollSort::Duration, TaskPollSort::SchedulingDelay],
+            &[TaskPollSort::Order, TaskPollSort::Duration, TaskPollSort::PollDelay],
             code == KeyCode::Char(']'),
         );
         view.poll_descending = false;
@@ -3085,9 +3079,9 @@ fn capture_connected_snapshot(
     io: &MonitorIo,
     descriptor: &MonitorDescriptor,
     mode: CaptureMode,
-    progress: &Sender<CaptureMessage>,
+    mut report: impl FnMut(CaptureMessage) -> Result<(), String>,
 ) -> Result<CaptureOutcome, String> {
-    report_capture_step(progress, CaptureStep::Capture)?;
+    report(CaptureMessage::Progress(CaptureStep::Capture))?;
     let captured = match mode {
         CaptureMode::Continue => capture_snapshot(io, descriptor, SnapshotOptions::default()),
         CaptureMode::Stop => {
@@ -3095,14 +3089,12 @@ fn capture_connected_snapshot(
             // Cleanup can succeed even when subsequent source capture/encoding fails.
             // Always reconcile, including after a lost response or remote error.
             let recording = handshake(io, descriptor).map_err(|error| error.to_string());
-            progress
-                .send(CaptureMessage::Recording(recording))
-                .map_err(|_send_error| "snapshot progress receiver closed".to_owned())?;
+            report(CaptureMessage::Recording(recording))?;
             result
         }
     };
     let bytes = captured.map_err(|error| error.to_string())?;
-    report_capture_step(progress, CaptureStep::Decode)?;
+    report(CaptureMessage::Progress(CaptureStep::Decode))?;
     let decoded = seismograph::snapshot::decode(&bytes).map_err(|error| format!("invalid Seismograph snapshot: {error}"))?;
     let mut snapshot = super::snapshot::prepare(decoded)?;
     snapshot.captured_at = Some(io.system_time());
@@ -3111,21 +3103,22 @@ fn capture_connected_snapshot(
         CaptureMode::Continue => "Captured; server buffers and recording policy preserved".into(),
         CaptureMode::Stop => "Captured; recording stopped and server ring buffers deallocated".into(),
     });
-    report_capture_step(progress, CaptureStep::Save)?;
+    report(CaptureMessage::Progress(CaptureStep::Save))?;
     if let Err(error) = save_snapshot(io, descriptor, &bytes) {
         status = error.to_string();
     }
     Ok(CaptureOutcome { snapshot, status })
 }
 
-fn report_capture_step(progress: &Sender<CaptureMessage>, step: CaptureStep) -> Result<(), String> {
+fn send_capture_progress(progress: &Sender<CaptureMessage>, message: CaptureMessage) -> Result<(), String> {
     progress
-        .send(CaptureMessage::Progress(step))
+        .send(message)
         .map_err(|_send_error| "snapshot progress receiver closed".to_owned())
 }
 
 pub(super) fn format_sampling_percentage(sampling_one_in: u32) -> String {
     let percentage = 100.0 / f64::from(sampling_one_in.max(1));
+    // #[gamma::skip(relational.ge_to_gt, tag = "equivalent", reason = "At each exact threshold, both precisions render the same percentage after trimming trailing zeros.")]
     let precision = if percentage >= 10.0 {
         1
     } else if percentage >= 1.0 {

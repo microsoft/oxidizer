@@ -12,11 +12,11 @@ pub(crate) fn enable_recording() {
         let event_capacity = seismograph::recorder::EventBufferCapacity::new(64);
         #[cfg(not(miri))]
         let event_capacity = seismograph::recorder::EventBufferCapacity::default();
-        seismograph::recorder(seismograph::recorder::Configuration {
-            general_events: seismograph::recorder::Policy::all(false),
-            event_capacity_per_thread: event_capacity,
-            ..Default::default()
-        });
+        seismograph::recorder(
+            seismograph::recorder::Configuration::default()
+                .general_events(seismograph::recorder::Policy::enabled())
+                .event_capacity_per_thread(event_capacity),
+        );
     });
 }
 

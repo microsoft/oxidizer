@@ -16,12 +16,7 @@ use seismograph_rallocator::{mimalloc, native, snmalloc, source};
 fn source_snapshot(id: seismograph::snapshot::SourceId, value: &Snapshot) -> SourceSnapshot {
     let mut data = vec![0; snapshot::encoded_len(value).unwrap()];
     snapshot::encode(value, &mut data).unwrap();
-    SourceSnapshot {
-        id,
-        name: "allocator".into(),
-        schema_version: snapshot::SCHEMA_VERSION,
-        data,
-    }
+    SourceSnapshot::new(id, "allocator", snapshot::SCHEMA_VERSION).data(data)
 }
 
 fn native_snapshot() -> Snapshot {
@@ -84,20 +79,22 @@ fn missing_empty_and_distinct_backend_sources_remain_distinct() {
         header: Header::default(),
         backend: BackendState::Snmalloc(snmalloc::State::default()),
     };
-    let empty = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![source_snapshot(source::ID, &empty)],
-        ..DecodedSnapshot::default()
+    let empty = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![source_snapshot(source::ID, &empty)];
+        value
     })
     .unwrap();
     assert!(empty.heaps().native().is_some());
     assert!(empty.heaps().native().unwrap().owners().is_empty());
 
-    let both = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![
+    let both = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![
             source_snapshot(source::ID, &native_snapshot()),
             source_snapshot(source::MIMALLOC_ID, &mimalloc_snapshot()),
-        ],
-        ..DecodedSnapshot::default()
+        ];
+        value
     })
     .unwrap();
     let native = both.heaps().native().unwrap();
@@ -182,12 +179,13 @@ fn owner_wrappers_keep_freshness_and_normalize_recorder_threads() {
             global: mimalloc::GlobalState::default(),
         }),
     };
-    let model = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![
             source_snapshot(source::ID, &native),
             source_snapshot(source::MIMALLOC_ID, &mimalloc),
-        ],
-        ..DecodedSnapshot::default()
+        ];
+        value
     })
     .unwrap();
     let native = model.heaps().native().unwrap();
@@ -266,9 +264,10 @@ fn incomplete_native_inventory_keeps_busy_stale_evidence_but_not_as_a_current_ow
             global: native::GlobalState::default(),
         }),
     };
-    let model = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![source_snapshot(source::ID, &snapshot)],
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![source_snapshot(source::ID, &snapshot)];
+        value
     })
     .unwrap();
     let heap = model.heaps().native().unwrap();
@@ -345,9 +344,10 @@ fn mimalloc_summary_counts_current_busy_unobserved_and_unavailable_owners() {
             global: mimalloc::GlobalState::default(),
         }),
     };
-    let model = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![source_snapshot(source::MIMALLOC_ID, &snapshot)],
-        ..DecodedSnapshot::default()
+    let model = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![source_snapshot(source::MIMALLOC_ID, &snapshot)];
+        value
     })
     .unwrap();
     let summary = model.heaps().mimalloc().unwrap().summary();
@@ -370,16 +370,18 @@ fn mimalloc_summary_counts_current_busy_unobserved_and_unavailable_owners() {
 #[test]
 fn allocator_source_failures_are_explicit_and_keep_codec_causes() {
     let native = source_snapshot(source::ID, &native_snapshot());
-    let duplicate = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![native.clone(), native.clone()],
-        ..DecodedSnapshot::default()
+    let duplicate = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![native.clone(), native.clone()];
+        value
     })
     .unwrap_err();
     assert!(duplicate.to_string().contains("multiple native allocator sources"));
 
-    let mismatch = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![source_snapshot(source::ID, &mimalloc_snapshot())],
-        ..DecodedSnapshot::default()
+    let mismatch = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![source_snapshot(source::ID, &mimalloc_snapshot())];
+        value
     })
     .unwrap_err();
     assert!(
@@ -387,9 +389,10 @@ fn allocator_source_failures_are_explicit_and_keep_codec_causes() {
             .to_string()
             .contains("native allocator source contains a mimalloc allocator payload")
     );
-    let mismatch = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![source_snapshot(source::MIMALLOC_ID, &native_snapshot())],
-        ..DecodedSnapshot::default()
+    let mismatch = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![source_snapshot(source::MIMALLOC_ID, &native_snapshot())];
+        value
     })
     .unwrap_err();
     assert!(
@@ -399,27 +402,30 @@ fn allocator_source_failures_are_explicit_and_keep_codec_causes() {
     );
 
     let mimalloc = source_snapshot(source::MIMALLOC_ID, &mimalloc_snapshot());
-    let duplicate = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![mimalloc.clone(), mimalloc.clone()],
-        ..DecodedSnapshot::default()
+    let duplicate = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![mimalloc.clone(), mimalloc.clone()];
+        value
     })
     .unwrap_err();
     assert!(duplicate.to_string().contains("multiple mimalloc sources"));
 
     let mut unsupported = native.clone();
     unsupported.schema_version = snapshot::SCHEMA_VERSION - 1;
-    let unsupported = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![unsupported],
-        ..DecodedSnapshot::default()
+    let unsupported = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![unsupported];
+        value
     })
     .unwrap_err();
     assert!(unsupported.to_string().contains("unsupported allocator source schema"));
 
     let mut malformed = native;
     malformed.data.pop();
-    let malformed = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![malformed],
-        ..DecodedSnapshot::default()
+    let malformed = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![malformed];
+        value
     })
     .unwrap_err();
     assert!(malformed.to_string().contains("invalid allocator source payload"));
@@ -427,9 +433,10 @@ fn allocator_source_failures_are_explicit_and_keep_codec_causes() {
 
     let mut malformed = mimalloc;
     malformed.data.pop();
-    let malformed = Model::from_snapshot(DecodedSnapshot {
-        sources: vec![malformed],
-        ..DecodedSnapshot::default()
+    let malformed = Model::from_snapshot({
+        let mut value = DecodedSnapshot::new();
+        value.sources = vec![malformed];
+        value
     })
     .unwrap_err();
     assert!(malformed.to_string().contains("invalid allocator source payload"));

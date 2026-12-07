@@ -43,6 +43,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn merge_keeps_addresses_known_only_to_the_allocator() {
+        let allocator = AddressLookup::from_fields(AddressLookupFields {
+            address: 16,
+            symbol: Some("allocator::allocate".into()),
+            filename: None,
+            line: None,
+            column: None,
+        });
+
+        assert_eq!(merge(vec![allocator.clone()], Vec::new()), [allocator]);
+    }
+
+    #[test]
     fn a_source_filename_without_coordinates_clears_the_previous_coordinates() {
         let allocator = AddressLookup::from_fields(AddressLookupFields {
             address: 16,
@@ -51,12 +64,13 @@ mod tests {
             line: None,
             column: None,
         });
-        let shared = Symbol {
-            address: Address::new(16),
-            name: Some("application::allocate".into()),
-            filename: Some("old.rs".into()),
-            line: Some(100),
-            column: Some(4),
+        let shared = {
+            let mut updated = Symbol::new(Address::new(16));
+            updated.name = Some("application::allocate".into());
+            updated.filename = Some("old.rs".into());
+            updated.line = Some(100);
+            updated.column = Some(4);
+            updated
         };
 
         assert_eq!(

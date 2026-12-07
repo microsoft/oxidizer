@@ -407,7 +407,7 @@ impl DispatcherCore {
             Err(error) => return self.reject_after_hook_failure(error),
         };
         // The queue of the thread pool is not visible, so the task counts as queued from now on.
-        let options = options.enqueued(0).observed_by(observers);
+        let options = options.observed_by(observers);
         let (future_factory, join_handle) = prepare_remote(&self.remote_results, future_factory, options);
         self.submit(future_factory);
         join_handle
@@ -432,7 +432,7 @@ impl DispatcherCore {
             Err(error) => return self.reject_after_hook_failure(error),
         };
         // The queue of the thread pool is not visible, so the task counts as queued from now on.
-        let options = options.enqueued(0).observed_by(observers);
+        let options = options.observed_by(observers);
         let (future_factory, join_handle) = prepare_remote_relocating(&self.remote_results, future_factory, options);
         self.submit(future_factory);
         join_handle
@@ -466,7 +466,7 @@ impl DispatcherCore {
             Ok(observers) => observers,
             Err(error) => return self.reject_after_hook_failure(error),
         };
-        let options = options.enqueued(worker.commands.spawn_sender().len()).observed_by(observers);
+        let options = options.observed_by(observers);
         let (future_factory, join_handle) = prepare_remote_relocating(&self.remote_results, future_factory, options);
         Self::send_prepared(worker, future_factory);
         join_handle
@@ -621,7 +621,7 @@ impl DispatcherCore {
             Ok(observers) => observers,
             Err(error) => return self.reject_after_hook_failure(error),
         };
-        let options = options.enqueued(worker.commands.spawn_sender().len()).observed_by(observers);
+        let options = options.observed_by(observers);
         let (future_factory, join_handle) = prepare_remote(&self.remote_results, future_factory, options);
         Self::send_prepared(worker, future_factory);
         join_handle
@@ -1093,9 +1093,7 @@ mod tests {
         use seismograph_runtime::snapshot::RuntimeState;
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        let runtime = seismograph_runtime::Runtime::builder("dispatcher-stop")
-            .configured_workers(1)
-            .build();
+        let runtime = seismograph_runtime::Runtime::builder("dispatcher-stop").build();
         let threads = test_threads(1);
         let (worker, _worker_rx) = endpoint(&threads[0]);
         let core = DispatcherCore::new(

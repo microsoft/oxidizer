@@ -297,17 +297,12 @@ fn io_event(
     completed_bytes: usize,
     outcome: IoOutcome,
 ) -> IoEvent {
-    IoEvent {
-        operation_id,
-        resource_id,
-        buffer_id: Some(buffer_id),
-        requested_bytes: u64::try_from(requested_bytes).unwrap_or(u64::MAX),
-        completed_bytes: u64::try_from(completed_bytes).unwrap_or(u64::MAX),
-        buffer_len: u64::try_from(requested_bytes).unwrap_or(u64::MAX),
-        buffer_span_count: 1,
-        resource_kind: IoResourceKind::File,
-        outcome,
-    }
+    IoEvent::new(operation_id, resource_id, IoResourceKind::File, outcome)
+        .requested_bytes(u64::try_from(requested_bytes).unwrap_or(u64::MAX))
+        .completed_bytes(u64::try_from(completed_bytes).unwrap_or(u64::MAX))
+        .buffer_len(u64::try_from(requested_bytes).unwrap_or(u64::MAX))
+        .buffer_span_count(1)
+        .buffer_id(buffer_id)
 }
 
 fn record_io(kind: EventKind, event: IoEvent) {

@@ -634,25 +634,27 @@ mod tests {
     }
 
     fn event(thread: u64, sequence: u64, kind: EventKind, object: u64, stack: &[u64]) -> Event {
-        Event {
-            thread_id: ThreadId::new(thread),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
+        Event::new(
+            ThreadId::new(thread),
+            EventSequence::new(sequence),
             kind,
-            payload: EventPayload::Object(ObjectId::new(object)),
-            call_stack: stack.iter().copied().map(Address::new).collect(),
-        }
+            EventPayload::Object(ObjectId::new(object)),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
+        .call_stack(stack.iter().copied().map(Address::new).collect())
     }
 
     fn prepare(events: Vec<Event>, symbols: Vec<Symbol>) -> Box<CapturedSnapshot> {
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: u64::try_from(events.len()).unwrap(),
-                events,
-                ..Events::default()
-            },
-            symbols,
-            ..DecodedSnapshot::default()
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = u64::try_from(events.len()).unwrap();
+                value.events = events;
+                value
+            };
+            value.symbols = symbols;
+            value
         })
         .unwrap()
     }
@@ -665,19 +667,20 @@ mod tests {
                 event(3, 3, EventKind::MutexContention, 8, &[]),
             ],
             vec![
-                Symbol {
-                    address: Address::new(0x1000),
-                    name: Some("app::lock".into()),
-                    filename: Some("src/worker.rs".into()),
-                    line: Some(12),
-                    column: Some(3),
+                {
+                    let mut value = Symbol::new(Address::new(0x1000));
+                    value.name = Some("app::lock".into());
+                    value.filename = Some("src/worker.rs".into());
+                    value.line = Some(12);
+                    value.column = Some(3);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x2000),
-                    name: Some("std::sync::Mutex::lock".into()),
-                    filename: Some("library/std/src/sync.rs".into()),
-                    line: Some(20),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x2000));
+                    value.name = Some("std::sync::Mutex::lock".into());
+                    value.filename = Some("library/std/src/sync.rs".into());
+                    value.line = Some(20);
+                    value
                 },
             ],
         )
@@ -695,12 +698,12 @@ mod tests {
                 event(1, 7, EventKind::NotifyAccess, 5, &[0x1000]),
                 event(1, 8, EventKind::NotifyAccess, 6, &[0x1000]),
             ],
-            vec![Symbol {
-                address: Address::new(0x1000),
-                name: Some("app::primitive".into()),
-                filename: Some("src/primitive.rs".into()),
-                line: Some(10),
-                column: None,
+            vec![{
+                let mut value = Symbol::new(Address::new(0x1000));
+                value.name = Some("app::primitive".into());
+                value.filename = Some("src/primitive.rs".into());
+                value.line = Some(10);
+                value
             }],
         )
     }
@@ -725,54 +728,54 @@ mod tests {
                 event(3, 3, EventKind::MutexContention, 9, &[0x4000]),
             ],
             vec![
-                Symbol {
-                    address: Address::new(0x3000),
-                    name: Some("performables::instrument".into()),
-                    filename: Some("src/instrument.rs".into()),
-                    line: Some(1),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x3000));
+                    value.name = Some("performables::instrument".into());
+                    value.filename = Some("src/instrument.rs".into());
+                    value.line = Some(1);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x1000),
-                    name: Some("app::first".into()),
-                    filename: Some("src/alpha.rs".into()),
-                    line: Some(10),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x1000));
+                    value.name = Some("app::first".into());
+                    value.filename = Some("src/alpha.rs".into());
+                    value.line = Some(10);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x1100),
-                    name: Some("app::second".into()),
-                    filename: Some("src/alpha.rs".into()),
-                    line: Some(20),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x1100));
+                    value.name = Some("app::second".into());
+                    value.filename = Some("src/alpha.rs".into());
+                    value.line = Some(20);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x1200),
-                    name: Some("app::third".into()),
-                    filename: Some("src/alpha.rs".into()),
-                    line: Some(30),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x1200));
+                    value.name = Some("app::third".into());
+                    value.filename = Some("src/alpha.rs".into());
+                    value.line = Some(30);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x1300),
-                    name: Some("app::fourth".into()),
-                    filename: Some("src/alpha.rs".into()),
-                    line: Some(40),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x1300));
+                    value.name = Some("app::fourth".into());
+                    value.filename = Some("src/alpha.rs".into());
+                    value.line = Some(40);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x2000),
-                    name: Some("std::sync::Mutex::lock".into()),
-                    filename: Some("library/std/src/sync.rs".into()),
-                    line: Some(50),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x2000));
+                    value.name = Some("std::sync::Mutex::lock".into());
+                    value.filename = Some("library/std/src/sync.rs".into());
+                    value.line = Some(50);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x4000),
-                    name: Some("app::other".into()),
-                    filename: Some("src/zeta.rs".into()),
-                    line: Some(60),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x4000));
+                    value.name = Some("app::other".into());
+                    value.filename = Some("src/zeta.rs".into());
+                    value.line = Some(60);
+                    value
                 },
             ],
         )

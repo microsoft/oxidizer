@@ -20,6 +20,7 @@ const ALL_FIELDS: u32 = NAME_PRESENT | FILENAME_PRESENT | LINE_PRESENT | COLUMN_
 /// Missing fields remain unknown. Reading a file does not resolve addresses in
 /// the reader's process or require the original executable.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Symbol {
     /// Recorded return address, unchanged from the corresponding event frames.
     pub address: Address,
@@ -31,6 +32,48 @@ pub struct Symbol {
     pub line: Option<u32>,
     /// Source column number, when available.
     pub column: Option<u32>,
+}
+
+impl Symbol {
+    /// Creates an unresolved symbol for a recorded address.
+    #[must_use]
+    pub const fn new(address: Address) -> Self {
+        Self {
+            address,
+            name: None,
+            filename: None,
+            line: None,
+            column: None,
+        }
+    }
+
+    /// Sets the resolved function name.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Sets the resolved source filename.
+    #[must_use]
+    pub fn filename(mut self, filename: impl Into<String>) -> Self {
+        self.filename = Some(filename.into());
+        self
+    }
+
+    /// Sets the source line number.
+    #[must_use]
+    pub const fn line(mut self, line: u32) -> Self {
+        self.line = Some(line);
+        self
+    }
+
+    /// Sets the source column number.
+    #[must_use]
+    pub const fn column(mut self, column: u32) -> Self {
+        self.column = Some(column);
+        self
+    }
 }
 
 pub(super) fn capture(events: &Events, mut resolve: impl FnMut(&mut Symbol)) -> Vec<Symbol> {

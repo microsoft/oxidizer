@@ -25,12 +25,10 @@ pub(super) struct Filters {
     pending: Option<FilterSpec>,
     queued: bool,
     receiver: Option<Receiver<FilterCompletion>>,
-    generation: u64,
     started_at: Option<Instant>,
 }
 
 struct FilterCompletion {
-    generation: u64,
     index: Arc<FilterIndex>,
     spec: FilterSpec,
     snapshot: Box<CapturedSnapshot>,
@@ -109,7 +107,6 @@ impl Filters {
 
     /// Cancel publication, but retain the worker slot until its CPU work finishes.
     pub(super) fn invalidate(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
         self.pending = None;
         self.queued = false;
     }
@@ -120,7 +117,6 @@ impl Filters {
             .as_ref()
             .ok_or("This snapshot has no filter index; capture a new snapshot or reopen the native file.")?;
         if self.receiver.is_some() {
-            self.generation = self.generation.wrapping_add(1);
             self.pending = Some(spec);
             self.queued = true;
             return Ok(());
@@ -129,9 +125,9 @@ impl Filters {
         let captured_at = capture.captured_at;
         let captured_instant = capture.captured_instant;
         let heap_error = capture.heap_error.clone();
-        let generation = self.generation.wrapping_add(1);
         let worker_spec = spec.clone();
         let (sender, receiver) = unbounded();
+        // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unobservable", reason = "The internal worker name only labels operating-system diagnostics.")]
         thread::Builder::new()
             .name("seismograph-filter".into())
             .spawn(move || {
@@ -140,7 +136,6 @@ impl Filters {
                 snapshot.captured_instant = captured_instant;
                 snapshot.heap_error = heap_error;
                 let completion = FilterCompletion {
-                    generation,
                     index,
                     spec: worker_spec,
                     snapshot,
@@ -149,7 +144,6 @@ impl Filters {
                 let _receiver_closed = sender.send(completion);
             })
             .map_err(|error| format!("Failed to start filter worker: {error}"))?;
-        self.generation = generation;
         self.pending = Some(spec);
         self.receiver = Some(receiver);
         self.started_at = Some(now);
@@ -251,7 +245,9 @@ impl App {
         let pending = self.filters.pending.take();
         let queued = std::mem::take(&mut self.filters.queued);
         match result {
-            Ok(completion) => self.finish_filter(completion),
+            // Only a request that was neither canceled nor replaced can publish its result.
+            Ok(completion) if !queued && pending.is_some() => self.finish_filter(completion),
+            Ok(_) => {}
             Err(error) => self.status = error,
         }
         if queued
@@ -268,11 +264,10 @@ impl App {
             Screen::Connected { snapshot, .. } | Screen::Offline { snapshot, .. } => snapshot,
             Screen::Browse => return,
         };
-        if completion.generation != self.filters.generation
-            || !snapshot
-                .as_ref()
-                .and_then(|capture| capture.filter_index.as_ref())
-                .is_some_and(|index| Arc::ptr_eq(index, &completion.index))
+        if !snapshot
+            .as_ref()
+            .and_then(|capture| capture.filter_index.as_ref())
+            .is_some_and(|index| Arc::ptr_eq(index, &completion.index))
         {
             return;
         }
@@ -302,6 +297,7 @@ impl App {
     }
 
     pub(super) fn draw_filter_banner(&self, frame: &mut ratatui::Frame<'_>, area: Rect) {
+        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "The early return avoids building text; a zero-height area cannot display it.")]
         if area.height == 0 {
             return;
         }
@@ -500,13 +496,15 @@ mod tests {
 
     fn capture() -> Box<CapturedSnapshot> {
         let events = (1..=2)
-            .map(|id| Event {
-                thread_id: ThreadId::new(id),
-                sequence: EventSequence::new(id),
-                timestamp: EventTimestamp::from_ticks(id),
-                kind: EventKind::ArcClone,
-                payload: EventPayload::Object(ObjectId::new(id)),
-                call_stack: vec![Address::new(id)],
+            .map(|id| {
+                Event::new(
+                    ThreadId::new(id),
+                    EventSequence::new(id),
+                    EventKind::ArcClone,
+                    EventPayload::Object(ObjectId::new(id)),
+                )
+                .timestamp(EventTimestamp::from_ticks(id))
+                .call_stack(vec![Address::new(id)])
             })
             .collect();
         let addresses = [(1, "app::work"), (2, "noise::work")]
@@ -522,13 +520,15 @@ mod tests {
             })
             .collect();
         let index = Arc::new(FilterIndex::new(
-            DecodedSnapshot {
-                events: Events {
-                    total_events: 2,
-                    events,
-                    ..Events::default()
-                },
-                ..DecodedSnapshot::default()
+            {
+                let mut updated = DecodedSnapshot::default();
+                updated.events = {
+                    let mut updated = Events::default();
+                    updated.total_events = 2;
+                    updated.events = events;
+                    updated
+                };
+                updated
             },
             None,
             None,
@@ -752,15 +752,18 @@ mod tests {
 
     #[test]
     fn missing_index_errors_propagate_through_popup_snapshot_and_queue_paths() {
+        let expected = "This snapshot has no filter index; capture a new snapshot or reopen the native file.";
         let mut app = offline();
         offline_snapshot_mut(&mut app).as_mut().unwrap().filter_index = None;
         app.filters.popup = Some(FilterPopup::new(&include_app()));
         app.handle_filter_key(KeyCode::Enter);
-        assert!(app.filters.popup.as_ref().unwrap().error.is_some());
+        assert_eq!(app.filters.popup.as_ref().unwrap().error.as_deref(), Some(expected));
+        assert_eq!(app.status, expected);
 
         app.filters.applied = include_app();
+        app.status.clear();
         app.filter_snapshot_arrived();
-        assert!(app.status.contains("no filter index"));
+        assert_eq!(app.status, expected);
 
         let (sender, receiver) = unbounded::<FilterCompletion>();
         drop(sender);
@@ -769,7 +772,7 @@ mod tests {
         app.filters.queued = true;
         app.filters.pending = Some(include_app());
         app.poll_filter();
-        assert!(app.status.contains("no filter index"));
+        assert_eq!(app.status, expected);
     }
 
     #[test]
@@ -777,11 +780,11 @@ mod tests {
         let mut app = offline();
         let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
         let completion = FilterCompletion {
-            generation: app.filters.generation,
             snapshot: index.render(&include_app()),
             index,
             spec: include_app(),
         };
+        app.filters.started_at = Some(app.io.instant());
         app.screen = Screen::Browse;
 
         app.finish_filter(completion);
@@ -815,6 +818,7 @@ mod tests {
     #[test]
     fn offline_apply_reset_preserves_capture_times_and_draft_text() {
         let mut app = offline();
+        offline_snapshot_mut(&mut app).as_mut().unwrap().heap_error = Some("Allocator data is unavailable.".into());
         let original = app.filter_capture().unwrap();
         let times = (original.captured_at, original.captured_instant);
         app.handle_key(KeyCode::Char('F'));
@@ -823,10 +827,13 @@ mod tests {
         }
         app.handle_key(KeyCode::Enter);
         assert!(app.filters.popup.is_none());
+        assert_eq!(app.status, "Filtering snapshot in background; current view remains available.");
+        assert_eq!(app.filter_banner_height(), 4);
         wait_for_filter(&mut app);
         let filtered = app.filter_capture().unwrap();
         assert_eq!(filtered.model().selection().events.selected, 1);
         assert_eq!((filtered.captured_at, filtered.captured_instant), times);
+        assert_eq!(filtered.heap_error.as_deref(), Some("Allocator data is unavailable."));
         app.handle_key(KeyCode::Char('F'));
         assert_eq!(app.filters.popup.as_ref().unwrap().includes, "crate:app");
         for _ in 0.."crate:app".len() {
@@ -836,27 +843,22 @@ mod tests {
         wait_for_filter(&mut app);
         assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
         assert!(!app.filters.applied.is_active());
+        assert_eq!(app.status, "Stack filters cleared; all captured records are shown.");
+        assert_eq!(app.filter_banner_height(), 0);
     }
 
     #[test]
-    fn stale_generation_and_index_cannot_replace_the_current_capture() {
+    fn a_result_for_an_old_index_cannot_replace_the_current_capture() {
         let mut app = offline();
         let original_index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
-        let original_generation = app.filters.generation;
         app.finish_offline_load(capture());
         let current_index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
-        for (generation, index) in [
-            (original_generation, Arc::clone(&current_index)),
-            (app.filters.generation, original_index),
-        ] {
-            app.finish_filter(FilterCompletion {
-                generation,
-                snapshot: index.render(&include_app()),
-                index,
-                spec: include_app(),
-            });
-            assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
-        }
+        app.finish_filter(FilterCompletion {
+            snapshot: original_index.render(&include_app()),
+            index: original_index,
+            spec: include_app(),
+        });
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
         assert!(Arc::ptr_eq(
             app.filter_capture().unwrap().filter_index.as_ref().unwrap(),
             &current_index
@@ -867,29 +869,25 @@ mod tests {
     fn disconnect_reconnect_invalidates_even_the_same_index() {
         let mut app = offline();
         let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
-        let original_generation = app.filters.generation;
-        let stale = FilterCompletion {
-            generation: app.filters.generation,
-            index: Arc::clone(&index),
-            spec: include_app(),
-            snapshot: index.render(&include_app()),
-        };
+        let (sender, receiver) = unbounded();
+        app.filters.pending = Some(include_app());
+        app.filters.receiver = Some(receiver);
         app.filters.invalidate();
         app.screen = Screen::Browse;
-        app.finish_filter(stale);
-        assert!(matches!(app.screen, Screen::Browse));
-        assert_eq!(app.filters.applied, FilterSpec::default());
         app.screen = Screen::Offline {
             path: "reopened.seismograph".into(),
             tab: MonitorTab::Info,
             snapshot: Some(index.render(&FilterSpec::default())),
         };
-        app.finish_filter(FilterCompletion {
-            generation: original_generation,
-            snapshot: index.render(&include_app()),
-            index,
-            spec: include_app(),
-        });
+        sender
+            .send(FilterCompletion {
+                snapshot: index.render(&include_app()),
+                index,
+                spec: include_app(),
+            })
+            .unwrap_or_else(|_| panic!("disconnecting must retain the active worker receiver"));
+        assert!(app.poll_filter());
+        assert_eq!(app.filters.applied, FilterSpec::default());
         assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
     }
 
@@ -947,7 +945,6 @@ mod tests {
     fn busy_filter_requests_coalesce_without_replacing_the_worker_slot() {
         let mut app = offline();
         let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
-        let original_generation = app.filters.generation;
         let (sender, receiver) = unbounded();
         app.filters.receiver = Some(receiver);
         app.filters.started_at = Some(Instant::now());
@@ -955,6 +952,7 @@ mod tests {
         app.start_filter(FilterSpec::default()).unwrap();
         let latest = FilterSpec::parse("crate:noise", "", false, RuntimeStackMode::Spawn).unwrap();
         app.start_filter(latest.clone()).unwrap();
+        assert_eq!(app.status, "Latest filter queued; waiting for the current filter worker to finish.");
         app.open_filter_popup();
         assert_eq!(app.filters.popup.as_ref().unwrap().parse().unwrap(), latest);
         app.handle_filter_key(KeyCode::Esc);
@@ -963,22 +961,28 @@ mod tests {
         assert!(matches!(app.filters.receiver.as_ref().unwrap().try_recv(), Err(error) if error.is_empty()));
         sender
             .send(FilterCompletion {
-                generation: original_generation,
-                snapshot: index.render(&FilterSpec::default()),
+                snapshot: index.render(&include_app()),
                 index,
-                spec: FilterSpec::default(),
+                spec: include_app(),
             })
             .unwrap_or_else(|_| panic!("queuing requests must retain the active worker receiver"));
+        assert!(app.poll_filter());
+        assert_eq!(app.filters.applied, FilterSpec::default());
+        assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 2);
+
         wait_for_filter(&mut app);
         assert_eq!(app.filters.applied, latest);
         assert_eq!(app.filter_capture().unwrap().model().selection().events.selected, 1);
+        assert_eq!(
+            app.status,
+            "Stack filters applied; source accepted/overwritten and global counters, and heap topology are unfiltered."
+        );
     }
 
     #[test]
     fn snapshot_and_connection_invalidation_retain_the_busy_worker_slot() {
         let mut app = offline();
         let index = Arc::clone(app.filter_capture().unwrap().filter_index.as_ref().unwrap());
-        let original_generation = app.filters.generation;
         let (sender, receiver) = unbounded();
         app.filters.receiver = Some(receiver);
         app.filters.started_at = Some(Instant::now());
@@ -989,6 +993,7 @@ mod tests {
         app.screen = Screen::Browse;
         assert!(app.filters.receiver.is_some());
         assert!(!app.filters.queued);
+        assert!(app.filters.pending.is_none());
         app.screen = Screen::Offline {
             path: "reopened.seismograph".into(),
             tab: MonitorTab::Info,
@@ -998,7 +1003,6 @@ mod tests {
         app.start_filter(include_app()).unwrap();
         sender
             .send(FilterCompletion {
-                generation: original_generation,
                 snapshot: index.render(&FilterSpec::default()),
                 index,
                 spec: FilterSpec::default(),
@@ -1020,6 +1024,17 @@ mod tests {
         assert!(app.filters.popup.is_none());
         assert!(app.status.contains("no filter index"));
         assert!(app.start_filter(include_app()).is_err());
+    }
+
+    #[test]
+    fn starting_a_filter_without_a_snapshot_explains_how_to_continue() {
+        let mut app = offline();
+        *offline_snapshot_mut(&mut app) = None;
+
+        let error = app.start_filter(include_app()).unwrap_err();
+
+        assert_eq!(error, "No snapshot to filter; capture a snapshot or open a native file first.");
+        assert!(!app.filters.is_running());
     }
 
     #[test]
@@ -1078,6 +1093,12 @@ mod tests {
         let mut banner = Terminal::new(TestBackend::new(100, 4)).unwrap();
         banner.draw(|frame| no_capture.draw_filter_banner(frame, frame.area())).unwrap();
         insta::assert_snapshot!("filter_banner_queued_waiting", buffer_text(&banner));
+
+        let mut compact_banner = Terminal::new(TestBackend::new(100, 1)).unwrap();
+        compact_banner
+            .draw(|frame| no_capture.draw_filter_banner(frame, frame.area()))
+            .unwrap();
+        insta::assert_snapshot!("filter_banner_queued_compact", buffer_text(&compact_banner));
     }
 
     #[test]

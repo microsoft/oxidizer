@@ -1,0 +1,6 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/filter_ui.rs
+expression: buffer_text(&compact_banner)
+---
+100x1
+ Latest filter queued... 0.0s - current view remains available

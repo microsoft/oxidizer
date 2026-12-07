@@ -2178,46 +2178,32 @@ mod boundary_tests {
     use super::{AllocationStackFilter, hotspot_stack, is_internal_allocation_frame, is_internal_primitive_frame, primitive_stack};
 
     fn event(thread_id: u64, sequence: u64) -> Event {
-        Event {
-            thread_id: ThreadId::new(thread_id),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind: EventKind::MutexAccess,
-            payload: EventPayload::Object(ObjectId::new(sequence)),
-            call_stack: Vec::new(),
-        }
+        Event::new(
+            ThreadId::new(thread_id),
+            EventSequence::new(sequence),
+            EventKind::MutexAccess,
+            EventPayload::Object(ObjectId::new(sequence)),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
     }
 
     #[test]
     fn capture_counts_and_monitor_thread_visibility_use_the_recorded_model() {
-        let snapshot = super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 9,
-                lost_events: 4,
-                threads: vec![
-                    ThreadLog {
-                        thread_id: ThreadId::new(1),
-                        total_events: 1,
-                        name: "worker".into(),
-                        ..ThreadLog::default()
-                    },
-                    ThreadLog {
-                        thread_id: ThreadId::new(2),
-                        total_events: 1,
-                        name: "seismograph-monitor-reader".into(),
-                        ..ThreadLog::default()
-                    },
-                    ThreadLog {
-                        thread_id: ThreadId::new(3),
-                        total_events: 1,
-                        name: "worker-seismograph-monitor".into(),
-                        ..ThreadLog::default()
-                    },
-                ],
-                events: vec![event(1, 1), event(2, 2), event(3, 3)],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+        let snapshot = super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 9;
+                value.lost_events = 4;
+                value.threads = vec![
+                    ThreadLog::new(ThreadId::new(1)).total_events(1).name("worker"),
+                    ThreadLog::new(ThreadId::new(2)).total_events(1).name("seismograph-monitor-reader"),
+                    ThreadLog::new(ThreadId::new(3)).total_events(1).name("worker-seismograph-monitor"),
+                ];
+                value.events = vec![event(1, 1), event(2, 2), event(3, 3)];
+                value
+            };
+            value
         })
         .unwrap();
 
@@ -2231,18 +2217,15 @@ mod boundary_tests {
         assert_eq!(empty.source_total_events(), 0);
         assert_eq!(empty.source_lost_events(), 0);
         let visible = |name: &str| {
-            super::super::snapshot::prepare(DecodedSnapshot {
-                events: Events {
-                    threads: vec![ThreadLog {
-                        thread_id: ThreadId::new(1),
-                        total_events: 1,
-                        name: name.into(),
-                        ..ThreadLog::default()
-                    }],
-                    events: vec![event(1, 1)],
-                    ..Events::default()
-                },
-                ..DecodedSnapshot::default()
+            super::super::snapshot::prepare({
+                let mut value = DecodedSnapshot::new();
+                value.events = {
+                    let mut value = Events::new();
+                    value.threads = vec![ThreadLog::new(ThreadId::new(1)).total_events(1).name(name)];
+                    value.events = vec![event(1, 1)];
+                    value
+                };
+                value
             })
             .unwrap()
             .visible_thread_count()

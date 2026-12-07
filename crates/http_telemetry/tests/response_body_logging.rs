@@ -13,7 +13,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytesbuf::BytesView;
-use common::{ABANDONED, CLIENT_COMPLETE, CLIENT_DURATION, Capture, ERROR, Echoing, Step, client, data, poll_frame, scripted, server};
+use common::{
+    ABANDONED, CLIENT_COMPLETE, CLIENT_DURATION, COMPLETE, Capture, ERROR, Echoing, PUBLIC, SECRET, Step, client, data, poll_frame,
+    scripted, server,
+};
 use future_assert::FutureTestExt;
 use http::header::{CONTENT_ENCODING, CONTENT_TYPE};
 use http::{HeaderValue, Method, StatusCode, Version};
@@ -32,8 +35,8 @@ const BODY: &str = "http.response.body.content";
 fn sides(types: &[&'static str], limit: Option<usize>) -> [(Telemetry<Echoing>, Capture); 2] {
     let (server_sink, server_capture) = common::capture_sink();
     let (client_sink, client_capture) = common::capture_sink();
-    let server_layer = server(server_sink).response_body_media_types(types.iter().copied()).unwrap();
-    let client_layer = client(client_sink).response_body_media_types(types.iter().copied()).unwrap();
+    let server_layer = server(server_sink).log_response_bodies(types.iter().copied(), PUBLIC).unwrap();
+    let client_layer = client(client_sink).log_response_bodies(types.iter().copied(), PUBLIC).unwrap();
     let (server_layer, client_layer) = match limit {
         Some(limit) => (server_layer.body_size_limit(limit), client_layer.body_size_limit(limit)),
         None => (server_layer, client_layer),
@@ -88,6 +91,39 @@ fn matching_body_is_log_only_field() {
 
     let fields = [vec![(BODY, Value::from(r#"{"book":1}"#))], vec![]];
     assert_eq!(body_fields, [fields.clone(), fields]);
+}
+
+#[test]
+fn each_processor_redacts_response_bodies_with_its_own_redactor() {
+    let (sink, captures) = common::printing_erasing_and_tagging_sink();
+    let services = [
+        server(sink.clone())
+            .log_response_bodies(["application/json"], SECRET)
+            .unwrap()
+            .layer(Echoing(StatusCode::OK)),
+        client(sink)
+            .log_response_bodies(["application/json"], SECRET)
+            .unwrap()
+            .layer(Echoing(StatusCode::OK)),
+    ];
+
+    for service in services {
+        let request = request(Method::GET, "application/json", HttpBodyBuilder::new_fake().text(r#"{"book":1}"#));
+        read_to_end(service.execute(request).unwrap_ready().unwrap().into_body());
+    }
+
+    let bodies = |capture: Capture| -> Vec<_> {
+        capture
+            .events()
+            .iter()
+            .map(|event| (event.name, event.log(BODY).cloned()))
+            .collect()
+    };
+    let logged = |text: &'static str| vec![(COMPLETE, Some(Value::from(text))), (CLIENT_COMPLETE, Some(Value::from(text)))];
+    assert_eq!(
+        captures.map(bodies),
+        [logged(r#"{"book":1}"#), logged(""), logged(r#"<test/secret:{"book":1}>"#)]
+    );
 }
 
 #[test]
@@ -382,7 +418,7 @@ fn client_duration_ends_when_handler_returns() {
         };
         let service = Telemetry::client(sink)
             .clock(clock.to_simple_clock())
-            .response_body_media_types(["text/plain"])
+            .log_response_bodies(["text/plain"], PUBLIC)
             .unwrap()
             .layer(handler);
 
@@ -429,11 +465,11 @@ fn invalid_media_type_returns_error() {
     let messages = |entry: &'static str| {
         [
             Telemetry::server(Sink::noop())
-                .response_body_media_types(["application/json", entry])
+                .log_response_bodies(["application/json", entry], PUBLIC)
                 .unwrap_err()
                 .message(),
             Telemetry::client(Sink::noop())
-                .response_body_media_types(["application/json", entry])
+                .log_response_bodies(["application/json", entry], PUBLIC)
                 .unwrap_err()
                 .message(),
         ]

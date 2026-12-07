@@ -21,8 +21,8 @@ private-api = true
 
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
-    "seismograph_runtime::asynchronous::task::QueuedTask",
-    "seismograph_runtime::asynchronous::worker::Worker",
+    "seismograph_runtime::asynchronous::task::Task",
+    "seismograph_runtime::runtime::Runtime",
     "thread_aware_core::thread::Thread",
     "seismograph_runtime::task_identity::TaskIdentity",
 ]
