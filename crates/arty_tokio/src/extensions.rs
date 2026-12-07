@@ -81,7 +81,7 @@ impl Clone for TokioSupport {
 }
 
 impl ThreadAware for TokioSupport {
-    fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
+    fn relocate(&mut self, _: Option<&Thread>, destination: &Thread) {
         self.worker = Some(destination.id());
     }
 }
@@ -282,6 +282,7 @@ pub struct TokioCompat {
 }
 
 impl TokioCompat {
+    // #[gamma::skip(parameter.default_shadow, tag = "timeout", reason = "Replacing the shared barrier disconnects worker acknowledgements, so the future waits forever.")]
     fn new(control: &RuntimeControl, installation: Arc<InstallationBarrier>) -> Self {
         Self {
             control: control.clone(),
@@ -296,16 +297,14 @@ impl Future for TokioCompat {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let live = self.control.workers().map(|worker| worker.id()).collect::<HashSet<_>>();
-        let has_live_workers = self.workers.iter().any(|worker| live.contains(worker));
         let all_live_workers_installed = self
             .workers
             .iter()
+            // #[gamma::skip(logical.or_remove_left, logical.or_remove_right, logical.or_to_and, tag = "timeout", reason = "Each mutation either keeps a detached worker pending or accepts a live uninstalled worker, so a focused barrier test waits forever.")]
             .all(|worker| !live.contains(worker) || self.installation.includes(*worker));
 
-        // The context check keeps the calling Arty task pending until its worker re-enters the run
-        // loop inside Tokio. A parent future can poll this future more than once in one task poll.
         // #[gamma::skip(cond.always_false, tag = "timeout", reason = "A future that never completes makes the awaiting test task hang.")]
-        if all_live_workers_installed && (!has_live_workers || Handle::try_current().is_ok()) {
+        if all_live_workers_installed {
             return Poll::Ready(());
         }
         // A worker can detach without touching the installation barrier, so poll again to remove it
@@ -324,6 +323,7 @@ fn run_in_context(event: &mut WorkerRun<'_>, tokio: &TokioSupport) -> Result<(),
     let handle = tokio.context_handle().map_err(hook::Error::new)?;
     // The worker runs its tasks inside the context, which ends when the worker stops running.
     let _context = handle.as_ref().map(Handle::enter);
+    // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the acknowledgement, TokioCompat waits forever for this live worker.")]
     tokio.record_installation();
     event.run();
     Ok(())
@@ -340,11 +340,12 @@ mod private {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::sync::{Arc, mpsc};
 
     use testing_aids::TEST_TIMEOUT;
+    use thread_aware::{ThreadAware, ThreadBuilder};
 
-    use super::{RuntimeCreationError, RuntimeState, TokioSupport};
+    use super::{InstallationBarrier, RuntimeCreationError, RuntimeState, TokioSupport};
     use crate::TokioHandle;
 
     #[test]
@@ -378,6 +379,18 @@ mod tests {
         drop(support);
         assert!(worker.runtime.upgrade().is_none());
         assert!(worker.handle().unwrap().is_none());
+    }
+
+    #[test]
+    fn relocation_records_the_destination_worker_in_the_installation_barrier() {
+        let installation = Arc::new(InstallationBarrier::default());
+        let mut support = TokioSupport::new().with_installation(Arc::clone(&installation));
+        let destination = ThreadBuilder::default().build(std::thread::current().id());
+
+        support.relocate(None, &destination);
+        support.record_installation();
+
+        assert!(installation.includes(destination.id()));
     }
 
     #[test]

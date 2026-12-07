@@ -14,6 +14,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use arty::runtime::thread::Registry;
+use arty::core::{Thread, ThreadAware};
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Context;
 use arty_tokio::TokioCompatExt as _;
@@ -24,6 +25,12 @@ use tokio::runtime::{Builder, Handle};
 
 assert_impl_all!(arty_tokio::TokioHandle: Send, Sync);
 assert_impl_all!(arty_tokio::TokioCompat: Send);
+
+struct Sender<T>(mpsc::SyncSender<T>);
+
+impl<T: Send> ThreadAware for Sender<T> {
+    fn relocate(&mut self, _: Option<&Thread>, _: &Thread) {}
+}
 
 async fn worker_runtime_ids(cx: &Context) -> Vec<String> {
     let tasks = cx
@@ -283,6 +290,8 @@ fn runtime_control_support_waits_for_every_captured_live_worker() {
     let tokio = Builder::new_multi_thread().worker_threads(1).build().unwrap();
     let (runtime, registry) = build_attachable(Runtime::builder());
     let control = runtime.control().clone();
+    let pool_worker = control.workers().next().unwrap();
+    let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
     let (attached, worker_attached) = mpsc::sync_channel(1);
     let (run, run_worker) = mpsc::sync_channel(1);
     let (inside, observation) = mpsc::sync_channel(1);
@@ -299,6 +308,12 @@ fn runtime_control_support_waits_for_every_captured_live_worker() {
     worker_attached.recv_timeout(support::TEST_TIMEOUT).unwrap();
 
     let mut support = pin!(control.tokio_compat_with(tokio.handle()));
+    let (pool_inside, pool_observation) = mpsc::sync_channel(1);
+    drop(scheduler.spawn_at(&pool_worker, Sender(pool_inside), |pool_inside| async move {
+        pool_inside.0.send(Handle::try_current().is_ok()).unwrap();
+    }));
+    assert!(pool_observation.recv_timeout(support::TEST_TIMEOUT).unwrap());
+
     let first_poll = tokio.block_on(poll_fn(|cx| Poll::Ready(support.as_mut().poll(cx))));
     assert!(first_poll.is_pending());
 
