@@ -30,7 +30,28 @@ contain no component details and disable caching.
 
 No features are enabled by default.
 
-## Usage
+## HTTP usage
+
+Create a monitor and build a Tower service. The application owns the route
+and HTTP method selection.
+
+```rust
+use axum::Router;
+use axum::routing::get_service;
+use health::Aggregator;
+use health_probe::http::readiness_tower::Builder;
+use observed::Sink;
+
+let aggregator = Aggregator::new(Sink::noop());
+let monitor = aggregator.monitor();
+
+// Create components and retain their publishers in application state.
+
+let readiness = Builder::new(monitor).build();
+let app = Router::new().route("/health/ready", get_service(readiness));
+```
+
+## TCP usage
 
 Create a component publisher and retain it in application state. Poll the readiness server
 beside the application future so an initial bind error stops the process.
@@ -46,7 +67,8 @@ let startup = aggregator.component("startup");
 let mut publisher = startup.publisher_with(Health::Unhealthy, [("phase", "starting")]);
 let monitor = aggregator.monitor();
 
-let readiness = readiness_tokio::serve(monitor, "0.0.0.0:8081".parse()?, Clock::new_tokio());
+let readiness =
+    readiness_tokio::Builder::new(monitor, "0.0.0.0:8081".parse()?, Clock::new_tokio()).serve();
 
 // Initialization succeeded.
 publisher.publish(Health::Healthy, [("phase", "running")]);

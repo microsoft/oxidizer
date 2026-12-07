@@ -46,8 +46,8 @@ pub(crate) fn capped_arena() -> Arena {
 /// Aligned exactly at the smart-pointer cap: rejected by every
 /// smart-pointer entry point, accepted by the simple-reference slice paths.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "bytemuck", derive(bytemuck::Zeroable))]
-#[cfg_attr(feature = "zerocopy", derive(zerocopy::FromZeros))]
+#[cfg_attr(any(test, feature = "bytemuck"), derive(bytemuck::Zeroable))]
+#[cfg_attr(any(test, feature = "zerocopy"), derive(zerocopy::FromZeros))]
 #[repr(C, align(4096))]
 pub(crate) struct SmartPtrOverAligned(pub(crate) u8);
 
@@ -65,8 +65,8 @@ impl Drop for SmartPtrOverAlignedDrop {
 /// Aligned exactly at the chunk cap: no chunk can satisfy it, so even the
 /// simple-reference paths reject it.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "bytemuck", derive(bytemuck::Zeroable))]
-#[cfg_attr(feature = "zerocopy", derive(zerocopy::FromZeros))]
+#[cfg_attr(any(test, feature = "bytemuck"), derive(bytemuck::Zeroable))]
+#[cfg_attr(any(test, feature = "zerocopy"), derive(zerocopy::FromZeros))]
 #[repr(C, align(8192))]
 pub(crate) struct ChunkOverAligned(pub(crate) u8);
 

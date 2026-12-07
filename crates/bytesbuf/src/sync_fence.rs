@@ -87,7 +87,7 @@ mod tests {
     use super::trace::Trace;
     use crate::BytesView;
     use crate::mem::BlockSize;
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     use crate::mem::GlobalPool;
 
     #[test]
@@ -110,7 +110,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     #[test]
     fn pool_blocks_acquire_only_on_final_release() {
         static POOL: std::sync::OnceLock<GlobalPool> = std::sync::OnceLock::new();

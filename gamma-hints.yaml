@@ -2193,6 +2193,9 @@ files:
     test: runtime::monitoring::runtime::tests::monitor_connections_keep_named_runtimes_and_supply_an_empty_name_fallback
   - package: arty
     target: lib:arty
+    test: runtime::monitoring::runtime::tests::monitoring_reports_the_configured_worker_count
+  - package: arty
+    target: lib:arty
     test: runtime::monitoring::tests::disabled_monitoring_registers_no_runtime
   - package: arty
     target: lib:arty
@@ -2206,6 +2209,8 @@ files:
     killer: 0
   - id: 5a428c50ad6b
     killer: 3
+  - id: 6b5e308ea6d8
+    killer: 4
   - id: 74ec212eadca
     killer: 2
   - id: 8270332d4333
@@ -2221,13 +2226,13 @@ files:
   - id: b7b3802f17fc
     killer: 3
   - id: bb020724e1dd
-    killer: 5
+    killer: 6
   - id: bbc7d298e271
     unviable: true
   - id: be576a04358f
     killer: 3
   - id: c40c66194dd2
-    killer: 4
+    killer: 5
   - id: cdd205e2b7eb
     killer: 0
   - id: d2cad03b9d1e
@@ -3889,7 +3894,7 @@ files:
   - id: cd83a98766df
     killer: 5
   - id: cee0768d5c87
-    killer: 6
+    killer: 4
   - id: cf06c3901783
     unviable: true
   - id: d750b6c84cb2
@@ -57602,7 +57607,7 @@ files:
     test: dispatch::tests::x86_feature_detection_matches_compile_time_or_runtime_support
   - package: http_headers_simd
     target: test:vector_lane_boundaries
-    test: case_folding_covers_every_byte_in_vector_and_overlapping_tail_lanes
+    test: case_folding_matches_oracle_at_vector_and_overlapping_tail_lanes
   - package: http_headers_simd
     target: test:scanner_boundaries
     test: range_numeric_order_offsets_and_padding
@@ -200897,7 +200902,7 @@ generalized:
     test: scanner_boundary_regression_seeds
   - package: http_headers_simd
     target: test:vector_lane_boundaries
-    test: case_folding_covers_every_byte_in_vector_and_overlapping_tail_lanes
+    test: case_folding_matches_oracle_at_vector_and_overlapping_tail_lanes
   - package: http_headers_simd
     target: test:scanner_boundaries
     test: range_payload_occupies_every_mask_lane

@@ -1271,7 +1271,7 @@ mod tests {
         let method = MethodView::new("CUSTOM").unwrap();
         assert_eq!(method.as_str(), "CUSTOM");
         assert_eq!(method.as_bytes(), b"CUSTOM");
-        #[cfg(feature = "http")]
+        #[cfg(any(test, feature = "http"))]
         assert_eq!(method.try_to_method().expect("HTTP method").as_str(), "CUSTOM");
 
         let name = FieldNameView::new("X-Trace-Id").unwrap();
@@ -1279,7 +1279,7 @@ mod tests {
         assert_eq!(name.as_bytes(), b"X-Trace-Id");
         assert!(name.eq_ignore_ascii_case("x-trace-id"));
         assert_eq!(name.try_to_field_name().expect("native header name").as_str(), "x-trace-id");
-        #[cfg(feature = "http")]
+        #[cfg(any(test, feature = "http"))]
         assert_eq!(name.try_to_http_header_name().expect("HTTP header name").as_str(), "x-trace-id");
     }
 

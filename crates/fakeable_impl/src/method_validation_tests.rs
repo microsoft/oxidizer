@@ -67,7 +67,7 @@ fn ordinary_attribute_arguments_are_not_rewritten() {
     );
 }
 
-#[cfg(feature = "mockall")]
+#[cfg(any(test, feature = "mockall"))]
 #[test]
 fn nested_fn_elision_and_explicit_trait_binders() {
     assert!(type_contains_implicit_higher_ranked_elision(&parse_quote!(

@@ -518,9 +518,9 @@ mod field_value;
     feature = "headers-websocket",
 ))]
 pub mod headers;
-#[cfg(feature = "http")]
+#[cfg(any(test, feature = "http"))]
 mod http_adapter;
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 mod serde_impls;
 pub mod sink;
 pub mod source;

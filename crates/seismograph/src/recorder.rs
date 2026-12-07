@@ -382,7 +382,7 @@ pub(crate) fn configure(configuration: Configuration) {
     configure_locked(configuration);
 }
 
-#[cfg(feature = "monitor")]
+#[cfg(any(test, feature = "monitor"))]
 pub(crate) fn try_configure(configuration: Configuration) -> Result<(), crate::Error> {
     let _lock = ConfigurationLock::acquire_until_or_error(
         wait_deadline(),
@@ -754,13 +754,13 @@ pub fn thread_id() -> ThreadId {
 /// # Panics
 ///
 /// Panics if the thread-local recorder is being destroyed.
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "test-util")))]
 pub fn current_thread_events() -> Result<Vec<Event>, crate::Error> {
     current_thread_events_until(wait_deadline())
 }
 
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 fn current_thread_events_until(deadline: Instant) -> Result<Vec<Event>, crate::Error> {
     let _suppression = SuppressionGuard::enter();
     LOCAL_RECORDER.with(|local| {
@@ -1837,7 +1837,7 @@ mod tests {
     use crate::record;
     use crate::recorder::event::EventTimestamp;
 
-    #[cfg(feature = "test-util")]
+    #[cfg(any(test, feature = "test-util"))]
     #[test]
     fn current_thread_events_ignores_the_configuration_lock_and_reports_only_local_contention() {
         let _test = TEST_LOCK.lock().unwrap();
@@ -3544,7 +3544,7 @@ mod tests {
         assert_eq!((blocked, completed), (Err(std::sync::mpsc::RecvTimeoutError::Timeout), Ok(())));
     }
 
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     fn monitor_connection() -> (crate::monitor::Monitor, seismograph_protocol::transport::Connection) {
         use seismograph_protocol::message::{Request, Response};
 
@@ -3569,7 +3569,7 @@ mod tests {
         (monitor, stream)
     }
 
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     #[cfg_attr(miri, ignore)]
     #[test]
     fn monitor_reports_busy_statistics_and_recovers_on_the_same_connection() {
@@ -3597,7 +3597,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     #[cfg_attr(miri, ignore)]
     #[test]
     fn monitor_rejects_configuration_changes_while_locked_without_changing_policies() {

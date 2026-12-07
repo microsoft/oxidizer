@@ -38,7 +38,6 @@ pub mod sync;
 mod error;
 mod telemetry;
 #[cfg(test)]
-#[cfg(feature = "seismograph")]
 mod telemetry_test_util;
 
 pub use error::Error;

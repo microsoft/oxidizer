@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#[cfg(feature = "seismograph")]
+#[cfg(any(test, feature = "seismograph"))]
 use seismograph::recorder::event::{EventClass, EventKind as SeismographEventKind, ObjectId, Record};
 
 #[derive(Clone, Copy)]
@@ -43,7 +43,7 @@ pub(crate) enum EventKind {
 
 #[inline]
 pub(crate) fn record(kind: EventKind, object: *const ()) {
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     seismograph::record(kind.class(), move || {
         let kind = match kind {
             EventKind::ArcCreate => SeismographEventKind::ArcCreate,
@@ -83,11 +83,11 @@ pub(crate) fn record(kind: EventKind, object: *const ()) {
         Some(Record::object(kind, ObjectId::from_ptr(object)))
     });
 
-    #[cfg(not(feature = "seismograph"))]
+    #[cfg(not(any(test, feature = "seismograph")))]
     let _ = (kind, object);
 }
 
-#[cfg(feature = "seismograph")]
+#[cfg(any(test, feature = "seismograph"))]
 impl EventKind {
     const fn class(self) -> EventClass {
         match self {
@@ -100,18 +100,18 @@ impl EventKind {
 pub(crate) fn record_arc_drop(object: impl FnOnce() -> Option<*const ()>) {
     // A fixed event kind keeps conditional drop captures small enough to pass
     // by value, without preparing an aggregate on the disabled path.
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     seismograph::record(EventClass::General, move || {
         Some(Record::object(SeismographEventKind::ArcDrop, ObjectId::from_ptr(object()?)))
     });
 
-    #[cfg(not(feature = "seismograph"))]
+    #[cfg(not(any(test, feature = "seismograph")))]
     let _ = object;
 }
 
 #[inline]
 pub(crate) fn record_channel_high_watermark(object: *const (), high_watermark: usize) {
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     seismograph::record(EventClass::General, || {
         Some(Record::object_measurement(
             SeismographEventKind::ChannelHighWatermark,
@@ -121,7 +121,7 @@ pub(crate) fn record_channel_high_watermark(object: *const (), high_watermark: u
         ))
     });
 
-    #[cfg(not(feature = "seismograph"))]
+    #[cfg(not(any(test, feature = "seismograph")))]
     let _ = (object, high_watermark);
 }
 
@@ -142,9 +142,9 @@ mod tests {
                 Some(ptr::null())
             });
         };
-        #[cfg(feature = "seismograph")]
+        #[cfg(any(test, feature = "seismograph"))]
         seismograph::recorder::without_recording(record);
-        #[cfg(not(feature = "seismograph"))]
+        #[cfg(not(any(test, feature = "seismograph")))]
         record();
 
         assert!(!resolved.get());

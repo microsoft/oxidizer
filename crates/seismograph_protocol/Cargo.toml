@@ -17,14 +17,18 @@ homepage.workspace = true
 include.workspace = true
 repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_protocol"
 
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-
 [package.metadata.docs.rs]
 features = ["test-util"]
 
 [features]
 test-util = []
+
+[dependencies]
+getrandom = { workspace = true }
+tempfile = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -43,12 +47,28 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Shell",
 ] }
 
-[dependencies]
-getrandom.workspace = true
-tempfile.workspace = true
-
 [dev-dependencies]
-tempfile.workspace = true
+tempfile = { workspace = true }
+
+[[test]]
+name = "registry_transport"
+required-features = ["test-util"]
+
+[[test]]
+name = "wire_scalars"
+required-features = ["test-util"]
+
+[[test]]
+name = "local_ipc"
+required-features = ["test-util"]
+
+[[test]]
+name = "monitor_io"
+required-features = ["test-util"]
+
+[[test]]
+name = "unix_authorization"
+required-features = ["test-util"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -152,9 +152,9 @@ compressors = { path = "../compressors", features = [
     "zstd",
 ] }
 criterion = { workspace = true }
-ctor = { workspace = true }
+ctor = { workspace = true, features = ["proc_macro"] }
 data_privacy = { path = "../data_privacy" }
-fastrand.workspace = true
+fastrand = { workspace = true }
 fetch_hyper = { path = "../fetch_hyper", features = ["rustls", "native-tls"] }
 fetch_tls = { path = "../fetch_tls", features = ["rustls", "native-tls"] }
 future_assert = { path = "../future_assert" }
@@ -290,7 +290,7 @@ required-features = ["test-util", "json"]
 
 [[test]]
 name = "requests"
-required-features = ["tokio", "rustls", "test-util"]
+required-features = ["tokio", "rustls", "test-util", "json"]
 
 [[test]]
 name = "connection_telemetry"
@@ -319,6 +319,18 @@ required-features = ["test-util"]
 [[test]]
 name = "decompression"
 required-features = ["test-util", "compression-all"]
+
+[[test]]
+name = "native_backend_selection"
+required-features = ["tokio", "native-tls"]
+
+[[test]]
+name = "fake_transport_contracts"
+required-features = ["test-util"]
+
+[[test]]
+name = "native_tls_options"
+required-features = ["tokio", "native-tls"]
 
 [[test]]
 name = "sink"

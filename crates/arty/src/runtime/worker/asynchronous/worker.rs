@@ -1652,7 +1652,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "test-util", not(miri)))]
+    #[cfg(not(miri))]
     #[test]
     fn monitoring_cycles_only_park_when_waiting() {
         use seismograph_runtime::Runtime;
@@ -1999,7 +1999,9 @@ mod tests {
         );
         let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
         let _context = worker_context(&worker).io().context::<WaitRecordingContext>(&Arc::clone(&waits));
-        for _ in 0..COMMANDS_PER_CYCLE {
+        assert!(matches!(worker.prepare_cycle(), CycleAction::WaitForIo(None)));
+
+        for _ in 0..=COMMANDS_PER_CYCLE {
             commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
         }
         Signal::waker(&signal).wake_by_ref();
@@ -2008,6 +2010,10 @@ mod tests {
         assert!(worker.execute_step().is_continue());
         assert_eq!(*waits.lock().unwrap(), vec![Duration::ZERO]);
         assert!(signal.is_notified());
+        assert!(!worker.state.as_ref().unwrap().commands.spawn_receiver().is_empty());
+
+        _ = worker.prepare_cycle();
+        assert!(worker.state.as_ref().unwrap().commands.spawn_receiver().is_empty());
 
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
         worker.run();

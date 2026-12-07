@@ -1,0 +1,20 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/primitive_ui.rs
+expression: "render(areas, Some(&snapshot), None, view())"
+---
+100x15
+┌ Operations · 1-2 of 2 ───────────────────────────────────────────────────────────────────────────┐
+│Operation                           Events▲      Objects      Threads     Hotspots                │
+│Contention                                2            2            2            2                │
+│Acquisition                               1            1            1            1                │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Hotspots · 1-2 of 2 ─────────────────────────────────────────────────────────────────────────────┐
+│     Events▲ Location                                                                             │
+│           1 Backtraces disabled                                                                  │
+│           1 app::lock (worker.rs:12)                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Stack Trace · application frames · Backtraces disabled ──────────────────────────────────────────┐
+│Backtraces were not captured for this hotspot.                                                    │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

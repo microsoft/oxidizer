@@ -1,0 +1,9 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/primitive_ui.rs
+expression: rendered
+---
+80x4
+┌ Stack Trace · application frames · app::first (alpha.rs:10) ─────────────────┐
+│  2  app::third (alpha.rs:30)                                                 │
+│  3  app::fourth (alpha.rs:40)                                                │
+└──────────────────────────────────────────────────────────────────────────────┘

@@ -40,6 +40,7 @@ mockall = ["fakeable_impl/mockall"]
 fakeable_impl = { workspace = true }
 
 [dev-dependencies]
+fakeable_impl = { path = "../fakeable_impl", features = ["mockall"] }
 mockall = { workspace = true }
 
 # >>> anvil-managed: anvil-lints

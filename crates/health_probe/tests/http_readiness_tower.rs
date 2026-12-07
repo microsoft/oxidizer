@@ -7,7 +7,7 @@ mod support;
 
 use futures::executor::block_on;
 use health::Health;
-use health_probe::http::readiness_tower::service;
+use health_probe::http::readiness_tower::Builder;
 use http::Request;
 use support::{STATES, assert_headers, expected, monitor_in, wait_for_monitor};
 use tower::ServiceExt;
@@ -17,7 +17,7 @@ use tower_service::Service;
 fn reports_readiness() {
     for state in STATES {
         let (monitor, _component, _publisher) = monitor_in(state);
-        let response = block_on(service(monitor).oneshot(Request::new("ignored"))).unwrap();
+        let response = block_on(Builder::new(monitor).build().oneshot(Request::new("ignored"))).unwrap();
         let (status, body) = expected(state);
         assert_eq!(response.status(), status);
         assert_eq!(response.body(), body);
@@ -35,7 +35,7 @@ fn ignores_request_metadata() {
         .body("ignored")
         .unwrap();
 
-    let response = block_on(service(monitor).oneshot(request)).unwrap();
+    let response = block_on(Builder::new(monitor).build().oneshot(request)).unwrap();
 
     assert_eq!(response.status(), http::StatusCode::OK);
     assert_eq!(response.body(), "true");
@@ -46,7 +46,7 @@ fn ignores_request_metadata() {
 fn reads_current_state_for_each_request() {
     let (monitor, _component, mut publisher) = monitor_in(Health::Unhealthy);
     let mut observer = monitor.clone();
-    let mut service = service(monitor);
+    let mut service = Builder::new(monitor).build();
 
     let response = block_on(service.call(Request::new("ignored"))).unwrap();
     assert_eq!(response.status(), http::StatusCode::SERVICE_UNAVAILABLE);

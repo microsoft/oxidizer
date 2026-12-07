@@ -4,11 +4,11 @@
 //! Native storage for queued blocking functions and active worker slots.
 
 use std::collections::VecDeque;
-#[cfg(not(all(test, feature = "test-util")))]
+#[cfg(not(test))]
 use std::sync::Condvar;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-#[cfg(all(test, feature = "test-util"))]
+#[cfg(test)]
 use tests::ScriptedCondvar as Condvar;
 
 use crate::runtime::monitoring::BlockingJob;
@@ -67,7 +67,7 @@ impl Queue {
             .lock()
             .expect("a blocking queue operation must not panic while holding its lock");
         loop {
-            #[cfg(all(test, feature = "test-util"))]
+            #[cfg(test)]
             self.ready.check_progress();
             if let Some(job) = state.jobs.pop_front() {
                 return Some(job);
@@ -107,7 +107,7 @@ impl Default for Queue {
 }
 
 #[cfg(test)]
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::sync::LockResult;

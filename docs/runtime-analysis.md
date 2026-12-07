@@ -60,12 +60,14 @@ capacity limits, exhaustive grammar products, and benchmark corpora may stay
 native while compact consumer cases retain every accelerated operation and
 important block, tail, and parser-state transition.
 
-SIMD differential matrices separate byte classification from lane placement
-under Miri: all byte values run at representative first/last and vector-boundary
-lanes across two blocks, while every lane retains byte-class and scanner-state
+The `http_headers_simd` library tests separate byte classification from lane
+placement under Miri: all byte values run at representative first, final, and
+vector-boundary lanes, while every lane retains byte-class and scanner-state
 boundaries. Block lengths, overlapping tails, backend selection, and state
-transitions remain covered. Repeated-fragment and case-folding checks likewise
-retain boundary/state cases rather than every pair. Native tests and
+transitions remain covered.
+The large mutation-regression sweeps in `scanner_boundaries` and
+`vector_lane_boundaries` are ignored under Miri because the library tests
+retain the unsafe lane, tail, mask, and backend invariants; compiled tests and
 `cargo careful` keep the exhaustive combinations. Test buffers are reused and
 assertion diagnostics are formatted only on failure to avoid interpreting
 allocation and formatting work unrelated to the scanner.

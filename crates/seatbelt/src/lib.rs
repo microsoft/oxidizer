@@ -6,16 +6,19 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seatbelt/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seatbelt/favicon.ico")]
 #![cfg_attr(
-    not(all(
-        feature = "retry",
-        feature = "timeout",
-        feature = "breaker",
-        feature = "fallback",
-        feature = "hedging",
-        feature = "chaos-injection",
-        feature = "chaos-latency",
-        feature = "metrics",
-        feature = "logs"
+    not(any(
+        test,
+        all(
+            feature = "retry",
+            feature = "timeout",
+            feature = "breaker",
+            feature = "fallback",
+            feature = "hedging",
+            feature = "chaos-injection",
+            feature = "chaos-latency",
+            feature = "metrics",
+            feature = "logs"
+        )
     )),
     expect(
         rustdoc::broken_intra_doc_links,

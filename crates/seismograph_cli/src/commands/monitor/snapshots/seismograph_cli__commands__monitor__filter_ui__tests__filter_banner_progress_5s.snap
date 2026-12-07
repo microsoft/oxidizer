@@ -1,0 +1,9 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/filter_ui.rs
+expression: buffer_text(&terminal)
+---
+120x4
+ Filtering... 5.0s - current view remains available
+ Events 2/2 (unknown 0) | Allocations 0/0 (unknown 0)
+ Tasks 0/0 (unknown 0)
+ Unfiltered: source accepted/overwritten counters, whole-process counters and heap topology.

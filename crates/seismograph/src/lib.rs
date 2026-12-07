@@ -64,7 +64,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 /// OS-authorized local monitor server.
-#[cfg(feature = "monitor")]
+#[cfg(any(test, feature = "monitor"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "monitor")))]
 pub mod monitor;
 pub mod recorder;
@@ -91,7 +91,7 @@ enum ErrorKind {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     Monitor(monitor::StartupFailure),
 }
 
@@ -135,7 +135,7 @@ impl Error {
         }
     }
 
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     fn monitor(failure: monitor::StartupFailure) -> Self {
         Self {
             kind: ErrorKind::Monitor(failure),
@@ -163,7 +163,7 @@ impl fmt::Display for Error {
             ErrorKind::WriteFile { path, source } => {
                 write!(f, "failed to write seismograph snapshot to {}: {source}", path.display())
             }
-            #[cfg(feature = "monitor")]
+            #[cfg(any(test, feature = "monitor"))]
             ErrorKind::Monitor(failure) => fmt::Display::fmt(failure, f),
         }
     }
@@ -174,7 +174,7 @@ impl std::error::Error for Error {
         match &self.kind {
             ErrorKind::SourceFailed { error, .. } => Some(error),
             ErrorKind::WriteFile { source, .. } => Some(source),
-            #[cfg(feature = "monitor")]
+            #[cfg(any(test, feature = "monitor"))]
             ErrorKind::Monitor(failure) => std::error::Error::source(failure),
             _ => None,
         }
