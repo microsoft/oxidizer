@@ -5,6 +5,3 @@ rustflags = ["-C", "target-cpu=x86-64-v3"]
 # enable use of modern CPU features on Windows for the benefit of our benchmarks
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-cpu=x86-64-v3"]
-[target.'cfg(all())']
-rustflags = ["--check-cfg=cfg(anvil_miri_exhaustive)"]
-

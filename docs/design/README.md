@@ -53,7 +53,8 @@ It sets `cfg(anvil_miri_exhaustive)` for all four Miri profiles.
 This preserves exhaustive scheduled probes while PR Miri uses reduced inputs.
 Anvil 0.29.6 cannot express this setting through repository configuration.
 The wrapper in `.anvil/groups.just` delegates to the generated group helper.
-Cargo configuration declares this repository-specific flag for lint checks.
+The `http_headers_simd` build script declares this flag for lint checks.
+The declaration remains active when CI overrides `RUSTFLAGS`.
 Remove the override when Anvil supports this setting.
 
 Anvil does not install `cargo-semver-checks`.
