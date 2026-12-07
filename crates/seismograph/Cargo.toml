@@ -38,6 +38,7 @@ test-util = ["monitor", "seismograph_protocol/test-util"]
 [dependencies]
 backtrace = { workspace = true, features = ["std"] }
 derive_more = { workspace = true, features = ["debug"] }
+flate2 = { workspace = true, features = ["miniz_oxide"] }
 foldhash = { workspace = true, features = ["std"] }
 postcard.workspace = true
 seismograph_protocol = { workspace = true, optional = true }

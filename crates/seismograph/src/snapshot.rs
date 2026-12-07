@@ -2,10 +2,6 @@
 // Licensed under the MIT License.
 
 //! Process snapshot capture, source registration, and encoding.
-//!
-//! Format version 14 stores typed events, interned call stacks, and symbols for
-//! captured backtraces.
-//! The decoder accepts only this format. Other versions are rejected.
 
 mod symbols;
 /// Controlled snapshot construction for tests.
@@ -13,10 +9,15 @@ mod symbols;
 pub mod test_util;
 mod wire;
 
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 use std::{fmt, ptr};
+
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
 
 pub use symbols::Symbol;
 
@@ -26,7 +27,7 @@ use crate::recorder::{self, SuppressionGuard};
 use crate::system::SystemSlice;
 
 const MAGIC: [u8; 8] = *b"SEISMOG\0";
-const FORMAT_VERSION: u16 = 14;
+const FORMAT_VERSION: u16 = 13;
 const HEADER_LEN: usize = 12;
 
 static SOURCES: AtomicPtr<Source> = AtomicPtr::new(ptr::null_mut());
@@ -440,16 +441,28 @@ fn with_symbols(mut snapshot: DecodedSnapshot, resolve: impl FnMut(&mut Symbol))
 }
 
 fn encode_snapshot(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
+    // Build the private DTO first. This step validates the public model and
+    // replaces repeated event stacks with IDs into one shared stack table.
     let wire = wire::from_snapshot(snapshot)?;
+    // Size and serialize the Postcard body separately so the final file can
+    // contain only the compressed stream after its private envelope.
     let body_len = postcard::experimental::serialized_size(&wire).map_err(|_error| Error::snapshot_encoding_failed())?;
-    let total_len = HEADER_LEN.checked_add(body_len).ok_or_else(Error::allocation_failed)?;
+    let mut body = Vec::new();
+    body.try_reserve_exact(body_len).map_err(|_error| Error::allocation_failed())?;
+    let body = postcard::to_extend(&wire, body).map_err(|_error| Error::snapshot_encoding_failed())?;
+    // Level 1 favors snapshot latency while still removing repeated Postcard
+    // patterns. Zlib supplies its own stream checksum.
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(1));
+    encoder.write_all(&body).map_err(|_error| Error::snapshot_encoding_failed())?;
+    let compressed = encoder.finish().map_err(|_error| Error::snapshot_encoding_failed())?;
+    // Prefix the compressed body with the private container envelope.
+    let total_len = HEADER_LEN.checked_add(compressed.len()).ok_or_else(Error::allocation_failed)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(total_len).map_err(|_error| Error::allocation_failed())?;
     bytes.extend_from_slice(&MAGIC);
     bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     bytes.extend_from_slice(&0_u16.to_le_bytes());
-    let bytes = postcard::to_extend(&wire, bytes).map_err(|_error| Error::snapshot_encoding_failed())?;
-    debug_assert_eq!(bytes.len(), total_len);
+    bytes.extend_from_slice(&compressed);
     Ok(Snapshot { bytes })
 }
 
@@ -459,6 +472,8 @@ fn encode_snapshot(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
 ///
 /// Returns an error when the bytes are malformed or use an unsupported format.
 pub fn decode(bytes: &[u8]) -> Result<DecodedSnapshot, Error> {
+    // Reject data that does not use the one container version supported by
+    // this decoder before allocating decompression or DTO storage.
     let header = bytes.get(..HEADER_LEN).ok_or_else(Error::invalid_format)?;
     if header[..8] != MAGIC
         || u16::from_le_bytes([header[8], header[9]]) != FORMAT_VERSION
@@ -466,8 +481,18 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedSnapshot, Error> {
     {
         return Err(Error::invalid_format());
     }
-    let (wire, remaining) =
-        postcard::take_from_bytes::<wire::WireSnapshot<'_>>(&bytes[HEADER_LEN..]).map_err(|_error| Error::invalid_format())?;
+    // Expand the zlib stream before Postcard decoding. The decoder's byte
+    // count also rejects data appended after the end of the zlib stream.
+    let compressed = &bytes[HEADER_LEN..];
+    let mut decoder = ZlibDecoder::new(compressed);
+    let mut body = Vec::new();
+    decoder.read_to_end(&mut body).map_err(|_error| Error::invalid_format())?;
+    if decoder.total_in() != compressed.len() as u64 {
+        return Err(Error::invalid_format());
+    }
+    // Postcard must consume the complete body. Conversion from the private DTO
+    // then validates stack IDs, event payloads, sources, and symbols.
+    let (wire, remaining) = postcard::take_from_bytes::<wire::WireSnapshot<'_>>(&body).map_err(|_error| Error::invalid_format())?;
     if !remaining.is_empty() {
         return Err(Error::invalid_format());
     }

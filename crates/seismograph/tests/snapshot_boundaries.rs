@@ -3,12 +3,16 @@
 
 //! Deterministic snapshot decoding and metadata regressions.
 
+use std::io::Write;
+
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use seismograph::recorder::event::{Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, SourceData, SourceId, SourceSnapshot, decode};
 use serde::Serialize;
 
-const FORMAT_VERSION: u16 = 14;
+const FORMAT_VERSION: u16 = 13;
 
 #[derive(Serialize)]
 struct WireSnapshot {
@@ -70,10 +74,15 @@ struct WireSymbol {
 }
 
 fn encoded(wire: &WireSnapshot) -> Vec<u8> {
+    let body = postcard::to_allocvec(wire).expect("the independent test DTO must serialize");
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(1));
+    encoder.write_all(&body).expect("the independent test DTO must compress");
+    let compressed = encoder.finish().expect("the independent zlib stream must finish");
     let mut bytes = b"SEISMOG\0".to_vec();
     bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     bytes.extend_from_slice(&0_u16.to_le_bytes());
-    postcard::to_extend(wire, bytes).expect("the independent test DTO must serialize")
+    bytes.extend_from_slice(&compressed);
+    bytes
 }
 
 fn empty_wire() -> WireSnapshot {
