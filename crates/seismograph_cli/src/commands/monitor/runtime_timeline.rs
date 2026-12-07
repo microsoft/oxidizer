@@ -62,7 +62,11 @@ pub(super) fn median_nanos(samples: &mut [u64]) -> Option<u64> {
     let even = samples.len().is_multiple_of(2);
     let (lower, upper, _) = samples.select_nth_unstable(middle);
     if even {
-        let lower = lower.iter().copied().max()?;
+        let lower = lower
+            .iter()
+            .copied()
+            .max()
+            .expect("a nonempty even-length slice has at least one lower sample");
         Some(lower + (*upper - lower) / 2)
     } else {
         Some(*upper)
@@ -170,6 +174,24 @@ mod tests {
                 Some(u64::MAX / 2),
                 Some(u64::MAX - 1),
             )
+        );
+    }
+
+    #[test]
+    fn union_ignores_reversed_intervals_without_losing_valid_activity() {
+        assert_eq!(
+            union(&[
+                Interval { start: 5, end: 9 },
+                Interval { start: 1, end: 3 },
+                Interval { start: 3, end: 4 },
+                Interval { start: 11, end: 11 },
+                Interval { start: 15, end: 12 },
+            ]),
+            [
+                Interval { start: 1, end: 4 },
+                Interval { start: 5, end: 9 },
+                Interval { start: 11, end: 11 },
+            ]
         );
     }
 
