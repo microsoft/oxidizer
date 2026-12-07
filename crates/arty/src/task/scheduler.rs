@@ -236,7 +236,9 @@ impl Scheduler {
     /// from running tasks and timers. The function and its result must be
     /// `Send + 'static`. The runtime's blocking pool runs the function. Configure it
     /// with [`RuntimeBuilder::thread_pool`](crate::runtime::RuntimeBuilder::thread_pool).
-    /// Its limits suit blocking calls, not long computations on multiple processors.
+    /// Arty provides only minimal configuration for its default blocking pool. If you
+    /// need deeper control over how blocking tasks are scheduled, use an external
+    /// crate such as `vicinal`.
     ///
     /// The [`JoinHandle`] reports a panic in the function. The panic does not invoke
     /// the [`TaskPanic`](crate::runtime::hook::TaskPanic) hook or stop the runtime.

@@ -32,7 +32,10 @@ const DEFAULT_STACK_SIZE: NonZeroUsize = NonZeroUsize::new(2 * 1024 * 1024).expe
 ///
 /// Blocking functions run on a `vicinal` pool that starts with zero blocking threads and adds
 /// threads on demand, up to [`max_blocking_threads`](Self::max_blocking_threads) (by default, the
-/// number of available processors). Blocking threads stay active until the runtime stops.
+/// number of available processors). Blocking threads stay active until the runtime stops. Arty
+/// provides only minimal configuration for this blocking pool. If you need deeper control over how
+/// blocking tasks are scheduled, use a dedicated crate such as `vicinal` directly or through a custom
+/// [`Pool`](crate::runtime::threads::Pool).
 ///
 /// # Examples
 ///

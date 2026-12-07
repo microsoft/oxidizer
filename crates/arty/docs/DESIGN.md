@@ -73,9 +73,11 @@ If monitoring is enabled, Arty attaches a Seismograph blocking task to each
 its spawn, start, and terminal events regardless of which pool runs it.
 `ThreadPool` runs blocking tasks on a `vicinal` pool that starts with zero
 blocking threads and adds threads on demand up to `max_blocking_threads` (by
-default, the number of available processors). When the runtime drops
-`ThreadPool`, `ThreadPool` stops the `vicinal` pool and joins its blocking
-threads.
+default, the number of available processors). Arty provides only minimal
+configuration for its blocking pool. If an application needs deeper control over
+how blocking tasks are scheduled, use an external crate such as `vicinal`. When
+the runtime drops `ThreadPool`, `ThreadPool` stops the `vicinal` pool and joins
+its blocking threads.
 
 On Linux, a new thread copies the processor affinity of the thread that creates
 it. So `ThreadPool` resets the affinity of each new blocking thread to all
