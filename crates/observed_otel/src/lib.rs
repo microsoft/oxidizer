@@ -1,6 +1,9 @@
 // Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
 
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+#![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/observed_otel/logo.png")]
+#![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/observed_otel/favicon.ico")]
 // TODO(doc-coverage): remove once `missing_docs` is promoted to [workspace.lints.rust].
 #![deny(missing_docs)]
 
@@ -83,7 +86,8 @@
 //! let sink = observed_otel::builder().processor(processor).build()?;
 //! emit!(sink, Request);
 //! sink.flush()?; // Flushes the retained provider.
-//! drop(sink); // Flushes best-effort and releases this sink's provider ownership.
+//! // Flushes best-effort and releases this sink's provider ownership.
+//! drop(sink);
 //! # Ok(())
 //! # }
 //! ```
@@ -126,9 +130,7 @@ pub use destination_overlay::DestinationOverlay;
 pub use inst_scope_helpers::IntoInstrumentationScope;
 pub use log_event_processor::LogEventProcessor;
 pub use metric_event_processor::MetricEventProcessor;
-pub use processor_builder::{
-    ErasedLogDestination, ErasedMetricDestination, ProcessorBuilder, processor_builder,
-};
+pub use processor_builder::{ErasedLogDestination, ErasedMetricDestination, ProcessorBuilder, processor_builder};
 pub use redaction_policy::RedactionPolicy;
 
 #[cfg(test)]

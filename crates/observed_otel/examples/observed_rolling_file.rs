@@ -1,4 +1,5 @@
 // Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
 
 //! Example demonstrating the rolling file log destination.
 //!
@@ -17,8 +18,10 @@ use observed::{emit, event};
 use observed_destination_file::{Retention, rolling_file_logs};
 use observed_otel::RedactionPolicy;
 
-const PUBLIC: MicrosoftEnterpriseDataTaxonomy =
-    MicrosoftEnterpriseDataTaxonomy::PublicNonPersonalData;
+#[path = "support/taxonomy.rs"]
+mod microsoft_enterprise_data_taxonomy;
+
+const PUBLIC: MicrosoftEnterpriseDataTaxonomy = MicrosoftEnterpriseDataTaxonomy::PublicNonPersonalData;
 
 #[event("worker.tick")]
 #[info("Worker tick {iteration}")]
@@ -74,11 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 fn print_dir(dir: &std::path::Path) -> std::io::Result<()> {
     for entry in dir.read_dir()? {
         let entry = entry?;
-        println!(
-            "  {:<50} ({:>6} bytes)",
-            entry.file_name().display(),
-            entry.metadata()?.len()
-        );
+        println!("  {:<50} ({:>6} bytes)", entry.file_name().display(), entry.metadata()?.len());
     }
     Ok(())
 }

@@ -1,4 +1,5 @@
 // Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
 
 //! Example demonstrating `LogFormatConfig` options for controlling log output format.
 //!
@@ -17,8 +18,10 @@ use observed_destination_core::LogFormatConfig;
 use observed_destination_stdout::stdout_logs;
 use observed_otel::RedactionPolicy;
 
-const PUBLIC: MicrosoftEnterpriseDataTaxonomy =
-    MicrosoftEnterpriseDataTaxonomy::PublicNonPersonalData;
+#[path = "support/taxonomy.rs"]
+mod microsoft_enterprise_data_taxonomy;
+
+const PUBLIC: MicrosoftEnterpriseDataTaxonomy = MicrosoftEnterpriseDataTaxonomy::PublicNonPersonalData;
 
 #[event("http.request.completed")]
 #[info("Request to {path} completed in {duration_ms}ms")]
@@ -50,17 +53,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let sink = observed_otel::builder()
         .redaction(redaction.clone())
         // Full format: library info, event name, raw message template + attributes
-        .log(
-            stdout_logs()
-                .level(LevelFilter::Trace)
-                .format_config(LogFormatConfig::default()),
-        )
+        .log(stdout_logs().level(LevelFilter::Trace).format_config(LogFormatConfig::default()))
         // Minimal format: just timestamp, severity, and message with placeholders expanded
-        .log(
-            stdout_logs()
-                .level(LevelFilter::Trace)
-                .format_config(LogFormatConfig::minimal()),
-        )
+        .log(stdout_logs().level(LevelFilter::Trace).format_config(LogFormatConfig::minimal()))
         .build()?;
 
     println!("─── Default format vs. Minimal format ───\n");
@@ -88,16 +83,12 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let custom = observed_otel::builder()
         .redaction(redaction)
-        .log(
-            stdout_logs()
-                .level(LevelFilter::Trace)
-                .format_config(LogFormatConfig {
-                    include_target: false,
-                    include_library: false,
-                    include_event_name: true,
-                    format_body: true,
-                }),
-        )
+        .log(stdout_logs().level(LevelFilter::Trace).format_config(LogFormatConfig {
+            include_target: false,
+            include_library: false,
+            include_event_name: true,
+            format_body: true,
+        }))
         .build()?;
 
     emit!(

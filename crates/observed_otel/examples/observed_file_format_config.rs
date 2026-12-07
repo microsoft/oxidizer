@@ -1,4 +1,5 @@
 // Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
 
 #![allow(
     clippy::unwrap_used,
@@ -23,8 +24,10 @@ use observed_destination_core::LogFormatConfig;
 use observed_destination_file::rolling_file_logs;
 use observed_otel::RedactionPolicy;
 
-const PUBLIC: MicrosoftEnterpriseDataTaxonomy =
-    MicrosoftEnterpriseDataTaxonomy::PublicNonPersonalData;
+#[path = "support/taxonomy.rs"]
+mod microsoft_enterprise_data_taxonomy;
+
+const PUBLIC: MicrosoftEnterpriseDataTaxonomy = MicrosoftEnterpriseDataTaxonomy::PublicNonPersonalData;
 
 #[event("db.query.completed")]
 #[info("Query on table {table} took {query_time_ms}ms")]
@@ -110,15 +113,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     sink.flush()?;
 
     // Print file contents for comparison.
-    for (label, path) in [
-        ("FULL", &full_log),
-        ("MINIMAL", &minimal_log),
-        ("CUSTOM", &custom_log),
-    ] {
-        println!(
-            "\n─── {label} ({}) ───",
-            path.file_name().unwrap().display()
-        );
+    for (label, path) in [("FULL", &full_log), ("MINIMAL", &minimal_log), ("CUSTOM", &custom_log)] {
+        println!("\n─── {label} ({}) ───", path.file_name().unwrap().display());
         print!("{}", std::fs::read_to_string(path)?);
     }
 
