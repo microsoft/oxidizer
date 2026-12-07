@@ -3,7 +3,8 @@
 
 //! Process snapshot capture, source registration, and encoding.
 //!
-//! Format version 12 stores typed events and symbols for captured backtraces.
+//! Format version 13 stores typed events, interned call stacks, and symbols for
+//! captured backtraces.
 //! The decoder accepts only this format. Other versions are rejected.
 
 mod symbols;
@@ -11,7 +12,7 @@ mod symbols;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
@@ -31,10 +32,12 @@ use crate::recorder::{self, EventSampling, MAX_EVENT_SAMPLING_ONE_IN, MAX_STACK_
 use crate::system::SystemSlice;
 
 const MAGIC: [u8; 8] = *b"SEISMOG\0";
-const FORMAT_VERSION: u16 = 12;
-const HEADER_LEN: usize = 92;
+const FORMAT_VERSION: u16 = 13;
+const HEADER_LEN: usize = 96;
 const SOURCE_HEADER_LEN: usize = 24;
-const EVENT_FIXED_LEN: usize = 92;
+const EVENT_PREFIX_LEN: usize = 30;
+const EVENT_MIN_LEN: usize = EVENT_PREFIX_LEN + 8;
+const STACK_MIN_LEN: usize = 9;
 const THREAD_FIXED_LEN: usize = 26;
 
 static SOURCES: AtomicPtr<Source> = AtomicPtr::new(ptr::null_mut());
@@ -483,6 +486,7 @@ fn decode_reader(reader: &mut Reader<'_>) -> Result<DecodedSnapshot, Error> {
     let thread_count = reader.u32()? as usize;
     let event_count = reader.u32()? as usize;
     let source_count = reader.u32()? as usize;
+    let stack_count = reader.u32()? as usize;
     let recording = decode_recording_policies(reader)?;
     let clock = decode_clock(reader)?;
 
@@ -491,18 +495,20 @@ fn decode_reader(reader: &mut Reader<'_>) -> Result<DecodedSnapshot, Error> {
     validate_count_fits(thread_count, reader.remaining().len(), THREAD_FIXED_LEN)?;
     let threads = decode_threads(reader, thread_count)?;
 
+    // Every encoded stack is nonempty and contains at least one address.
+    // #[gamma::skip(expr.decrement)]
+    validate_count_fits(stack_count, reader.remaining().len(), STACK_MIN_LEN)?;
+    let stacks = decode_stacks(reader, stack_count)?;
+
     // This bounds allocation; fixed-field reads also reject truncated rows.
     // #[gamma::skip(expr.decrement)]
-    validate_count_fits(event_count, reader.remaining().len(), EVENT_FIXED_LEN)?;
+    validate_count_fits(event_count, reader.remaining().len(), EVENT_MIN_LEN)?;
     let mut events = Vec::with_capacity(event_count);
     for _ in 0..event_count {
         let thread_id = ThreadId::new(reader.u64()?);
         let sequence = EventSequence::new(reader.u64()?);
-        let (timestamp, kind, payload, frame_count) = decode_event(reader)?;
-        let mut call_stack = Vec::with_capacity(frame_count);
-        for _ in 0..frame_count {
-            call_stack.push(Address::new(reader.u64()?));
-        }
+        let (timestamp, kind, payload, stack_index) = decode_event(reader, stacks.len())?;
+        let call_stack = stack_index.map_or_else(Vec::new, |index| stacks[index].clone());
         events.push(Event {
             thread_id,
             sequence,
@@ -613,92 +619,109 @@ fn decode_clock(reader: &mut Reader<'_>) -> Result<EventClock, Error> {
     Ok(clock)
 }
 
-fn decode_event(reader: &mut Reader<'_>) -> Result<(EventTimestamp, EventKind, EventPayload, usize), Error> {
+fn decode_stacks(reader: &mut Reader<'_>, count: usize) -> Result<Vec<Vec<Address>>, Error> {
+    let mut stacks = Vec::with_capacity(count);
+    for _ in 0..count {
+        let frame_count = usize::from(reader.u8()?);
+        if frame_count == 0 || frame_count > MAX_STACK_FRAMES {
+            return Err(Error::invalid_format());
+        }
+        let mut stack = Vec::with_capacity(frame_count);
+        for _ in 0..frame_count {
+            stack.push(Address::new(reader.u64()?));
+        }
+        stacks.push(stack);
+    }
+    Ok(stacks)
+}
+
+fn decode_event(reader: &mut Reader<'_>, stack_count: usize) -> Result<(EventTimestamp, EventKind, EventPayload, Option<usize>), Error> {
     let timestamp = EventTimestamp::from_ticks(reader.u64()?);
     let kind = event_kind(reader.u8()?)?;
     let payload_tag = reader.u8()?;
-    let frame_count = usize::from(reader.u8()?);
-    if reader.u8()? != 0 || frame_count > MAX_STACK_FRAMES {
-        return Err(Error::invalid_format());
-    }
-    // #[gamma::skip(literal.int_increment, reason = "the following loop overwrites all eight fields before any decoded payload reads them")]
-    let mut fields = [0_u64; 8];
-    for field in &mut fields {
-        *field = reader.u64()?;
-    }
-    let payload = decode_payload(payload_tag, fields)?;
+    let stack_id = reader.u32()? as usize;
+    let stack_index = match stack_id {
+        0 => None,
+        id if id <= stack_count => Some(id - 1),
+        _ => return Err(Error::invalid_format()),
+    };
+    let payload = decode_payload(payload_tag, reader)?;
     validate_payload(kind, payload)?;
-    Ok((timestamp, kind, payload, frame_count))
+    Ok((timestamp, kind, payload, stack_index))
 }
 
-fn decode_payload(tag: u8, fields: [u64; 8]) -> Result<EventPayload, Error> {
+fn decode_payload(tag: u8, reader: &mut Reader<'_>) -> Result<EventPayload, Error> {
     match tag {
-        1 if fields[1..].iter().all(|&value| value == 0) => Ok(EventPayload::Object(ObjectId::new(fields[0]))),
-        2 if fields[2..].iter().all(|&value| value == 0) => Ok(EventPayload::Numeric(NumericEvent {
-            object_id: ObjectId::new(fields[0]),
-            value: fields[1],
+        1 => Ok(EventPayload::Object(ObjectId::new(reader.u64()?))),
+        2 => Ok(EventPayload::Numeric(NumericEvent {
+            object_id: ObjectId::new(reader.u64()?),
+            value: reader.u64()?,
         })),
-        3 if fields[7] == 0 => Ok(EventPayload::Allocation(Allocation {
-            allocation_id: AllocationId::new(fields[0]),
-            event_thread_id: EventThreadId::new(fields[1]),
-            heap_id: HeapId::new(fields[2]),
-            heap_kind: decode_heap_kind(fields[6].to_le_bytes()[0])?,
-            freed_after_heap_release: fields[6] & (1 << 8) != 0,
-            address: Address::new(fields[3]),
-            size: fields[4],
-            alignment: fields[5],
-        })),
-        6 => Ok(EventPayload::Reallocation(Reallocation {
-            allocation_id: AllocationId::new(fields[0]),
-            heap_id: HeapId::new(fields[1]),
-            old_address: Address::new(fields[2]),
-            new_address: Address::new(fields[3]),
-            old_size: fields[4],
-            new_size: fields[5],
-            alignment: fields[6],
-            heap_kind: decode_heap_kind(u8::try_from(fields[7]).map_err(|_error| Error::invalid_format())?)?,
-        })),
-        4 if fields[7] == 0 => {
-            let runtime_id = RuntimeId::from_raw(fields[0]).ok_or_else(Error::invalid_format)?;
-            Ok(EventPayload::Runtime(RuntimeEvent {
-                runtime_id,
-                type_id: TypeDescriptorId::from_raw(fields[6]),
-                subject_id: fields[2],
-                related_id: fields[3],
-                value_0: fields[4],
-                value_1: fields[5],
+        3 => {
+            let allocation_id = AllocationId::new(reader.u64()?);
+            let event_thread_id = EventThreadId::new(reader.u64()?);
+            let heap_id = HeapId::new(reader.u64()?);
+            let address = Address::new(reader.u64()?);
+            let size = reader.u64()?;
+            let alignment = reader.u64()?;
+            let metadata = reader.u8()?;
+            Ok(EventPayload::Allocation(Allocation {
+                allocation_id,
+                event_thread_id,
+                heap_id,
+                heap_kind: decode_heap_kind(metadata & 0x7f)?,
+                freed_after_heap_release: metadata & 0x80 != 0,
+                address,
+                size,
+                alignment,
             }))
         }
-        5 if fields[5] == 0 && {
-            // #[gamma::skip(literal.int_decrement, reason = "IoOutcome accepts only wire values one through five; bit 47 would make that byte at least 128 and is independently rejected below")]
-            fields[7] >> 48 == 0
-        } =>
-        {
-            let metadata = fields[7];
-            let buffer_id = match fields[2] {
+        6 => Ok(EventPayload::Reallocation(Reallocation {
+            allocation_id: AllocationId::new(reader.u64()?),
+            heap_id: HeapId::new(reader.u64()?),
+            old_address: Address::new(reader.u64()?),
+            new_address: Address::new(reader.u64()?),
+            old_size: reader.u64()?,
+            new_size: reader.u64()?,
+            alignment: reader.u64()?,
+            heap_kind: decode_heap_kind(reader.u8()?)?,
+        })),
+        4 => {
+            let runtime_id = RuntimeId::from_raw(reader.u64()?).ok_or_else(Error::invalid_format)?;
+            let type_id = TypeDescriptorId::from_raw(reader.u64()?);
+            Ok(EventPayload::Runtime(RuntimeEvent {
+                runtime_id,
+                type_id,
+                subject_id: reader.u64()?,
+                related_id: reader.u64()?,
+                value_0: reader.u64()?,
+                value_1: reader.u64()?,
+            }))
+        }
+        5 => {
+            let operation_id = IoOperationId::from_raw(reader.u64()?).ok_or_else(Error::invalid_format)?;
+            let resource_id = IoResourceId::from_raw(reader.u64()?).ok_or_else(Error::invalid_format)?;
+            let buffer_id = match reader.u64()? {
                 0 => None,
                 // #[gamma::skip(try.propagate_to_unwrap, reason = "the zero arm was excluded and BufferId::from_raw accepts every nonzero u64")]
                 value => Some(BufferId::from_raw(value).ok_or_else(Error::invalid_format)?),
             };
+            let requested_bytes = reader.u64()?;
+            let completed_bytes = reader.u64()?;
+            let buffer_len = reader.u64()?;
+            let buffer_span_count = reader.u32()?;
+            let resource_kind = IoResourceKind::from_wire_value(reader.u8()?).ok_or_else(Error::invalid_format)?;
+            let outcome = IoOutcome::from_wire_value(reader.u8()?).ok_or_else(Error::invalid_format)?;
             Ok(EventPayload::Io(IoEvent {
-                operation_id: IoOperationId::from_raw(fields[0]).ok_or_else(Error::invalid_format)?,
-                resource_id: IoResourceId::from_raw(fields[1]).ok_or_else(Error::invalid_format)?,
+                operation_id,
+                resource_id,
                 buffer_id,
-                requested_bytes: fields[3],
-                completed_bytes: fields[4],
-                buffer_len: fields[6],
-                // #[gamma::skip(try.propagate_to_unwrap, reason = "masking by u32::MAX proves the converted value fits u32")]
-                buffer_span_count: u32::try_from(metadata & u64::from(u32::MAX)).map_err(|_error| Error::invalid_format())?,
-                resource_kind: IoResourceKind::from_wire_value(
-                    // #[gamma::skip(try.propagate_to_unwrap, reason = "masking by u8::MAX proves the converted value fits u8; invalid enum values remain separately rejected")]
-                    u8::try_from((metadata >> 32) & u64::from(u8::MAX)).map_err(|_error| Error::invalid_format())?,
-                )
-                .ok_or_else(Error::invalid_format)?,
-                outcome: IoOutcome::from_wire_value(
-                    // #[gamma::skip(try.propagate_to_unwrap, reason = "masking by u8::MAX proves the converted value fits u8; invalid enum values remain separately rejected")]
-                    u8::try_from((metadata >> 40) & u64::from(u8::MAX)).map_err(|_error| Error::invalid_format())?,
-                )
-                .ok_or_else(Error::invalid_format)?,
+                requested_bytes,
+                completed_bytes,
+                buffer_len,
+                buffer_span_count,
+                resource_kind,
+                outcome,
             }))
         }
         _ => Err(Error::invalid_format()),
@@ -762,14 +785,54 @@ fn capture_sources_from(mut source: *mut Source, context: SnapshotContext<'_>) -
     Ok(snapshots)
 }
 
+struct EncodedStacks<'a> {
+    stacks: Vec<&'a [Address]>,
+    ids: HashMap<&'a [Address], u32>,
+}
+
+impl<'a> EncodedStacks<'a> {
+    fn new(events: &'a [Event]) -> Result<Self, Error> {
+        let mut stacks = Vec::new();
+        let mut ids = HashMap::new();
+        for event in events {
+            let stack = event.call_stack.as_slice();
+            if stack.len() > MAX_STACK_FRAMES {
+                return Err(Error::invalid_format());
+            }
+            if stack.is_empty() || ids.contains_key(stack) {
+                continue;
+            }
+            let id = snapshot_wire_count(stacks.len().checked_add(1).ok_or_else(Error::allocation_failed)?)?;
+            stacks.push(stack);
+            ids.insert(stack, id);
+        }
+        Ok(Self { stacks, ids })
+    }
+
+    fn id(&self, stack: &[Address]) -> u32 {
+        if stack.is_empty() {
+            0
+        } else {
+            *self
+                .ids
+                .get(stack)
+                .expect("every nonempty event stack was interned while preparing this snapshot")
+        }
+    }
+}
+
 fn snapshot_encoded_len(
-    event_frame_counts: impl IntoIterator<Item = usize>,
+    event_payload_lengths: impl IntoIterator<Item = usize>,
+    stack_frame_counts: impl IntoIterator<Item = usize>,
     source_sizes: impl IntoIterator<Item = (usize, usize)>,
     thread_name_lengths: impl IntoIterator<Item = usize>,
     symbol_bytes: usize,
 ) -> Result<usize, Error> {
-    let events_len = event_frame_counts.into_iter().try_fold(0usize, |total, frame_count| {
-        EVENT_FIXED_LEN
+    let events_len = event_payload_lengths.into_iter().try_fold(0usize, |total, payload_len| {
+        EVENT_PREFIX_LEN.checked_add(payload_len).and_then(|len| total.checked_add(len))
+    });
+    let stacks_len = stack_frame_counts.into_iter().try_fold(0usize, |total, frame_count| {
+        1_usize
             .checked_add(frame_count.checked_mul(8)?)
             .and_then(|len| total.checked_add(len))
     });
@@ -782,6 +845,7 @@ fn snapshot_encoded_len(
         .try_fold(0usize, |total, name_len| total.checked_add(26)?.checked_add(name_len));
     HEADER_LEN
         .checked_add(threads_len.ok_or_else(Error::allocation_failed)?)
+        .and_then(|len| len.checked_add(stacks_len?))
         .and_then(|len| len.checked_add(events_len?))
         .and_then(|len| len.checked_add(sources_len?))
         .and_then(|len| len.checked_add(symbol_bytes))
@@ -802,12 +866,13 @@ fn snapshot_usize(value: u64, maximum: usize) -> Result<usize, Error> {
 fn encode_snapshot(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
     encode_snapshot_with(
         snapshot,
-        |snapshot| {
+        |snapshot, stacks| {
             // Owned symbol rows and strings already fit the address space.
             // #[gamma::skip(try.propagate_to_unwrap)]
             let symbol_bytes = symbols::encoded_len(&snapshot.symbols).ok_or_else(Error::allocation_failed)?;
             snapshot_encoded_len(
-                snapshot.events.events.iter().map(|event| event.call_stack.len()),
+                snapshot.events.events.iter().map(|event| payload_encoded_len(event.payload)),
+                stacks.stacks.iter().map(|stack| stack.len()),
                 snapshot.sources.iter().map(|source| (source.name.len(), source.data.len())),
                 snapshot.events.threads.iter().map(|thread| thread.name.len()),
                 symbol_bytes,
@@ -819,7 +884,7 @@ fn encode_snapshot(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
 
 fn encode_snapshot_with(
     snapshot: &DecodedSnapshot,
-    length: impl FnOnce(&DecodedSnapshot) -> Result<usize, Error>,
+    length: impl FnOnce(&DecodedSnapshot, &EncodedStacks<'_>) -> Result<usize, Error>,
     allocate: impl FnOnce(usize) -> Result<Snapshot, Error>,
 ) -> Result<Snapshot, Error> {
     encode_snapshot_with_counts(snapshot, length, allocate, |writer, count| {
@@ -829,11 +894,12 @@ fn encode_snapshot_with(
 
 fn encode_snapshot_with_counts(
     snapshot: &DecodedSnapshot,
-    length: impl FnOnce(&DecodedSnapshot) -> Result<usize, Error>,
+    length: impl FnOnce(&DecodedSnapshot, &EncodedStacks<'_>) -> Result<usize, Error>,
     allocate: impl FnOnce(usize) -> Result<Snapshot, Error>,
     mut write_count: impl FnMut(&mut Writer<'_>, usize) -> Result<(), Error>,
 ) -> Result<Snapshot, Error> {
-    let len = length(snapshot)?;
+    let stacks = EncodedStacks::new(&snapshot.events.events)?;
+    let len = length(snapshot, &stacks)?;
     let mut encoded = allocate(len)?;
     let mut writer = Writer::new(&mut encoded.bytes);
     // #[gamma::skip(try.propagate_to_unwrap, reason = "snapshot_encoded_len and zeroed provide the complete exact output buffer before this fixed-size write")]
@@ -847,6 +913,7 @@ fn encode_snapshot_with_counts(
     write_count(&mut writer, snapshot.events.threads.len())?;
     write_count(&mut writer, snapshot.events.events.len())?;
     write_count(&mut writer, snapshot.sources.len())?;
+    write_count(&mut writer, stacks.stacks.len())?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "RecordingPolicy contains constructor-validated EventSampling at most 1048576 and the exact output length includes all eight policy bytes")]
     encode_recording_policy(&mut writer, snapshot.events.recording.allocations)?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "RecordingPolicy contains constructor-validated EventSampling at most 1048576 and the exact output length includes all eight policy bytes")]
@@ -882,6 +949,13 @@ fn encode_snapshot_with_counts(
         // #[gamma::skip(try.propagate_to_unwrap, reason = "snapshot_encoded_len includes this exact thread name byte length")]
         writer.write(thread.name.as_bytes())?;
     }
+    for stack in &stacks.stacks {
+        let frame_count = u8::try_from(stack.len()).map_err(|_error| Error::invalid_format())?;
+        writer.u8(frame_count)?;
+        for &frame in *stack {
+            writer.u64(frame.get())?;
+        }
+    }
     for event in &snapshot.events.events {
         validate_payload(event.kind, event.payload)?;
         // #[gamma::skip(try.propagate_to_unwrap, reason = "snapshot_encoded_len includes each fixed event record and its exact stack length")]
@@ -894,19 +968,8 @@ fn encode_snapshot_with_counts(
         writer.u8(event.kind.wire_value())?;
         // #[gamma::skip(try.propagate_to_unwrap, reason = "the exact encoded length includes this fixed payload tag")]
         writer.u8(payload_tag(event.payload))?;
-        let stack_len = u8::try_from(event.call_stack.len()).map_err(|_error| Error::invalid_format())?;
-        // #[gamma::skip(try.propagate_to_unwrap, reason = "the exact encoded length includes this fixed stack-length field; the fallible u8 narrowing remains outside the guard")]
-        writer.u8(stack_len)?;
-        // #[gamma::skip(try.propagate_to_unwrap, reason = "the exact encoded length includes this fixed reserved byte")]
-        writer.u8(0)?;
-        for field in encode_payload(event.payload) {
-            // #[gamma::skip(try.propagate_to_unwrap, reason = "the fixed event length includes all eight payload fields")]
-            writer.u64(field)?;
-        }
-        for &frame in &event.call_stack {
-            // #[gamma::skip(try.propagate_to_unwrap, reason = "snapshot_encoded_len counted this exact stack length before output allocation")]
-            writer.u64(frame.get())?;
-        }
+        writer.u32(stacks.id(&event.call_stack))?;
+        encode_payload(event.payload, &mut writer)?;
     }
     for source in &snapshot.sources {
         // #[gamma::skip(try.propagate_to_unwrap, reason = "snapshot_encoded_len includes each source header and exact name and data lengths")]
@@ -958,60 +1021,67 @@ const fn payload_tag(payload: EventPayload) -> u8 {
     }
 }
 
-const fn encode_payload(payload: EventPayload) -> [u64; 8] {
+const fn payload_encoded_len(payload: EventPayload) -> usize {
     match payload {
-        EventPayload::Object(object_id) => [object_id.get(), 0, 0, 0, 0, 0, 0, 0],
-        EventPayload::Numeric(payload) => [payload.object_id.get(), payload.value, 0, 0, 0, 0, 0, 0],
-        EventPayload::Allocation(allocation) => [
-            allocation.allocation_id.get(),
-            allocation.event_thread_id.get(),
-            allocation.heap_id.get(),
-            allocation.address.get(),
-            allocation.size,
-            allocation.alignment,
-            encode_heap_kind(allocation.heap_kind) + if allocation.freed_after_heap_release { 1 << 8 } else { 0 },
-            0,
-        ],
-        EventPayload::Reallocation(resize) => [
-            resize.allocation_id.get(),
-            resize.heap_id.get(),
-            resize.old_address.get(),
-            resize.new_address.get(),
-            resize.old_size,
-            resize.new_size,
-            resize.alignment,
-            encode_heap_kind(resize.heap_kind),
-        ],
-        EventPayload::Runtime(runtime) => [
-            runtime.runtime_id.get(),
-            0,
-            runtime.subject_id,
-            runtime.related_id,
-            runtime.value_0,
-            runtime.value_1,
-            match runtime.type_id {
-                Some(type_id) => type_id.get(),
-                None => 0,
-            },
-            0,
-        ],
-        EventPayload::Io(io) => [
-            io.operation_id.get(),
-            io.resource_id.get(),
-            match io.buffer_id {
-                Some(buffer_id) => buffer_id.get(),
-                None => 0,
-            },
-            io.requested_bytes,
-            io.completed_bytes,
-            0,
-            io.buffer_len,
-            io.buffer_span_count as u64 + ((io.resource_kind.wire_value() as u64) << 32) + ((io.outcome.wire_value() as u64) << 40),
-        ],
+        EventPayload::Object(_) => 8,
+        EventPayload::Numeric(_) => 16,
+        EventPayload::Allocation(_) => 49,
+        EventPayload::Reallocation(_) => 57,
+        EventPayload::Runtime(_) => 48,
+        EventPayload::Io(_) => 54,
     }
 }
 
-const fn encode_heap_kind(kind: HeapKind) -> u64 {
+fn encode_payload(payload: EventPayload, writer: &mut Writer<'_>) -> Result<(), Error> {
+    match payload {
+        EventPayload::Object(object_id) => writer.u64(object_id.get())?,
+        EventPayload::Numeric(payload) => {
+            writer.u64(payload.object_id.get())?;
+            writer.u64(payload.value)?;
+        }
+        EventPayload::Allocation(allocation) => {
+            writer.u64(allocation.allocation_id.get())?;
+            writer.u64(allocation.event_thread_id.get())?;
+            writer.u64(allocation.heap_id.get())?;
+            writer.u64(allocation.address.get())?;
+            writer.u64(allocation.size)?;
+            writer.u64(allocation.alignment)?;
+            writer.u8(encode_heap_kind(allocation.heap_kind) | if allocation.freed_after_heap_release { 0x80 } else { 0 })?;
+        }
+        EventPayload::Reallocation(resize) => {
+            writer.u64(resize.allocation_id.get())?;
+            writer.u64(resize.heap_id.get())?;
+            writer.u64(resize.old_address.get())?;
+            writer.u64(resize.new_address.get())?;
+            writer.u64(resize.old_size)?;
+            writer.u64(resize.new_size)?;
+            writer.u64(resize.alignment)?;
+            writer.u8(encode_heap_kind(resize.heap_kind))?;
+        }
+        EventPayload::Runtime(runtime) => {
+            writer.u64(runtime.runtime_id.get())?;
+            writer.u64(runtime.type_id.map_or(0, TypeDescriptorId::get))?;
+            writer.u64(runtime.subject_id)?;
+            writer.u64(runtime.related_id)?;
+            writer.u64(runtime.value_0)?;
+            writer.u64(runtime.value_1)?;
+        }
+        EventPayload::Io(io) => {
+            writer.u64(io.operation_id.get())?;
+            writer.u64(io.resource_id.get())?;
+            writer.u64(io.buffer_id.map_or(0, BufferId::get))?;
+            writer.u64(io.requested_bytes)?;
+            writer.u64(io.completed_bytes)?;
+            writer.u64(io.buffer_len)?;
+            writer.u32(io.buffer_span_count)?;
+            writer.u8(io.resource_kind.wire_value())?;
+            writer.u8(io.outcome.wire_value())?;
+        }
+    }
+    Ok(())
+}
+
+const fn encode_heap_kind(kind: HeapKind) -> u8 {
     match kind {
         HeapKind::General => 1,
         HeapKind::Bump => 2,
@@ -1161,11 +1231,11 @@ mod tests {
 
     #[test]
     fn encoder_returns_each_header_count_error_before_writing_later_fields() {
-        for rejected in 0..3 {
+        for rejected in 0..4 {
             let mut calls = 0;
             let error = encode_snapshot_with_counts(
                 &DecodedSnapshot::default(),
-                |_| Ok(HEADER_LEN),
+                |_, _| Ok(HEADER_LEN),
                 Snapshot::zeroed,
                 |writer, value| {
                     assert_eq!(value, 0);
@@ -1284,7 +1354,7 @@ mod tests {
         let snapshot = DecodedSnapshot::default();
         let error = encode_snapshot_with(
             &snapshot,
-            |actual| {
+            |actual, _| {
                 assert!(ptr::eq(actual, &raw const snapshot));
                 Err(Error::new("size overflow"))
             },
@@ -1294,7 +1364,7 @@ mod tests {
         assert_eq!(error.to_string(), "size overflow");
         let error = encode_snapshot_with(
             &snapshot,
-            |_| Ok(137),
+            |_, _| Ok(137),
             |length| {
                 assert_eq!(length, 137);
                 Err(Error::new("allocator refused"))
@@ -1342,7 +1412,7 @@ mod tests {
         bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         bytes.extend_from_slice(&0_u16.to_le_bytes());
         bytes.extend_from_slice(&0_u64.to_le_bytes());
-        bytes.extend_from_slice(&[0; 12]);
+        bytes.extend_from_slice(&[0; 16]);
         for _ in 0..6 {
             bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
         }
@@ -1354,7 +1424,7 @@ mod tests {
 
     #[test]
     fn snapshot_count_admission_uses_current_lengths_before_any_row_reads() {
-        for (offset, record_len) in [(20, 26), (24, 92), (28, 24)] {
+        for (offset, record_len) in [(20, 26), (24, 38), (28, 24), (32, 9)] {
             let mut bytes = snapshot_count_header();
             assert_eq!(bytes.len(), HEADER_LEN);
             bytes[offset..offset + 4].copy_from_slice(&1_u32.to_le_bytes());
@@ -1451,6 +1521,47 @@ mod tests {
                 [13, 17, 19, 23, 29, 0, 31, 0x25 | (1 << 32) | (2 << 40)],
             ),
         ]
+    }
+
+    fn append_wire_payload(bytes: &mut Vec<u8>, tag: u8, fields: [u64; 8]) {
+        let selected: &[usize] = match tag {
+            1 => &[0],
+            2 => &[0, 1],
+            3 => &[0, 1, 2, 3, 4, 5],
+            4 => &[0, 6, 2, 3, 4, 5],
+            5 => &[0, 1, 2, 3, 4, 6],
+            6 => &[0, 1, 2, 3, 4, 5, 6],
+            _ => panic!("test payload tag must be supported"),
+        };
+        for &index in selected {
+            bytes.extend_from_slice(&fields[index].to_le_bytes());
+        }
+        match tag {
+            3 => bytes.push(fields[6] as u8 | if fields[6] & (1 << 8) != 0 { 0x80 } else { 0 }),
+            5 => {
+                bytes.extend_from_slice(&(fields[7] as u32).to_le_bytes());
+                bytes.push((fields[7] >> 32) as u8);
+                bytes.push((fields[7] >> 40) as u8);
+            }
+            6 => bytes.push(fields[7] as u8),
+            _ => {}
+        }
+    }
+
+    fn encoded_payload(payload: EventPayload) -> Vec<u8> {
+        let mut bytes = vec![0; payload_encoded_len(payload)];
+        encode_payload(payload, &mut Writer::new(&mut bytes)).unwrap();
+        bytes
+    }
+
+    fn decoded_payload(tag: u8, bytes: &[u8]) -> Result<EventPayload, Error> {
+        let mut reader = Reader::new(bytes);
+        let payload = decode_payload(tag, &mut reader)?;
+        if reader.remaining().is_empty() {
+            Ok(payload)
+        } else {
+            Err(Error::invalid_format())
+        }
     }
 
     #[test]
@@ -1590,9 +1701,9 @@ mod tests {
             symbols: Vec::new(),
         };
         let mut expected = b"SEISMOG\0".to_vec();
-        expected.extend_from_slice(&[12, 0, 0, 0]);
+        expected.extend_from_slice(&[13, 0, 0, 0]);
         expected.extend_from_slice(&0x0807_0605_0403_0201_u64.to_le_bytes());
-        for count in [1_u32, 5, 1] {
+        for count in [1_u32, 5, 1, 1] {
             expected.extend_from_slice(&count.to_le_bytes());
         }
         for index in 0_u32..6 {
@@ -1606,17 +1717,16 @@ mod tests {
         }
         expected.extend_from_slice(&[4, 0]);
         expected.extend_from_slice("λab".as_bytes());
-        for (kind, _, tag, mut fields) in wire_payloads() {
-            if tag == 4 {
-                fields[1] = 0;
-            }
+        expected.push(2);
+        expected.extend_from_slice(&0x708_u64.to_le_bytes());
+        expected.extend_from_slice(&0x90a_u64.to_le_bytes());
+        for (kind, _, tag, fields) in wire_payloads() {
             for value in [0x102_u64, 0x304, 0x506] {
                 expected.extend_from_slice(&value.to_le_bytes());
             }
-            expected.extend_from_slice(&[kind.wire_value(), tag, 2, 0]);
-            for value in fields.into_iter().chain([0x708, 0x90a]) {
-                expected.extend_from_slice(&value.to_le_bytes());
-            }
+            expected.extend_from_slice(&[kind.wire_value(), tag]);
+            expected.extend_from_slice(&1_u32.to_le_bytes());
+            append_wire_payload(&mut expected, tag, fields);
         }
         expected.extend_from_slice(&17_u64.to_le_bytes());
         expected.extend_from_slice(&[1, 2, 2, 0]);
@@ -1629,6 +1739,36 @@ mod tests {
         assert_eq!(encoded.as_bytes(), expected);
         assert_eq!(decode(&expected).unwrap(), model);
         assert_eq!(format!("{encoded:?}"), format!("Snapshot {{ bytes: {}, .. }}", expected.len()));
+    }
+
+    #[test]
+    fn repeated_stacks_are_stored_once_with_compact_object_payloads() {
+        let event = Event {
+            thread_id: ThreadId::new(1),
+            sequence: EventSequence::new(1),
+            timestamp: EventTimestamp::from_ticks(1),
+            kind: EventKind::MutexAccess,
+            payload: EventPayload::Object(ObjectId::new(1)),
+            call_stack: vec![Address::new(17), Address::new(23)],
+        };
+        let mut second = event.clone();
+        second.sequence = EventSequence::new(2);
+        second.timestamp = EventTimestamp::from_ticks(2);
+        second.payload = EventPayload::Object(ObjectId::new(2));
+        let decoded = DecodedSnapshot {
+            events: Events {
+                clock: EventClock::CURRENT,
+                events: vec![event, second],
+                ..Events::default()
+            },
+            ..DecodedSnapshot::default()
+        };
+
+        let encoded = encode_snapshot(&decoded).unwrap();
+
+        assert_eq!(encoded.as_bytes().len(), 193);
+        assert_eq!(&encoded.as_bytes()[32..36], &1_u32.to_le_bytes());
+        assert_eq!(decode(encoded.as_bytes()).unwrap(), decoded);
     }
 
     #[test]
@@ -1737,7 +1877,7 @@ mod tests {
     }
 
     #[test]
-    fn version_four_round_trips_timestamp_and_runtime_payload() {
+    fn current_format_round_trips_timestamp_and_runtime_payload() {
         let event = Event {
             thread_id: ThreadId::new(7),
             sequence: EventSequence::new(9),
@@ -1960,8 +2100,8 @@ mod tests {
 
         assert_eq!(
             (
-                decode_payload(4, encode_payload(runtime)).unwrap(),
-                decode_payload(5, encode_payload(io)).unwrap(),
+                decoded_payload(4, &encoded_payload(runtime)).unwrap(),
+                decoded_payload(5, &encoded_payload(io)).unwrap(),
             ),
             (runtime, io)
         );
@@ -1983,19 +2123,19 @@ mod tests {
         let mut invalid_policy = vec![0; HEADER_LEN];
         invalid_policy[..8].copy_from_slice(&MAGIC);
         invalid_policy[8..10].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
-        invalid_policy[32] = 2;
+        invalid_policy[36] = 2;
         assert!(decode(&invalid_policy).is_err());
 
         let mut invalid_clock = vec![0; HEADER_LEN];
         invalid_clock[..8].copy_from_slice(&MAGIC);
         invalid_clock[8..10].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
-        for offset in [32, 40, 48, 56, 64, 72] {
+        for offset in [36, 44, 52, 60, 68, 76] {
             invalid_clock[offset + 4..offset + 8].copy_from_slice(&1_u32.to_le_bytes());
         }
-        invalid_clock[80..82].copy_from_slice(&2_u16.to_le_bytes());
+        invalid_clock[84..86].copy_from_slice(&2_u16.to_le_bytes());
         assert!(decode(&invalid_clock).is_err());
-        invalid_clock[64..66].copy_from_slice(&EventClock::CURRENT.wire_value().to_le_bytes());
-        invalid_clock[66..68].copy_from_slice(&1_u16.to_le_bytes());
+        invalid_clock[84..86].copy_from_slice(&EventClock::CURRENT.wire_value().to_le_bytes());
+        invalid_clock[86..88].copy_from_slice(&1_u16.to_le_bytes());
         assert!(decode(&invalid_clock).is_err());
 
         let valid = encode_snapshot(&DecodedSnapshot {
@@ -2087,16 +2227,8 @@ mod tests {
             assert!(decode(overflowing.as_bytes()).is_err());
         }
 
-        for (tag, fields) in [
-            (1, [0, 1, 0, 0, 0, 0, 0, 0]),
-            (2, [0, 0, 1, 0, 0, 0, 0, 0]),
-            (3, [0, 0, 0, 0, 0, 0, 0, 1]),
-            (3, [0, 0, 0, 0, 0, 0, 9, 0]),
-            (4, [0; 8]),
-            (4, [1, 0, 0, 0, 0, 0, 0, 1]),
-            (9, [0; 8]),
-        ] {
-            assert!(decode_payload(tag, fields).is_err());
+        for tag in [0, 7, u8::MAX] {
+            assert!(decode_payload(tag, &mut Reader::new(&[])).is_err());
         }
         assert!(decode_heap_kind(0).is_err());
 
@@ -2117,7 +2249,7 @@ mod tests {
         })
         .unwrap();
 
-        for offset in [20, 24, 28] {
+        for offset in [20, 24, 28, 32] {
             let mut bytes = snapshot.as_bytes().to_vec();
             bytes[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
             assert!(decode(&bytes).is_err());
@@ -2183,37 +2315,13 @@ mod tests {
         event.extend_from_slice(&1_u64.to_le_bytes());
         event.push(EventKind::MutexAccess.wire_value());
         event.push(1);
-        event.push(u8::try_from(MAX_STACK_FRAMES).unwrap());
-        event.push(0);
+        event.extend_from_slice(&1_u32.to_le_bytes());
         event.extend_from_slice(&1_u64.to_le_bytes());
-        event.extend_from_slice(&[0; 7 * 8]);
-        assert_eq!(decode_event(&mut Reader::new(&event)).unwrap().3, MAX_STACK_FRAMES);
+        assert_eq!(decode_event(&mut Reader::new(&event), 1).unwrap().3, Some(0));
     }
 
     #[test]
-    fn payload_reserved_fields_and_packed_metadata_are_enforced() {
-        for index in 1..8 {
-            let mut fields = [0; 8];
-            fields[0] = 1;
-            fields[index] = 1;
-            assert!(decode_payload(1, fields).is_err(), "object field {index} must be reserved");
-        }
-        for index in 2..8 {
-            let mut fields = [0; 8];
-            fields[0] = 1;
-            fields[index] = 1;
-            assert!(decode_payload(2, fields).is_err(), "numeric field {index} must be reserved");
-        }
-        let mut allocation = [1, 2, 3, 4, 5, 8, 1, 0];
-        allocation[7] = 1;
-        assert!(decode_payload(3, allocation).is_err());
-
-        let mut runtime = [1, 0, 2, 3, 4, 5, 0, 0];
-        runtime[6] = 1;
-        assert!(decode_payload(4, runtime).is_ok());
-        runtime[7] = 1;
-        assert!(decode_payload(4, runtime).is_err());
-
+    fn payload_widths_and_compact_metadata_are_enforced() {
         let io = EventPayload::Io(IoEvent {
             operation_id: IoOperationId::from_raw(1).unwrap(),
             resource_id: IoResourceId::from_raw(2).unwrap(),
@@ -2225,15 +2333,13 @@ mod tests {
             resource_kind: IoResourceKind::NamedPipe,
             outcome: IoOutcome::Canceled,
         });
-        let encoded = encode_payload(io);
-        assert_eq!(encoded[7], 0x0000_0404_1122_3344);
-        assert_eq!(decode_payload(5, encoded).unwrap(), io);
-        let mut reserved = encoded;
-        reserved[5] = 1;
-        assert!(decode_payload(5, reserved).is_err());
-        let mut high_bits = encoded;
-        high_bits[7] |= 1 << 48;
-        assert!(decode_payload(5, high_bits).is_err());
+        let encoded = encoded_payload(io);
+        assert_eq!(&encoded[48..], &[0x44, 0x33, 0x22, 0x11, 4, 4]);
+        assert_eq!(decoded_payload(5, &encoded).unwrap(), io);
+        assert!(decoded_payload(5, &encoded[..encoded.len() - 1]).is_err());
+        let mut invalid_kind = encoded.clone();
+        invalid_kind[52] = 0;
+        assert!(decoded_payload(5, &invalid_kind).is_err());
 
         let allocation = EventPayload::Allocation(Allocation {
             allocation_id: AllocationId::new(1),
@@ -2245,7 +2351,13 @@ mod tests {
             size: 5,
             alignment: 8,
         });
-        assert_eq!(encode_payload(allocation)[6], 0x103);
+        let encoded = encoded_payload(allocation);
+        assert_eq!(encoded.len(), 49);
+        assert_eq!(encoded[48], 0x83);
+        assert_eq!(decoded_payload(3, &encoded).unwrap(), allocation);
+        let mut invalid_kind = encoded;
+        invalid_kind[48] = 0x84;
+        assert!(decoded_payload(3, &invalid_kind).is_err());
     }
 
     #[test]
@@ -2328,15 +2440,17 @@ mod tests {
         current.extend_from_slice(&1_u64.to_le_bytes());
         current.push(EventKind::MutexAccess.wire_value());
         current.push(1);
-        current.push(0);
-        current.push(1);
-        current.extend_from_slice(&[0; 64]);
-        assert!(decode_event(&mut Reader::new(&current)).is_err());
+        current.extend_from_slice(&0_u32.to_le_bytes());
+        current.extend_from_slice(&1_u64.to_le_bytes());
+        assert!(decode_event(&mut Reader::new(&current), 0).is_ok());
 
-        let mut oversized_frames = current;
-        oversized_frames[10] = u8::try_from(MAX_STACK_FRAMES + 1).unwrap();
-        oversized_frames[11] = 0;
-        assert!(decode_event(&mut Reader::new(&oversized_frames)).is_err());
+        let mut unknown_stack = current;
+        unknown_stack[10..14].copy_from_slice(&1_u32.to_le_bytes());
+        assert!(decode_event(&mut Reader::new(&unknown_stack), 0).is_err());
+
+        for bytes in [[0].as_slice(), [u8::try_from(MAX_STACK_FRAMES + 1).unwrap()].as_slice()] {
+            assert!(decode_stacks(&mut Reader::new(bytes), 1).is_err());
+        }
     }
 
     #[test]
@@ -2440,15 +2554,16 @@ mod tests {
     }
     #[test]
     fn snapshot_lengths_preserve_all_scripted_overflow_errors() {
-        assert_eq!(snapshot_encoded_len([], [], [], 4).unwrap(), HEADER_LEN + 4);
+        assert_eq!(snapshot_encoded_len([], [], [], [], 4).unwrap(), HEADER_LEN + 4);
         for result in [
-            snapshot_encoded_len([usize::MAX], [], [], 4),
-            snapshot_encoded_len([], [(usize::MAX, 0)], [], 4),
-            snapshot_encoded_len([], [(0, usize::MAX)], [], 4),
-            snapshot_encoded_len([], [], [usize::MAX], 4),
-            snapshot_encoded_len([], [], [usize::MAX - 26, 0], 4),
-            snapshot_encoded_len([], [], [usize::MAX - 26], 4),
-            snapshot_encoded_len([], [], [], usize::MAX),
+            snapshot_encoded_len([usize::MAX], [], [], [], 4),
+            snapshot_encoded_len([], [usize::MAX], [], [], 4),
+            snapshot_encoded_len([], [], [(usize::MAX, 0)], [], 4),
+            snapshot_encoded_len([], [], [(0, usize::MAX)], [], 4),
+            snapshot_encoded_len([], [], [], [usize::MAX], 4),
+            snapshot_encoded_len([], [], [], [usize::MAX - 26, 0], 4),
+            snapshot_encoded_len([], [], [], [usize::MAX - 26], 4),
+            snapshot_encoded_len([], [], [], [], usize::MAX),
         ] {
             assert_eq!(result.unwrap_err().to_string(), Error::allocation_failed().to_string());
         }

@@ -83,7 +83,7 @@ fn container_decode_rejects_truncation_and_invalid_policies_without_panicking() 
     for length in 0..encoded.as_bytes().len() {
         assert!(decode(&encoded.as_bytes()[..length]).is_err(), "input length {length}");
     }
-    for offset in [32, 40, 48, 56, 64, 72] {
+    for offset in [36, 44, 52, 60, 68, 76] {
         let mut bytes = encoded.as_bytes().to_vec();
         bytes[offset] = 2;
 

@@ -7,7 +7,12 @@ use seismograph::recorder::event::{EventClock, EventKind, EventPayload, EventTim
 use seismograph::recorder::io::{IoOutcome, IoResourceKind};
 use seismograph::snapshot::{SourceData, SourceId, decode};
 
-const FORMAT_VERSION: u16 = 12;
+const FORMAT_VERSION: u16 = 13;
+const HEADER_LEN: usize = 96;
+const STACK_LEN: usize = 17;
+const EVENT_KIND_OFFSET: usize = HEADER_LEN + STACK_LEN + 24;
+const EVENT_TAG_OFFSET: usize = EVENT_KIND_OFFSET + 1;
+const EVENT_STACK_ID_OFFSET: usize = EVENT_TAG_OFFSET + 1;
 
 #[test]
 fn source_extent_cannot_consume_the_trailing_symbol_section() {
@@ -56,7 +61,7 @@ fn unsupported_versions_and_unknown_event_kinds_are_errors_not_panics() {
         );
     }
     let mut bytes = event(1, EventKind::MutexAccess, [13, 0, 0, 0, 0, 0, 0, 0]);
-    bytes[116] = 255;
+    bytes[EVENT_KIND_OFFSET] = 255;
     assert_eq!(
         decode(&bytes).unwrap_err().to_string(),
         "the seismograph snapshot is malformed or unsupported"
@@ -78,7 +83,7 @@ fn header(version: u16, threads: u32, events: u32, sources: u32) -> Vec<u8> {
     bytes.extend_from_slice(&version.to_le_bytes());
     bytes.extend_from_slice(&0_u16.to_le_bytes());
     bytes.extend_from_slice(&0x0807_0605_0403_0201_u64.to_le_bytes());
-    for count in [threads, events, sources] {
+    for count in [threads, events, sources, 0] {
         bytes.extend_from_slice(&count.to_le_bytes());
     }
     for index in 0_u32..6 {
@@ -110,14 +115,48 @@ fn finish(mut bytes: Vec<u8>) -> Vec<u8> {
 #[cfg(test)]
 fn event(tag: u8, kind: EventKind, fields: [u64; 8]) -> Vec<u8> {
     let mut bytes = header(FORMAT_VERSION, 0, 1, 0);
+    bytes[32..36].copy_from_slice(&1_u32.to_le_bytes());
+    stack(&mut bytes);
+    event_record(&mut bytes, tag, kind, fields);
+    finish(bytes)
+}
+
+#[cfg(test)]
+fn stack(bytes: &mut Vec<u8>) {
+    bytes.push(2);
+    bytes.extend_from_slice(&0x708_u64.to_le_bytes());
+    bytes.extend_from_slice(&0x90a_u64.to_le_bytes());
+}
+
+#[cfg(test)]
+fn event_record(bytes: &mut Vec<u8>, tag: u8, kind: EventKind, fields: [u64; 8]) {
     for value in [0x102, 0x304, 0x506] {
         bytes.extend_from_slice(&u64::to_le_bytes(value));
     }
-    bytes.extend_from_slice(&[wire_kind(kind), tag, 2, 0]);
-    for value in fields.into_iter().chain([0x708, 0x90a]) {
-        bytes.extend_from_slice(&value.to_le_bytes());
+    bytes.extend_from_slice(&[wire_kind(kind), tag]);
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    let selected: &[usize] = match tag {
+        1 => &[0],
+        2 => &[0, 1],
+        3 => &[0, 1, 2, 3, 4, 5],
+        4 => &[0, 6, 2, 3, 4, 5],
+        5 => &[0, 1, 2, 3, 4, 6],
+        6 => &[0, 1, 2, 3, 4, 5, 6],
+        _ => &[],
+    };
+    for &index in selected {
+        bytes.extend_from_slice(&fields[index].to_le_bytes());
     }
-    finish(bytes)
+    match tag {
+        3 => bytes.push(fields[6] as u8 | if fields[6] & (1 << 8) != 0 { 0x80 } else { 0 }),
+        5 => {
+            bytes.extend_from_slice(&(fields[7] as u32).to_le_bytes());
+            bytes.push((fields[7] >> 32) as u8);
+            bytes.push((fields[7] >> 40) as u8);
+        }
+        6 => bytes.push(fields[7] as u8),
+        _ => {}
+    }
 }
 
 #[expect(clippy::panic, reason = "Test fixtures must supply an independently mapped event kind")]
@@ -218,14 +257,11 @@ fn variable_sections_reach_each_later_truncated_record() {
     }
     threads.extend_from_slice(&0_u16.to_le_bytes());
     let mut events = header(FORMAT_VERSION, 0, 2, 0);
-    let mut first = event(4, EventKind::TaskSpawned, [13, 17, 19, 23, 29, 31, 0, 0]);
-    first[118] = 24;
-    let symbols = first.len() - 4;
-    first.splice(symbols..symbols, [0; 22 * 8]);
-    events.extend_from_slice(&first[92..first.len() - 4]);
+    events[32..36].copy_from_slice(&1_u32.to_le_bytes());
+    stack(&mut events);
+    event_record(&mut events, 4, EventKind::TaskSpawned, [13, 17, 19, 23, 29, 31, 0, 0]);
     let event_end = events.len();
-    let second = event(4, EventKind::TaskSpawned, [13, 17, 19, 23, 29, 31, 0, 0]);
-    events.extend_from_slice(&second[92..second.len() - 4]);
+    event_record(&mut events, 4, EventKind::TaskSpawned, [13, 17, 19, 23, 29, 31, 0, 0]);
     for (bytes, start) in [(sources, source_end), (threads, thread_end), (events, event_end)] {
         let bytes = finish(bytes);
         decode(&bytes).unwrap();
@@ -293,24 +329,24 @@ fn validation_changes_one_valid_field_at_a_time() {
         (8, 0),
         (8, 9),
         (10, 1),
-        (32, 2),
-        (33, 2),
-        (34, 1),
-        (36, 0),
-        (80, 0),
-        (82, 1),
-        (85, 0),
-        (116, 255),
-        (117, 9),
-        (118, 33),
-        (119, 1),
-        (176, 1),
+        (36, 2),
+        (37, 2),
+        (38, 1),
+        (40, 0),
+        (84, 0),
+        (86, 1),
+        (89, 0),
+        (96, 0),
+        (EVENT_KIND_OFFSET, 255),
+        (EVENT_TAG_OFFSET, 9),
+        (EVENT_STACK_ID_OFFSET, 2),
+        (EVENT_STACK_ID_OFFSET + 4, 0),
     ] {
         let mut bytes = valid.clone();
         bytes[offset] = value;
         assert!(decode(&bytes).is_err(), "offset {offset}");
     }
-    for offset in [20, 24, 28] {
+    for offset in [20, 24, 28, 32] {
         let mut bytes = valid.clone();
         bytes[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         decode(&bytes).unwrap_err();
@@ -323,9 +359,9 @@ fn validation_changes_one_valid_field_at_a_time() {
     let mut bytes = header(FORMAT_VERSION, 0, 0, 1);
     source(&mut bytes, 17, b"ok", &[1]);
     let mut bytes = finish(bytes);
-    for offset in [92, 112, 116] {
+    for offset in [HEADER_LEN, HEADER_LEN + 20, HEADER_LEN + 24] {
         let mut invalid = bytes.clone();
-        invalid[offset] = if offset == 92 { 0 } else { 255 };
+        invalid[offset] = if offset == HEADER_LEN { 0 } else { 255 };
         decode(&invalid).unwrap_err();
     }
     let mut duplicate = header(FORMAT_VERSION, 0, 0, 2);
@@ -339,7 +375,12 @@ fn validation_changes_one_valid_field_at_a_time() {
         EventKind::IoReadFinished,
         [13, 17, 19, 23, 29, 0, 31, 0x25 | (1 << 32) | (2 << 40)],
     );
-    for offset in [120, 128, 180, 181] {
+    for offset in [
+        EVENT_STACK_ID_OFFSET + 4,
+        EVENT_STACK_ID_OFFSET + 12,
+        EVENT_STACK_ID_OFFSET + 56,
+        EVENT_STACK_ID_OFFSET + 57,
+    ] {
         let mut invalid = io.clone();
         invalid[offset] = 0;
         assert!(decode(&invalid).is_err(), "I/O identity or enum offset {offset}");

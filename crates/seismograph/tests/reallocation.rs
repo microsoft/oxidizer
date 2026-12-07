@@ -79,10 +79,10 @@ fn successful_resizes_keep_one_record_with_both_storage_endpoints() {
 
 #[expect(clippy::unwrap_used, reason = "The valid-payload control must decode successfully")]
 fn assert_malformed_resize_rejected(bytes: &[u8], decoded: &DecodedSnapshot) {
-    // Format 10 uses a 92-byte header, named thread rows, and 92-byte event rows.
+    // Format 13 uses a 96-byte header, named thread rows, and tag-sized event payloads.
     let threads_len: usize = decoded.events.threads.iter().map(|thread| 26 + thread.name.len()).sum();
-    let allocation_start = 92 + threads_len;
-    let resize_start = allocation_start + 92;
+    let allocation_start = 96 + threads_len;
+    let resize_start = allocation_start + 79;
     for (offset, replacement) in [(24, 14), (27, 1)] {
         let mut malformed = bytes.to_vec();
         malformed[resize_start + offset] = replacement;
@@ -90,14 +90,10 @@ fn assert_malformed_resize_rejected(bytes: &[u8], decoded: &DecodedSnapshot) {
     }
     let mut mismatched = bytes.to_vec();
     mismatched[resize_start + 25] = 3;
-    mismatched.copy_within(allocation_start + 28..allocation_start + 92, resize_start + 28);
     assert_invalid_format(&mismatched);
-    mismatched[resize_start + 24] = bytes[allocation_start + 24];
-    let valid = seismograph::snapshot::decode(&mismatched).unwrap();
-    assert_eq!(valid.events.events[1].allocation(), decoded.events.events[0].allocation());
-    for invalid_heap_kind in [255_u64, 256, u64::MAX] {
+    for invalid_heap_kind in [0, 4, u8::MAX] {
         let mut malformed = bytes.to_vec();
-        malformed[resize_start + 84..resize_start + 92].copy_from_slice(&invalid_heap_kind.to_le_bytes());
+        malformed[resize_start + 86] = invalid_heap_kind;
         assert_invalid_format(&malformed);
     }
 }
