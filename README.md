@@ -46,6 +46,7 @@ These are the primary crates built out of this repo:
 - [`fetch_winhttp`](./crates/fetch_winhttp/README.md) - WinHTTP-based HTTP transport for the fetch client (Windows only).
 - [`fundle`](./crates/fundle/README.md) - Compile-time safe dependency injection for Rust.
 - [`future_assert`](./crates/future_assert/README.md) - Manual polling assertions for futures in tests, without an async runtime.
+- [`health_probe`](./crates/health_probe/README.md) - Readiness adapters for `health`.
 - [`http_compression`](./crates/http_compression/README.md) - HTTP request and response body compression and decompression.
 - [`http_extensions`](./crates/http_extensions/README.md) - Shared HTTP types and extension traits for clients and servers.
 - [`http_headers`](./crates/http_headers/README.md) - Fast, ergonomic typed HTTP headers with borrowed views.
@@ -58,11 +59,11 @@ These are the primary crates built out of this repo:
 - [`observed_destination_file`](./crates/observed_destination_file/README.md) - File destination for Observed pipeline.
 - [`observed_destination_memory`](./crates/observed_destination_memory/README.md) - In-memory destination for Observed pipeline.
 - [`observed_destination_stdout`](./crates/observed_destination_stdout/README.md) - stdout destination for Observed pipeline.
+- [`observed_otel`](./crates/observed_otel/README.md) - OpenTelemetry destinations for the observed crate
 - [`ohno`](./crates/ohno/README.md) - High-quality Rust error handling.
-- [`process_health`](./crates/process_health/README.md) - Application health aggregation with component reports.
-- [`health_probe`](./crates/health_probe/README.md) - Readiness adapters for `health`.
 - [`performables`](./crates/performables/README.md) - Thread-aware synchronization and ownership primitives.
 - [`plurality`](./crates/plurality/README.md) - A highly efficient pooling memory allocator.
+- [`process_health`](./crates/process_health/README.md) - Application health aggregation with component reports.
 - [`rallocator`](./crates/rallocator/README.md) - Windows, Linux and macOS x64/ARM64 owner-return allocator with Seismograph allocation events.
   - [Allocation recording](./crates/rallocator/README.md#allocation-recording)
   - [Migration from v1](./crates/rallocator/README.md#migration-from-v1)
