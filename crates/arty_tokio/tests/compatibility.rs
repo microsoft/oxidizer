@@ -9,8 +9,9 @@ mod support;
 
 use std::future::poll_fn;
 use std::pin::pin;
-use std::sync::mpsc;
-use std::task::Poll;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::time::Duration;
 
 use arty::runtime::thread::Registry;
@@ -24,12 +25,31 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::{Builder, Handle};
 
 assert_impl_all!(arty_tokio::TokioHandle: Send, Sync);
-assert_impl_all!(arty_tokio::TokioCompat: Send);
+assert_impl_all!(arty_tokio::TokioCompat: Send, Sync, Unpin);
 
 struct Sender<T>(mpsc::SyncSender<T>);
 
 impl<T: Send> ThreadAware for Sender<T> {
     fn relocate(&mut self, _: Option<&Thread>, _: &Thread) {}
+}
+
+struct WakeCount(AtomicUsize);
+
+impl Wake for WakeCount {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+async fn wait_for_tokio() -> tokio::runtime::Id {
+    poll_fn(|task| {
+        if let Ok(handle) = Handle::try_current() {
+            return Poll::Ready(handle.id());
+        }
+        task.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await
 }
 
 async fn worker_runtime_ids(cx: &Context) -> Vec<String> {
@@ -38,7 +58,7 @@ async fn worker_runtime_ids(cx: &Context) -> Vec<String> {
         .workers()
         .map(|worker| {
             cx.scheduler()
-                .spawn_at(&worker, (), |()| async { Handle::current().id().to_string() })
+                .spawn_at(&worker, (), |()| async { wait_for_tokio().await.to_string() })
         })
         .collect::<Vec<_>>();
     let mut contexts = Vec::with_capacity(tasks.len());
@@ -310,16 +330,23 @@ fn runtime_control_support_waits_for_every_captured_live_worker() {
     let mut support = pin!(control.tokio_compat_with(tokio.handle()));
     let (pool_inside, pool_observation) = mpsc::sync_channel(1);
     drop(scheduler.spawn_at(&pool_worker, Sender(pool_inside), |pool_inside| async move {
-        pool_inside.0.send(Handle::try_current().is_ok()).unwrap();
+        _ = wait_for_tokio().await;
+        pool_inside.0.send(()).unwrap();
     }));
-    assert!(pool_observation.recv_timeout(support::TEST_TIMEOUT).unwrap());
+    pool_observation.recv_timeout(support::TEST_TIMEOUT).unwrap();
 
-    let first_poll = tokio.block_on(poll_fn(|cx| Poll::Ready(support.as_mut().poll(cx))));
-    assert!(first_poll.is_pending());
+    let wake_count = Arc::new(WakeCount(AtomicUsize::new(0)));
+    let task_waker = Waker::from(Arc::clone(&wake_count));
+    let mut task = TaskContext::from_waker(&task_waker);
+    assert!(support.as_mut().poll(&mut task).is_pending());
+    assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
+    assert!(support.as_mut().poll(&mut task).is_pending());
+    assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
 
     run.send(()).unwrap();
-    tokio.block_on(support.as_mut());
     assert!(observation.recv_timeout(support::TEST_TIMEOUT).unwrap());
+    assert_eq!(wake_count.0.load(Ordering::Relaxed), 2);
+    tokio.block_on(support.as_mut());
 
     control.shutdown();
     worker_thread.join().unwrap();
@@ -331,6 +358,8 @@ fn runtime_control_support_stops_waiting_for_a_worker_that_detaches_before_runni
     let tokio = Builder::new_multi_thread().worker_threads(1).build().unwrap();
     let (runtime, registry) = build_attachable(Runtime::builder());
     let control = runtime.control().clone();
+    let pool_worker = control.workers().next().unwrap();
+    let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
     let (attached, worker_attached) = mpsc::sync_channel(1);
     let (detach, detach_worker) = mpsc::sync_channel(1);
 
@@ -343,12 +372,25 @@ fn runtime_control_support_stops_waiting_for_a_worker_that_detaches_before_runni
     worker_attached.recv_timeout(support::TEST_TIMEOUT).unwrap();
 
     let mut support = pin!(control.tokio_compat_with(tokio.handle()));
-    let first_poll = tokio.block_on(poll_fn(|cx| Poll::Ready(support.as_mut().poll(cx))));
-    assert!(first_poll.is_pending());
+    let (pool_inside, pool_observation) = mpsc::sync_channel(1);
+    drop(scheduler.spawn_at(&pool_worker, Sender(pool_inside), |pool_inside| async move {
+        _ = wait_for_tokio().await;
+        pool_inside.0.send(()).unwrap();
+    }));
+    pool_observation.recv_timeout(support::TEST_TIMEOUT).unwrap();
+
+    let wake_count = Arc::new(WakeCount(AtomicUsize::new(0)));
+    let task_waker = Waker::from(Arc::clone(&wake_count));
+    let mut task = TaskContext::from_waker(&task_waker);
+    assert!(support.as_mut().poll(&mut task).is_pending());
+    assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
+    assert!(support.as_mut().poll(&mut task).is_pending());
+    assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
 
     detach.send(()).unwrap();
     worker_thread.join().unwrap();
-    tokio.block_on(support.as_mut());
+    assert_eq!(wake_count.0.load(Ordering::Relaxed), 2);
+    assert!(support.as_mut().poll(&mut task).is_ready());
 
     stop_bounded(runtime);
 }

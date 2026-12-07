@@ -362,6 +362,7 @@ version = "0.3.0"
 dependencies = [
  "arty",
  "derive_more",
+ "performables",
  "static_assertions",
  "testing_aids",
  "thread_aware",
