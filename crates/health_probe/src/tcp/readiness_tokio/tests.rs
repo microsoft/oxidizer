@@ -19,7 +19,7 @@ use tokio::runtime::Builder;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{ACCEPT_RETRY_DELAY, HealthMonitor, TcpIo, is_peer_accept_error, serve_with, wait_before_retry};
+use super::{ACCEPT_RETRY_DELAY, Builder as ReadinessBuilder, HealthMonitor, TcpIo, is_peer_accept_error, serve_with, wait_before_retry};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 const ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081);
@@ -255,6 +255,18 @@ fn spawn_server(io: ScriptedIo, monitor: Monitor, clock: Clock) -> JoinHandle<io
         serve_with(io, &mut monitor, ADDRESS, &clock).await
     })
 }
+
+runtime_test!(builder_returns_initial_bind_failure, {
+    let io = ScriptedIo::new([BindStep::Error(io::ErrorKind::PermissionDenied)], std::iter::empty::<AcceptStep>());
+    let (_component, monitor, _publisher) = healthy_fixture().await;
+
+    let error = ReadinessBuilder::new(monitor, ADDRESS, Clock::new_frozen())
+        .serve_with_io(io)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+});
 
 runtime_test!(keeps_listener_for_peer_errors_and_retries_listener_errors, {
     assert!(!is_peer_accept_error(&io::Error::from(io::ErrorKind::Other)));
