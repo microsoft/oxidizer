@@ -8,7 +8,7 @@ use core::iter;
 use core::num::NonZero;
 use core::ops::{Bound, RangeBounds};
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 use nm::{Event, Magnitude};
 use smallvec::SmallVec;
 
@@ -113,7 +113,7 @@ impl BytesView {
         spans_reversed.iter().for_each(|span| assert!(!span.is_empty()));
 
         // We can use this to fine-tune the inline span count once we have real-world data.
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         VIEW_CREATED_SPANS.with(|x| x.observe(spans_reversed.len()));
 
         let len = spans_reversed.iter().fold(0_usize, |acc, span: &Span| {
@@ -865,7 +865,7 @@ impl BytesView {
     }
 }
 
-#[cfg(feature = "seismograph")]
+#[cfg(any(test, feature = "seismograph"))]
 impl seismograph_io::Buffer for BytesView {
     fn recording_state(&self) -> seismograph_io::BufferState {
         seismograph_io::BufferState::new(Some(self.identity.get_or_allocate()), self.len(), self.spans_reversed.len())
@@ -1129,10 +1129,10 @@ impl<'s> Iterator for BytesViewSlices<'s> {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 const SPAN_COUNT_BUCKETS: &[Magnitude] = &[0, 1, 2, 4, 8, 16, 32];
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 std::thread_local! {
     static VIEW_CREATED_SPANS: Event = Event::builder()
         .name("bytesbuf_view_created_spans")
@@ -1186,7 +1186,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     #[test]
     fn append_transfers_or_clears_identity_by_content() {
         let mut view = super::BytesView::from(vec![1, 2]);

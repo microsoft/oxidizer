@@ -1,0 +1,13 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: buffer_text(&terminal)
+---
+60x8
+┌ Threads (including self) observed on the same Mutex objec┐
+│ID         Name▲                           Objects  Events│
+│#8         background-runtime-worker             1       1│
+│#7         worker (self)                         1       1│
+│                                                          │
+│                                                          │
+│                                                          │
+└──────────────────────────────────────────────────────────┘

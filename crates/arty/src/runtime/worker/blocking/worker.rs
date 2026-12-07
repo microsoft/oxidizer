@@ -457,6 +457,7 @@ mod tests {
     use testing_aids::{TEST_TIMEOUT, execute_or_abandon};
 
     use super::{JoinableThreadPool, LocalWorker, Pool, Worker};
+    use crate::runtime::ThreadPool;
     use crate::runtime::config::RuntimeName;
     use crate::runtime::shutdown::Shutdown;
 
@@ -722,6 +723,13 @@ mod tests {
 
     #[test]
     fn blocking_pool_reports_configured_max_thread_count() {
+        let pool = ThreadPool::new()
+            .max_blocking_threads(4)
+            .blocking_config()
+            .pool(RuntimeName::default(), crate::runtime::monitoring::LateWorkers::closed());
+        assert_eq!(pool.max_thread_count.get(), 4);
+        pool.join();
+
         // The configured maximum differs from the initial count and the crate
         // default. The getter must return it without substituting either.
         assert_eq!(

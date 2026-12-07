@@ -1115,7 +1115,7 @@ mod tests {
     fn conditionally_compiled_variants_and_fields_are_rejected() {
         let variant: ItemEnum = parse_quote! {
             enum Route {
-                #[cfg(feature = "x")]
+                #[cfg(any(test, feature = "x"))]
                 #[route(GET, "/x")]
                 X,
             }
@@ -1127,7 +1127,7 @@ mod tests {
             enum Route<'p> {
                 #[route(GET, "/x/{x}")]
                 X {
-                    #[cfg(feature = "x")]
+                    #[cfg(any(test, feature = "x"))]
                     x: &'p str,
                 },
             }

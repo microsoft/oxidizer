@@ -347,7 +347,7 @@ impl WaitTimeoutOutcome {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     fn native_timeout_result_controls_access_telemetry_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 

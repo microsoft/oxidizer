@@ -42,7 +42,7 @@ mod generator;
 mod generator_builder;
 mod generator_output;
 mod http_rule;
-#[cfg(feature = "build-openapi")]
+#[cfg(any(test, feature = "build-openapi"))]
 mod openapi;
 mod request_body;
 mod response_body;
@@ -68,7 +68,7 @@ pub use generator_builder::GeneratorBuilder;
 pub use generator_output::GeneratedOutput;
 #[doc(inline)]
 pub use http_rule::HttpRule;
-#[cfg(feature = "build-openapi")]
+#[cfg(any(test, feature = "build-openapi"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "build-openapi")))]
 #[doc(inline)]
 pub use openapi::OpenApiInfo;

@@ -47,7 +47,7 @@ enum Repr<'a> {
     /// Field lines borrowing arbitrary backing storage.
     Borrowed(&'a [FieldValueRef<'a>]),
     /// The field lines an `http::HeaderMap` stores for one name.
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     Http(http::header::GetAll<'a, http::HeaderValue>),
 }
 
@@ -179,7 +179,7 @@ impl<'a> FieldLines<'a> {
     /// # #[cfg(not(feature = "http"))]
     /// # fn main() {}
     /// ```
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[must_use]
     #[inline]
     pub fn from_http(name: &'static FieldName, values: http::header::GetAll<'a, http::HeaderValue>) -> Option<Self> {
@@ -248,7 +248,7 @@ impl<'a> FieldLines<'a> {
                 [] => None,
                 _ => return Err(multiple()),
             },
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             Repr::Http(values) => return self.exactly_one_http(values).map(FieldValueRef::from),
         };
         first.ok_or_else(|| DecodeError::new(self.name, DecodeErrorKind::MissingValue))
@@ -286,12 +286,12 @@ impl<'a> FieldLines<'a> {
                 [value] => Ok(value.to_validated_field_value()),
                 _ => Err(DecodeError::new(self.name, DecodeErrorKind::UnexpectedMultipleValues)),
             },
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             Repr::Http(values) => self.exactly_one_http(values).map(FieldValue::from),
         }
     }
 
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[inline]
     fn exactly_one_http(&self, values: &http::header::GetAll<'a, http::HeaderValue>) -> Result<&'a http::HeaderValue, DecodeError> {
         let mut values = values.iter();
@@ -348,7 +348,7 @@ impl<'a> FieldLines<'a> {
                 Repr::Single(value) => LinesRepr::Single(Some(value)),
                 Repr::Slice(values) => LinesRepr::Slice(values.iter()),
                 Repr::Borrowed(values) => LinesRepr::Borrowed(values.iter()),
-                #[cfg(feature = "http")]
+                #[cfg(any(test, feature = "http"))]
                 Repr::Http(values) => LinesRepr::Http(values.iter()),
             },
         }
@@ -387,7 +387,7 @@ impl<'a> FieldLines<'a> {
                 Repr::Single(value) => OwnedLinesRepr::Single(Some(value)),
                 Repr::Slice(values) => OwnedLinesRepr::Slice(values.iter()),
                 Repr::Borrowed(values) => OwnedLinesRepr::Borrowed(values.iter()),
-                #[cfg(feature = "http")]
+                #[cfg(any(test, feature = "http"))]
                 Repr::Http(values) => OwnedLinesRepr::Http(values.iter()),
             },
         })
@@ -414,7 +414,7 @@ impl<'a> FieldLines<'a> {
             Repr::Single(_) => 1,
             Repr::Slice(values) => values.len(),
             Repr::Borrowed(values) => values.len(),
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             Repr::Http(values) => values.iter().count(),
         }
     }
@@ -480,12 +480,12 @@ impl<'a> FieldLines<'a> {
         DelimitedItems::new(self, b';')
     }
 
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     pub(crate) const fn has_custom_source_limits(&self) -> bool {
         !matches!(&self.repr, Repr::Http(_))
     }
 
-    #[cfg(not(feature = "http"))]
+    #[cfg(not(any(test, feature = "http")))]
     pub(crate) const fn has_custom_source_limits(&self) -> bool {
         matches!(&self.repr, Repr::Single(_) | Repr::Slice(_) | Repr::Borrowed(_))
     }
@@ -588,7 +588,7 @@ enum LinesRepr<'a> {
     /// Remaining field lines borrowing arbitrary backing storage.
     Borrowed(slice::Iter<'a, FieldValueRef<'a>>),
     /// Remaining `http` field lines.
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     Http(http::header::ValueIter<'a, http::HeaderValue>),
 }
 
@@ -643,7 +643,7 @@ impl<'a> Iterator for FieldLinesIter<'a> {
             LinesRepr::Single(value) => value.take().map(FieldValueRef::new),
             LinesRepr::Slice(values) => values.next().map(slice_line),
             LinesRepr::Borrowed(values) => values.next().copied(),
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             LinesRepr::Http(values) => values.next().map(FieldValueRef::from),
         }
     }
@@ -656,7 +656,7 @@ impl<'a> Iterator for FieldLinesIter<'a> {
             }
             LinesRepr::Slice(values) => values.size_hint(),
             LinesRepr::Borrowed(values) => values.size_hint(),
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             LinesRepr::Http(values) => values.size_hint(),
         }
     }
@@ -684,7 +684,7 @@ enum OwnedLinesRepr<'a> {
     /// Remaining field lines borrowing arbitrary backing storage.
     Borrowed(slice::Iter<'a, FieldValueRef<'a>>),
     /// Remaining `http` field lines.
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     Http(http::header::ValueIter<'a, http::HeaderValue>),
 }
 
@@ -753,7 +753,7 @@ impl<'a> Iterator for FieldLinesOwnedIter<'a> {
             }),
             OwnedLinesRepr::Slice(values) => values.next().map(|value| (value.as_field_value_ref(), value.clone())),
             OwnedLinesRepr::Borrowed(values) => values.next().copied().map(|value| (value, value.to_validated_field_value())),
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             OwnedLinesRepr::Http(values) => values.next().map(|value| (FieldValueRef::from(value), FieldValue::from(value))),
         }
     }
@@ -766,7 +766,7 @@ impl<'a> Iterator for FieldLinesOwnedIter<'a> {
             }
             OwnedLinesRepr::Slice(values) => values.size_hint(),
             OwnedLinesRepr::Borrowed(values) => values.size_hint(),
-            #[cfg(feature = "http")]
+            #[cfg(any(test, feature = "http"))]
             OwnedLinesRepr::Http(values) => values.size_hint(),
         }
     }
@@ -998,7 +998,7 @@ mod tests {
         assert!(values.exactly_one_owned().expect("one value").is_sensitive());
     }
 
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[test]
     fn http_storage_representation_handles_empty_single_and_multiple_values() {
         let mut map = http::HeaderMap::new();
@@ -1037,7 +1037,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "http")]
+    #[cfg(any(test, feature = "http"))]
     #[test]
     fn http_storage_carries_sensitivity_into_borrowed_and_owned_values() {
         let mut map = http::HeaderMap::new();

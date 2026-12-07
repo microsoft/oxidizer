@@ -1,0 +1,100 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/cache_ui.rs
+expression: "matrix.join(\"\\n\")"
+---
+tiers by Identity, descending=false
+│Tier identity▲      Role          Events      Hits    Misses    Errors  Hit rate                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+tiers by Identity, descending=true
+│Tier identity▼      Role          Events      Hits    Misses    Errors  Hit rate                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+tiers by Role, descending=false
+│Tier identity       Role▲         Events      Hits    Misses    Errors  Hit rate                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+tiers by Role, descending=true
+│Tier identity       Role▼         Events      Hits    Misses    Errors  Hit rate                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+tiers by Events, descending=false
+│Tier identity       Role         Events▲      Hits    Misses    Errors  Hit rate                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+tiers by Events, descending=true
+│Tier identity       Role         Events▼      Hits    Misses    Errors  Hit rate                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+tiers by Hits, descending=false
+│Tier identity       Role          Events     Hits▲    Misses    Errors  Hit rate                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+tiers by Hits, descending=true
+│Tier identity       Role          Events     Hits▼    Misses    Errors  Hit rate                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+tiers by Misses, descending=false
+│Tier identity       Role          Events      Hits   Misses▲    Errors  Hit rate                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+tiers by Misses, descending=true
+│Tier identity       Role          Events      Hits   Misses▼    Errors  Hit rate                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+tiers by Errors, descending=false
+│Tier identity       Role          Events      Hits    Misses   Errors▲  Hit rate                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+tiers by Errors, descending=true
+│Tier identity       Role          Events      Hits    Misses   Errors▼  Hit rate                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+tiers by HitRate, descending=false
+│Tier identity       Role          Events      Hits    Misses    Errors Hit rate▲                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+tiers by HitRate, descending=true
+│Tier identity       Role          Events      Hits    Misses    Errors Hit rate▼                  │
+│0x2b                fallback           1         1         0         0    100.0%                  │
+│0x2a                primary            3         1         1         1     33.3%                  │
+tier 0 outcomes by Outcome, descending=false
+│Outcome▲                           Events                                                         │
+│Get error                               1                                                         │
+│Hit                                     1                                                         │
+│Miss                                    1                                                         │
+tier 0 outcomes by Outcome, descending=true
+│Outcome▼                           Events                                                         │
+│Miss                                    1                                                         │
+│Hit                                     1                                                         │
+│Get error                               1                                                         │
+tier 0 outcomes by Events, descending=false
+│Outcome                           Events▲                                                         │
+│Get error                               1                                                         │
+│Hit                                     1                                                         │
+│Miss                                    1                                                         │
+tier 0 outcomes by Events, descending=true
+│Outcome                           Events▼                                                         │
+│Get error                               1                                                         │
+│Hit                                     1                                                         │
+│Miss                                    1                                                         │
+tier 1 outcomes by Outcome, descending=false
+│Outcome▲                           Events                                                         │
+│Refresh hit                             1                                                         │
+│                                                                                                  │
+│                                                                                                  │
+tier 1 outcomes by Outcome, descending=true
+│Outcome▼                           Events                                                         │
+│Refresh hit                             1                                                         │
+│                                                                                                  │
+│                                                                                                  │
+tier 1 outcomes by Events, descending=false
+│Outcome                           Events▲                                                         │
+│Refresh hit                             1                                                         │
+│                                                                                                  │
+│                                                                                                  │
+tier 1 outcomes by Events, descending=true
+│Outcome                           Events▼                                                         │
+│Refresh hit                             1                                                         │
+│                                                                                                  │
+│                                                                                                  │

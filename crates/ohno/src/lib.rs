@@ -5,7 +5,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 #![cfg_attr(
-    not(feature = "app-err"),
+    not(any(test, feature = "app-err")),
     expect(rustdoc::broken_intra_doc_links, reason = "AppError is only available with the 'app-err' feature")
 )]
 #![expect(clippy::doc_markdown, reason = "AppError in header doesn't look good with backticks")]
@@ -467,7 +467,7 @@
 #[doc(hidden)]
 extern crate self as ohno;
 
-#[cfg(feature = "app-err")]
+#[cfg(any(test, feature = "app-err"))]
 mod app;
 mod backtrace;
 mod core;
@@ -482,7 +482,7 @@ pub mod test_util;
 
 pub use core::OhnoCore;
 
-#[cfg(feature = "app-err")]
+#[cfg(any(test, feature = "app-err"))]
 pub use app::{AppError, IntoAppError};
 pub use enrichable::{Enrichable, EnrichableExt};
 pub use enrichment_entry::{EnrichmentEntry, Location};

@@ -7,10 +7,13 @@ yanked = "deny"
 # Scope of unmaintained-crate checks: "all" surfaces transitive
 # dependencies too; tighten to "workspace" if the noise is high.
 unmaintained = "all"
+# <<< anvil-managed: anvil-deny-advisories
+
 ignore = [
     { crate = "pin-project-lite@0.2.17", reason = "The replacement release is still in the package-feed quarantine." },
+    { id = "RUSTSEC-2026-0649", reason = "Temporary while serde_json 1.0.157 is unavailable through the approved package feed; upgrade and remove by 2026-12-08." },
+    { id = "RUSTSEC-2026-0650", reason = "Temporary while serde_json 1.0.157 is unavailable through the approved package feed; upgrade and remove by 2026-12-08." },
 ]
-# <<< anvil-managed: anvil-deny-advisories
 
 # >>> anvil-managed: anvil-deny-licenses
 [licenses]

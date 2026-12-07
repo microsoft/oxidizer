@@ -80,7 +80,7 @@ pub const fn unaware<T>(value: T) -> Unaware<T> {
     Unaware(value)
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

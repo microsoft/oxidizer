@@ -1,0 +1,35 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: "render_sized(&app, 100, 30)"
+---
+100x30
+┌ capture.seismograph · offline · read-only ───────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Ta│
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ I/O Resources · 1-1 of 1 · 2 retained I/O events · capture: 10 accepted, 1 overwritten (10.0%) ──┐
+│Resource      Kind             Reads    Writes            Requested           Completed▼    Errors│
+│#2            File                 1         0             4.00 KiB             2.00 KiB         0│
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Operations · 1-1 of 1 ───────────────────────────────────────────────────────────────────────────┐
+│Operat Type   Outcome       Thread                    Requested        Completed         Interval▼│
+│#1     Read   success       #1                         4.00 KiB         2.00 KiB             100ns│
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└ buffer #3 · 10.00 KiB across 3 span(s) · resource File ──────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

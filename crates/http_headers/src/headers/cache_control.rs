@@ -176,7 +176,7 @@ enum BuilderDirective {
 }
 
 impl CacheControlOwned {
-    #[cfg(all(feature = "serde", feature = "headers-cache-control"))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-cache-control")))]
     pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'_>> + '_ {
         self.values.iter().map(FieldValue::as_field_value_ref)
     }

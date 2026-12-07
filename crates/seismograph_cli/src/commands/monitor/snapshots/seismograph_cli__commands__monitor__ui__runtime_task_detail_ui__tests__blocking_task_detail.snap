@@ -1,0 +1,23 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_task_detail_ui.rs
+expression: text
+---
+72x18
+┌ Task Details · #12 ──────────────────────────────────────────────────┐
+│Spawn hierarchy                                                       │
+│  0  #12  blocking.rs:5:4  [selected]                                 │
+│Lifecycle                                                             │
+│Started           : no                                                │
+│Timing                                                                │
+│Queue wait        : -                                                 │
+│Execution duration: 8.00ms                                            │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘

@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
     }
 
-    #[cfg(feature = "bytesbuf")]
+    #[cfg(any(test, feature = "bytesbuf"))]
     #[test]
     fn arena_block_last_release_acquires_before_releasing_its_arc() {
         use bytesbuf::mem::Memory;
