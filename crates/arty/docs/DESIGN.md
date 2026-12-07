@@ -123,9 +123,8 @@ The runtime has four groups of supporting services:
   The [runtime API documentation](https://docs.rs/arty/latest/arty/runtime/index.html)
   describes collection and recording.
 
-A task created while runtime-task recording is off has no spawn, queue, or
-materialization event. If recording starts later, Arty records its individual
-polls and registers its task identity. Cancellation is recorded only after a
+A task created while runtime-task recording is off has no spawn event. If
+recording starts later, Arty records its individual polls and registers its task identity. Cancellation is recorded only after a
 poll was recorded. Arty deliberately keeps the task's unmonitored executor state
 empty. It does not retain a monitoring token or invent missing creation events.
 

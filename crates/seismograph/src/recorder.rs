@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 
 use crate::system::SystemSlice;
 
+#[cfg(any(test, feature = "serde"))]
+mod serialization;
+
 /// Allocation event types.
 pub mod alloc;
 /// General event types.
@@ -32,7 +35,10 @@ pub mod runtime;
 /// Thread event types.
 pub mod thread;
 
-use event::{Address, BacktraceCapture, Event, EventClass, EventClock, EventKind, EventPayload, EventSequence, Events, ObjectId, Record};
+use event::{
+    Address, BacktraceCapture as EventBacktraceCapture, Event, EventClass, EventClock, EventKind, EventPayload, EventSequence, Events,
+    ObjectId, Record,
+};
 use thread::{ThreadId, ThreadLog};
 
 const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = 65_536;
@@ -40,6 +46,7 @@ const MIN_EVENT_CAPACITY_PER_THREAD: usize = 64;
 const MAX_EVENT_CAPACITY_PER_THREAD: usize = 1_048_576;
 const INVALID_EVENT_BUFFER_CAPACITY: &str = "event buffer capacity must be a power of two between 64 and 1048576";
 pub(crate) const MAX_EVENT_SAMPLING_ONE_IN: usize = 1_048_576;
+const INVALID_EVENT_SAMPLING: &str = "event sampling denominator must be between 1 and 1048576";
 #[cfg(not(miri))]
 const RECORDER_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(miri)]
@@ -51,10 +58,11 @@ const RETIRED_RING_BUDGET_BYTES: usize = 32_768;
 
 /// Validated power-of-two capacity for one thread's event buffer.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub struct EventBufferCapacity(usize);
 
 impl EventBufferCapacity {
-    /// Default event-buffer capacity.
+    /// Default capacity of 65,536 events per participating thread.
     pub const DEFAULT: Self = Self(DEFAULT_EVENT_CAPACITY_PER_THREAD);
 
     /// Creates a per-thread event buffer capacity.
@@ -115,13 +123,22 @@ impl TryFrom<usize> for EventBufferCapacity {
 
 /// Validated denominator for object-consistent event sampling.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub struct EventSampling(usize);
 
 impl EventSampling {
     /// Records every object.
     pub const ALL: Self = Self(1);
 
+    /// Creates the default sampling policy, which records every object.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self::ALL
+    }
+
     /// Validates a one-in-`value` sampling denominator.
+    ///
+    /// Returns `None` when `value` is outside `1..=1_048_576`.
     #[must_use]
     pub const fn one_in(value: usize) -> Option<Self> {
         if value != 0 && value <= MAX_EVENT_SAMPLING_ONE_IN {
@@ -156,6 +173,14 @@ impl Default for EventSampling {
     #[cfg_attr(coverage_nightly, coverage(off))] // Delegates to ALL; a direct test would only restate that definition.
     fn default() -> Self {
         Self::ALL
+    }
+}
+
+impl TryFrom<usize> for EventSampling {
+    type Error = crate::Error;
+
+    fn try_from(value: usize) -> Result<Self, Self::Error> {
+        Self::one_in(value).ok_or_else(|| crate::Error::new(INVALID_EVENT_SAMPLING))
     }
 }
 
@@ -247,13 +272,10 @@ fn test_event_buffer_capacity() -> EventBufferCapacity {
 
 #[cfg(test)]
 pub(crate) fn test_configuration() -> Configuration {
-    Configuration {
-        // Tests that care about capacity select it explicitly. Other tests need
-        // only one complete recorder lifecycle, so Miri does not benefit from
-        // initializing the production-sized 65,536-slot ring.
-        event_capacity_per_thread: test_event_buffer_capacity(),
-        ..Configuration::default()
-    }
+    // Tests that care about capacity select it explicitly. Other tests need
+    // only one complete recorder lifecycle, so Miri does not benefit from
+    // initializing the production-sized 65,536-slot ring.
+    Configuration::default().event_capacity_per_thread(test_event_buffer_capacity())
 }
 
 thread_local! {
@@ -263,49 +285,166 @@ thread_local! {
 }
 
 /// Runtime telemetry configuration.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+///
+/// With the `serde` feature, omitted fields use their defaults and unknown
+/// fields are ignored for forward compatibility. Serialized output includes
+/// default values. Sampling is a numeric denominator. Buffer capacity is a
+/// numeric event count.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(any(test, feature = "serde"), derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(any(test, feature = "serde"), serde(default))]
+#[non_exhaustive]
 pub struct Configuration {
-    /// Recording policy for allocation lifecycle events.
-    pub allocations: Policy,
-    /// Recording policy for ordinary primitive events.
-    pub general_events: Policy,
-    /// Recording policy for high-frequency Arc dereferences.
-    pub arc_dereferences: Policy,
-    /// Recording policy for runtime task and scheduling events.
-    pub runtime_tasks: Policy,
-    /// Recording policy for I/O primitive operations.
-    pub io: Policy,
-    /// Recording policy for cache operations.
-    pub cache: Policy,
-    /// Events retained by each participating thread.
+    /// Recording policies for all independently selectable event classes.
+    #[cfg_attr(any(test, feature = "serde"), serde(flatten))]
+    pub policies: Policies,
+    /// Events retained by each participating thread. The default is 65,536.
     pub event_capacity_per_thread: EventBufferCapacity,
 }
 
+impl Configuration {
+    /// Creates the default configuration with recording disabled.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            policies: Policies::new(),
+            event_capacity_per_thread: EventBufferCapacity::DEFAULT,
+        }
+    }
+
+    /// Enables every recording policy with backtrace capture and no sampling.
+    #[must_use]
+    pub const fn full() -> Self {
+        let enabled = Policy::enabled().capture_backtraces(true);
+        Self::new()
+            .allocations(enabled)
+            .general_events(enabled)
+            .arc_dereferences(enabled)
+            .runtime_tasks(enabled)
+            .io(enabled)
+            .cache(enabled)
+    }
+
+    /// Sets all recording policies.
+    #[must_use]
+    pub const fn policies(mut self, policies: Policies) -> Self {
+        self.policies = policies;
+        self
+    }
+
+    /// Sets the allocation lifecycle policy.
+    #[must_use]
+    pub const fn allocations(mut self, policy: Policy) -> Self {
+        self.policies.allocations = policy;
+        self
+    }
+
+    /// Sets the ordinary primitive-event policy.
+    #[must_use]
+    pub const fn general_events(mut self, policy: Policy) -> Self {
+        self.policies.general_events = policy;
+        self
+    }
+
+    /// Sets the Arc dereference policy.
+    #[must_use]
+    pub const fn arc_dereferences(mut self, policy: Policy) -> Self {
+        self.policies.arc_dereferences = policy;
+        self
+    }
+
+    /// Sets the runtime task and scheduling-event policy.
+    #[must_use]
+    pub const fn runtime_tasks(mut self, policy: Policy) -> Self {
+        self.policies.runtime_tasks = policy;
+        self
+    }
+
+    /// Sets the I/O primitive operation policy.
+    #[must_use]
+    pub const fn io(mut self, policy: Policy) -> Self {
+        self.policies.io = policy;
+        self
+    }
+
+    /// Sets the cache operation policy.
+    #[must_use]
+    pub const fn cache(mut self, policy: Policy) -> Self {
+        self.policies.cache = policy;
+        self
+    }
+
+    /// Sets the event capacity for each participating thread.
+    #[must_use]
+    pub const fn event_capacity_per_thread(mut self, capacity: EventBufferCapacity) -> Self {
+        self.event_capacity_per_thread = capacity;
+        self
+    }
+}
+
+impl Default for Configuration {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Recording controls for one event class.
+///
+/// Serialization is available with the `serde` feature.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(any(test, feature = "serde"), derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(any(test, feature = "serde"), serde(default))]
+#[non_exhaustive]
 pub struct Policy {
     /// Whether events in this class are recorded.
     pub enabled: bool,
     /// Whether configured events capture instruction-pointer backtraces.
     pub capture_backtraces: bool,
-    /// Records all events for approximately one in every X objects.
+    /// Records all events for approximately one in every X distinct object identities.
     pub event_sampling: EventSampling,
 }
 
 impl Policy {
-    /// Records every object and uses the supplied backtrace setting.
+    /// Creates the default policy with recording disabled.
     #[must_use]
-    pub const fn all(capture_backtraces: bool) -> Self {
+    pub const fn new() -> Self {
         Self {
-            enabled: true,
-            capture_backtraces,
+            enabled: false,
+            capture_backtraces: false,
             event_sampling: EventSampling::ALL,
         }
+    }
+
+    /// Records every object without configured backtraces.
+    #[must_use]
+    pub const fn enabled() -> Self {
+        let mut policy = Self::new();
+        policy.enabled = true;
+        policy
+    }
+
+    /// Sets whether configured events capture backtraces.
+    #[must_use]
+    pub const fn capture_backtraces(mut self, capture: bool) -> Self {
+        self.capture_backtraces = capture;
+        self
+    }
+
+    /// Sets the object-consistent sampling policy.
+    #[must_use]
+    pub const fn event_sampling(mut self, sampling: EventSampling) -> Self {
+        self.event_sampling = sampling;
+        self
     }
 }
 
 /// Recording policies for all independently selectable event classes.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+///
+/// Serialization is available with the `serde` feature.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(any(test, feature = "serde"), derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(any(test, feature = "serde"), serde(default))]
+#[non_exhaustive]
 pub struct Policies {
     /// Allocation lifecycle policy.
     pub allocations: Policy,
@@ -321,13 +460,72 @@ pub struct Policies {
     pub cache: Policy,
 }
 
+impl Policies {
+    /// Creates default policies with recording disabled for every event class.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            allocations: Policy::new(),
+            general_events: Policy::new(),
+            arc_dereferences: Policy::new(),
+            runtime_tasks: Policy::new(),
+            io: Policy::new(),
+            cache: Policy::new(),
+        }
+    }
+
+    /// Sets the allocation lifecycle policy.
+    #[must_use]
+    pub const fn allocations(mut self, policy: Policy) -> Self {
+        self.allocations = policy;
+        self
+    }
+
+    /// Sets the ordinary primitive-event policy.
+    #[must_use]
+    pub const fn general_events(mut self, policy: Policy) -> Self {
+        self.general_events = policy;
+        self
+    }
+
+    /// Sets the Arc dereference policy.
+    #[must_use]
+    pub const fn arc_dereferences(mut self, policy: Policy) -> Self {
+        self.arc_dereferences = policy;
+        self
+    }
+
+    /// Sets the runtime task and scheduling-event policy.
+    #[must_use]
+    pub const fn runtime_tasks(mut self, policy: Policy) -> Self {
+        self.runtime_tasks = policy;
+        self
+    }
+
+    /// Sets the I/O primitive operation policy.
+    #[must_use]
+    pub const fn io(mut self, policy: Policy) -> Self {
+        self.io = policy;
+        self
+    }
+
+    /// Sets the cache operation policy.
+    #[must_use]
+    pub const fn cache(mut self, policy: Policy) -> Self {
+        self.cache = policy;
+        self
+    }
+}
+
+impl Default for Policies {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Default for Policy {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            capture_backtraces: false,
-            event_sampling: EventSampling::ALL,
-        }
+        Self::new()
     }
 }
 
@@ -391,19 +589,20 @@ pub(crate) fn try_configure(configuration: Configuration) -> Result<(), crate::E
 }
 
 fn configure_locked(configuration: Configuration) {
-    let allocation_policy = encode_policy(configuration.allocations);
-    let general_policy = encode_policy(configuration.general_events);
-    let arc_dereference_policy = encode_policy(configuration.arc_dereferences);
-    let runtime_task_policy = encode_policy(configuration.runtime_tasks);
-    let io_policy = encode_policy(configuration.io);
-    let cache_policy = encode_policy(configuration.cache);
+    let policies = configuration.policies;
+    let allocation_policy = encode_policy(policies.allocations);
+    let general_policy = encode_policy(policies.general_events);
+    let arc_dereference_policy = encode_policy(policies.arc_dereferences);
+    let runtime_task_policy = encode_policy(policies.runtime_tasks);
+    let io_policy = encode_policy(policies.io);
+    let cache_policy = encode_policy(policies.cache);
     let capacity = u64::from(configuration.event_capacity_per_thread.exponent());
-    let enabled = configuration.allocations.enabled
-        || configuration.general_events.enabled
-        || configuration.arc_dereferences.enabled
-        || configuration.runtime_tasks.enabled
-        || configuration.io.enabled
-        || configuration.cache.enabled;
+    let enabled = policies.allocations.enabled
+        || policies.general_events.enabled
+        || policies.arc_dereferences.enabled
+        || policies.runtime_tasks.enabled
+        || policies.io.enabled
+        || policies.cache.enabled;
     let changed = EVENT_CAPACITY.load(Ordering::Acquire) != capacity
         || ALLOCATION_POLICY.load(Ordering::Acquire) != allocation_policy
         || GENERAL_POLICY.load(Ordering::Acquire) != general_policy
@@ -445,15 +644,14 @@ fn configure_locked(configuration: Configuration) {
 #[cfg(any(test, feature = "monitor"))]
 #[must_use]
 pub(crate) fn configuration() -> Configuration {
-    Configuration {
-        allocations: decode_policy(ALLOCATION_POLICY.load(Ordering::Acquire)),
-        general_events: decode_policy(GENERAL_POLICY.load(Ordering::Acquire)),
-        arc_dereferences: decode_policy(ARC_DEREFERENCE_POLICY.load(Ordering::Acquire)),
-        runtime_tasks: decode_policy(RUNTIME_TASK_POLICY.load(Ordering::Acquire)),
-        io: decode_policy(IO_POLICY.load(Ordering::Acquire)),
-        cache: decode_policy(CACHE_POLICY.load(Ordering::Acquire)),
-        event_capacity_per_thread: decode_capacity(EVENT_CAPACITY.load(Ordering::Acquire)),
-    }
+    Configuration::new()
+        .allocations(decode_policy(ALLOCATION_POLICY.load(Ordering::Acquire)))
+        .general_events(decode_policy(GENERAL_POLICY.load(Ordering::Acquire)))
+        .arc_dereferences(decode_policy(ARC_DEREFERENCE_POLICY.load(Ordering::Acquire)))
+        .runtime_tasks(decode_policy(RUNTIME_TASK_POLICY.load(Ordering::Acquire)))
+        .io(decode_policy(IO_POLICY.load(Ordering::Acquire)))
+        .cache(decode_policy(CACHE_POLICY.load(Ordering::Acquire)))
+        .event_capacity_per_thread(decode_capacity(EVENT_CAPACITY.load(Ordering::Acquire)))
 }
 
 /// Reads recorder counters without copying retained events.
@@ -610,18 +808,18 @@ fn record_enabled_with_recorder(
     recorder.record(session, decode_capacity(capacity), record, frames, frame_count)
 }
 
-fn backtrace_capture_enabled(policy: BacktraceCapture, runtime_policy: u64) -> bool {
+fn backtrace_capture_enabled(policy: EventBacktraceCapture, runtime_policy: u64) -> bool {
     policy_enabled(runtime_policy)
         && match policy {
             // #[gamma::skip(expr.decrement, reason = "the preceding policy_enabled guard proves bit 0 is set; subtracting one clears only that bit and cannot change the backtrace flag at bit 1")]
-            BacktraceCapture::Configured => policy_backtraces(runtime_policy),
-            BacktraceCapture::Never => false,
-            BacktraceCapture::Always => true,
+            EventBacktraceCapture::Configured => policy_backtraces(runtime_policy),
+            EventBacktraceCapture::Never => false,
+            EventBacktraceCapture::Always => true,
         }
 }
 
 fn capture_frames_with(
-    policy: BacktraceCapture,
+    policy: EventBacktraceCapture,
     runtime_policy: u64,
     capture: impl FnOnce() -> ([u64; MAX_STACK_FRAMES], u8),
 ) -> ([u64; MAX_STACK_FRAMES], u8) {
@@ -2004,23 +2202,24 @@ mod tests {
 
     #[test]
     fn backtrace_capture_preserves_zero_partial_and_full_reported_prefix_including_zero_addresses() {
-        let enabled = encode_policy(RecordingPolicy::all(true));
+        let enabled = encode_policy(RecordingPolicy::enabled().capture_backtraces(true));
         for count in [0, 1, 2, MAX_STACK_FRAMES] {
             let mut frames = [0; MAX_STACK_FRAMES];
             frames[0] = 17;
             let expected: Vec<_> = frames[..count].iter().copied().map(Address::new).collect();
             assert_eq!(
                 {
-                    let (frames, count) = capture_frames_with(BacktraceCapture::Always, enabled, || (frames, u8::try_from(count).unwrap()));
+                    let (frames, count) =
+                        capture_frames_with(EventBacktraceCapture::Always, enabled, || (frames, u8::try_from(count).unwrap()));
                     captured_addresses(frames, count)
                 },
                 expected
             );
         }
         for (capture, policy) in [
-            (BacktraceCapture::Never, enabled),
-            (BacktraceCapture::Configured, encode_policy(RecordingPolicy::all(false))),
-            (BacktraceCapture::Always, disabled_policy(enabled)),
+            (EventBacktraceCapture::Never, enabled),
+            (EventBacktraceCapture::Configured, encode_policy(RecordingPolicy::enabled())),
+            (EventBacktraceCapture::Always, disabled_policy(enabled)),
         ] {
             assert_eq!(
                 capture_frames_with(capture, policy, || panic!("disabled capture must not call its native source")).1,
@@ -2163,7 +2362,7 @@ mod tests {
         let _test = TEST_LOCK.lock().unwrap();
         let _restore = RecorderPolicyRestore::capture();
         ACTIVE_SESSION.store(13, Ordering::Release);
-        GENERAL_POLICY.store(encode_policy(RecordingPolicy::all(false)), Ordering::Release);
+        GENERAL_POLICY.store(encode_policy(RecordingPolicy::enabled()), Ordering::Release);
         let selected = try_record(EventClass::General, || {
             ACTIVE_SESSION.store(14, Ordering::Release);
             Some(Record::object(EventKind::ArcCreate, ObjectId::new(17)))
@@ -2183,13 +2382,17 @@ mod tests {
 
     #[test]
     fn backtrace_policy_and_frame_projection_use_exact_scripted_values() {
-        let enabled = encode_policy(RecordingPolicy::all(false));
-        let with_backtraces = encode_policy(RecordingPolicy::all(true));
-        assert!(backtrace_capture_enabled(BacktraceCapture::Always, enabled));
-        assert!(backtrace_capture_enabled(BacktraceCapture::Configured, with_backtraces));
-        assert!(!backtrace_capture_enabled(BacktraceCapture::Configured, enabled));
-        assert!(!backtrace_capture_enabled(BacktraceCapture::Never, with_backtraces));
-        for policy in [BacktraceCapture::Always, BacktraceCapture::Configured, BacktraceCapture::Never] {
+        let enabled = encode_policy(RecordingPolicy::enabled());
+        let with_backtraces = encode_policy(RecordingPolicy::enabled().capture_backtraces(true));
+        assert!(backtrace_capture_enabled(EventBacktraceCapture::Always, enabled));
+        assert!(backtrace_capture_enabled(EventBacktraceCapture::Configured, with_backtraces));
+        assert!(!backtrace_capture_enabled(EventBacktraceCapture::Configured, enabled));
+        assert!(!backtrace_capture_enabled(EventBacktraceCapture::Never, with_backtraces));
+        for policy in [
+            EventBacktraceCapture::Always,
+            EventBacktraceCapture::Configured,
+            EventBacktraceCapture::Never,
+        ] {
             assert!(!backtrace_capture_enabled(policy, disabled_policy(with_backtraces)));
         }
         let mut frames = [99; MAX_STACK_FRAMES];
@@ -2354,10 +2557,7 @@ mod tests {
         for active in [0, 1] {
             ACTIVE_SESSION.store(active, Ordering::Release);
             EVENT_CAPACITY.store(u64::from(EventBufferCapacity::new(64).exponent()), Ordering::Release);
-            configure_locked(Configuration {
-                event_capacity_per_thread: EventBufferCapacity::new(128),
-                ..Configuration::default()
-            });
+            configure_locked(Configuration::new().event_capacity_per_thread(EventBufferCapacity::new(128)));
             assert_eq!(ACTIVE_SESSION.load(Ordering::Acquire), 0);
         }
     }
@@ -2441,14 +2641,14 @@ mod tests {
         ] {
             ACTIVE_SESSION.store(13, Ordering::Release);
             LAST_SESSION.store(13, Ordering::Release);
-            GENERAL_POLICY.store(encode_policy(RecordingPolicy::all(false)), Ordering::Release);
+            GENERAL_POLICY.store(encode_policy(RecordingPolicy::enabled()), Ordering::Release);
             recorder.writer_active.store(writer_busy, Ordering::Release);
             let ring = (!writer_busy).then(|| recorder.ring_lock_until(io.instant()).unwrap());
             let error =
                 reset_event_buffers_until(crate::snapshot::EventBufferDisposition::Clear, capture, wait_expired, io.instant()).unwrap_err();
             assert_eq!(error.to_string(), message);
             assert_eq!(ACTIVE_SESSION.load(Ordering::Acquire), 13);
-            assert_eq!(GENERAL_POLICY.load(Ordering::Acquire), encode_policy(RecordingPolicy::all(false)));
+            assert_eq!(GENERAL_POLICY.load(Ordering::Acquire), encode_policy(RecordingPolicy::enabled()));
             drop(ring);
             recorder.writer_active.store(false, Ordering::Release);
         }
@@ -2513,18 +2713,16 @@ mod tests {
         ] {
             policy.store(0, Ordering::Release);
         }
-        let configuration = Configuration {
-            runtime_tasks: RecordingPolicy::all(false),
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-            ..Configuration::default()
-        };
+        let configuration = Configuration::new()
+            .runtime_tasks(RecordingPolicy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64));
         configure_locked(configuration);
         assert_eq!(NEXT_SESSION.load(Ordering::Acquire), 72);
         assert_eq!(ACTIVE_SESSION.load(Ordering::Acquire), 71);
         assert_eq!(LAST_SESSION.load(Ordering::Acquire), 71);
         assert_eq!(ACTIVITY_GENERATION.load(Ordering::Acquire), 71);
         assert_eq!(self::configuration(), configuration);
-        assert_eq!(last_recording_policies().runtime_tasks, configuration.runtime_tasks);
+        assert_eq!(last_recording_policies().runtime_tasks, configuration.policies.runtime_tasks);
     }
 
     #[test]
@@ -2563,7 +2761,11 @@ mod tests {
             }),
             Ordering::Release,
         );
-        for policy in [BacktraceCapture::Always, BacktraceCapture::Configured, BacktraceCapture::Never] {
+        for policy in [
+            EventBacktraceCapture::Always,
+            EventBacktraceCapture::Configured,
+            EventBacktraceCapture::Never,
+        ] {
             assert_eq!(
                 capture_frames_with(policy, RUNTIME_TASK_POLICY.load(Ordering::Relaxed), || panic!("disabled capture")).1,
                 0
@@ -2791,11 +2993,14 @@ mod tests {
             }
         }
         let _test = TEST_LOCK.lock().unwrap();
-        let _restore = Restore(RUNTIME_TASK_POLICY.swap(encode_policy(RecordingPolicy::all(true)), Ordering::SeqCst));
+        let _restore =
+            Restore(RUNTIME_TASK_POLICY.swap(encode_policy(RecordingPolicy::enabled().capture_backtraces(true)), Ordering::SeqCst));
         assert_eq!(
-            capture_frames_with(BacktraceCapture::Never, RUNTIME_TASK_POLICY.load(Ordering::Relaxed), || panic!(
-                "never capture"
-            ))
+            capture_frames_with(
+                EventBacktraceCapture::Never,
+                RUNTIME_TASK_POLICY.load(Ordering::Relaxed),
+                || panic!("never capture")
+            )
             .1,
             0
         );
@@ -2827,7 +3032,7 @@ mod tests {
             }
         }
         let _test = TEST_LOCK.lock().unwrap();
-        let policy = encode_policy(RecordingPolicy::all(false));
+        let policy = encode_policy(RecordingPolicy::enabled());
         let _restore = Restore(
             ACTIVE_SESSION.swap(13, Ordering::SeqCst),
             GENERAL_POLICY.swap(policy, Ordering::SeqCst),
@@ -2888,17 +3093,18 @@ mod tests {
         let sampling = EventSampling::one_in(2).unwrap();
         let policy = Policy {
             event_sampling: sampling,
-            ..Policy::all(false)
+            ..Policy::enabled()
         };
-        configure(Configuration {
-            allocations: policy,
-            general_events: policy,
-            arc_dereferences: policy,
-            runtime_tasks: policy,
-            io: policy,
-            cache: policy,
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-        });
+        configure(
+            Configuration::new()
+                .allocations(policy)
+                .general_events(policy)
+                .arc_dereferences(policy)
+                .runtime_tasks(policy)
+                .io(policy)
+                .cache(policy)
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
         clear_buffers().unwrap();
         let selected = (1..100).map(ObjectId::new).find(|id| sampling.includes(*id)).unwrap();
         let skipped = (1..100).map(ObjectId::new).find(|id| !sampling.includes(*id)).unwrap();
@@ -2928,11 +3134,11 @@ mod tests {
     fn activity_reports_actual_ring_fill_before_and_after_wrap() {
         let _test = TEST_LOCK.lock().unwrap();
         for capacity in [64, 128] {
-            configure(Configuration {
-                general_events: Policy::all(false),
-                event_capacity_per_thread: EventBufferCapacity::new(capacity),
-                ..Default::default()
-            });
+            configure(
+                Configuration::new()
+                    .general_events(Policy::enabled())
+                    .event_capacity_per_thread(EventBufferCapacity::new(capacity)),
+            );
             clear_buffers().unwrap();
             let thread_id = thread_id();
             for count in 1..=capacity + 3 {
@@ -2964,10 +3170,7 @@ mod tests {
                     );
                 }
             }
-            configure(Configuration {
-                event_capacity_per_thread: EventBufferCapacity::new(capacity * 2),
-                ..Default::default()
-            });
+            configure(Configuration::new().event_capacity_per_thread(EventBufferCapacity::new(capacity * 2)));
             let stopped = try_activity().unwrap();
             assert_eq!(
                 (stopped.statistics.event_capacity_per_thread, stopped.threads[0].event_capacity),
@@ -3013,10 +3216,7 @@ mod tests {
             assert_eq!((restarted.class_events, restarted.threads[0].total_events), ([0, 0, 0, 0, 0, 1], 1));
             clear_buffers().unwrap();
         }
-        configure(Configuration {
-            event_capacity_per_thread: EventBufferCapacity::new(128),
-            ..enabled
-        });
+        configure(enabled.event_capacity_per_thread(EventBufferCapacity::new(128)));
         record(EventClass::General, || {
             Some(Record::object(EventKind::MutexAccess, ObjectId::new(1)))
         });
@@ -3278,11 +3478,11 @@ mod tests {
     #[test]
     fn contended_slot_drops_an_event_and_releases_the_writer() {
         let _test = TEST_LOCK.lock().unwrap();
-        configure(Configuration {
-            general_events: Policy::all(false),
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
         let event = Record::object(EventKind::MutexAccess, ObjectId::new(1));
         try_record(EventClass::General, || Some(event)).unwrap();
         // SAFETY: this thread owns the process-lifetime recorder and its writer context.
@@ -3328,11 +3528,11 @@ mod tests {
     #[test]
     fn contended_statistics_returns_error_and_legacy_fallback() {
         let _test = TEST_LOCK.lock().unwrap();
-        configure(Configuration {
-            general_events: Policy::all(false),
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
         // SAFETY: this thread owns the process-lifetime recorder.
         let recorder = unsafe { &*local_recorder() };
         let ring = recorder.ring_lock();
@@ -3352,15 +3552,14 @@ mod tests {
     }
 
     fn timeout_configuration() -> Configuration {
-        Configuration {
-            allocations: Policy::all(false),
-            general_events: Policy::all(false),
-            arc_dereferences: Policy::all(false),
-            runtime_tasks: Policy::all(false),
-            io: Policy::all(false),
-            cache: Policy::all(false),
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-        }
+        Configuration::new()
+            .allocations(Policy::enabled())
+            .general_events(Policy::enabled())
+            .arc_dereferences(Policy::enabled())
+            .runtime_tasks(Policy::enabled())
+            .io(Policy::enabled())
+            .cache(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64))
     }
 
     #[test]
@@ -3779,7 +3978,7 @@ mod tests {
             constructed.fetch_add(1, Ordering::Relaxed);
             Some(Record::object(EventKind::ArcDeref, ObjectId::new(42)))
         });
-        GENERAL_POLICY.store(encode_policy(Policy::all(false)), Ordering::Release);
+        GENERAL_POLICY.store(encode_policy(Policy::enabled()), Ordering::Release);
         ACTIVE_SESSION.store(0, Ordering::Release);
         assert!(generation().is_none());
         record(EventClass::General, || {
@@ -3802,11 +4001,11 @@ mod tests {
         };
 
         assert!(try_record(EventClass::General, event).is_none());
-        configure(Configuration {
-            general_events: Policy::all(false),
-            event_capacity_per_thread: EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD),
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
+        );
         let session = generation().unwrap();
         assert_eq!(try_record(EventClass::General, event), Some(session));
         {
@@ -3828,13 +4027,8 @@ mod tests {
     #[test]
     fn event_classes_are_enabled_independently_before_record_construction() {
         let _test = TEST_LOCK.lock().unwrap();
-        configure(Configuration {
-            arc_dereferences: Policy {
-                enabled: true,
-                ..Default::default()
-            },
-            ..test_configuration()
-        });
+        let configuration = test_configuration();
+        configure(configuration.arc_dereferences(Policy::enabled()));
         record(EventClass::General, || Some(Record::object(EventKind::ArcClone, ObjectId::new(42))));
         record(EventClass::ArcDereference, || {
             Some(Record::object(EventKind::ArcDeref, ObjectId::new(42)))
@@ -3852,25 +4046,24 @@ mod tests {
     #[test]
     fn record_rejects_events_from_a_different_class() {
         let _test = TEST_LOCK.lock().unwrap();
-        configure(Configuration {
-            general_events: Policy::all(false),
-            event_capacity_per_thread: EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD),
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
+        );
         record(EventClass::General, || {
             Some(Record::runtime(
                 EventTimestamp::from_ticks(1),
                 EventKind::TaskSpawned,
                 runtime::RuntimeEvent {
                     runtime_id: runtime::RuntimeId::from_raw(1).unwrap(),
-                    worker_id: None,
                     type_id: runtime::TypeDescriptorId::from_raw(11),
                     subject_id: 1,
                     related_id: 0,
                     value_0: 0,
                     value_1: 0,
                 },
-                BacktraceCapture::Never,
+                EventBacktraceCapture::Never,
             ))
         });
         assert!(
@@ -3880,14 +4073,13 @@ mod tests {
                     EventKind::TaskSpawned,
                     runtime::RuntimeEvent {
                         runtime_id: runtime::RuntimeId::from_raw(1).unwrap(),
-                        worker_id: None,
                         type_id: runtime::TypeDescriptorId::from_raw(12),
                         subject_id: 2,
                         related_id: 0,
                         value_0: 0,
                         value_1: 0,
                     },
-                    BacktraceCapture::Never,
+                    EventBacktraceCapture::Never,
                 ))
             })
             .is_none()
@@ -3900,13 +4092,8 @@ mod tests {
     #[test]
     fn recording_during_tls_teardown_ignores_destroyed_local_recorder() {
         let _test = TEST_LOCK.lock().unwrap();
-        configure(Configuration {
-            allocations: Policy {
-                enabled: true,
-                ..Default::default()
-            },
-            ..test_configuration()
-        });
+        let configuration = test_configuration();
+        configure(configuration.allocations(Policy::enabled()));
         drop(LateTelemetryUser);
 
         std::thread::spawn(|| {
@@ -3923,14 +4110,8 @@ mod tests {
     #[test]
     fn runtime_events_round_trip_through_snapshot_model() {
         let _test = TEST_LOCK.lock().unwrap();
-        configure(Configuration {
-            arc_dereferences: Policy {
-                enabled: true,
-                capture_backtraces: !cfg!(miri),
-                ..Default::default()
-            },
-            ..test_configuration()
-        });
+        let configuration = test_configuration();
+        configure(configuration.arc_dereferences(Policy::enabled().capture_backtraces(!cfg!(miri))));
         record(EventClass::ArcDereference, || {
             Some(Record::object(EventKind::ArcDeref, ObjectId::new(42)))
         });
@@ -3954,28 +4135,20 @@ mod tests {
     fn runtime_events_can_override_global_backtrace_capture() {
         let _test = TEST_LOCK.lock().unwrap();
         let runtime_id = runtime::RuntimeId::from_raw(1).unwrap();
-        configure(Configuration {
-            runtime_tasks: Policy {
-                enabled: true,
-                capture_backtraces: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        configure(Configuration::new().runtime_tasks(Policy::enabled().capture_backtraces(true)));
         record(EventClass::RuntimeTask, || {
             Some(Record::runtime(
                 event::EventTimestamp::now(),
                 EventKind::TaskPollStarted,
                 runtime::RuntimeEvent {
                     runtime_id,
-                    worker_id: None,
                     type_id: runtime::TypeDescriptorId::from_raw(11),
                     subject_id: 1,
                     related_id: 0,
                     value_0: 0,
                     value_1: 0,
                 },
-                BacktraceCapture::Never,
+                EventBacktraceCapture::Never,
             ))
         });
         record(EventClass::RuntimeTask, || {
@@ -3984,14 +4157,13 @@ mod tests {
                 EventKind::TaskSpawned,
                 runtime::RuntimeEvent {
                     runtime_id,
-                    worker_id: None,
                     type_id: runtime::TypeDescriptorId::from_raw(12),
                     subject_id: 2,
                     related_id: 0,
                     value_0: 0,
                     value_1: 0,
                 },
-                BacktraceCapture::Always,
+                EventBacktraceCapture::Always,
             ))
         });
 
@@ -4096,16 +4268,10 @@ mod tests {
     #[test]
     fn configuration_changes_rotate_sessions_and_preserve_exact_policies() {
         let _test = TEST_LOCK.lock().unwrap();
-        let base_policy = Policy {
-            enabled: true,
-            capture_backtraces: false,
-            event_sampling: EventSampling::one_in(3).unwrap(),
-        };
-        let base = Configuration {
-            general_events: base_policy,
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-            ..Default::default()
-        };
+        let base_policy = Policy::enabled().event_sampling(EventSampling::one_in(3).unwrap());
+        let base = Configuration::new()
+            .general_events(base_policy)
+            .event_capacity_per_thread(EventBufferCapacity::new(64));
         configure(base);
         let unchanged_session = ACTIVE_SESSION.load(Ordering::Acquire);
         configure(base);
@@ -4115,37 +4281,13 @@ mod tests {
         assert_eq!(ACTIVE_SESSION.load(Ordering::Acquire), 0);
 
         let variants = [
-            Configuration {
-                allocations: Policy::all(false),
-                ..base
-            },
-            Configuration {
-                general_events: Policy {
-                    capture_backtraces: true,
-                    ..base_policy
-                },
-                ..base
-            },
-            Configuration {
-                arc_dereferences: Policy::all(false),
-                ..base
-            },
-            Configuration {
-                runtime_tasks: Policy::all(false),
-                ..base
-            },
-            Configuration {
-                io: Policy::all(false),
-                ..base
-            },
-            Configuration {
-                cache: Policy::all(false),
-                ..base
-            },
-            Configuration {
-                event_capacity_per_thread: EventBufferCapacity::new(128),
-                ..base
-            },
+            base.allocations(Policy::enabled()),
+            base.general_events(base_policy.capture_backtraces(true)),
+            base.arc_dereferences(Policy::enabled()),
+            base.runtime_tasks(Policy::enabled()),
+            base.io(Policy::enabled()),
+            base.cache(Policy::enabled()),
+            base.event_capacity_per_thread(EventBufferCapacity::new(128)),
         ];
         for variant in variants {
             configure(base);
@@ -4163,48 +4305,12 @@ mod tests {
     fn every_recording_class_controls_class_enablement() {
         let _test = TEST_LOCK.lock().unwrap();
         let cases = [
-            (
-                EventClass::Allocation,
-                Configuration {
-                    allocations: Policy::all(false),
-                    ..Default::default()
-                },
-            ),
-            (
-                EventClass::General,
-                Configuration {
-                    general_events: Policy::all(false),
-                    ..Default::default()
-                },
-            ),
-            (
-                EventClass::ArcDereference,
-                Configuration {
-                    arc_dereferences: Policy::all(false),
-                    ..Default::default()
-                },
-            ),
-            (
-                EventClass::RuntimeTask,
-                Configuration {
-                    runtime_tasks: Policy::all(false),
-                    ..Default::default()
-                },
-            ),
-            (
-                EventClass::Io,
-                Configuration {
-                    io: Policy::all(false),
-                    ..Default::default()
-                },
-            ),
-            (
-                EventClass::Cache,
-                Configuration {
-                    cache: Policy::all(false),
-                    ..Default::default()
-                },
-            ),
+            (EventClass::Allocation, Configuration::new().allocations(Policy::enabled())),
+            (EventClass::General, Configuration::new().general_events(Policy::enabled())),
+            (EventClass::ArcDereference, Configuration::new().arc_dereferences(Policy::enabled())),
+            (EventClass::RuntimeTask, Configuration::new().runtime_tasks(Policy::enabled())),
+            (EventClass::Io, Configuration::new().io(Policy::enabled())),
+            (EventClass::Cache, Configuration::new().cache(Policy::enabled())),
         ];
 
         for (enabled_class, configuration) in cases {
@@ -4228,15 +4334,11 @@ mod tests {
             .map(ObjectId::new)
             .find(|object_id| !sampling.includes(*object_id))
             .unwrap();
-        configure(Configuration {
-            general_events: Policy {
-                enabled: true,
-                event_sampling: sampling,
-                ..Default::default()
-            },
-            event_capacity_per_thread: EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD),
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .general_events(Policy::enabled().event_sampling(sampling))
+                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
+        );
         let thread_count = statistics().thread_count;
         std::thread::spawn(move || record(EventClass::General, || Some(Record::object(EventKind::ArcClone, skipped))))
             .join()
@@ -4269,15 +4371,11 @@ mod tests {
         let skipped = (1..10_000)
             .find(|subject_id| !sampling.includes(ObjectId::new(*subject_id)))
             .unwrap();
-        configure(Configuration {
-            runtime_tasks: Policy {
-                enabled: true,
-                event_sampling: sampling,
-                ..Default::default()
-            },
-            event_capacity_per_thread: EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD),
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .runtime_tasks(Policy::enabled().event_sampling(sampling))
+                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
+        );
 
         for subject_id in [sampled, skipped] {
             record(EventClass::RuntimeTask, || {
@@ -4286,14 +4384,13 @@ mod tests {
                     EventKind::TaskSpawned,
                     runtime::RuntimeEvent {
                         runtime_id: runtime::RuntimeId::from_raw(1).unwrap(),
-                        worker_id: None,
                         type_id: runtime::TypeDescriptorId::from_raw(subject_id + 10),
                         subject_id,
                         related_id: 0,
                         value_0: 0,
                         value_1: 0,
                     },
-                    BacktraceCapture::Never,
+                    EventBacktraceCapture::Never,
                 ))
             });
         }
@@ -4315,14 +4412,11 @@ mod tests {
     fn destructive_snapshots_clear_or_release_buffers() {
         let _test = TEST_LOCK.lock().unwrap();
         let capacity = EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD);
-        configure(Configuration {
-            arc_dereferences: Policy {
-                enabled: true,
-                ..Default::default()
-            },
-            event_capacity_per_thread: capacity,
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .arc_dereferences(Policy::enabled())
+                .event_capacity_per_thread(capacity),
+        );
         let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
 
         record(EventClass::ArcDereference, || {
@@ -4364,12 +4458,12 @@ mod tests {
         assert_eq!(captured.events.len(), 1);
         assert_eq!(
             [
-                stopped.allocations,
-                stopped.general_events,
-                stopped.arc_dereferences,
-                stopped.runtime_tasks,
-                stopped.io,
-                stopped.cache
+                stopped.policies.allocations,
+                stopped.policies.general_events,
+                stopped.policies.arc_dereferences,
+                stopped.policies.runtime_tasks,
+                stopped.policies.io,
+                stopped.policies.cache
             ],
             [Policy::default(); 6]
         );
@@ -4451,19 +4545,18 @@ mod tests {
         }
 
         let _test = TEST_LOCK.lock().unwrap();
-        let enabled = Configuration {
-            allocations: Policy {
-                enabled: false,
-                capture_backtraces: true,
-                event_sampling: EventSampling::one_in(4).unwrap(),
-            },
-            cache: Policy {
-                enabled: true,
-                capture_backtraces: true,
-                event_sampling: EventSampling::one_in(8).unwrap(),
-            },
-            ..timeout_configuration()
-        };
+        let enabled = timeout_configuration();
+        let enabled = enabled
+            .allocations(
+                Policy::new()
+                    .capture_backtraces(true)
+                    .event_sampling(EventSampling::one_in(4).unwrap()),
+            )
+            .cache(
+                Policy::enabled()
+                    .capture_backtraces(true)
+                    .event_sampling(EventSampling::one_in(8).unwrap()),
+            );
         configure(enabled);
         let recorder = install_recorder();
         record(EventClass::General, || {
@@ -4545,7 +4638,7 @@ mod tests {
         let error = try_snapshot(crate::snapshot::EventBufferDisposition::Stop).unwrap_err();
         drop(ring);
         assert!(error.to_string().contains("clearing an event recorder"));
-        assert_eq!(configuration().general_events, Policy::default());
+        assert_eq!(configuration().policies.general_events, Policy::default());
         assert_ne!(recorder.ring_capacity.load(Ordering::Acquire), 0);
         try_snapshot(crate::snapshot::EventBufferDisposition::Stop).unwrap();
         assert_eq!(recorder.ring_capacity.load(Ordering::Acquire), 0);
@@ -4599,11 +4692,11 @@ mod tests {
     fn bounded_ring_wraparound_preserves_generation_and_thread_metadata() {
         let _test = TEST_LOCK.lock().unwrap();
         let capacity = EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD);
-        configure(Configuration {
-            general_events: Policy::all(false),
-            event_capacity_per_thread: capacity,
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(capacity),
+        );
         let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
         let baseline_allocated_bytes = statistics().allocated_bytes;
 
@@ -4647,7 +4740,7 @@ mod tests {
         assert_eq!(
             statistics.recording,
             Policies {
-                general_events: Policy::all(false),
+                general_events: Policy::enabled(),
                 ..Default::default()
             }
         );
@@ -4677,20 +4770,19 @@ mod tests {
     #[test]
     fn destructive_snapshot_restores_policies_and_starts_a_new_generation() {
         let _test = TEST_LOCK.lock().unwrap();
-        let policy = |sampling, capture_backtraces| Policy {
-            enabled: true,
-            capture_backtraces,
-            event_sampling: EventSampling::one_in(sampling).unwrap(),
+        let policy = |sampling, capture_backtraces| {
+            Policy::enabled()
+                .capture_backtraces(capture_backtraces)
+                .event_sampling(EventSampling::one_in(sampling).unwrap())
         };
-        let expected_configuration = Configuration {
-            allocations: policy(2, false),
-            general_events: policy(3, true),
-            arc_dereferences: policy(4, false),
-            runtime_tasks: policy(5, true),
-            io: policy(6, false),
-            cache: policy(7, true),
-            event_capacity_per_thread: EventBufferCapacity::new(128),
-        };
+        let expected_configuration = Configuration::new()
+            .allocations(policy(2, false))
+            .general_events(policy(3, true))
+            .arc_dereferences(policy(4, false))
+            .runtime_tasks(policy(5, true))
+            .io(policy(6, false))
+            .cache(policy(7, true))
+            .event_capacity_per_thread(EventBufferCapacity::new(128));
         configure(expected_configuration);
         let before = ACTIVE_SESSION.load(Ordering::Acquire);
         record(EventClass::General, || {
@@ -4706,23 +4798,23 @@ mod tests {
                 captured.events.len(),
                 configuration(),
                 after != 0 && after != before,
-                decode_policy(disabled_policy(encode_policy(expected_configuration.general_events))),
+                decode_policy(disabled_policy(encode_policy(expected_configuration.policies.general_events))),
             ),
             (
                 Policies {
-                    allocations: expected_configuration.allocations,
-                    general_events: expected_configuration.general_events,
-                    arc_dereferences: expected_configuration.arc_dereferences,
-                    runtime_tasks: expected_configuration.runtime_tasks,
-                    io: expected_configuration.io,
-                    cache: expected_configuration.cache,
+                    allocations: expected_configuration.policies.allocations,
+                    general_events: expected_configuration.policies.general_events,
+                    arc_dereferences: expected_configuration.policies.arc_dereferences,
+                    runtime_tasks: expected_configuration.policies.runtime_tasks,
+                    io: expected_configuration.policies.io,
+                    cache: expected_configuration.policies.cache,
                 },
                 1,
                 expected_configuration,
                 true,
                 Policy {
                     enabled: false,
-                    ..expected_configuration.general_events
+                    ..expected_configuration.policies.general_events
                 },
             )
         );
@@ -4732,15 +4824,9 @@ mod tests {
     #[test]
     fn recorder_rejects_each_stale_state_dimension() {
         let _test = TEST_LOCK.lock().unwrap();
-        let configuration = Configuration {
-            general_events: Policy {
-                enabled: true,
-                event_sampling: EventSampling::one_in(3).unwrap(),
-                ..Default::default()
-            },
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-            ..Default::default()
-        };
+        let configuration = Configuration::new()
+            .general_events(Policy::enabled().event_sampling(EventSampling::one_in(3).unwrap()))
+            .event_capacity_per_thread(EventBufferCapacity::new(64));
         configure(configuration);
         let session = ACTIVE_SESSION.load(Ordering::Acquire);
         let policy = GENERAL_POLICY.load(Ordering::Acquire);
@@ -4748,7 +4834,7 @@ mod tests {
         let recorder = local_recorder();
         let selected = (1..100)
             .map(ObjectId::new)
-            .find(|object| configuration.general_events.event_sampling.includes(*object))
+            .find(|object| configuration.policies.general_events.event_sampling.includes(*object))
             .unwrap();
         let record = || Record::object(EventKind::MutexAccess, selected);
 
@@ -4853,11 +4939,11 @@ mod tests {
     #[test]
     fn destructive_snapshot_waits_until_an_active_writer_finishes() {
         let _test = TEST_LOCK.lock().unwrap();
-        configure(Configuration {
-            general_events: Policy::all(false),
-            event_capacity_per_thread: EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD),
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
+        );
         record(EventClass::General, || {
             Some(Record::object(EventKind::MutexAccess, ObjectId::new(1)))
         });
@@ -4914,14 +5000,11 @@ mod tests {
     fn snapshot_releases_a_retired_thread_ring_after_capturing_it() {
         let _test = TEST_LOCK.lock().unwrap();
         let capacity = EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD);
-        configure(Configuration {
-            arc_dereferences: Policy {
-                enabled: true,
-                ..Default::default()
-            },
-            event_capacity_per_thread: capacity,
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .arc_dereferences(Policy::enabled())
+                .event_capacity_per_thread(capacity),
+        );
         let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
         let (active_sender, active_receiver) = std::sync::mpsc::channel();
         let (exit_sender, exit_receiver) = std::sync::mpsc::channel();
@@ -4948,14 +5031,11 @@ mod tests {
     #[test]
     fn retired_thread_rings_are_bounded_and_evict_the_oldest_history() {
         let _test = TEST_LOCK.lock().unwrap();
-        configure(Configuration {
-            arc_dereferences: Policy {
-                enabled: true,
-                ..Default::default()
-            },
-            event_capacity_per_thread: EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD),
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .arc_dereferences(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
+        );
         let _initial = snapshot(crate::snapshot::EventBufferDisposition::Release);
 
         for object_id in [1, 2] {
@@ -5009,14 +5089,11 @@ mod tests {
     fn release_snapshot_quiesces_concurrent_recording() {
         let _test = TEST_LOCK.lock().unwrap();
         let capacity = EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD);
-        configure(Configuration {
-            arc_dereferences: Policy {
-                enabled: true,
-                ..Default::default()
-            },
-            event_capacity_per_thread: capacity,
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .arc_dereferences(Policy::enabled())
+                .event_capacity_per_thread(capacity),
+        );
         let running = std::sync::Arc::new(AtomicBool::new(true));
         let worker_running = std::sync::Arc::clone(&running);
         let event = Record::object(EventKind::ArcDeref, ObjectId::new(4));
@@ -5049,10 +5126,7 @@ mod tests {
     #[test]
     fn capacity_sampling_sessions_and_suppression_helpers_cover_boundaries() {
         let _test = TEST_LOCK.lock().unwrap();
-        configure(Configuration {
-            general_events: Policy::all(false),
-            ..test_configuration()
-        });
+        configure(test_configuration().general_events(Policy::enabled()));
         let constructed = Cell::new(0);
         let event = || {
             constructed.set(constructed.get() + 1);
@@ -5076,15 +5150,11 @@ mod tests {
         let _test = TEST_LOCK.lock().unwrap();
         let sampling = EventSampling::one_in(2).unwrap();
         let skipped = (1..100).map(ObjectId::new).find(|object| !sampling.includes(*object)).unwrap();
-        configure(Configuration {
-            general_events: Policy {
-                enabled: true,
-                event_sampling: sampling,
-                ..Default::default()
-            },
-            event_capacity_per_thread: EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD),
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .general_events(Policy::enabled().event_sampling(sampling))
+                .event_capacity_per_thread(EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD)),
+        );
         assert_eq!(
             try_record(EventClass::General, || Some(Record::object(EventKind::MutexAccess, skipped))),
             None
@@ -5112,11 +5182,11 @@ mod tests {
         };
         assert!(try_record(EventClass::General, event).is_some());
         assert_eq!(constructed.get(), 1);
-        configure(Configuration {
-            general_events: Policy::all(false),
-            event_capacity_per_thread: EventBufferCapacity::new(128),
-            ..Default::default()
-        });
+        configure(
+            Configuration::new()
+                .general_events(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(128)),
+        );
         assert!(try_record(EventClass::General, event).is_some());
         assert_eq!(constructed.get(), 2);
         configure(Configuration::default());
@@ -5148,10 +5218,7 @@ mod tests {
     fn cache_policy_controls_class_enablement() {
         let _test = TEST_LOCK.lock().unwrap();
         configure(Configuration::default());
-        configure(Configuration {
-            cache: Policy::all(false),
-            ..Default::default()
-        });
+        configure(Configuration::new().cache(Policy::enabled()));
 
         assert!(is_enabled(EventClass::Cache));
         configure(Configuration::default());

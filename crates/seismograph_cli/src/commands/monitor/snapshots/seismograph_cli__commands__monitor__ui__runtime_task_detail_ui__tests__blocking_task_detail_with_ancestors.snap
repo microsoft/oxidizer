@@ -11,7 +11,7 @@ expression: buffer_text(&terminal)
 │Lifecycle                                                             │
 │Started           : yes                                               │
 │Timing                                                                │
-│Queue wait        : 2.00ms                                            │
+│Queue time        : 2.00ms                                            │
 │Execution duration: 4.00ms                                            │
 │                                                                      │
 │                                                                      │

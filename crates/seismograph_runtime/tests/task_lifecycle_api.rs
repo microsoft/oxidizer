@@ -3,21 +3,31 @@
 
 //! Public task lifecycle API contracts.
 
-use std::cell::Cell;
+#![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
+
 use std::sync::Mutex;
 
-use seismograph::recorder::event::{EventKind, EventTimestamp};
+use seismograph::recorder::event::{Event, EventKind, EventTimestamp};
 use seismograph::recorder::{Configuration, Policy};
-use seismograph::snapshot::SnapshotOptions;
-use seismograph_runtime::{Runtime, TaskIdentity, TaskOutcome, TaskProperties, WorkerMetadata, WorkerRole};
+use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
+use seismograph_runtime::{Runtime, TaskIdentity, TaskOutcome, TaskProperties};
 
 static RECORDING: Mutex<()> = Mutex::new(());
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "integration-test helper follows the same unwrap policy as its test callers"
-)]
-fn runtime_events(runtime: seismograph::recorder::runtime::RuntimeId) -> Vec<seismograph::recorder::event::Event> {
+#[track_caller]
+fn identity() -> TaskIdentity {
+    TaskIdentity::from_location(std::panic::Location::caller())
+}
+
+fn enable_recording() {
+    seismograph::recorder(Configuration::new().runtime_tasks(Policy::enabled()));
+}
+
+fn enable_recording_with_backtraces() {
+    seismograph::recorder(Configuration::new().runtime_tasks(Policy::enabled().capture_backtraces(true)));
+}
+
+fn runtime_events(runtime: seismograph::recorder::runtime::RuntimeId) -> Vec<Event> {
     let bytes = seismograph::snapshot(SnapshotOptions::default()).unwrap();
     seismograph::snapshot::decode(bytes.as_bytes())
         .unwrap()
@@ -28,131 +38,37 @@ fn runtime_events(runtime: seismograph::recorder::runtime::RuntimeId) -> Vec<sei
         .collect()
 }
 
-fn async_task_identity() -> TaskIdentity {
-    TaskIdentity::from_location(std::panic::Location::caller())
-}
-
-fn blocking_task_identity() -> TaskIdentity {
-    TaskIdentity::from_location(std::panic::Location::caller())
-}
-
-#[expect(
-    clippy::unwrap_used,
-    reason = "integration-test helper requires the runtime payload from a task event"
-)]
-fn assert_task_event(
-    event: &seismograph::recorder::event::Event,
-    worker_id: Option<seismograph::recorder::runtime::WorkerId>,
-    identity: TaskIdentity,
-    related_id: u64,
-    value_0: u64,
-    value_1: u64,
-) {
+fn assert_task_event(event: &Event, identity: TaskIdentity, related_id: u64, value_0: u64, value_1: u64) {
     let payload = event.runtime().unwrap();
     assert_eq!(
         (
-            payload.worker_id,
             payload.type_id,
             payload.subject_id,
             payload.related_id,
             payload.value_0,
             payload.value_1,
         ),
-        (
-            worker_id,
-            Some(identity.descriptor()),
-            identity.id().get(),
-            related_id,
-            value_0,
-            value_1,
-        )
+        (Some(identity.descriptor()), identity.id().get(), related_id, value_0, value_1,)
     );
 }
 
-fn enable_recording() {
-    seismograph::recorder(Configuration {
-        runtime_tasks: Policy::all(false),
-        ..Configuration::default()
-    });
-}
-
 #[test]
-fn runtime_capture_includes_registered_task_spawn_locations() {
+fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
     let _recording = RECORDING.lock().unwrap();
     enable_recording();
-    let runtime = Runtime::builder("task-locations").build();
-    let async_identity = async_task_identity();
-    let blocking_identity = blocking_task_identity();
+    let runtime = Runtime::builder("async-lifecycle").build();
+    let parent = identity();
+    let identity = identity();
+    let mut task = runtime.async_task(identity).unwrap();
 
-    drop(runtime.async_task(async_identity, TaskProperties::default));
-    drop(runtime.async_task(async_task_identity(), TaskProperties::default));
-    drop(runtime.blocking_task(blocking_identity, TaskProperties::default));
-
-    let snapshot = runtime.capture();
-    seismograph::recorder(Configuration::default());
-
-    assert_eq!(snapshot.task_locations.len(), 2);
-    for identity in [async_identity, blocking_identity] {
-        let location = snapshot
-            .task_locations
-            .iter()
-            .find(|location| location.type_descriptor == identity.descriptor())
-            .unwrap();
-        assert_eq!(
-            (location.file.as_str(), location.line, location.column),
-            (identity.location().file(), identity.location().line(), identity.location().column(),)
-        );
-    }
-}
-
-#[test]
-fn recording_an_older_task_registers_its_spawn_location() {
-    let _recording = RECORDING.lock().unwrap();
-    let runtime = Runtime::builder("late-recorded-location").configured_workers(1).build();
-    let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
-    let disabled_identity = TaskIdentity::from_location(std::panic::Location::caller());
-    let identity = TaskIdentity::from_location(std::panic::Location::caller());
-
-    let _disabled = seismograph_runtime::asynchronous::Task::unrecorded(disabled_identity, &worker, false);
-    assert!(
-        runtime
-            .capture()
-            .task_locations
-            .iter()
-            .all(|location| location.type_descriptor != disabled_identity.descriptor())
-    );
-
-    enable_recording();
-    let _task = seismograph_runtime::asynchronous::Task::unrecorded(identity, &worker, false);
-    assert!(
-        runtime
-            .capture()
-            .task_locations
-            .iter()
-            .any(|location| location.type_descriptor == identity.descriptor())
-    );
-    seismograph::recorder(Configuration::default());
-}
-
-#[test]
-fn async_queue_activation_poll_and_outcome_preserve_the_supplied_context() {
-    let _recording = RECORDING.lock().unwrap();
-    enable_recording();
-    let runtime = Runtime::builder("async-lifecycle").configured_workers(2).build();
-    let origin = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
-    let executor = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
-    let parent = TaskIdentity::from_location(std::panic::Location::caller());
-    let identity = TaskIdentity::from_location(std::panic::Location::caller());
-
-    let queued = runtime
-        .async_task(identity, || {
-            TaskProperties::new().body_size(64).origin(origin.origin()).parent(parent.id())
-        })
-        .unwrap()
-        .enqueued(3);
-    let task = queued.activated(&executor);
-    let poll = task.poll_started(&executor);
-    assert!(poll.finished(Some(TaskOutcome::Completed)).is_none());
+    task.spawned(|| TaskProperties::new().body_size(64).parent(parent.id()));
+    task.poll_started(true);
+    task.poll_finished();
+    task.ready(EventTimestamp::from_ticks(1));
+    task.poll_started(false);
+    task.poll_finished();
+    task.complete(TaskOutcome::Completed);
+    drop(task);
 
     let events = runtime_events(runtime.id())
         .into_iter()
@@ -160,10 +76,9 @@ fn async_queue_activation_poll_and_outcome_preserve_the_supplied_context() {
             matches!(
                 event.kind,
                 EventKind::TaskSpawned
-                    | EventKind::TaskEnqueued
-                    | EventKind::TaskMaterialized
                     | EventKind::TaskPollStarted
                     | EventKind::TaskPollFinished
+                    | EventKind::TaskReady
                     | EventKind::TaskCompleted
                     | EventKind::TaskCanceled
             )
@@ -175,100 +90,65 @@ fn async_queue_activation_poll_and_outcome_preserve_the_supplied_context() {
         events.iter().map(|event| event.kind).collect::<Vec<_>>(),
         [
             EventKind::TaskSpawned,
-            EventKind::TaskEnqueued,
-            EventKind::TaskMaterialized,
+            EventKind::TaskPollStarted,
+            EventKind::TaskPollFinished,
+            EventKind::TaskReady,
             EventKind::TaskPollStarted,
             EventKind::TaskPollFinished,
             EventKind::TaskCompleted,
         ]
     );
-    assert_task_event(&events[0], Some(origin.id()), identity, parent.id().get(), 64, 0);
-    assert_task_event(&events[1], Some(origin.id()), identity, 0, 3, 0);
-    let activated = events[2].runtime().unwrap();
-    assert_eq!(
-        (
-            activated.worker_id,
-            activated.type_id,
-            activated.subject_id,
-            activated.related_id,
-            activated.value_1,
-        ),
-        (Some(executor.id()), Some(identity.descriptor()), identity.id().get(), 0, 64)
+    assert!(events.iter().all(|event| event.thread_id == events[0].thread_id));
+    assert!(events.iter().all(|event| {
+        event
+            .runtime()
+            .is_some_and(|payload| payload.subject_id == identity.id().get() && payload.type_id == Some(identity.descriptor()))
+    }));
+    assert_task_event(&events[0], identity, parent.id().get(), 64, 0);
+    assert_task_event(&events[1], identity, 0, 0, 1);
+    assert_task_event(&events[2], identity, 0, 0, 0);
+    assert_task_event(&events[3], identity, 0, 0, 0);
+    assert_task_event(
+        &events[4],
+        identity,
+        0,
+        events[4]
+            .timestamp
+            .ticks()
+            .saturating_sub(events[3].timestamp.max(events[2].timestamp).ticks()),
+        0,
     );
-    assert_eq!(events[3].runtime().unwrap().type_id, Some(identity.descriptor()));
-    let finished = events[4].runtime().unwrap();
-    assert_eq!(
-        (
-            finished.worker_id,
-            finished.type_id,
-            finished.subject_id,
-            finished.related_id,
-            finished.value_1,
-        ),
-        (Some(executor.id()), Some(identity.descriptor()), identity.id().get(), 0, 0)
-    );
-    assert_task_event(&events[5], Some(executor.id()), identity, 0, 0, 0);
+    assert_task_event(&events[5], identity, 0, 0, 0);
+    assert_task_event(&events[6], identity, 0, 0, 0);
+    assert_eq!(events[5].timestamp, events[6].timestamp);
 }
 
 #[test]
-fn dropping_queued_tasks_records_implicit_cancellation() {
+fn blocking_task_records_execution_and_terminal_outcome_on_the_current_thread() {
     let _recording = RECORDING.lock().unwrap();
-    enable_recording();
-    let runtime = Runtime::builder("implicit-cancellation").build();
-    let async_identity = TaskIdentity::from_location(std::panic::Location::caller());
-    let blocking_identity = TaskIdentity::from_location(std::panic::Location::caller());
+    enable_recording_with_backtraces();
+    let runtime = Runtime::builder("blocking-lifecycle").build();
+    let parent = identity();
+    let blocking_identity = identity();
+    let mut task = runtime.blocking_task(blocking_identity).unwrap();
+    assert_eq!(task.identity(), blocking_identity);
 
-    drop(runtime.async_task(async_identity, TaskProperties::default).unwrap().enqueued(7));
-    drop(
-        runtime
-            .blocking_task(blocking_identity, TaskProperties::default)
-            .unwrap()
-            .enqueued(11),
-    );
+    task.spawned(|| TaskProperties::new().body_size(32).parent(parent.id()));
+    task.started();
+    task.complete(TaskOutcome::Panicked);
+    drop(task);
+    let completed_identity = identity();
+    let mut completed = runtime.blocking_task(completed_identity).unwrap();
+    completed.started();
+    completed.complete(TaskOutcome::Completed);
 
-    let events = runtime_events(runtime.id());
-    seismograph::recorder(Configuration::default());
-
-    assert!(events.iter().any(|event| {
-        event.kind == EventKind::TaskCanceled
-            && event
-                .runtime()
-                .is_some_and(|payload| payload.subject_id == async_identity.id().get())
-    }));
-    assert!(events.iter().any(|event| {
-        event.kind == EventKind::BlockingTaskCanceled
-            && event
-                .runtime()
-                .is_some_and(|payload| payload.subject_id == blocking_identity.id().get() && payload.worker_id.is_none())
-    }));
-}
-
-#[test]
-fn blocking_start_and_finish_record_queue_and_execution_context() {
-    let _recording = RECORDING.lock().unwrap();
-    enable_recording();
-    let runtime = Runtime::builder("blocking-lifecycle").configured_workers(2).build();
-    let origin = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
-    let executor = runtime.blocking_worker(WorkerMetadata::new(WorkerRole::Blocking));
-    let identity = TaskIdentity::from_location(std::panic::Location::caller());
-
-    let queued = runtime
-        .blocking_task(identity, || TaskProperties::new().body_size(32).origin(origin.origin()))
-        .unwrap()
-        .enqueued(5);
-    let execution = queued.started(&executor);
-    execution.finished(TaskOutcome::Panicked);
-
-    let events = runtime_events(runtime.id())
-        .into_iter()
+    let all_events = runtime_events(runtime.id());
+    let events = all_events
+        .iter()
         .filter(|event| {
-            matches!(
-                event.kind,
-                EventKind::BlockingTaskSpawned
-                    | EventKind::BlockingTaskEnqueued
-                    | EventKind::BlockingTaskStarted
-                    | EventKind::BlockingTaskPanicked
-            )
+            event
+                .runtime()
+                .is_some_and(|payload| payload.subject_id == blocking_identity.id().get())
         })
         .collect::<Vec<_>>();
     seismograph::recorder(Configuration::default());
@@ -277,86 +157,37 @@ fn blocking_start_and_finish_record_queue_and_execution_context() {
         events.iter().map(|event| event.kind).collect::<Vec<_>>(),
         [
             EventKind::BlockingTaskSpawned,
-            EventKind::BlockingTaskEnqueued,
             EventKind::BlockingTaskStarted,
             EventKind::BlockingTaskPanicked,
         ]
     );
-    let spawned = events[0].runtime().unwrap();
-    assert_eq!(
-        (
-            spawned.worker_id,
-            spawned.type_id,
-            spawned.subject_id,
-            spawned.related_id,
-            spawned.value_0,
-            spawned.value_1,
-        ),
-        (Some(origin.id()), Some(identity.descriptor()), identity.id().get(), 0, 32, 0,)
+    assert!(events.iter().all(|event| event.thread_id == events[0].thread_id));
+    assert_task_event(events[0], blocking_identity, parent.id().get(), 32, 0);
+    assert_task_event(events[1], blocking_identity, 0, 0, 32);
+    assert_task_event(
+        events[2],
+        blocking_identity,
+        0,
+        events[2].timestamp.ticks().saturating_sub(events[1].timestamp.ticks()),
+        0,
     );
-    let queued = events[1].runtime().unwrap();
-    assert_eq!(
-        (
-            queued.worker_id,
-            queued.type_id,
-            queued.subject_id,
-            queued.related_id,
-            queued.value_0,
-            queued.value_1,
-        ),
-        (Some(origin.id()), Some(identity.descriptor()), identity.id().get(), 0, 5, 0)
-    );
-    let started = events[2].runtime().unwrap();
-    assert_eq!(
-        (
-            started.worker_id,
-            started.type_id,
-            started.subject_id,
-            started.related_id,
-            started.value_1,
-        ),
-        (Some(executor.id()), Some(identity.descriptor()), identity.id().get(), 0, 32)
-    );
-    assert_eq!(events[3].runtime().unwrap().type_id, Some(identity.descriptor()));
-    let finished = events[3].runtime().unwrap();
-    assert_eq!(
-        (finished.worker_id, finished.subject_id, finished.value_1),
-        (Some(executor.id()), identity.id().get(), 0)
-    );
-}
-
-#[test]
-fn recording_policy_changes_preserve_partial_async_lifecycles() {
-    let _recording = RECORDING.lock().unwrap();
-    let runtime = Runtime::builder("async-policy-changes").build();
-    let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
-    let identity = async_task_identity();
-
-    seismograph::recorder(Configuration::default());
-    assert!(runtime.async_task(identity, || TaskProperties::new().body_size(1)).is_none());
-    let task = seismograph_runtime::asynchronous::Task::unrecorded(identity, &worker, false);
-    assert!(!worker.is_recording());
-
-    enable_recording();
-    assert!(worker.is_recording());
-    let poll = task.ready(EventTimestamp::from_ticks(1)).poll_started(&worker);
-    assert!(poll.finished(None).is_none());
-
-    let retained_identity = async_task_identity();
-    let retained = runtime
-        .async_task(retained_identity, || TaskProperties::new().body_size(2))
-        .unwrap()
-        .enqueued(0);
-    assert_eq!(retained.identity(), retained_identity);
-    let retained = retained.activated(&worker);
-    assert_eq!(retained.identity(), retained_identity);
-    let retained = retained.poll_started(&worker).finished(None).unwrap();
-    let poll = retained.ready(EventTimestamp::from_ticks(2)).poll_started(&worker);
-    assert!(poll.finished(Some(TaskOutcome::Panicked)).is_none());
-    let poll = seismograph_runtime::asynchronous::Task::unrecorded(async_task_identity(), &worker, false).poll_started(&worker);
-    assert!(poll.finished(Some(TaskOutcome::Cancelled)).is_none());
-
-    seismograph::recorder(Configuration::default());
+    assert!(!events[2].call_stack.is_empty());
+    assert!(!all_events.iter().any(|event| {
+        event.kind == EventKind::BlockingTaskCanceled
+            && event
+                .runtime()
+                .is_some_and(|payload| payload.subject_id == blocking_identity.id().get())
+    }));
+    let completed = all_events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::BlockingTaskCompleted
+                && event
+                    .runtime()
+                    .is_some_and(|payload| payload.subject_id == completed_identity.id().get())
+        })
+        .unwrap();
+    assert!(completed.call_stack.is_empty());
 }
 
 #[test]
@@ -364,182 +195,563 @@ fn recording_policy_changes_preserve_partial_blocking_lifecycles() {
     let _recording = RECORDING.lock().unwrap();
     enable_recording();
     let runtime = Runtime::builder("blocking-policy-changes").build();
-    let worker = runtime.blocking_worker(WorkerMetadata::new(WorkerRole::Blocking));
+    let take_event_kinds = |identity: TaskIdentity| {
+        let bytes = seismograph::snapshot(SnapshotOptions::new().event_buffers(EventBufferDisposition::Stop)).unwrap();
+        seismograph::snapshot::decode(bytes.as_bytes())
+            .unwrap()
+            .events
+            .events
+            .into_iter()
+            .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+            .map(|event| event.kind)
+            .collect::<Vec<_>>()
+    };
 
-    let identity = blocking_task_identity();
-    let execution = runtime
-        .blocking_task(identity, || TaskProperties::new().body_size(1))
-        .unwrap()
-        .enqueued(0);
-    seismograph::recorder(Configuration::default());
-    let execution = execution.started(&worker);
-    assert_eq!(execution.identity(), identity);
-    execution.finished(TaskOutcome::Completed);
-
-    enable_recording();
-    let queued_identity = blocking_task_identity();
-    let execution = runtime
-        .blocking_task(queued_identity, || TaskProperties::new().body_size(1))
-        .unwrap()
-        .enqueued(0);
-    assert_eq!(execution.identity(), queued_identity);
-    let execution = execution.started(&worker);
-    seismograph::recorder(Configuration::default());
-    execution.finished(TaskOutcome::Completed);
+    let queued_identity = identity();
+    let mut queued = runtime.blocking_task(queued_identity).unwrap();
+    queued.spawned(|| TaskProperties::new().body_size(1));
+    let queued_kinds = take_event_kinds(queued_identity);
+    queued.started();
+    queued.complete(TaskOutcome::Completed);
 
     enable_recording();
-    let execution = runtime
-        .blocking_task(blocking_task_identity(), || TaskProperties::new().body_size(1))
-        .unwrap()
-        .enqueued(0)
-        .started(&worker);
-    drop(execution);
+    let started_identity = identity();
+    let mut started = runtime.blocking_task(started_identity).unwrap();
+    started.spawned(|| TaskProperties::new().body_size(1));
+    started.started();
+    let started_kinds = take_event_kinds(started_identity);
+    started.complete(TaskOutcome::Completed);
 
-    let execution = runtime
-        .blocking_task(blocking_task_identity(), || TaskProperties::new().body_size(1))
-        .unwrap()
-        .enqueued(0)
-        .started(&worker);
-    execution.finished(TaskOutcome::Completed);
+    enable_recording();
+    let canceled_identity = identity();
+    let mut canceled = runtime.blocking_task(canceled_identity).unwrap();
+    canceled.spawned(|| TaskProperties::new().body_size(1));
+    canceled.started();
+    drop(canceled);
+    let canceled_kinds = take_event_kinds(canceled_identity);
 
-    seismograph::recorder(Configuration::default());
-    assert!(
-        runtime
-            .blocking_task(blocking_task_identity(), || TaskProperties::new().body_size(1))
-            .is_none()
+    enable_recording();
+    let completed_identity = identity();
+    let mut completed = runtime.blocking_task(completed_identity).unwrap();
+    completed.spawned(|| TaskProperties::new().body_size(1));
+    completed.started();
+    completed.complete(TaskOutcome::Completed);
+    let completed_kinds = take_event_kinds(completed_identity);
+
+    assert!(runtime.blocking_task(identity()).is_none());
+    assert_eq!(queued_kinds, [EventKind::BlockingTaskSpawned]);
+    assert_eq!(started_kinds, [EventKind::BlockingTaskSpawned, EventKind::BlockingTaskStarted]);
+    assert_eq!(
+        canceled_kinds,
+        [
+            EventKind::BlockingTaskSpawned,
+            EventKind::BlockingTaskStarted,
+            EventKind::BlockingTaskCanceled,
+        ]
+    );
+    assert_eq!(
+        completed_kinds,
+        [
+            EventKind::BlockingTaskSpawned,
+            EventKind::BlockingTaskStarted,
+            EventKind::BlockingTaskCompleted,
+        ]
     );
 }
 
 #[test]
-fn disabled_runtime_and_worker_context_are_inert() {
+fn dropping_an_unfinished_spawned_task_records_one_cancellation() {
     let _recording = RECORDING.lock().unwrap();
     enable_recording();
-    let runtime = Runtime::disabled("disabled-runtime");
-    let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Io).processor_index(7));
-    let identity = async_task_identity();
-    let context_calls = Cell::new(0);
+    let runtime = Runtime::builder("cancellation").build();
+    let async_identity = identity();
+    let mut task = runtime.async_task(async_identity).unwrap();
+    task.spawned(TaskProperties::default);
+    drop(task);
+    let blocking_identity = identity();
+    let mut task = runtime.blocking_task(blocking_identity).unwrap();
+    task.spawned(|| TaskProperties::new().body_size(7));
+    drop(task);
 
-    assert!(!worker.is_recording());
-    assert!(
-        runtime
-            .async_task(identity, || {
-                context_calls.set(context_calls.get() + 1);
-                TaskProperties::new().body_size(1)
-            })
-            .is_none()
-    );
-    assert!(
-        runtime
-            .blocking_task(blocking_task_identity(), || {
-                context_calls.set(context_calls.get() + 1);
-                TaskProperties::new().body_size(1)
-            })
-            .is_none()
-    );
-    assert_eq!(context_calls.get(), 0);
-    assert_eq!(worker.origin().id(), worker.id());
-    worker.parked();
-    worker.unparked();
-    let task = seismograph_runtime::asynchronous::Task::unrecorded(identity, &worker, false);
-    assert!(task.poll_started(&worker).finished(Some(TaskOutcome::Completed)).is_none());
-    assert!(runtime.capture().workers.iter().any(|captured| {
-        captured.id == worker.id() && captured.role == WorkerRole::Io && captured.processor_index == Some(7) && captured.thread_id.is_some()
-    }));
-
+    let events = runtime_events(runtime.id());
+    let cancellations = events
+        .iter()
+        .filter(|event| matches!(event.kind, EventKind::TaskCanceled | EventKind::BlockingTaskCanceled))
+        .collect::<Vec<_>>();
     seismograph::recorder(Configuration::default());
-}
 
-#[test]
-fn runtime_lifecycle_methods_and_worker_state_are_observable() {
-    let _recording = RECORDING.lock().unwrap();
-    enable_recording();
-    let runtime = Runtime::builder("explicit-lifecycle")
-        .lifecycle_backtraces(seismograph::recorder::event::BacktraceCapture::Always)
-        .build();
-    let async_worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
-    let blocking_worker = runtime.blocking_worker(WorkerMetadata::new(WorkerRole::Blocking));
-
-    assert_eq!(blocking_worker.runtime().id(), runtime.id());
-    assert_eq!(blocking_worker.origin().id(), blocking_worker.id());
-    async_worker.parked();
-    async_worker.unparked();
-    blocking_worker.parked();
-    blocking_worker.unparked();
-    runtime.stopping();
-    assert_eq!(runtime.capture().state, seismograph_runtime::snapshot::RuntimeState::Stopping);
-    runtime.stop();
-    assert_eq!(runtime.capture().state, seismograph_runtime::snapshot::RuntimeState::Stopped);
-    assert!(
-        std::panic::catch_unwind(|| {
-            let _ = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
+    assert_eq!(cancellations.len(), 2);
+    assert_task_event(cancellations[0], async_identity, 0, 0, 0);
+    assert_task_event(cancellations[1], blocking_identity, 0, 0, 0);
+    let blocking = events
+        .iter()
+        .filter(|event| {
+            event
+                .runtime()
+                .is_some_and(|payload| payload.subject_id == blocking_identity.id().get())
         })
-        .is_err()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        blocking.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        [EventKind::BlockingTaskSpawned, EventKind::BlockingTaskCanceled]
     );
-
-    seismograph::recorder(Configuration::default());
+    assert_task_event(blocking[0], blocking_identity, 0, 7, 0);
 }
 
 #[test]
-fn unrecorded_tasks_require_an_active_runtime_and_prior_poll_for_cancellation() {
+fn a_task_can_record_a_poll_without_a_spawn() {
     let _recording = RECORDING.lock().unwrap();
     enable_recording();
-    let disabled = Runtime::disabled("disabled-unrecorded");
-    let disabled_worker = disabled.async_worker(WorkerMetadata::new(WorkerRole::Core));
-    let disabled_identity = async_task_identity();
-    let disabled_task = seismograph_runtime::asynchronous::Task::unrecorded(disabled_identity, &disabled_worker, true);
-    drop(disabled_task.ready(EventTimestamp::from_ticks(1)).poll_started(&disabled_worker));
+    let runtime = Runtime::builder("late-recording").build();
+    let identity = identity();
+    let mut task = runtime.async_task(identity).unwrap();
+    task.poll_started(false);
+    task.poll_finished();
+    task.complete(TaskOutcome::Completed);
 
-    let runtime = Runtime::builder("unrecorded-cancellation").build();
-    let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
-    let fresh_identity = async_task_identity();
-    drop(seismograph_runtime::asynchronous::Task::unrecorded(fresh_identity, &worker, false));
-    let recorded_identity = async_task_identity();
-    drop(seismograph_runtime::asynchronous::Task::unrecorded(
-        recorded_identity,
-        &worker,
-        true,
-    ));
-
-    let events = runtime_events(runtime.id());
+    let kinds = runtime_events(runtime.id())
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+        .map(|event| event.kind)
+        .collect::<Vec<_>>();
     seismograph::recorder(Configuration::default());
-    assert!(!events.iter().any(|event| {
-        event.kind == EventKind::TaskCanceled
-            && event
-                .runtime()
-                .is_some_and(|payload| payload.subject_id == fresh_identity.id().get())
-    }));
-    assert!(events.iter().any(|event| {
-        event.kind == EventKind::TaskCanceled
-            && event
-                .runtime()
-                .is_some_and(|payload| payload.subject_id == recorded_identity.id().get())
-    }));
+
+    assert_eq!(
+        kinds,
+        [EventKind::TaskPollStarted, EventKind::TaskPollFinished, EventKind::TaskCompleted]
+    );
+}
+
+#[test]
+fn task_creation_returns_none_while_recording_is_off() {
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder(Configuration::default());
+    let runtime = Runtime::builder("disabled-recording").build();
+
+    assert!(runtime.async_task(identity()).is_none());
+    assert!(runtime.blocking_task(identity()).is_none());
+
+    enable_recording();
+    let disabled = Runtime::disabled("disabled-runtime");
+    assert!(!disabled.is_recording());
+    assert!(disabled.async_task(identity()).is_none());
+    assert!(disabled.blocking_task(identity()).is_none());
     assert!(runtime_events(disabled.id()).is_empty());
+    seismograph::recorder(Configuration::default());
 }
 
 #[test]
-fn dropping_created_handles_records_async_and_blocking_cancellation() {
+fn task_creation_registers_locations_and_disabled_spawn_properties_stay_lazy() {
     let _recording = RECORDING.lock().unwrap();
     enable_recording();
-    let runtime = Runtime::builder("created-handle-kind").build();
-    let async_identity = async_task_identity();
-    let blocking_identity = blocking_task_identity();
-
-    drop(runtime.async_task(async_identity, TaskProperties::default).unwrap());
-    drop(runtime.blocking_task(blocking_identity, TaskProperties::default).unwrap());
-
-    let events = runtime_events(runtime.id());
-    seismograph::recorder(Configuration::default());
-    assert!(events.iter().any(|event| {
-        event.kind == EventKind::TaskCanceled
-            && event
-                .runtime()
-                .is_some_and(|payload| payload.subject_id == async_identity.id().get())
-    }));
-    assert!(events.iter().any(|event| {
+    let runtime = Runtime::builder("task-locations").build();
+    let async_identity = identity();
+    let blocking_identity = identity();
+    let mut task = runtime.async_task(async_identity).unwrap();
+    drop(runtime.blocking_task(blocking_identity).unwrap());
+    assert!(!seismograph::recorder::current_thread_events().unwrap().into_iter().any(|event| {
         event.kind == EventKind::BlockingTaskCanceled
             && event
                 .runtime()
                 .is_some_and(|payload| payload.subject_id == blocking_identity.id().get())
     }));
+    assert_eq!(task.identity(), async_identity);
+    assert_eq!(
+        runtime
+            .capture()
+            .task_locations
+            .iter()
+            .map(|location| location.type_descriptor)
+            .collect::<Vec<_>>(),
+        [async_identity.descriptor(), blocking_identity.descriptor()]
+    );
+
+    seismograph::recorder(Configuration::default());
+    let property_calls = std::cell::Cell::new(0);
+    task.spawned(|| {
+        property_calls.set(property_calls.get() + 1);
+        TaskProperties::new().body_size(9)
+    });
+    assert_eq!(property_calls.get(), 0);
+    let disabled_blocking_identity = identity();
+    let mut blocking = runtime.blocking_task(disabled_blocking_identity).unwrap_or_else(|| {
+        enable_recording();
+        runtime.blocking_task(disabled_blocking_identity).unwrap()
+    });
+    seismograph::recorder(Configuration::default());
+    blocking.spawned(|| {
+        property_calls.set(property_calls.get() + 1);
+        TaskProperties::new().body_size(10)
+    });
+    assert_eq!(property_calls.get(), 0);
+
+    enable_recording();
+    drop(task);
+    drop(blocking);
+    let events = runtime_events(runtime.id());
+    assert!(!events.iter().any(|event| {
+        event.kind == EventKind::BlockingTaskCanceled
+            && event
+                .runtime()
+                .is_some_and(|payload| payload.subject_id == blocking_identity.id().get())
+    }));
+    let cancellation = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::TaskCanceled
+                && event
+                    .runtime()
+                    .is_some_and(|payload| payload.subject_id == async_identity.id().get())
+        })
+        .unwrap();
+    let blocking_cancellation = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::BlockingTaskCanceled
+                && event
+                    .runtime()
+                    .is_some_and(|payload| payload.subject_id == disabled_blocking_identity.id().get())
+        })
+        .unwrap();
+    seismograph::recorder(Configuration::default());
+    assert_task_event(cancellation, async_identity, 0, 0, 0);
+    assert_task_event(blocking_cancellation, disabled_blocking_identity, 0, 0, 0);
+}
+
+#[test]
+fn lifecycle_observations_accept_missing_and_repeated_boundaries() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording();
+    let runtime = Runtime::builder("partial-observations").build();
+    let identity = identity();
+    let mut task = runtime.async_task(identity).unwrap();
+
+    task.poll_finished();
+    task.poll_started(false);
+    task.poll_started(false);
+    task.poll_finished();
+    task.complete(TaskOutcome::Completed);
+
+    let kinds = runtime_events(runtime.id())
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+        .map(|event| event.kind)
+        .collect::<Vec<_>>();
+    seismograph::recorder(Configuration::default());
+
+    assert_eq!(
+        kinds,
+        [
+            EventKind::TaskPollFinished,
+            EventKind::TaskPollStarted,
+            EventKind::TaskPollStarted,
+            EventKind::TaskPollFinished,
+            EventKind::TaskCompleted,
+        ]
+    );
+}
+
+#[test]
+fn default_queue_and_ready_boundaries_preserve_zero_measurements() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording();
+    let runtime = Runtime::builder("default-boundaries").build();
+    let async_identity = identity();
+    let mut task = runtime.async_task(async_identity).unwrap();
+    task.spawned(TaskProperties::default);
+    task.ready(EventTimestamp::from_ticks(u64::MAX));
+    task.poll_finished();
+    task.poll_started(false);
+    task.complete(TaskOutcome::Cancelled);
+
+    let blocking_identity = identity();
+    let mut task = runtime.blocking_task(blocking_identity).unwrap();
+    task.started();
+    task.complete(TaskOutcome::Completed);
+
+    let events = runtime_events(runtime.id());
+    seismograph::recorder(Configuration::default());
+    let for_task = |identity: TaskIdentity| {
+        events
+            .iter()
+            .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+            .collect::<Vec<_>>()
+    };
+    let async_events = for_task(async_identity);
+    assert_eq!(
+        async_events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        [
+            EventKind::TaskSpawned,
+            EventKind::TaskReady,
+            EventKind::TaskPollFinished,
+            EventKind::TaskPollStarted,
+            EventKind::TaskCanceled,
+        ]
+    );
+    assert_task_event(async_events[0], async_identity, 0, 0, 0);
+    assert_task_event(async_events[3], async_identity, 0, 0, 0);
+
+    let blocking_events = for_task(blocking_identity);
+    assert_task_event(blocking_events[0], blocking_identity, 0, 0, 0);
+    assert_task_event(
+        blocking_events[1],
+        blocking_identity,
+        0,
+        blocking_events[1]
+            .timestamp
+            .ticks()
+            .saturating_sub(blocking_events[0].timestamp.ticks()),
+        0,
+    );
+}
+
+#[test]
+fn runtime_events_follow_the_recorder_backtrace_policy() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording_with_backtraces();
+    let runtime = Runtime::builder("async-panic").build();
+    let panicked_identity = identity();
+    let completed_identity = identity();
+
+    runtime.async_task(panicked_identity).unwrap().complete(TaskOutcome::Panicked);
+    runtime.async_task(completed_identity).unwrap().complete(TaskOutcome::Completed);
+
+    let events = runtime_events(runtime.id());
+    let event = events
+        .iter()
+        .into_iter()
+        .find(|event| {
+            event.kind == EventKind::TaskPanicked
+                && event
+                    .runtime()
+                    .is_some_and(|payload| payload.subject_id == panicked_identity.id().get())
+        })
+        .unwrap();
+    let completed = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::TaskCompleted
+                && event
+                    .runtime()
+                    .is_some_and(|payload| payload.subject_id == completed_identity.id().get())
+        })
+        .unwrap();
+    seismograph::recorder(Configuration::default());
+    assert_task_event(event, panicked_identity, 0, 0, 0);
+    assert!(!event.call_stack.is_empty());
+    assert!(completed.call_stack.is_empty());
+}
+
+#[test]
+fn runtime_thread_events_use_the_current_recorder_thread() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording();
+    let runtime = Runtime::builder("thread-events").build();
+
+    runtime.thread_started();
+    runtime.thread_parked();
+    runtime.thread_unparked();
+    runtime.thread_stopped();
+
+    let events = runtime_events(runtime.id())
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                EventKind::WorkerStarted | EventKind::WorkerParked | EventKind::WorkerUnparked | EventKind::WorkerStopped
+            )
+        })
+        .collect::<Vec<_>>();
+    seismograph::recorder(Configuration::default());
+
+    assert_eq!(
+        events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        [
+            EventKind::WorkerStarted,
+            EventKind::WorkerParked,
+            EventKind::WorkerUnparked,
+            EventKind::WorkerStopped,
+        ]
+    );
+    assert!(events.iter().all(|event| event.thread_id == events[0].thread_id));
+    assert!(events.iter().all(|event| {
+        event.runtime().is_some_and(|payload| {
+            payload.type_id.is_none() && payload.subject_id == 0 && payload.related_id == 0 && payload.value_0 == 0 && payload.value_1 == 0
+        })
+    }));
+}
+
+#[test]
+fn runtime_stopping_and_stop_are_idempotent_and_record_exact_events() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording();
+    let runtime = Runtime::builder("runtime-lifecycle").build();
+
+    runtime.stopping();
+    runtime.stopping();
+    let stopping = runtime.capture();
+    assert_eq!(stopping.state, seismograph_runtime::snapshot::RuntimeState::Stopping);
+    assert_eq!(stopping.retired_at, None);
+    runtime.stop();
+    runtime.stop();
+    let stopped = runtime.capture();
+    assert_eq!(stopped.state, seismograph_runtime::snapshot::RuntimeState::Stopped);
+    assert!(stopped.retired_at.is_some());
+
+    let events = runtime_events(runtime.id())
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                EventKind::RuntimeCreated | EventKind::RuntimeStopping | EventKind::RuntimeStopped
+            )
+        })
+        .collect::<Vec<_>>();
+    seismograph::recorder(Configuration::default());
+
+    assert_eq!(
+        events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        [EventKind::RuntimeCreated, EventKind::RuntimeStopping, EventKind::RuntimeStopped]
+    );
+    assert!(events.iter().all(|event| {
+        event.runtime().is_some_and(|payload| {
+            payload.type_id.is_none() && payload.subject_id == 0 && payload.related_id == 0 && payload.value_0 == 0 && payload.value_1 == 0
+        })
+    }));
+}
+
+#[test]
+fn task_handles_skip_events_after_recording_turns_off() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording();
+    let runtime = Runtime::builder("disabled-mid-task").build();
+    let async_id = identity();
+    let blocking_id = identity();
+    let mut async_task = runtime.async_task(async_id).unwrap();
+    let mut blocking_task = runtime.blocking_task(blocking_id).unwrap();
+
+    seismograph::recorder(Configuration::default());
+    seismograph::recorder::clear_buffers().unwrap();
+
+    async_task.poll_started(true);
+    async_task.poll_finished();
+    async_task.complete(TaskOutcome::Completed);
+
+    blocking_task.started();
+    blocking_task.complete(TaskOutcome::Completed);
+
+    assert!(runtime_events(runtime.id()).is_empty());
+}
+
+#[test]
+fn disabled_transitions_do_not_retain_timestamps_after_recording_resumes() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording();
+    let runtime = Runtime::builder("disabled-timestamp-guards").build();
+    let blocking_id = identity();
+    let async_id = identity();
+    let mut blocking_task = runtime.blocking_task(blocking_id).unwrap();
+    let mut async_task = runtime.async_task(async_id).unwrap();
+
+    seismograph::recorder(Configuration::default());
+    seismograph::recorder::clear_buffers().unwrap();
+
+    blocking_task.started();
+    async_task.poll_finished();
+    let disabled_at = EventTimestamp::now();
+    while EventTimestamp::now() <= disabled_at {
+        std::thread::yield_now();
+    }
+
+    enable_recording();
+    let resumed_at = EventTimestamp::now();
+    blocking_task.complete(TaskOutcome::Completed);
+    async_task.complete(TaskOutcome::Completed);
+
+    let events = runtime_events(runtime.id());
+    seismograph::recorder(Configuration::default());
+
+    let blocking_completed = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::BlockingTaskCompleted
+                && event.runtime().is_some_and(|payload| payload.subject_id == blocking_id.id().get())
+        })
+        .unwrap();
+    assert_task_event(blocking_completed, blocking_id, 0, 0, 0);
+
+    let async_completed = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::TaskCompleted && event.runtime().is_some_and(|payload| payload.subject_id == async_id.id().get())
+        })
+        .unwrap();
+    assert!(async_completed.timestamp >= resumed_at);
+}
+
+#[test]
+fn unrecorded_poll_finish_clears_previous_poll_finish_timestamp() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording();
+    let runtime = Runtime::builder("stale-poll-finish").build();
+    let async_id = identity();
+    let mut task = runtime.async_task(async_id).unwrap();
+
+    task.poll_started(true);
+    task.poll_finished();
+    let first_poll_finished_at = EventTimestamp::now();
+
+    seismograph::recorder(Configuration::default());
+    task.poll_finished();
+    while EventTimestamp::now() <= first_poll_finished_at {
+        std::thread::yield_now();
+    }
+
+    enable_recording();
+    let resumed_at = EventTimestamp::now();
+    task.complete(TaskOutcome::Completed);
+
+    let events = runtime_events(runtime.id());
+    seismograph::recorder(Configuration::default());
+
+    let completed = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::TaskCompleted && event.runtime().is_some_and(|payload| payload.subject_id == async_id.id().get())
+        })
+        .unwrap();
+    assert!(completed.timestamp >= resumed_at);
+}
+
+#[test]
+fn runtime_snapshot_constructors_configure_all_fields() {
+    let runtime_id = seismograph::recorder::runtime::RuntimeId::from_raw(5).unwrap();
+    let descriptor = seismograph::recorder::runtime::TypeDescriptorId::from_raw(9).unwrap();
+    let location = seismograph_runtime::snapshot::TaskLocation::new(descriptor, "src/app.rs", 12, 3);
+    let runtime = seismograph_runtime::snapshot::Runtime::new(runtime_id, "api")
+        .lifecycle_backtraces(seismograph::recorder::event::BacktraceCapture::Never)
+        .state(seismograph_runtime::snapshot::RuntimeState::Stopped)
+        .created_at(EventTimestamp::from_ticks(10))
+        .retired_at(EventTimestamp::from_ticks(20))
+        .task_locations(vec![location.clone()]);
+    let snapshot = seismograph_runtime::snapshot::Snapshot::new()
+        .runtimes(vec![runtime])
+        .task_locations(vec![location.clone()]);
+
+    assert_eq!(snapshot.runtimes.len(), 1);
+    assert_eq!(snapshot.runtimes[0].id, runtime_id);
+    assert_eq!(snapshot.runtimes[0].name, "api");
+    assert_eq!(
+        snapshot.runtimes[0].lifecycle_backtraces,
+        seismograph::recorder::event::BacktraceCapture::Never
+    );
+    assert_eq!(snapshot.runtimes[0].state, seismograph_runtime::snapshot::RuntimeState::Stopped);
+    assert_eq!(snapshot.runtimes[0].created_at, EventTimestamp::from_ticks(10));
+    assert_eq!(snapshot.runtimes[0].retired_at, Some(EventTimestamp::from_ticks(20)));
+    assert_eq!(snapshot.runtimes[0].task_locations.len(), 1);
+    assert_eq!(snapshot.runtimes[0].task_locations[0].type_descriptor, descriptor);
+    assert_eq!(snapshot.runtimes[0].task_locations[0].file, "src/app.rs");
+    assert_eq!(snapshot.runtimes[0].task_locations[0].line, 12);
+    assert_eq!(snapshot.runtimes[0].task_locations[0].column, 3);
+    assert_eq!(snapshot.task_locations, vec![location]);
 }

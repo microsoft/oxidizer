@@ -5334,8 +5334,11 @@ version = "0.6.0"
 dependencies = [
  "backtrace",
  "derive_more",
+ "insta",
  "libc",
  "seismograph_protocol",
+ "serde",
+ "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
 ]

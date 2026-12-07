@@ -5,9 +5,9 @@ expression: buffer_text(&terminal)
 180x8
 Runtime: runtime #1 (#1) | Async workers | Blocking workers
 ┌ Async Workers · 1-25 of 30 · 0 live tasks ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│Worker ID▲ State     Types  Tasks    Polls   Parks   Unparks  Median poll     Max poll    Avg sched    Max sched                                                                  │
-│#22        Running       0      0        0       0         0            -            -            -            -                                                                  │
-│#23        Running       0      0        0       0         0            -            -            -            -                                                                  │
-│#24        Running       0      0        0       0         0            -            -            -            -                                                                  │
-│#25        Running       0      0        0       0         0            -            -            -            -                                                                  │
+│Thread▲            State     Types  Tasks    Polls   Parks   Unparks  Median poll     Max poll    Avg delay    Max delay                                                          │
+│#22                Running       0      0        0       0         0            -            -            -            -                                                          │
+│#23                Running       0      0        0       0         0            -            -            -            -                                                          │
+│#24                Running       0      0        0       0         0            -            -            -            -                                                          │
+│#25                Running       0      0        0       0         0            -            -            -            -                                                          │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

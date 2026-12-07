@@ -233,8 +233,8 @@ async fn main() -> Result<(), MediaTypeError> {
         .route_resolver(BookRoute::resolver())
         .route_parameter_data_classes([("book", PUBLIC)])
         .request_header_data_classes([(REQUEST_ID, PUBLIC)])
-        .request_body_media_types(["application/json"])?
-        .response_body_media_types(["application/json"])?;
+        .log_request_bodies(["application/json"], PUBLIC)?
+        .log_response_bodies(["application/json"], PUBLIC)?;
     let service = Arc::new((telemetry, handler).into_service());
 
     // hyper serves each connection, and takes HTTP/1.1 and HTTP/2 on the same port.

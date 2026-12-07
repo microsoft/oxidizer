@@ -31,10 +31,10 @@ pub(in crate::commands::monitor) fn draw_async_statistics(
         return;
     };
     let lines = vec![
-        statistics_heading("Identity"),
+        statistics_heading("Location"),
         Line::from(format!(
-            "Spawned at: {}",
-            task_type_location(group.spawned_at.as_deref(), group.type_descriptor_id)
+            "  {}",
+            task_type_location(group.location.as_deref(), group.type_descriptor_id)
         )),
         statistics_heading("Outcomes"),
         Line::from(format!("Succeeded: {}", format_count(group.outcomes.completed))),
@@ -46,7 +46,7 @@ pub(in crate::commands::monitor) fn draw_async_statistics(
         frame,
         chart,
         ("Poll duration", &group.poll_samples),
-        ("Scheduling delay", &group.ready_samples),
+        ("Poll delay", &group.ready_samples),
     );
 }
 
@@ -64,13 +64,13 @@ pub(in crate::commands::monitor) fn draw_blocking_statistics(
     };
     let (label, samples) = match histogram_kind {
         GroupHistogram::Primary => ("Execution duration", group.execution_samples.as_slice()),
-        GroupHistogram::Secondary => ("Queue wait", group.queue_samples.as_slice()),
+        GroupHistogram::Secondary => ("Queue time", group.queue_samples.as_slice()),
     };
     let mut lines = vec![
-        statistics_heading("Identity"),
+        statistics_heading("Location"),
         Line::from(format!(
-            "Spawned at: {}",
-            task_type_location(group.spawned_at.as_deref(), group.type_descriptor_id)
+            "  {}",
+            task_type_location(group.location.as_deref(), group.type_descriptor_id)
         )),
         statistics_heading("Outcomes"),
         Line::from(format!("Succeeded: {}", format_count(group.outcomes.completed))),
@@ -81,7 +81,7 @@ pub(in crate::commands::monitor) fn draw_blocking_statistics(
         Line::from(format!("Runs: {}", format_count(group.executions))),
     ];
     lines.extend(sample_details("Execution", &group.execution_samples));
-    lines.extend(sample_details("Queue wait", &group.queue_samples));
+    lines.extend(sample_details("Queue time", &group.queue_samples));
     let chart = draw_summary(frame, area, lines, " Task Type Details ".into(), focused, scroll);
     draw_histogram(frame, chart, label, samples);
 }
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn async_group_details_render_completed_samples_and_location_fallbacks() {
         let mut group = AsynchronousTaskGroupSummary {
-            spawned_at: Some("src/tasks.rs:42:5".into()),
+            location: Some("src/tasks.rs:42:5".into()),
             type_descriptor_id: Some(8),
             outcomes: super::super::super::runtime::TaskOutcomeSummary {
                 tasks: 10,
@@ -298,18 +298,33 @@ mod tests {
             .unwrap();
         insta::assert_snapshot!("async_group_completed_samples", buffer_text(&terminal));
 
-        group.spawned_at = None;
+        group.location = None;
         group.type_descriptor_id = None;
         terminal
             .draw(|frame| draw_async_statistics(frame, frame.area(), Some(&group), true, 0))
             .unwrap();
         insta::assert_snapshot!("async_group_location_not_retained", buffer_text(&terminal));
+
+        group.location = Some("src/a/long/spawn/location/that/needs/several/lines/tasks.rs:42:5".into());
+        let mut compact = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        compact
+            .draw(|frame| draw_async_statistics(frame, frame.area(), Some(&group), true, 0))
+            .unwrap();
+        let unscrolled = buffer_text(&compact);
+        compact
+            .draw(|frame| draw_async_statistics(frame, frame.area(), Some(&group), true, usize::MAX))
+            .unwrap();
+        let scrolled = buffer_text(&compact);
+        assert_ne!(unscrolled, scrolled);
+        assert!(unscrolled.contains(" line 1/"));
+        assert!(!scrolled.contains(" line 1/"));
+        assert!(scrolled.contains("Panicked"));
     }
 
     #[test]
     fn runtime_details_wrap_locations_and_scroll_to_missing_samples() {
-        let group = BlockingTaskGroupSummary {
-            spawned_at: Some("src/a/long/spawn/location/that/needs/several/lines/tasks.rs:42:5".into()),
+        let mut group = BlockingTaskGroupSummary {
+            location: Some("src/a/long/spawn/location/that/needs/several/lines/tasks.rs:42:5".into()),
             execution_samples: vec![0],
             ..Default::default()
         };
@@ -320,5 +335,11 @@ mod tests {
                 .unwrap();
             insta::assert_snapshot!(name, buffer_text(&terminal));
         }
+
+        group.queue_samples = vec![5];
+        let mut wide = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        wide.draw(|frame| draw_blocking_statistics(frame, frame.area(), Some(&group), GroupHistogram::Secondary, true, 0))
+            .unwrap();
+        insta::assert_snapshot!("blocking_group_queue_histogram", buffer_text(&wide));
     }
 }

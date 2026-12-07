@@ -23,12 +23,13 @@ impl FilterIndex {
         if decoded.symbols.is_empty() {
             decoded.symbols = addresses
                 .iter()
-                .map(|lookup| seismograph::snapshot::Symbol {
-                    address: Address::new(lookup.address),
-                    name: lookup.symbol.clone(),
-                    filename: lookup.filename.clone(),
-                    line: lookup.line,
-                    column: lookup.column,
+                .map(|lookup| {
+                    let mut value = seismograph::snapshot::Symbol::new(Address::new(lookup.address));
+                    value.name = lookup.symbol.clone();
+                    value.filename = lookup.filename.clone();
+                    value.line = lookup.line;
+                    value.column = lookup.column;
+                    value
                 })
                 .collect();
         }
@@ -147,14 +148,7 @@ impl FilterIndex {
                 if stacks {
                     event.restore(&self.test.stacks)
                 } else {
-                    Event {
-                        thread_id: event.thread_id,
-                        sequence: event.sequence,
-                        timestamp: event.timestamp,
-                        kind: event.kind,
-                        payload: event.payload,
-                        call_stack: Vec::new(),
-                    }
+                    Event::new(event.thread_id, event.sequence, event.kind, event.payload).timestamp(event.timestamp)
                 }
             })
             .collect();

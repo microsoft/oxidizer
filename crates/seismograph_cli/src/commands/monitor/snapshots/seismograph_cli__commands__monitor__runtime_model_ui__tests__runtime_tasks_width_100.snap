@@ -4,12 +4,12 @@ expression: buffer_text(&terminal)
 ---
 100x10
 ┌ Tasks · 1-25 of 30 ──────────────────────────────────────────────────────────────────────────────┐
-│Task▲                 State       Spawn                        Ops        Polls     Max poll      │
-│#1                    Waiting     not retained                   0            1          1ns      │
-│#2                    Waiting     not retained                   0            1          1ns      │
-│#3                    Waiting     not retained                   0            1          1ns      │
-│#4                    Waiting     not retained                   0            1          1ns      │
-│#5                    Waiting     not retained                   0            1          1ns      │
-│#6                    Waiting     not retained                   0            1          1ns      │
-│#7                    Waiting     not retained                   0            1          1ns      │
+│Task▲                 State           Ops        Polls     Max poll                               │
+│#1                    Waiting           0            1          1ns                               │
+│#2                    Waiting           0            1          1ns                               │
+│#3                    Waiting           0            1          1ns                               │
+│#4                    Waiting           0            1          1ns                               │
+│#5                    Waiting           0            1          1ns                               │
+│#6                    Waiting           0            1          1ns                               │
+│#7                    Waiting           0            1          1ns                               │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
