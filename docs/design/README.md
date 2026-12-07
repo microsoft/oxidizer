@@ -48,20 +48,22 @@ The timeout covers each `cargo run` invocation, including any package-specific
 rebuild or Cargo lock wait. It is not a runtime-only limit.
 The PR workflow also uses the unmodified Anvil template.
 
-The scheduled runtime-analysis group retains one repository override.
+The scheduled runtime-analysis group retains two linked repository overrides.
 It sets `cfg(anvil_miri_exhaustive)` for all four Miri profiles.
 This preserves exhaustive scheduled probes while PR Miri uses reduced inputs.
 Anvil 0.29.6 cannot express this setting through repository configuration.
 The wrapper in `.anvil/groups.just` delegates to the generated group helper.
+The dispatch in `.anvil/github/actions/run-group/action.yml` calls this public
+wrapper for scheduled runtime analysis instead of bypassing it.
+Other scheduled groups keep the generated private dispatch.
 The `http_headers_simd` build script declares this flag for lint checks.
 The declaration remains active when CI overrides `RUSTFLAGS`.
-Remove the override when Anvil supports this setting.
+Remove both overrides when Anvil supports this setting.
 
 Anvil does not install `cargo-semver-checks`.
 The repository release planner still requires this tool to classify API changes.
 The repository owns its version pin in `just setup-release-tools`.
 This recipe uses Anvil's tool installation helper.
-The PR fast tier no longer posts API compatibility advisory comments.
 
 ## Verification behavior
 

@@ -58,9 +58,9 @@ runs:
         # best-effort reporter can consume both outputs.
         log="$RUNNER_TEMP/anvil-$ANVIL_GROUP.log"
         recipe="anvil-$ANVIL_GROUP"
-        if [[ "$ANVIL_GROUP" == scheduled-* ]]; then
+        if [[ "$ANVIL_GROUP" == scheduled-* && "$ANVIL_GROUP" != scheduled-runtime-analysis ]]; then
           # Scheduled CI already sets ANVIL_IMPACT=off before Just starts, so
-          # invoke the private fan-out directly instead of nesting Just.
+          # invoke the private fan-out unless the repository wrapper sets Miri flags.
           recipe="_anvil-$ANVIL_GROUP"
         fi
         set +e
