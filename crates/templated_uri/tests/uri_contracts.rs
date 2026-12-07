@@ -3,8 +3,13 @@
 
 //! URI joining, redaction, and validation contracts.
 
-use data_privacy::{DataClass, RedactedDebug, RedactedDisplay, RedactedToString, Redactor};
-use templated_uri::{BasePath, BaseUri, EscapedString, Origin, PathAndQuery, Uri, templated};
+use std::fmt::{self, Formatter};
+
+use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
+use data_privacy::{DataClass, RedactedDebug, RedactedDisplay, RedactedToString, Redactor, Sensitive};
+use templated_uri::{BasePath, BaseUri, EscapedString, Origin, PathAndQuery, PathAndQueryTemplate, Uri, UriError, templated};
+
+const SECRET: DataClass = DataClass::new("test", "secret");
 
 #[test]
 fn owned_base_path_rejects_malformed_http_input() {
@@ -53,6 +58,116 @@ fn redacted_relative_and_based_paths() {
     let based = relative.with_base(BaseUri::from_static("https://example.com/api/"));
     assert_eq!(based.to_redacted_string(&redactor), "https://example.com/api/users");
     assert_eq!(based.to_string().declassify_ref(), "https://example.com/api/users");
+}
+
+#[test]
+fn redacted_base_uri_leaves_out_user_name_and_password() {
+    assert_eq!(
+        [
+            BaseUri::from_static("https://user:secret@example.com:8443/api/").to_redacted_string(&PassThrough),
+            BaseUri::from_static("https://user@name:secret@example.com/").to_redacted_string(&PassThrough),
+            Uri::from_static("https://user:secret@example.com/books/1").to_redacted_string(&PassThrough),
+        ],
+        [
+            "https://example.com:8443/api/",
+            "https://example.com/",
+            "https://example.com/books/1"
+        ]
+    );
+}
+
+/// The path of one book of one tenant. The tenant has the data class [`SECRET`].
+#[templated(template = "/{tenant}/books/{book}")]
+struct TenantBookPath {
+    tenant: Sensitive<EscapedString>,
+    #[unredacted]
+    book: EscapedString,
+}
+
+/// The path of one review of one book.
+#[templated(template = "/books/{book}/reviews/{review}", unredacted)]
+struct ReviewPath {
+    book: EscapedString,
+    review: EscapedString,
+}
+
+#[test]
+fn redacted_uri_drops_only_the_slashes_that_the_request_drops() {
+    // The request joins the path to the base path without the slashes before the first character of the path that is
+    // not a slash. So the redacted URI keeps the slash after an erased tenant, and drops the slash after an empty tenant.
+    let tenant_book = |tenant| {
+        Uri::from(TenantBookPath {
+            tenant: Sensitive::new(EscapedString::from_static(tenant), SECRET),
+            book: EscapedString::from_static("1"),
+        })
+        .with_base(BaseUri::from_static("https://example.com"))
+    };
+    let review = Uri::from(ReviewPath {
+        book: EscapedString::from_static("1"),
+        review: EscapedString::from_static("42"),
+    })
+    .with_base(BaseUri::from_static("https://example.com/api/"));
+    let erase = SimpleRedactor::with_mode(SimpleRedactorMode::Erase);
+
+    assert_eq!(
+        [
+            tenant_book("acme").to_redacted_string(&PassThrough),
+            tenant_book("acme").to_redacted_string(&erase),
+            tenant_book("").to_redacted_string(&erase),
+            review.to_redacted_string(&PassThrough),
+        ],
+        [
+            "https://example.com/acme/books/1",
+            "https://example.com//books/1",
+            "https://example.com/books/1",
+            "https://example.com/api/books/1/reviews/42",
+        ]
+    );
+}
+
+/// A hand-written path of book `1`, written as `/books/{book}` if the redactor redacts [`SECRET`].
+#[derive(Debug)]
+struct ManualBookPath;
+
+impl RedactedDisplay for ManualBookPath {
+    fn fmt(&self, redactor: &dyn Redactor, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(if redactor.redacts(&SECRET) { "/books/{book}" } else { "/books/1" })
+    }
+}
+
+impl PathAndQueryTemplate for ManualBookPath {
+    fn render(&self) -> String {
+        String::from("/books/1")
+    }
+
+    fn to_path_and_query(&self) -> Result<http::uri::PathAndQuery, UriError> {
+        Ok(http::uri::PathAndQuery::from_static("/books/1"))
+    }
+
+    fn template(&self) -> &'static str {
+        "/books/{book}"
+    }
+
+    fn format_template(&self) -> &'static str {
+        "/books/{book}"
+    }
+
+    fn label(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+#[test]
+fn path_of_redacted_uri_asks_the_redactor_whether_it_redacts() {
+    let uri = Uri::from(PathAndQuery::from_template(ManualBookPath)).with_base(BaseUri::from_static("https://example.com"));
+
+    assert_eq!(
+        [
+            uri.to_redacted_string(&PassThrough),
+            uri.to_redacted_string(&SimpleRedactor::with_mode(SimpleRedactorMode::Erase)),
+        ],
+        ["https://example.com/books/1", "https://example.com/books/{book}"]
+    );
 }
 
 #[test]

@@ -89,7 +89,7 @@ Each event has the [attributes](#metric-httpserverrequestduration) of the metric
 |`http.request.header.<name>`|string|The value of a [configured request header][__link12], redacted according to its data class. The values of repeated header lines are joined with `, `, and bytes that are not valid UTF-8 become `�`.|`0f3a9c`|If the request has the header.|
 |`http.response.header.<name>`|string|The value of a [configured response header][__link13], as for a request header.|`120`|If the response has the header.|
 |`http.request.body.content`|string|The start of the request body, up to the [size limit][__link14], as text, redacted according to the [data class of the request bodies][__link15]. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. It holds only the bytes that the handler read, unless the body is in memory. See [Bodies](#bodies).|`{"stars":5}`|If the [media types of the request bodies][__link16] cover the `Content-Type` of the request.|
-|`http.response.body.content`|string|The start of the response body, up to the [size limit][__link17], as text, redacted according to the [data class of the response bodies][__link18]. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. Empty for a response without content. See [Bodies](#bodies).|`{"book":"1"}`|If the [media types of the response bodies][__link19] cover the `Content-Type` of the response.|
+|`http.response.body.content`|string|The start of the response body, up to the [size limit][__link17], as text, redacted according to the [data class of the response bodies][__link18]. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. For a response without content, the text is empty before redaction. See [Bodies](#bodies).|`{"book":"1"}`|If the [media types of the response bodies][__link19] cover the `Content-Type` of the response.|
 
 The middleware does not redact `exception.message`, so the logs can contain personal data from
 the message of an error.
@@ -356,7 +356,7 @@ let response = async { service.execute(request).await }
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/http_telemetry">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb8v8eHcu_UDEbxDhc5wCBoUQb8DsPTz1PW34bWxivuyljDSJhZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbDMm3a1bzGGAbe2k-rJBglmcbCvktfqGYrc8bL3HJBipsaclhZIeCaGJ5dGVzYnVmZjAuMTUuMINpaHR0cC1ib2R5ZTEuMS4waWh0dHBfYm9keYJvaHR0cF9leHRlbnNpb25zZjAuMTYuMIJuaHR0cF90ZWxlbWV0cnllMC4yLjCCZ2xheWVyZWRmMC4zLjEwgmhvYnNlcnZlZGYwLjMxLjCCbXRlbXBsYXRlZF91cmllMC43LjI
  [__link0]: https://crates.io/crates/observed/0.31.0
  [__link1]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=Telemetry
  [__link10]: https://docs.rs/http_telemetry/0.2.0/http_telemetry/?search=TelemetryLayer::route_parameter_data_classes
