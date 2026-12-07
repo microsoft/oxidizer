@@ -547,9 +547,9 @@ fn client_complete_severity_but_not_fields_depends_on_status() {
             .dimension("region", "west")
             .request_header_data_classes([(REQUEST_ID, PUBLIC)])
             .response_header_data_classes([(RETRY_AFTER, PUBLIC)])
-            .request_body_media_types(["application/json"])
+            .log_request_bodies(["application/json"], PUBLIC)
             .unwrap()
-            .response_body_media_types(["application/json"])
+            .log_response_bodies(["application/json"], PUBLIC)
             .unwrap()
             .layer(Echoing(StatusCode::from_u16(code).unwrap()));
         let mut request = common::with_headers(HeaderValue::from_static("120")).map(|_| common::in_memory(b"{}"));

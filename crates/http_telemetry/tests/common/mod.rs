@@ -292,6 +292,27 @@ pub(crate) fn capture_sink() -> (Sink, Capture) {
     (sink_with(&capture), capture)
 }
 
+/// A sink whose three processors capture the complete events of both sides. The first prints each value, the second
+/// erases it, and the third tags it with its data class.
+pub(crate) fn printing_erasing_and_tagging_sink() -> (Sink, [Capture; 3]) {
+    let interested = |name: &str| name == COMPLETE || name == CLIENT_COMPLETE;
+    let captures = [
+        Capture::new(interested),
+        Capture::with_engine(interested, RedactionEngine::default()),
+        Capture::with_engine(interested, tagging_engine()),
+    ];
+    let sink = Sink::builder(SinkId::new("three"))
+        .clock(SimpleClock::new_frozen())
+        .processors(
+            captures
+                .iter()
+                .map(|capture| Arc::new(capture.clone()) as Arc<dyn EventProcessor>)
+                .collect(),
+        )
+        .build();
+    (sink, captures)
+}
+
 /// Reads each field that `reads` accepts and every enrichment of each event whose name `interested`
 /// accepts, and keeps nothing. Thus the measurements do not include the work of keeping the events.
 pub(crate) struct ReadAll {

@@ -38,7 +38,9 @@ pub struct Server {
     pub(crate) response_header_data_classes: HeaderMap<DataClass>,
     pub(crate) response_header_fields: Option<Arc<[HeaderField]>>,
     pub(crate) request_body_media_types: MediaTypes,
+    pub(crate) request_body_data_class: Option<DataClass>,
     pub(crate) response_body_media_types: MediaTypes,
+    pub(crate) response_body_data_class: Option<DataClass>,
     pub(crate) body_size_limit: usize,
     pub(crate) log_exception_messages: bool,
 }
@@ -66,7 +68,9 @@ impl Telemetry<()> {
                 response_header_data_classes: HeaderMap::default(),
                 response_header_fields: None,
                 request_body_media_types: MediaTypes::default(),
+                request_body_data_class: None,
                 response_body_media_types: MediaTypes::default(),
+                response_body_data_class: None,
                 body_size_limit: DEFAULT_BODY_SIZE_LIMIT,
                 log_exception_messages: false,
             },
@@ -146,29 +150,43 @@ impl TelemetryLayer<Server> {
         self
     }
 
-    /// Sets the media types of the request bodies to log, such as `application/json`.
+    /// Sets the media types of the request bodies to log, such as `application/json`, and the data class of these
+    /// bodies for redaction.
     ///
-    /// If the list is not empty, the middleware also logs all `text/*`, `application/*+json` and `application/*+xml`
-    /// bodies. [Bodies](crate#bodies) tells which `Content-Type` values the types cover.
+    /// By default, no request body is logged. If the list is not empty, the middleware also logs all `text/*`,
+    /// `application/*+json` and `application/*+xml` bodies. [Bodies](crate#bodies) tells which `Content-Type` values the
+    /// types cover.
     ///
     /// # Errors
     ///
     /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
-    pub fn request_body_media_types(mut self, types: impl IntoIterator<Item = &'static str>) -> std::result::Result<Self, MediaTypeError> {
-        self.role.request_body_media_types = MediaTypes::parse(types)?;
+    pub fn log_request_bodies(
+        mut self,
+        media_types: impl IntoIterator<Item = &'static str>,
+        data_class: impl IntoDataClass,
+    ) -> std::result::Result<Self, MediaTypeError> {
+        self.role.request_body_media_types = MediaTypes::parse(media_types)?;
+        self.role.request_body_data_class = Some(data_class.into_data_class());
         Ok(self)
     }
 
-    /// Sets the media types of the response bodies to log, such as `application/json`.
+    /// Sets the media types of the response bodies to log, such as `application/json`, and the data class of these
+    /// bodies for redaction.
     ///
-    /// If the list is not empty, the middleware also logs all `text/*`, `application/*+json` and `application/*+xml`
-    /// bodies. [Bodies](crate#bodies) tells which `Content-Type` values the types cover.
+    /// By default, no response body is logged. If the list is not empty, the middleware also logs all `text/*`,
+    /// `application/*+json` and `application/*+xml` bodies. [Bodies](crate#bodies) tells which `Content-Type` values the
+    /// types cover.
     ///
     /// # Errors
     ///
     /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
-    pub fn response_body_media_types(mut self, types: impl IntoIterator<Item = &'static str>) -> std::result::Result<Self, MediaTypeError> {
-        self.role.response_body_media_types = MediaTypes::parse(types)?;
+    pub fn log_response_bodies(
+        mut self,
+        media_types: impl IntoIterator<Item = &'static str>,
+        data_class: impl IntoDataClass,
+    ) -> std::result::Result<Self, MediaTypeError> {
+        self.role.response_body_media_types = MediaTypes::parse(media_types)?;
+        self.role.response_body_data_class = Some(data_class.into_data_class());
         Ok(self)
     }
 
@@ -201,7 +219,7 @@ impl<S> Layer<S> for TelemetryLayer<Server> {
             inner,
             sink: self.sink.clone(),
             clock: self.clock.clone(),
-            role: Role::Server(self.role.clone()),
+            role: Role::Server(Arc::new(self.role.clone())),
         }
     }
 }

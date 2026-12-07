@@ -152,7 +152,7 @@ fn echoing_stack() -> Telemetry<Echoing> {
 /// in several frames.
 fn response_logging_stack() -> Telemetry<Echoing> {
     let stack = Telemetry::client(reading_sink(2))
-        .response_body_media_types(["application/json"])
+        .log_response_bodies(["application/json"], PUBLIC)
         .expect("application/json is a media type")
         .layer(Echoing(StatusCode::OK));
     read_to_end(&stack, json(in_memory(b"{}")));
@@ -172,7 +172,7 @@ fn sending_stack() -> Telemetry<Sending> {
 /// read every field, in front of [`Sending`]. The stack already got one request.
 fn request_logging_stack() -> Telemetry<Sending> {
     let stack = Telemetry::client(reading_sink(2))
-        .request_body_media_types(["application/json"])
+        .log_request_bodies(["application/json"], PUBLIC)
         .expect("application/json is a media type")
         .layer(Sending(HttpBodyBuilder::new_fake()));
     drop(send(&stack, post("application/json", streamed_bytes(1024))));

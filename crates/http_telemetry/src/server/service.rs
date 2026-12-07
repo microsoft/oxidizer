@@ -4,6 +4,7 @@
 //! The request path of the server middleware.
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::Arc;
 
 use futures::FutureExt;
 use futures::future::Either;
@@ -24,7 +25,7 @@ use crate::shared::{OTHER, known_scheme};
 
 impl<T: RequestHandler> Telemetry<T> {
     /// The [`execute`](layered::Service::execute) of a server middleware.
-    pub(crate) fn execute_server(&self, server: &Server, mut input: HttpRequest) -> impl Future<Output = Result<HttpResponse>> + Send {
+    pub(crate) fn execute_server(&self, server: &Arc<Server>, mut input: HttpRequest) -> impl Future<Output = Result<HttpResponse>> + Send {
         if server.excluded_paths.contains(input.uri().path()) {
             return Either::Left(self.inner.execute(input));
         }
@@ -47,6 +48,7 @@ impl<T: RequestHandler> Telemetry<T> {
         let mut guard = TelemetryDropGuard::new(
             ServerRequest {
                 sink: self.sink.clone(),
+                server: Arc::clone(server),
                 method: input.method().clone(),
                 version: input.version(),
                 scheme,
@@ -55,7 +57,6 @@ impl<T: RequestHandler> Telemetry<T> {
                     None => input.headers().get(HOST).cloned().map(UriAuthority::Host),
                 },
                 path_and_query: input.uri().path_and_query().cloned(),
-                route_fields: server.route_fields.clone(),
                 headers: RequestAndResponseHeaders::new(
                     server.request_header_fields.as_ref(),
                     server.response_header_fields.as_ref(),
@@ -63,7 +64,6 @@ impl<T: RequestHandler> Telemetry<T> {
                 ),
                 request_body_buffer: RequestBodyBuffer::NotLogged,
                 response_body_buffer: None,
-                log_exception_messages: server.log_exception_messages,
             },
             &self.sink,
             &self.clock,

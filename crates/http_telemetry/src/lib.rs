@@ -85,8 +85,8 @@
 //! | `exception.message` | string | The message of the error that the handler or the response body returned. | `the review has no text` | If the handler or the response body returned an error, and the layer was built with [`log_exception_messages(true)`](TelemetryLayer). |
 //! | `http.request.header.<name>` | string | The value of a [configured request header](TelemetryLayer), redacted according to its data class. The values of repeated header lines are joined with `, `, and bytes that are not valid UTF-8 become `�`. | `0f3a9c` | If the request has the header. |
 //! | `http.response.header.<name>` | string | The value of a [configured response header](TelemetryLayer), as for a request header. | `120` | If the response has the header. |
-//! | `http.request.body.content` | string | The start of the request body, up to the [size limit](TelemetryLayer), as text. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. It holds only the bytes that the handler read, unless the body is in memory. See [Bodies](#bodies). | `{"stars":5}` | If the [request body media types](TelemetryLayer) cover the `Content-Type` of the request. |
-//! | `http.response.body.content` | string | The start of the response body, up to the [size limit](TelemetryLayer), as text. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. Empty for a response without content. See [Bodies](#bodies). | `{"book":"1"}` | If the [response body media types](TelemetryLayer) cover the `Content-Type` of the response. |
+//! | `http.request.body.content` | string | The start of the request body, up to the [size limit](TelemetryLayer), as text, redacted according to the [data class of the request bodies](TelemetryLayer). If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. It holds only the bytes that the handler read, unless the body is in memory. See [Bodies](#bodies). | `{"stars":5}` | If the [media types of the request bodies](TelemetryLayer) cover the `Content-Type` of the request. |
+//! | `http.response.body.content` | string | The start of the response body, up to the [size limit](TelemetryLayer), as text, redacted according to the [data class of the response bodies](TelemetryLayer). If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. Empty for a response without content. See [Bodies](#bodies). | `{"book":"1"}` | If the [media types of the response bodies](TelemetryLayer) cover the `Content-Type` of the response. |
 //!
 //! The middleware does not redact `exception.message`, so the logs can contain personal data from
 //! the message of an error.
@@ -165,9 +165,10 @@
 //!
 //! ## Bodies
 //!
-//! The middleware logs no body of a direction while the list of media types of that direction is
-//! empty, which is the default. If the list is not empty, the middleware always logs a body whose
-//! `Content-Type` is one of these types:
+//! [`log_request_bodies`](TelemetryLayer) and [`log_response_bodies`](TelemetryLayer) set the list of
+//! media types of a direction and the data class of its bodies. The middleware logs no body of a
+//! direction while its list is empty, which is the default. If the list is not empty, the middleware
+//! always logs a body whose `Content-Type` is one of these types:
 //!
 //! - A `text` type, such as `text/plain` or `text/csv`.
 //! - An `application` type whose subtype ends with `+json` or `+xml`, such as
@@ -178,8 +179,9 @@
 //! `text/csv` and `application/soap+xml` bodies. ASCII case and the parameters of a `Content-Type`
 //! do not matter.
 //!
-//! The middleware does not redact the bodies that it logs, so the logs can contain personal data
-//! from the bodies. It does not log a body whose `Content-Encoding` names a coding other than
+//! Each processor redacts a logged body with its own redactor, according to the data class given for
+//! its direction. So one processor can log the text of a body, and another processor can erase it.
+//! The middleware does not log a body whose `Content-Encoding` names a coding other than
 //! `identity`, because the text of compressed bytes cannot be read. To log the bodies that the
 //! server layer of `http_compression` compresses or decompresses, put this layer after that layer
 //! in the tuple. To log the response bodies that its client layer decompresses, put this layer
@@ -258,8 +260,8 @@
 //! | `exception.message` | string | The message of the error that the handler returned. | `the review has no text` | If the handler returned an error, and the layer was built with [`log_exception_messages(true)`](TelemetryLayer). |
 //! | `http.request.header.<name>` | string | The value of a [configured request header](TelemetryLayer), as on the server. | `0f3a9c` | If the request has the header when it reaches the layer. |
 //! | `http.response.header.<name>` | string | The value of a [configured response header](TelemetryLayer), as on the server. | `120` | If the handler returned a response with the header. |
-//! | `http.request.body.content` | string | The start of the request body, as on the server. | `{"stars":5}` | If the [request body media types](TelemetryLayer) cover the `Content-Type` of the request. |
-//! | `http.response.body.content` | string | The start of the response body, up to the size limit, as text, as on the server. It holds only the bytes that the caller read before it dropped the body, unless the body is in memory. See [Bodies](#bodies). | `{"book":"1"}` | In the complete events, if the [response body media types](TelemetryLayer) cover the `Content-Type` of the response. |
+//! | `http.request.body.content` | string | The start of the request body, as on the server. | `{"stars":5}` | If the [media types of the request bodies](TelemetryLayer) cover the `Content-Type` of the request. |
+//! | `http.response.body.content` | string | The start of the response body, up to the size limit, as text, as on the server. It holds only the bytes that the caller read before it dropped the body, unless the body is in memory. See [Bodies](#bodies). | `{"book":"1"}` | In the complete events, if the [media types of the response bodies](TelemetryLayer) cover the `Content-Type` of the response. |
 //!
 //! The middleware does not redact `exception.message`, so the logs can contain personal data from
 //! the message of an error.
@@ -354,6 +356,7 @@
 //! ```
 
 mod body_buffer;
+mod body_field;
 mod client;
 mod drop_guard;
 mod header_fields;

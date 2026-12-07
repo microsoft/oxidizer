@@ -19,6 +19,7 @@ use super::events::{
 use super::full_url::FullUrl;
 use super::layer::Client;
 use crate::body_buffer::BodyBuffer;
+use crate::body_field::BodyField;
 use crate::drop_guard::EmitEvents;
 use crate::header_fields::{Headers, RequestAndResponseHeaders};
 use crate::request_body::RequestBodyBuffer;
@@ -78,9 +79,15 @@ impl EmitEvents for ClientRequest {
         let headers = self.headers.as_deref();
         let request_headers = || Headers(headers.and_then(|headers| headers.request.as_ref()));
         let response_headers = || Headers(headers.and_then(|headers| headers.response.as_ref()));
-        let request_body = || self.request_body_buffer.text();
+        let request_body = || BodyField::request(self.request_body_buffer.text(), self.client.request_body_data_class.as_ref());
         match end {
             RequestEnd::Complete(status_code, version, response_body_buffer) => {
+                let response_body = || {
+                    BodyField::response(
+                        response_body_buffer.map(BodyBuffer::text),
+                        self.client.response_body_data_class.as_ref(),
+                    )
+                };
                 let has_error_status = status_code.is_client_error() || status_code.is_server_error();
                 if self.client.report_total_duration {
                     if has_error_status {
@@ -102,7 +109,7 @@ impl EmitEvents for ClientRequest {
                                 request_headers: request_headers(),
                                 response_headers: response_headers(),
                                 request_body: request_body(),
-                                response_body: response_body_buffer.map(BodyBuffer::text),
+                                response_body: response_body(),
                             }
                         );
                     } else {
@@ -124,7 +131,7 @@ impl EmitEvents for ClientRequest {
                                 request_headers: request_headers(),
                                 response_headers: response_headers(),
                                 request_body: request_body(),
-                                response_body: response_body_buffer.map(BodyBuffer::text),
+                                response_body: response_body(),
                             }
                         );
                     }
@@ -147,7 +154,7 @@ impl EmitEvents for ClientRequest {
                             request_headers: request_headers(),
                             response_headers: response_headers(),
                             request_body: request_body(),
-                            response_body: response_body_buffer.map(BodyBuffer::text),
+                            response_body: response_body(),
                         }
                     );
                 } else {
@@ -169,7 +176,7 @@ impl EmitEvents for ClientRequest {
                             request_headers: request_headers(),
                             response_headers: response_headers(),
                             request_body: request_body(),
-                            response_body: response_body_buffer.map(BodyBuffer::text),
+                            response_body: response_body(),
                         }
                     );
                 }

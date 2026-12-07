@@ -15,9 +15,10 @@ use ohno::ErrorExt;
 use routerama::RouteTemplate;
 
 use super::events::{ActiveRequests, PathFields, RequestAbandoned, RequestComplete, RequestError};
-use super::route_fields::RouteFields;
+use super::layer::Server;
 use super::url_path::UrlPath;
 use crate::body_buffer::BodyBuffer;
+use crate::body_field::BodyField;
 use crate::drop_guard::EmitEvents;
 use crate::header_fields::{Headers, RequestAndResponseHeaders};
 use crate::request_body::RequestBodyBuffer;
@@ -63,16 +64,15 @@ pub(crate) enum UriAuthority {
 /// values, so they own their data.
 pub(crate) struct ServerRequest {
     pub(crate) sink: Sink,
+    pub(crate) server: Arc<Server>,
     pub(crate) method: Method,
     pub(crate) version: Version,
     pub(crate) scheme: Option<&'static str>,
     pub(crate) uri_authority: Option<UriAuthority>,
     pub(crate) path_and_query: Option<PathAndQuery>,
-    pub(crate) route_fields: Option<Arc<RouteFields>>,
     pub(crate) headers: Option<Box<RequestAndResponseHeaders>>,
     pub(crate) request_body_buffer: RequestBodyBuffer,
     pub(crate) response_body_buffer: Option<BodyBuffer>,
-    pub(crate) log_exception_messages: bool,
 }
 
 impl ServerRequest {
@@ -117,9 +117,16 @@ impl EmitEvents for ServerRequest {
                 .map(|host| Text::from(Arc::<str>::from(host)))
         };
         let headers = self.headers.as_deref();
+        let request_body = || BodyField::request(self.request_body_buffer.text(), self.server.request_body_data_class.as_ref());
+        let response_body = || {
+            BodyField::response(
+                self.response_body_buffer.as_ref().map(BodyBuffer::text),
+                self.server.response_body_data_class.as_ref(),
+            )
+        };
         let match_route = || {
             let path = self.path_and_query.as_ref().map(PathAndQuery::path);
-            let route = self.route_fields.as_deref().zip(path).and_then(|(route_fields, path)| {
+            let route = self.server.route_fields.as_deref().zip(path).and_then(|(route_fields, path)| {
                 let route_hit = route_fields.route_resolver.match_route(self.method.as_str(), path)?;
                 Some((&*route_fields.parameters, route_hit))
             });
@@ -154,8 +161,8 @@ impl EmitEvents for ServerRequest {
                         duration_secs,
                         request_headers: Headers(headers.and_then(|headers| headers.request.as_ref())),
                         response_headers: Headers(headers.and_then(|headers| headers.response.as_ref())),
-                        request_body: self.request_body_buffer.text(),
-                        response_body: self.response_body_buffer.as_ref().map(BodyBuffer::text),
+                        request_body: request_body(),
+                        response_body: response_body(),
                     }
                 });
             }
@@ -173,12 +180,12 @@ impl EmitEvents for ServerRequest {
                     path_fields,
                     status_code: status_code.map(|status_code| status_code.as_u16()),
                     error_type: Text::from(collect_error_labels(error).into_cow()),
-                    exception_message: self.log_exception_messages.then(|| Text::from(error.message())),
+                    exception_message: self.server.log_exception_messages.then(|| Text::from(error.message())),
                     duration_secs,
                     request_headers: Headers(headers.and_then(|headers| headers.request.as_ref())),
                     response_headers: Headers(headers.and_then(|headers| headers.response.as_ref())),
-                    request_body: self.request_body_buffer.text(),
-                    response_body: self.response_body_buffer.as_ref().map(BodyBuffer::text),
+                    request_body: request_body(),
+                    response_body: response_body(),
                 }
             }),
             RequestEnd::Panic(status_code) => emit!(self.sink, {
@@ -199,8 +206,8 @@ impl EmitEvents for ServerRequest {
                     duration_secs,
                     request_headers: Headers(headers.and_then(|headers| headers.request.as_ref())),
                     response_headers: Headers(headers.and_then(|headers| headers.response.as_ref())),
-                    request_body: self.request_body_buffer.text(),
-                    response_body: self.response_body_buffer.as_ref().map(BodyBuffer::text),
+                    request_body: request_body(),
+                    response_body: response_body(),
                 }
             }),
             RequestEnd::Abandoned(status_code) => emit!(self.sink, {
@@ -220,8 +227,8 @@ impl EmitEvents for ServerRequest {
                     duration_secs,
                     request_headers: Headers(headers.and_then(|headers| headers.request.as_ref())),
                     response_headers: Headers(headers.and_then(|headers| headers.response.as_ref())),
-                    request_body: self.request_body_buffer.text(),
-                    response_body: self.response_body_buffer.as_ref().map(BodyBuffer::text),
+                    request_body: request_body(),
+                    response_body: response_body(),
                 }
             }),
         }

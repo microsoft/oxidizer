@@ -11,6 +11,7 @@ use observed::processing::FieldVisitorFn;
 use observed::{Text, Value, VisitFields, event};
 
 use super::url_path::UrlPath;
+use crate::body_field::BodyField;
 use crate::header_fields::Headers;
 use crate::shared::DURATION_BOUNDARIES;
 
@@ -71,14 +72,10 @@ pub(crate) struct RequestComplete<'a> {
     pub(crate) request_headers: Headers<'a>,
     #[flatten]
     pub(crate) response_headers: Headers<'a>,
-    #[dimension(log = "http.request.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) request_body: Option<Text>,
-    #[dimension(log = "http.response.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) response_body: Option<Text>,
+    #[flatten]
+    pub(crate) request_body: BodyField<'a>,
+    #[flatten]
+    pub(crate) response_body: BodyField<'a>,
 }
 
 /// Produces the event `http.server.request.error` when the handler or the response body returned an error, or when
@@ -142,14 +139,10 @@ pub(crate) struct RequestError<'a> {
     pub(crate) request_headers: Headers<'a>,
     #[flatten]
     pub(crate) response_headers: Headers<'a>,
-    #[dimension(log = "http.request.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) request_body: Option<Text>,
-    #[dimension(log = "http.response.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) response_body: Option<Text>,
+    #[flatten]
+    pub(crate) request_body: BodyField<'a>,
+    #[flatten]
+    pub(crate) response_body: BodyField<'a>,
 }
 
 /// Produces the event `http.server.request.abandoned` when the caller dropped the request future before the
@@ -209,14 +202,10 @@ pub(crate) struct RequestAbandoned<'a> {
     pub(crate) request_headers: Headers<'a>,
     #[flatten]
     pub(crate) response_headers: Headers<'a>,
-    #[dimension(log = "http.request.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) request_body: Option<Text>,
-    #[dimension(log = "http.response.body.content")]
-    #[unredacted]
-    #[if_none(drop)]
-    pub(crate) response_body: Option<Text>,
+    #[flatten]
+    pub(crate) request_body: BodyField<'a>,
+    #[flatten]
+    pub(crate) response_body: BodyField<'a>,
 }
 
 /// Produces the event `http.server.active_requests`, with `delta` `1` when a request starts and `-1`
