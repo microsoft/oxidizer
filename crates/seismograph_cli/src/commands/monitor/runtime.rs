@@ -25,7 +25,7 @@ pub(super) struct DurationSummary {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct AsynchronousTaskGroupSummary {
     pub(super) type_descriptor_id: Option<u64>,
-    pub(super) spawned_at: Option<String>,
+    pub(super) location: Option<String>,
     pub(super) body_size_bytes: Option<u64>,
     pub(super) outcomes: TaskOutcomeSummary,
     pub(super) polls: u64,
@@ -38,7 +38,7 @@ pub(super) struct AsynchronousTaskGroupSummary {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BlockingTaskGroupSummary {
     pub(super) type_descriptor_id: Option<u64>,
-    pub(super) spawned_at: Option<String>,
+    pub(super) location: Option<String>,
     pub(super) body_size_bytes: Option<u64>,
     pub(super) outcomes: TaskOutcomeSummary,
     pub(super) executions: u64,
@@ -62,7 +62,6 @@ pub(super) struct BlockingWorkerSummary {
 pub(super) struct RuntimeWorkerSummary {
     pub(super) runtime_id: u64,
     pub(super) runtime_name: String,
-    pub(super) worker_id: Option<u64>,
     pub(super) role: String,
     pub(super) state: String,
     pub(super) thread_id: Option<u64>,
@@ -74,8 +73,8 @@ pub(super) struct RuntimeWorkerSummary {
     pub(super) task_types: usize,
     pub(super) metrics: ExecutionMetrics,
     pub(super) blocking: BlockingWorkerSummary,
-    pub(super) scheduling_time: DurationSummary,
-    pub(super) scheduling_samples: Vec<u64>,
+    pub(super) poll_delay: DurationSummary,
+    pub(super) poll_delay_samples: Vec<u64>,
     pub(super) ready_time: DurationSummary,
     pub(super) window: Option<TimeWindow>,
 }
@@ -85,15 +84,13 @@ pub(super) struct RuntimeTaskSummary {
     pub(super) task_id: u64,
     pub(super) runtime_id: u64,
     pub(super) parent_id: Option<u64>,
-    pub(super) origin_worker_id: Option<u64>,
     pub(super) type_descriptor_id: Option<u64>,
     pub(super) future_size_bytes: Option<u64>,
     pub(super) operations: u64,
     pub(super) state: String,
-    pub(super) worker_ids: Vec<u64>,
     pub(super) kind: RuntimeTaskKind,
     pub(super) blocking: BlockingTaskSummary,
-    pub(super) spawned_at: Option<String>,
+    pub(super) location: Option<String>,
     pub(super) spawn_stack: Vec<String>,
     pub(super) metrics: ExecutionMetrics,
 }
@@ -109,6 +106,6 @@ pub(super) enum RuntimeTaskKind {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BlockingTaskSummary {
     pub(super) started: bool,
-    pub(super) queue_duration_nanos: Option<u64>,
-    pub(super) execution_duration_nanos: Option<u64>,
+    pub(super) queue_time: Option<std::time::Duration>,
+    pub(super) execution_duration: Option<std::time::Duration>,
 }

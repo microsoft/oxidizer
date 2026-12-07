@@ -111,40 +111,28 @@ mod tests {
     #[test]
     fn application_uses_the_first_noninternal_symbol_and_formats_locations() {
         let symbols = [
-            Symbol {
-                address: Address::new(1),
-                name: Some("std::alloc::alloc".into()),
-                filename: None,
-                line: None,
-                column: None,
+            {
+                let mut value = Symbol::new(Address::new(1));
+                value.name = Some("std::alloc::alloc".into());
+                value
             },
-            Symbol {
-                address: Address::new(2),
-                name: None,
-                filename: None,
-                line: None,
-                column: None,
+            Symbol::new(Address::new(2)),
+            {
+                let mut value = Symbol::new(Address::new(3));
+                value.name = Some("app::work".into());
+                value.filename = Some("src/work.rs".into());
+                value.line = Some(42);
+                value
             },
-            Symbol {
-                address: Address::new(3),
-                name: Some("app::work".into()),
-                filename: Some("src/work.rs".into()),
-                line: Some(42),
-                column: None,
+            {
+                let mut value = Symbol::new(Address::new(4));
+                value.filename = Some("src/file_only.rs".into());
+                value
             },
-            Symbol {
-                address: Address::new(4),
-                name: None,
-                filename: Some("src/file_only.rs".into()),
-                line: None,
-                column: None,
-            },
-            Symbol {
-                address: Address::new(5),
-                name: Some("app::name_only".into()),
-                filename: None,
-                line: None,
-                column: None,
+            {
+                let mut value = Symbol::new(Address::new(5));
+                value.name = Some("app::name_only".into());
+                value
             },
         ];
         let frames = Frames::new(&symbols);

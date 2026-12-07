@@ -26,14 +26,11 @@ fn object_id<T>(object: &T) -> ObjectId {
     reason = "one recording session covers both backends without global recorder interference"
 )]
 fn synchronization_modes_preserve_public_object_identity() {
-    seismograph::recorder(Configuration {
-        general_events: Policy {
-            enabled: true,
-            ..Default::default()
-        },
-        event_capacity_per_thread: EventBufferCapacity::new(4_096),
-        ..Default::default()
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .general_events(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(4_096)),
+    );
 
     macro_rules! exercise {
         ($mode:ty) => {{

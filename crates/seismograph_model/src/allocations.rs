@@ -387,16 +387,15 @@ fn allocation_input(kind: EventKind, payload: EventPayload) -> Option<Allocation
 
 fn resize_input(resize: Reallocation) -> AllocationInput {
     AllocationInput {
-        allocation: Allocation {
-            allocation_id: resize.allocation_id,
-            event_thread_id: seismograph::recorder::alloc::EventThreadId::new(0),
-            heap_id: resize.heap_id,
-            heap_kind: resize.heap_kind,
-            freed_after_heap_release: false,
-            address: resize.new_address,
-            size: resize.new_size,
-            alignment: resize.alignment,
-        },
+        allocation: Allocation::new(
+            resize.allocation_id,
+            seismograph::recorder::alloc::EventThreadId::new(0),
+            resize.heap_id,
+            resize.heap_kind,
+            resize.new_address,
+        )
+        .size(resize.new_size)
+        .alignment(resize.alignment),
         old_address: resize.old_address,
         resize: Some(ResizeInput {
             old_address: resize.old_address,
