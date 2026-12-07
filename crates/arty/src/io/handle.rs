@@ -13,7 +13,7 @@ use thread_aware::{Thread, ThreadAware};
 use super::driver_host::RuntimeDriverHost;
 use crate::runtime::Error;
 use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
-use crate::runtime::worker::asynchronous::LocalWorker;
+use crate::runtime::worker::LocalWorker;
 use crate::task::Context;
 
 /// Access to the I/O contexts of an Arty runtime.
@@ -158,7 +158,7 @@ pub(super) fn runtime_error(dispatcher: &DispatcherClient) -> Option<Error> {
 pub(super) fn fail_runtime(dispatcher: &DispatcherClient, error: DriverError) -> Error {
     let error = Arc::new(error);
     let cause = dispatcher.stop(Error::io_failure(Arc::clone(&error)).into_shutdown_cause());
-    crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(dispatcher, cause);
+    LocalWorker::begin_executor_shutdown(dispatcher, cause);
     Error::io_failure(error)
 }
 
@@ -181,7 +181,6 @@ mod tests {
     use arty_io_core::{Cycle, Driver, DriverOptions};
 
     use super::*;
-    use crate::runtime::worker::WorkerMarker;
 
     thread_local! {
         static IO_ON_DROP: RefCell<Option<IoOnDrop>> = const { RefCell::new(None) };
@@ -279,7 +278,7 @@ mod tests {
             IO_ON_DROP.with(|owner| {
                 assert!(owner.replace(Some(IoOnDrop { io, completed })).is_none());
             });
-            WorkerMarker::attach();
+            LocalWorker::attach();
             scheduler.spawn(async |_| {}).join().unwrap();
         })
         .join()

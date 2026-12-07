@@ -9,10 +9,9 @@ use events_once::PooledReceiver;
 use thread_aware::{Thread, ThreadAware};
 
 use super::JoinError;
-use super::channel::Located;
+use super::channel::{Located, disconnect_error};
 use crate::runtime::Shutdown;
-use crate::runtime::worker::asynchronous::LocalWorker as AsyncLocalWorker;
-use crate::runtime::worker::blocking::{LocalWorker as BlockingLocalWorker, PoolIdentity};
+use crate::runtime::worker::LocalWorker;
 
 #[cfg(test)]
 mod cancellation_tests {
@@ -73,10 +72,7 @@ mod cancellation_tests {
 ///
 /// # Panics
 ///
-/// Panics if polled again after it returns its result. A `JoinHandle` for a
-/// blocking task also panics if another function of the same blocking pool of a
-/// [`ThreadPool`](crate::runtime::ThreadPool) polls it directly, because such a
-/// wait can stop the pool.
+/// Panics if polled again after it returns its result.
 /// Polling also panics if the [`ThreadAware`] implementation of the result panics
 /// during relocation, which the trait forbids.
 ///
@@ -99,7 +95,6 @@ where
 {
     #[debug(ignore)]
     state: State<R>,
-    blocking_pool: Option<PoolIdentity>,
 }
 
 enum State<R>
@@ -144,7 +139,6 @@ where
     pub(super) fn new(rx: PooledReceiver<Result<R, JoinError>>, shutdown: Shutdown) -> Self {
         Self {
             state: State::Pending { rx, shutdown },
-            blocking_pool: None,
         }
     }
 
@@ -159,14 +153,12 @@ where
                 shutdown,
                 relocate: R::relocate,
             },
-            blocking_pool: None,
         }
     }
 
     pub(crate) fn shutdown(cause: ShutdownCause) -> Self {
         Self {
             state: State::Error(Some(ImmediateError::Shutdown(cause))),
-            blocking_pool: None,
         }
     }
 
@@ -177,13 +169,7 @@ where
     pub(crate) fn invalid_destination() -> Self {
         Self {
             state: State::Error(Some(ImmediateError::InvalidDestination)),
-            blocking_pool: None,
         }
-    }
-
-    pub(crate) fn blocking_pool(mut self, pool: PoolIdentity) -> Self {
-        self.blocking_pool = Some(pool);
-        self
     }
 
     #[cfg(test)]
@@ -197,17 +183,7 @@ where
 /// A sender that drops without a result publishes its own error. The channel
 /// closes without a value only if that publication fails.
 fn disconnected(shutdown: &Shutdown) -> JoinError {
-    match shutdown.state() {
-        crate::runtime::ShutdownState::Started => JoinError::shutdown(shutdown.error()),
-        crate::runtime::ShutdownState::Running => JoinError::cancelled(),
-    }
-}
-
-fn assert_not_current_blocking_pool(blocking_pool: Option<&PoolIdentity>) {
-    assert!(
-        !blocking_pool.is_some_and(BlockingLocalWorker::is_current_pool),
-        "blocking JoinHandle cannot be polled while the current blocking pool waits for it"
-    );
+    disconnect_error(shutdown)
 }
 
 impl<R> Future for JoinHandle<R>
@@ -218,8 +194,6 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        // #[gamma::skip(call_result.default, reason = "The assertion returns unit; default_after still executes the assertion.")]
-        assert_not_current_blocking_pool(this.blocking_pool.as_ref());
 
         let result = match &mut this.state {
             State::Pending { rx, shutdown } => Pin::new(rx)
@@ -229,7 +203,7 @@ where
                 result
                     .unwrap_or_else(|_| Err(disconnected(shutdown)))
                     .map(|Located { mut value, source }| {
-                        if let Some(destination) = AsyncLocalWorker::current_thread() {
+                        if let Some(destination) = LocalWorker::current_thread() {
                             relocate(&mut value, Some(&source), &destination);
                         }
                         value

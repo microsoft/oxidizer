@@ -126,3 +126,31 @@ fn blocking_tasks_use_the_execution_worker_for_terminal_events() {
     assert_eq!(started.thread_id, completed.thread_id);
     runtime.stop().unwrap();
 }
+
+#[test]
+fn dropping_a_monitored_task_records_cancellation() {
+    let _monitoring = super::TEST_LOCK.lock().unwrap();
+    let _recording = RecorderGuard::new();
+    seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
+    let runtime = seismograph_runtime::Runtime::builder("blocking-task-cancellation").build();
+    let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
+    let mut monitoring = runtime.blocking_task(identity);
+    if let Some(task) = &mut monitoring {
+        task.spawned(seismograph_runtime::TaskProperties::default);
+    }
+    let pool = crate::task::handle::JoinHandlePool::new(crate::runtime::shutdown::Shutdown::default());
+    let (task, _handle) = crate::runtime::threads::BlockingTask::prepare(&pool, || 1, monitoring, None);
+
+    drop(task);
+
+    let encoded = seismograph::snapshot(SnapshotOptions::new()).unwrap();
+    let decoded = seismograph::snapshot::decode(encoded.as_bytes()).unwrap();
+    assert!(
+        decoded
+            .events
+            .events
+            .into_iter()
+            .any(|event| event.kind == EventKind::BlockingTaskCanceled
+                && event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
+    );
+}

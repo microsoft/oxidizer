@@ -715,7 +715,6 @@ fn a_job_names_the_worker_of_the_scheduler_that_submitted_it() {
 
 #[test]
 fn block_on_is_rejected_inside_a_job_of_a_third_party_pool() {
-    // Monitoring gives each job a pool context. Without it, the job runs without one.
     let runtime = Arc::new(
         Runtime::builder()
             .monitor(MonitorPolicy::disabled())
@@ -1101,7 +1100,7 @@ fn a_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
     ignore = "the unmonitored variant covers this cancellation under Miri; the native and cargo careful suites run this test"
 )]
 fn a_monitored_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
-    // With monitoring, the job carries the context of the forwarding pool to the `ThreadPool`.
+    // With monitoring, the task carries its Seismograph blocking task record to the `ThreadPool`.
     let runtime = Runtime::builder()
         .monitor(MonitorPolicy::enabled())
         .thread_pool(ForwardWhenDropped {

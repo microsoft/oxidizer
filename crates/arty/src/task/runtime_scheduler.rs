@@ -13,7 +13,7 @@ use seismograph_runtime::TaskIdentity;
 use crate::core::ThreadAware;
 use crate::runtime::Error;
 use crate::runtime::dispatch::DispatcherClient;
-use crate::runtime::worker::asynchronous::LocalWorker;
+use crate::runtime::worker::LocalWorker;
 use crate::task::{Context, JoinHandle};
 
 type BoxedFutureFactory<'a, R> = Box<dyn (FnOnce(Context) -> LocalBoxFuture<'a, R>) + 'a + Send>;
@@ -113,7 +113,7 @@ impl RuntimeScheduler {
         F: Future<Output = R> + 'a,
         R: Send + 'static,
     {
-        if crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::threads::BlockingTask::is_running_here() {
+        if crate::runtime::on_runtime_thread() {
             return Err(Error::block_on_from_worker());
         }
         // Validate the ambient executor before any caller-borrowing work is submitted.
@@ -203,8 +203,7 @@ impl RuntimeScheduler {
         B: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        let identity = TaskIdentity::from_location(Location::caller());
-        self.dispatcher.runtime_blocking_worker().spawn_blocking(body, identity)
+        self.dispatcher.spawn_blocking(body, Location::caller(), None)
     }
 }
 

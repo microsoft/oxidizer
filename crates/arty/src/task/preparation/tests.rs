@@ -13,6 +13,7 @@ use arty_executor::{CycleOutcome, Executor};
 use futures::executor::block_on;
 
 use super::*;
+use crate::runtime::threads::BlockingTask;
 use crate::runtime::{Runtime, Shutdown, ThreadPool};
 use crate::task::handle::JoinHandlePool;
 use crate::task::{Context, JoinHandle};
@@ -89,8 +90,8 @@ impl Wake for PanicWake {
 #[test]
 fn blocking_task_delivers_its_result() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
-    let (task, handle) = prepare_blocking(&result_pool, || 42, None);
-    task();
+    let (task, handle) = BlockingTask::prepare(&result_pool, || 42, None, None);
+    task.run();
 
     assert_eq!(block_on(handle).unwrap(), 42);
     assert!(result_pool.shutdown().cause().is_none());
@@ -99,8 +100,8 @@ fn blocking_task_delivers_its_result() {
 #[test]
 fn blocking_panic_is_delivered_to_joiner() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
-    let (task, handle) = prepare_blocking(&result_pool, || panic!("blocking task"), None);
-    task();
+    let (task, handle) = BlockingTask::prepare(&result_pool, || panic!("blocking task"), None, None);
+    task.run();
 
     assert!(block_on(handle).unwrap_err().is_panic());
     assert!(result_pool.shutdown().cause().is_none());
@@ -125,7 +126,7 @@ fn discarded_preparation_reports_the_shutdown_cause() {
     let shutdown = Shutdown::default();
     shutdown.begin(arty_executor::ShutdownError::new(std::io::Error::other("blocking shutdown")).into());
     let result_pool = JoinHandlePool::new(shutdown);
-    let (task, handle) = prepare_blocking(&result_pool, || 42, None);
+    let (task, handle) = BlockingTask::prepare(&result_pool, || 42, None, None);
     drop(task);
     let mut handle = pin!(handle);
     let mut context = PollContext::from_waker(Waker::noop());
@@ -163,7 +164,7 @@ fn discarded_blocking_task_contains_body_destructor_panic() {
 
     let capture = PanicOnDrop;
     let result_pool = JoinHandlePool::new(Shutdown::default());
-    let (task, handle) = prepare_blocking(&result_pool, move || drop(capture), None);
+    let (task, handle) = BlockingTask::prepare(&result_pool, move || drop(capture), None, None);
     catch_unwind(AssertUnwindSafe(|| drop(task))).unwrap();
     assert!(block_on(handle).unwrap_err().is_cancelled());
 }
@@ -171,7 +172,7 @@ fn discarded_blocking_task_contains_body_destructor_panic() {
 #[test]
 fn discarded_blocking_task_contains_join_waker_panic() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
-    let (task, handle) = prepare_blocking(&result_pool, || 42, None);
+    let (task, handle) = BlockingTask::prepare(&result_pool, || 42, None, None);
     let mut handle = pin!(handle);
     let waker = Waker::from(Arc::new(PanicWake));
     assert!(handle.as_mut().poll(&mut PollContext::from_waker(&waker)).is_pending());

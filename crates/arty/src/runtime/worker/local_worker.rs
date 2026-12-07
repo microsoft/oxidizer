@@ -15,12 +15,12 @@ use crate::runtime::hook::{
     ErasedHookFn, HookRegistration, LocalHook, LocalHookGuard, LocalHookStorage, TaskObservers, TaskPanic, TaskSpawn, WorkerRun,
 };
 use crate::runtime::threads::ThreadError;
-use crate::runtime::worker::{self, WorkerMarker};
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
 use crate::task::preparation::{DeferredTaskFactory, SpawnOptions};
 
 thread_local! {
+    static ATTACHED: Cell<bool> = const { Cell::new(false) };
     static CURRENT: RefCell<Option<LocalWorker>> = const { RefCell::new(None) };
     static SPAWN_HOOKS: LocalHookStorage<TaskSpawn> = const { RefCell::new(None) };
     static PANIC_HOOKS: LocalHookStorage<TaskPanic> = const { RefCell::new(None) };
@@ -34,31 +34,27 @@ static LOCAL_RUN_HOOK: LocalHook<WorkerRun<'static>> = LocalHook { hooks: &RUN_H
 /// Asynchronous worker state that remains attached throughout thread teardown.
 #[derive(Debug)]
 pub(crate) struct LocalWorker {
-    /// The monitoring worker. `install_scheduler` sets it after the thread attached.
-    monitoring: Option<seismograph_runtime::Runtime>,
     scheduler: Option<SchedulerContext>,
-    driver_host: Option<RuntimeDriverHost>,
     spawn_hooks: Option<LocalHookGuard<TaskSpawn>>,
     panic_hooks: Option<LocalHookGuard<TaskPanic>>,
     run_hooks: Option<LocalHookGuard<WorkerRun<'static>>>,
+    driver_host: Option<RuntimeDriverHost>,
 }
 
 impl LocalWorker {
     fn new() -> Self {
         Self {
-            monitoring: None,
             scheduler: None,
-            driver_host: None,
             spawn_hooks: None,
             panic_hooks: None,
             run_hooks: None,
+            driver_host: None,
         }
     }
 
     pub(crate) fn attach() {
-        worker::WorkerMarker::attach();
+        assert!(!ATTACHED.replace(true), "a local worker is already attached to this thread");
         CURRENT.with_borrow_mut(|current| {
-            assert!(current.is_none(), "a task local worker is already attached to this thread");
             *current = Some(Self::new());
         });
     }
@@ -66,7 +62,6 @@ impl LocalWorker {
     /// Ends the attachment of the current thread, so that it can attach again later.
     ///
     /// The worker must already have cleared its scheduler and uninstalled its I/O driver host.
-    /// Dropping the monitoring worker marks it stopped.
     pub(crate) fn detach() {
         let detached = CURRENT.try_with(|current| current.borrow_mut().take());
         if let Ok(Some(local)) = detached {
@@ -76,7 +71,7 @@ impl LocalWorker {
             );
             drop(local);
         }
-        worker::WorkerMarker::detach();
+        ATTACHED.set(false);
     }
 
     /// Removes what an attach that failed part way installed on this thread, then detaches it.
@@ -90,7 +85,6 @@ impl LocalWorker {
                     current.panic_hooks.take(),
                     current.run_hooks.take(),
                     current.driver_host.take(),
-                    current.monitoring.take(),
                 )
             })
         });
@@ -98,43 +92,11 @@ impl LocalWorker {
         Self::detach();
     }
 
-    /// Attaches this thread if needed and installs a worker, for tests that create workers directly.
-    #[cfg(test)]
-    pub(crate) fn install(
-        monitoring: seismograph_runtime::Runtime,
-        context: Context,
-        tasks: TaskSet,
-        executor_shutdown: ExecutorShutdown,
-        driver_host: RuntimeDriverHost,
-        hook_registrations: Vec<HookRegistration>,
-    ) {
-        Self::attach_for_test();
-        Self::install_scheduler(
-            monitoring,
-            context,
-            tasks,
-            executor_shutdown,
-            driver_host,
-            hook_registrations,
-            Rc::default(),
-        );
-    }
-
-    /// Attaches this thread unless it is attached, for tests that create workers directly.
-    #[cfg(test)]
-    pub(crate) fn attach_for_test() {
-        if !Self::is_current() {
-            Self::attach();
-        }
-    }
-
-    /// Installs the monitoring worker, the scheduler, the I/O driver host, and the hooks of a new
-    /// worker on this thread.
+    /// Installs the scheduler, the I/O driver host, and the hooks of a new worker on this thread.
     ///
     /// `run_hooks_changed` becomes `true` when a [`WorkerRun`] hook arrives, so
     /// that the worker can leave its run and enter it again inside the new hook.
-    pub(super) fn install_scheduler(
-        monitoring: seismograph_runtime::Runtime,
+    pub(crate) fn install_scheduler(
         context: Context,
         tasks: TaskSet,
         executor_shutdown: ExecutorShutdown,
@@ -144,7 +106,6 @@ impl LocalWorker {
     ) {
         let results = JoinHandlePool::new(context.dispatcher().shutdown().clone());
         let scheduler = SchedulerContext {
-            thread: context.thread().clone(),
             context,
             tasks,
             executor_shutdown,
@@ -161,7 +122,6 @@ impl LocalWorker {
                 current.scheduler.is_none() && current.driver_host.is_none(),
                 "a scheduler is already installed on this task worker"
             );
-            current.monitoring = Some(monitoring);
             current.scheduler = Some(scheduler);
             current.driver_host = Some(driver_host);
             current.spawn_hooks = Some(spawn_hooks);
@@ -173,8 +133,15 @@ impl LocalWorker {
         }
     }
 
+    /// Returns whether this thread is marked as an attached async worker, including during
+    /// thread-local teardown.
+    pub(crate) fn is_attached() -> bool {
+        ATTACHED.get()
+    }
+
+    /// Returns whether this thread currently holds a live local worker state.
     pub(crate) fn is_current() -> bool {
-        CURRENT.try_with(|current| current.borrow().is_some()).unwrap_or(false)
+        ATTACHED.get() && CURRENT.try_with(|current| current.borrow().is_some()).unwrap_or(false)
     }
 
     pub(crate) fn current_thread() -> Option<Thread> {
@@ -183,10 +150,6 @@ impl LocalWorker {
 
     pub(crate) fn current_task() -> Option<TaskIdentity> {
         Self::with_scheduler(|current| current.and_then(|current| current.tasks().current()))
-    }
-
-    pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::Runtime>) -> R) -> R {
-        Self::with_current(|current| run(current.and_then(|current| current.monitoring.as_ref())))
     }
 
     pub(crate) fn with_scheduler<R>(f: impl FnOnce(Option<&SchedulerContext>) -> R) -> R {
@@ -208,7 +171,7 @@ impl LocalWorker {
     pub(crate) fn on_spawn(identity: TaskIdentity) -> Result<Option<TaskObservers>, ThreadError> {
         let Some(origin) = Self::with_scheduler(|current| {
             let current = current?;
-            current.has_spawn_hooks.get().then(|| current.thread.clone())
+            current.has_spawn_hooks.get().then(|| current.thread().clone())
         }) else {
             return Ok(None);
         };
@@ -239,12 +202,14 @@ impl LocalWorker {
     }
 
     pub(crate) fn install_hook(hook: HookRegistration, source: Option<&Thread>) {
+        let destination = Self::with_scheduler(|current| {
+            current
+                .expect("a running worker retains its scheduler while processing hook registration")
+                .thread()
+                .clone()
+        });
         match hook {
             HookRegistration::TaskSpawn(hook) => {
-                let destination = Self::with_scheduler(|current| {
-                    let current = current.expect("a running worker retains its scheduler while processing hook registration");
-                    current.thread.clone()
-                });
                 LOCAL_SPAWN_HOOK.install(hook, source, &destination);
                 Self::with_scheduler(|current| {
                     current
@@ -254,17 +219,14 @@ impl LocalWorker {
                 });
             }
             HookRegistration::TaskPanic(hook) => {
-                let destination = Self::with_scheduler(|current| {
-                    let current = current.expect("a running worker retains its scheduler while processing hook registration");
-                    current.thread.clone()
-                });
                 LOCAL_PANIC_HOOK.install(hook, source, &destination);
             }
             HookRegistration::WorkerRun(hook) => {
-                let destination = Self::with_scheduler(|current| {
-                    let current = current.expect("a running worker retains its scheduler while processing hook registration");
-                    current.run_hooks_changed.set(true);
-                    current.thread.clone()
+                Self::with_scheduler(|current| {
+                    current
+                        .expect("a running worker retains its scheduler while processing hook registration")
+                        .run_hooks_changed
+                        .set(true);
                 });
                 LOCAL_RUN_HOOK.install(hook, source, &destination);
             }
@@ -326,17 +288,13 @@ impl LocalWorker {
     }
 
     pub(crate) fn try_with_driver_host<R>(f: impl FnOnce(&RuntimeDriverHost) -> R) -> Option<R> {
-        only_on_worker(WorkerMarker::is_current(), || {
-            Self::with_current(|current| current.and_then(|current| current.driver_host.as_ref().map(f)))
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_scheduler_context() -> bool {
-        Self::with_scheduler(|current| current.is_some())
+        Self::with_current(|current| current.and_then(|current| current.driver_host.as_ref().map(f)))
     }
 
     fn with_current<R>(f: impl FnOnce(Option<&Self>) -> R) -> R {
+        if !ATTACHED.get() {
+            return f(None);
+        }
         let mut f = Some(f);
         CURRENT
             .try_with(|current| {
@@ -349,33 +307,13 @@ impl LocalWorker {
     // A `Worker` in thread-local storage can detach after thread exit destroyed
     // this storage. The callback then receives `None`.
     fn with_current_mut<R>(f: impl FnOnce(Option<&mut Self>) -> R) -> R {
+        if !ATTACHED.get() {
+            return f(None);
+        }
         let mut f = Some(f);
         CURRENT
             .try_with(|current| f.take().expect("the local-worker callback is invoked exactly once")(current.borrow_mut().as_mut()))
             .unwrap_or_else(|_| f.take().expect("the local-worker callback is invoked exactly once")(None))
-    }
-}
-
-fn only_on_worker<R>(current_worker: bool, access: impl FnOnce() -> Option<R>) -> Option<R> {
-    if !current_worker {
-        return None;
-    }
-    access()
-}
-
-#[cfg(test)]
-mod driver_access_tests {
-    #[test]
-    fn unmarked_driver_access_never_invokes_the_tls_accessor() {
-        for marked in [false, true] {
-            let mut accesses = 0;
-            let result = super::only_on_worker(marked, || {
-                accesses += 1;
-                Some(59)
-            });
-            assert_eq!(result, marked.then_some(59));
-            assert_eq!(accesses, usize::from(marked));
-        }
     }
 }
 
@@ -405,7 +343,6 @@ fn wrap_run(hooks: &[Arc<ErasedHookFn<WorkerRun<'static>>>], thread: &Thread, dr
 /// Task worker state available while direct task registration is safe.
 #[derive(Debug)]
 pub(crate) struct SchedulerContext {
-    thread: Thread,
     context: Context,
     tasks: TaskSet,
     executor_shutdown: ExecutorShutdown,
@@ -417,7 +354,7 @@ pub(crate) struct SchedulerContext {
 
 impl SchedulerContext {
     pub(crate) fn thread(&self) -> &Thread {
-        &self.thread
+        self.context.thread()
     }
 
     /// Returns the endpoint of this worker. It identifies one attachment of the thread.
@@ -441,7 +378,7 @@ impl SchedulerContext {
 
         let (handle, result_tx) = self.results.handle();
         let inner = DeferredTaskFactory::new(future_factory, self.context.clone());
-        options.register(&self.thread, &self.tasks, inner, result_tx);
+        options.register(self.context.thread(), &self.tasks, inner, result_tx);
         handle
     }
 
@@ -453,14 +390,16 @@ impl SchedulerContext {
         F::Output: Send + 'static,
     {
         let identity = options.identity();
-        let observers = match LocalWorker::execute_spawn_hooks(&self.thread, identity) {
+        let observers = match LocalWorker::execute_spawn_hooks(self.context.thread(), identity) {
             Ok(observers) => observers,
             // The runtime stops with the error of the hook, and the task does not start.
             Err(error) => return JoinHandle::shutdown(self.context.dispatcher().core().fail(error.into_runtime_error())),
         };
         let (handle, result_tx) = self.results.handle();
         let inner = DeferredTaskFactory::new(future_factory, self.context.clone());
-        options.observed_by(observers).register(&self.thread, &self.tasks, inner, result_tx);
+        options
+            .observed_by(observers)
+            .register(self.context.thread(), &self.tasks, inner, result_tx);
         handle
     }
 }
@@ -483,12 +422,8 @@ mod tests {
     use crate::runtime::dispatch::{DispatcherCore, WorkerEndpoint};
     use crate::runtime::hook::{HookFn, registration};
     use crate::runtime::shutdown::Shutdown;
-    use crate::runtime::testing::{JobQueue, QueuePool, blocking_worker, worker_endpoint};
+    use crate::runtime::testing::{JobQueue, QueuePool, worker_endpoint};
     use crate::runtime::threads::{RemoteTask, SharedPool};
-
-    fn monitoring_worker() -> seismograph_runtime::Runtime {
-        seismograph_runtime::Runtime::builder("").build()
-    }
 
     #[derive(Clone)]
     struct ReentrantSpawnProbe {
@@ -565,11 +500,9 @@ mod tests {
                 },
             ));
             let shutdown = Shutdown::default();
-            let (source_commands, source_rx) = crate::runtime::worker::asynchronous::command_channel();
-            let (destination_commands, destination_rx) = crate::runtime::worker::asynchronous::command_channel();
-            let endpoint = |commands, thread: &Thread| {
-                worker_endpoint(commands, Waker::noop().clone(), thread.clone(), blocking_worker(shutdown.clone()))
-            };
+            let (source_commands, source_rx) = crate::runtime::worker::command_channel();
+            let (destination_commands, destination_rx) = crate::runtime::worker::command_channel();
+            let endpoint = |commands, thread: &Thread| worker_endpoint(commands, Waker::noop().clone(), thread.clone());
             let core = DispatcherCore::new(
                 NonEmpty::from_vec(vec![
                     endpoint(source_commands, &source),
@@ -590,14 +523,7 @@ mod tests {
             let context = Context::new(dispatcher.clone(), clock, io, source.clone());
             let executor = Executor::builder().thread(source.clone()).build();
             let (driver_host, _driver_waker) = RuntimeDriverHost::new(&io_runtime, dispatcher, &source, Waker::noop().clone());
-            LocalWorker::install(
-                monitoring_worker(),
-                context,
-                executor.tasks(),
-                executor.shutdown(),
-                driver_host,
-                vec![hook],
-            );
+            crate::runtime::testing::install_local_worker(context, executor.tasks(), executor.shutdown(), driver_host, vec![hook]);
 
             let identity = || TaskIdentity::from_location(std::panic::Location::caller());
             let _task = core.spawn_at_worker_relocating(&destination_worker, |_| async {}, identity());
@@ -655,14 +581,9 @@ mod tests {
         let (relocation_saw_no_observers, callbacks) = std::thread::spawn(|| {
             let thread = ThreadBuilder::default().build(std::thread::current().id());
             let shutdown = Shutdown::default();
-            let (commands, _command_rx) = crate::runtime::worker::asynchronous::command_channel();
+            let (commands, _command_rx) = crate::runtime::worker::command_channel();
             let core = test_dispatcher(
-                NonEmpty::new(worker_endpoint(
-                    commands,
-                    Waker::noop().clone(),
-                    thread.clone(),
-                    blocking_worker(shutdown.clone()),
-                )),
+                NonEmpty::new(worker_endpoint(commands, Waker::noop().clone(), thread.clone())),
                 shutdown,
             );
             let dispatcher = DispatcherClient::new(core);
@@ -674,14 +595,7 @@ mod tests {
             let relocation_saw_no_observers = Arc::new(AtomicBool::new(false));
             let callbacks = Arc::new(AtomicUsize::new(0));
             let (driver_host, _driver_waker) = RuntimeDriverHost::new(&io_runtime, dispatcher, &thread, Waker::noop().clone());
-            LocalWorker::install(
-                monitoring_worker(),
-                context,
-                executor.tasks(),
-                executor.shutdown(),
-                driver_host,
-                Vec::new(),
-            );
+            crate::runtime::testing::install_local_worker(context, executor.tasks(), executor.shutdown(), driver_host, Vec::new());
 
             assert!(
                 LocalWorker::on_spawn(TaskIdentity::from_location(std::panic::Location::caller()))
@@ -727,18 +641,13 @@ mod tests {
             let thread = ThreadBuilder::default().build(std::thread::current().id());
             let jobs = std::sync::Arc::new(JobQueue::default());
             let shutdown = Shutdown::default();
-            let (commands, command_rx) = crate::runtime::worker::asynchronous::command_channel();
+            let (commands, command_rx) = crate::runtime::worker::command_channel();
             let core = DispatcherCore::with_pool(
-                NonEmpty::new(worker_endpoint(
-                    commands,
-                    Waker::noop().clone(),
-                    thread.clone(),
-                    blocking_worker(shutdown.clone()),
-                )),
+                NonEmpty::new(worker_endpoint(commands, Waker::noop().clone(), thread.clone())),
                 shutdown.clone(),
                 Vec::new(),
                 None,
-                std::sync::Arc::new(SharedPool::new(Box::new(QueuePool(std::sync::Arc::clone(&jobs))))),
+                SharedPool::new(Box::new(QueuePool(std::sync::Arc::clone(&jobs)))),
             );
             let dispatcher = DispatcherClient::new(Arc::clone(&core));
             let io_runtime = arty_io_host::IoRuntime::new(observed::Sink::noop());
@@ -747,14 +656,7 @@ mod tests {
             let context = Context::new(dispatcher.clone(), clock, io, thread.clone());
             let mut executor = Executor::builder().thread(thread.clone()).build();
             let (driver_host, _driver_waker) = RuntimeDriverHost::new(&io_runtime, dispatcher, &thread, Waker::noop().clone());
-            LocalWorker::install(
-                monitoring_worker(),
-                context.clone(),
-                executor.tasks(),
-                executor.shutdown(),
-                driver_host,
-                Vec::new(),
-            );
+            crate::runtime::testing::install_local_worker(context.clone(), executor.tasks(), executor.shutdown(), driver_host, Vec::new());
 
             let mut join = std::pin::pin!(core.place_relocating(|_| async { 42 }, identity()));
             let placed_without_a_command = command_rx.spawn_receiver().try_recv().is_err() && !executor.has_tasks();
@@ -806,18 +708,13 @@ mod tests {
     fn job_of_another_runtime() -> (JoinHandle<i32>, RemoteTask) {
         let thread = ThreadBuilder::default().build(std::thread::current().id());
         let jobs = std::sync::Arc::new(JobQueue::default());
-        let (commands, _receiver) = crate::runtime::worker::asynchronous::command_channel();
+        let (commands, _receiver) = crate::runtime::worker::command_channel();
         let core = DispatcherCore::with_pool(
-            NonEmpty::new(worker_endpoint(
-                commands,
-                Waker::noop().clone(),
-                thread,
-                blocking_worker(Shutdown::default()),
-            )),
+            NonEmpty::new(worker_endpoint(commands, Waker::noop().clone(), thread)),
             Shutdown::default(),
             Vec::new(),
             None,
-            std::sync::Arc::new(SharedPool::new(Box::new(QueuePool(std::sync::Arc::clone(&jobs))))),
+            SharedPool::new(Box::new(QueuePool(std::sync::Arc::clone(&jobs)))),
         );
         let options = crate::task::preparation::SpawnOptions::new(
             core.monitoring(),

@@ -13,7 +13,6 @@
 //! A pool that cannot start its threads returns a [`ThreadError`].
 
 mod attach;
-mod blocking_task;
 mod pool;
 mod remote_task;
 mod shared_pool;
@@ -23,18 +22,18 @@ mod work_request;
 
 #[doc(inline)]
 pub use attach::Worker;
-pub(crate) use attach::{BlockingSetup, WorkerServices, attach};
-#[doc(inline)]
-pub use blocking_task::BlockingTask;
-pub(crate) use blocking_task::as_blocking_task;
+pub(crate) use attach::{WorkerServices, attach};
 #[doc(inline)]
 pub use pool::Pool;
 #[doc(inline)]
 pub use remote_task::RemoteTask;
-pub(crate) use shared_pool::{PoolContext, SharedPool};
+pub(crate) use shared_pool::SharedPool;
 #[doc(inline)]
 pub use thread_error::ThreadError;
 #[doc(inline)]
 pub use thread_registry::ThreadRegistry;
 #[doc(inline)]
 pub use work_request::WorkRequest;
+
+#[doc(inline)]
+pub use crate::runtime::blocking::BlockingTask;

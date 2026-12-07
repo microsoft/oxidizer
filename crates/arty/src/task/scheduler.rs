@@ -7,7 +7,7 @@ use seismograph_runtime::TaskIdentity;
 use thread_aware::{Thread, ThreadAware};
 
 use crate::runtime::dispatch::{DispatcherClient, WorkerRef};
-use crate::runtime::worker::asynchronous;
+use crate::runtime::worker::LocalWorker;
 use crate::task::Context;
 use crate::task::handle::JoinHandle;
 
@@ -114,7 +114,7 @@ impl Scheduler {
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        asynchronous::LocalWorker::with_scheduler(|current| {
+        LocalWorker::with_scheduler(|current| {
             let Some(current) = current else {
                 return Err(future_factory);
             };
@@ -236,17 +236,19 @@ impl Scheduler {
     /// from running tasks and timers. The function and its result must be
     /// `Send + 'static`. The runtime's blocking pool runs the function. Configure it
     /// with [`RuntimeBuilder::thread_pool`](crate::runtime::RuntimeBuilder::thread_pool).
-    /// Its limits suit blocking calls, not long computations on multiple processors.
+    /// Arty provides only minimal configuration for its default blocking pool. If you
+    /// need more control over how a pool schedules blocking functions, use an external
+    /// crate such as `vicinal`.
     ///
     /// The [`JoinHandle`] reports a panic in the function. The panic does not invoke
     /// the [`TaskPanic`](crate::runtime::hook::TaskPanic) hook or stop the runtime.
     /// Shutdown rejects new functions and cancels queued ones. Running functions
     /// cannot be interrupted and can finish.
     ///
-    /// The function must not synchronously poll a [`JoinHandle`] of another task in
-    /// its pool. This panics in the blocking pool of a [`ThreadPool`](crate::runtime::ThreadPool).
+    /// Do not synchronously wait for another blocking function in the same pool. If
+    /// every blocking thread waits, the pool deadlocks.
     /// [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on)
-    /// also returns an error when a blocking function calls it.
+    /// returns an error when a blocking function calls it.
     ///
     /// # Examples
     ///
@@ -272,15 +274,8 @@ impl Scheduler {
         B: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.binding
-            .worker
-            .blocking_worker
-            .spawn_blocking(body, TaskIdentity::from_location(Location::caller()))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn blocking_worker(&self) -> &performables::arc::Arc<crate::runtime::worker::blocking::Worker> {
-        &self.binding.worker.blocking_worker
+        self.dispatcher
+            .spawn_blocking(body, Location::caller(), Some(self.binding.thread.clone()))
     }
 }
 
@@ -353,8 +348,8 @@ mod tests {
         let registered = runtime
             .scheduler()
             .block_on(async |_| {
-                assert!(asynchronous::LocalWorker::is_current());
-                asynchronous::LocalWorker::has_scheduler_context()
+                assert!(LocalWorker::is_current());
+                LocalWorker::with_scheduler(|current| current.is_some())
             })
             .unwrap();
 
@@ -369,10 +364,7 @@ mod tests {
         impl Drop for DropProbe {
             fn drop(&mut self) {
                 self.0
-                    .send((
-                        !asynchronous::LocalWorker::has_scheduler_context(),
-                        asynchronous::LocalWorker::is_current(),
-                    ))
+                    .send((!LocalWorker::with_scheduler(|current| current.is_some()), LocalWorker::is_current()))
                     .unwrap();
             }
         }

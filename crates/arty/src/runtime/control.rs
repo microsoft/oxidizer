@@ -90,6 +90,6 @@ impl RuntimeControl {
     /// ```
     pub fn shutdown(&self) {
         let cause = self.dispatcher.stop(arty_executor::ShutdownCause::default());
-        crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(&self.dispatcher, cause);
+        crate::runtime::worker::LocalWorker::begin_executor_shutdown(&self.dispatcher, cause);
     }
 }

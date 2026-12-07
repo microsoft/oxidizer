@@ -1,17 +1,15 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::any::Any;
-
 use tick::runtime::InactiveClock;
 
-use crate::runtime::config::{PoolChoice, RuntimeConfig, RuntimeName};
+use crate::runtime::bootstrap;
+use crate::runtime::config::{RuntimeConfig, RuntimeName};
 use crate::runtime::error::Error;
 use crate::runtime::handle::Runtime;
 use crate::runtime::hook::{Hook, HookFn, RegisterHook};
 use crate::runtime::policy::MonitorPolicy;
 use crate::runtime::threads::Pool;
-use crate::runtime::{ThreadPool, bootstrap};
 
 /// Configures workers and clocks before starting a runtime.
 ///
@@ -38,11 +36,11 @@ pub struct RuntimeBuilder {
 impl RuntimeBuilder {
     /// Sets the runtime name used in worker thread names and monitoring.
     ///
-    /// The default name is `arty`. A [`ThreadPool`] names its async threads `<name>-async-<index>`,
-    /// with indices that start at zero, and its blocking threads `<name>-blocking-<thread index>`.
-    /// Other pools name their own threads. Empty names are valid. [`build`](Self::build) rejects a
-    /// name that contains a null character (`\0`). Operating systems can truncate thread names in
-    /// diagnostic tools.
+    /// The default name is `arty`. A [`ThreadPool`](crate::runtime::ThreadPool) names its async
+    /// threads `<name>-async-<index>`, with indices that start at zero, and its blocking threads
+    /// `<name>-blocking-<thread index>`. Other pools name their own threads. Empty names are valid.
+    /// [`build`](Self::build) rejects a name that contains a null character (`\0`). Operating
+    /// systems can truncate thread names in diagnostic tools.
     #[must_use]
     pub fn name(mut self, name: impl AsRef<str>) -> Self {
         self.config.name = RuntimeName::new(name);
@@ -104,16 +102,11 @@ impl RuntimeBuilder {
     /// Sets the pool that provides the runtime's threads.
     ///
     /// The pool starts the async workers and runs the functions from `spawn_blocking`. The default
-    /// is [`ThreadPool::new`]. Pass a configured [`ThreadPool`], or any [`Pool`] to control the
-    /// threads yourself.
+    /// is [`ThreadPool::new`](crate::runtime::ThreadPool::new). Pass a configured
+    /// [`ThreadPool`](crate::runtime::ThreadPool), or any [`Pool`] to control the threads yourself.
     #[must_use]
-    pub fn thread_pool(mut self, mut pool: impl Pool) -> Self {
-        // The runtime runs the blocking functions of a `ThreadPool` itself, so that
-        // monitoring and wait detection know its threads.
-        self.config.pool = match (&mut pool as &mut dyn Any).downcast_mut::<ThreadPool>() {
-            Some(default) => PoolChoice::Default(std::mem::take(default)),
-            None => PoolChoice::Custom(Box::new(pool)),
-        };
+    pub fn thread_pool(mut self, pool: impl Pool) -> Self {
+        self.config.pool = Box::new(pool);
         self
     }
 
@@ -143,14 +136,14 @@ impl RuntimeBuilder {
 
     /// Starts the thread pool and returns the runtime.
     ///
-    /// Calls [`Pool::start`] on the calling thread. A [`ThreadPool`] returns after its workers are
-    /// ready to receive tasks.
+    /// Calls [`Pool::start`] on the calling thread. A [`ThreadPool`](crate::runtime::ThreadPool)
+    /// returns after its workers are ready to receive tasks.
     ///
     /// # Errors
     ///
     /// Returns [`Error`] if the runtime name contains a null character (`\0`), if the thread pool
     /// fails to start, or if monitoring is enabled and the local monitor cannot start. A
-    /// [`ThreadPool`] fails when it cannot start a thread.
+    /// [`ThreadPool`](crate::runtime::ThreadPool) fails when it cannot start a thread.
     pub fn build(self) -> Result<Runtime, Error> {
         bootstrap::build(self.config, &self.clock)
     }
@@ -171,7 +164,7 @@ impl RuntimeBuilder {
 // Stored monitor configuration and unbuilt pools have no public getters.
 mod tests {
     use super::*;
-    use crate::runtime::thread_pool::AsyncWorkers;
+    use crate::runtime::ThreadPool;
     use crate::runtime::threads::{BlockingTask, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
 
     /// A pool that starts no worker and runs each blocking function on the calling thread.
@@ -194,31 +187,11 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_pool_keeps_its_settings_for_the_runtime() {
-        let builder = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2).max_blocking_threads(1));
-        assert!(matches!(
-            &builder.config.pool,
-            PoolChoice::Default(pool) if pool.async_worker_count() == AsyncWorkers::Count(2)
-                && pool.blocking_config() == ThreadPool::new().max_blocking_threads(1).blocking_config()
-        ));
-        assert!(!builder.config.monitor_policy.is_enabled());
-    }
-
-    #[test]
-    fn a_later_thread_pool_replaces_an_earlier_one() {
+    fn thread_pool_setter_accepts_default_and_custom_pools() {
         let builder = Runtime::builder()
-            .thread_pool(ThreadPool::new().async_workers(1))
-            .thread_pool(ThreadPool::per_processor());
-        assert!(matches!(
-            &builder.config.pool,
-            PoolChoice::Default(pool) if pool.async_worker_count() == AsyncWorkers::PerProcessor
-        ));
-    }
-
-    #[test]
-    fn another_pool_replaces_the_default_one() {
-        let builder = Runtime::builder().thread_pool(Inline);
-        assert!(matches!(builder.config.pool, PoolChoice::Custom(_)));
+            .thread_pool(ThreadPool::new().async_workers(2).max_blocking_threads(1))
+            .thread_pool(Inline);
+        assert!(!builder.config.monitor_policy.is_enabled());
     }
 
     #[test]

@@ -34,8 +34,11 @@
 //!   `arty-blocking-<thread index>`.
 //! - [`ThreadPool::new`] starts one async worker with a 2 MiB stack. A larger `RUST_MIN_STACK`
 //!   value overrides this size.
-//! - The same pool runs the blocking functions. Its default thread limit can change. Use
-//!   [`ThreadPool::max_blocking_threads`] to set a maximum.
+//! - The same pool runs the blocking functions. It starts with zero blocking threads and adds
+//!   threads on demand up to the number of available processors by default. Use
+//!   [`ThreadPool::max_blocking_threads`] to set another limit. Arty provides only minimal
+//!   configuration for its blocking pool. If you need more control over how a pool schedules
+//!   blocking functions, use an external crate such as `vicinal`.
 //! - The clock follows real time.
 //! - [`MonitorPolicy::auto`](policy::MonitorPolicy::auto) disables monitoring for tests,
 //!   doctests, documentation examples, and Miri. It enables monitoring in other environments.
@@ -51,11 +54,9 @@
 //! [`MonitorPolicy::enabled`](policy::MonitorPolicy::enabled) and
 //! [`MonitorPolicy::disabled`](policy::MonitorPolicy::disabled) override the automatic selection.
 //!
-//! The runtime reports its own state and the state of its workers. Task state comes from retained
-//! lifecycle events, so a task that emits no event after recording starts does not appear. A
-//! function of an application [`Pool`](threads::Pool) counts as queued from its submission until
-//! a thread runs it, because the queue belongs to the pool. A thread of such a pool appears as a
-//! blocking worker after it runs its first function of the pool.
+//! The runtime reports its own state and the state of its async workers. Task state comes from
+//! retained lifecycle events, so a task that emits no event after recording starts does not appear.
+//! A blocking function counts as queued from its submission until a thread runs it.
 //!
 //! The recorder and the diagnostic sources are process-wide. Recording, clearing event buffers,
 //! and snapshot capture through one connection can affect or include other runtimes in the same
@@ -79,6 +80,7 @@
 //! Keep the `Runtime` value on a thread that is not an Arty worker. Stopping or dropping it in an
 //! Arty task or on a blocking worker panics. Worker code must use [`RuntimeControl::shutdown`].
 
+mod blocking;
 mod bootstrap;
 mod builder;
 pub(crate) mod config;
@@ -107,6 +109,7 @@ pub use control::RuntimeControl;
 pub use error::Error;
 #[doc(inline)]
 pub use handle::Runtime;
+pub(crate) use handle::on_runtime_thread;
 pub(crate) use shutdown::{Shutdown, ShutdownState};
 #[doc(inline)]
 pub use shutdown_cause::ShutdownCause;

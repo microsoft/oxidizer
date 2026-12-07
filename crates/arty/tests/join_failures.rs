@@ -9,7 +9,6 @@ mod support;
 
 use std::error::Error as _;
 use std::future::{pending, poll_fn, ready};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -75,27 +74,6 @@ async fn async_and_blocking_panics_are_join_errors(cx: Context) {
         assert!(error.source().is_none());
     }
     assert_eq!(scheduler.spawn(async |_| 42).await.unwrap(), 42);
-}
-
-#[test]
-fn blocking_callback_cannot_wait_for_blocking_work() {
-    let runtime = Runtime::builder()
-        .thread_pool(ThreadPool::new().async_workers(1).max_blocking_threads(2))
-        .build()
-        .unwrap();
-    let scheduler = runtime.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
-    let nested_scheduler = scheduler.clone();
-    let outer = scheduler.spawn_blocking(move || {
-        let mut inner = Vec::with_capacity(6);
-        for _ in 0..6 {
-            inner.push(nested_scheduler.spawn_blocking(|| 7));
-        }
-        let first = inner.into_iter().next().unwrap();
-        catch_unwind(AssertUnwindSafe(|| first.join())).is_err()
-    });
-
-    assert!(outer.join().unwrap());
-    runtime.stop().unwrap();
 }
 
 #[test]
