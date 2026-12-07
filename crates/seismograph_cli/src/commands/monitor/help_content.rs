@@ -694,6 +694,9 @@ mod tests {
             for label in ["Monitor version", "Server version", "unknown (not recorded in snapshot)"] {
                 assert!(help.contains(label), "{context:?}: missing {label}");
             }
+            let versions = help.find("CRATE VERSIONS").unwrap();
+            let navigation = help.find(if offline { OFFLINE.heading } else { LIVE.heading }).unwrap();
+            assert!(versions < navigation);
         }
         for context in CONTEXTS {
             if context != Context::Info {

@@ -60,7 +60,7 @@ required-features = ["derive", "std"]
 
 [[test]]
 name = "closure_relocation"
-required-features = ["std"]
+required-features = ["std", "test-utils"]
 
 # >>> anvil-managed: anvil-lints
 [lints]

@@ -80,11 +80,16 @@
 //! |---|---|---|---|---|
 //! | `http.server.request.duration` | double | HTTP request duration in seconds. | `0.012` | Always |
 //! | `http.request.method_original` | string | The method as the client sent it. | `PURGE` | If `http.request.method` is `_OTHER`. |
+//! | `url.path` | string | The path of the request URI, without the query, redacted by the redactor of each processor. If the request matches a route of the [resolver](TelemetryLayer::route_resolver), the value of each parameter is redacted according to the [configured data class](TelemetryLayer::route_parameter_data_classes) of its parameter, else according to [`Uri::DATA_CLASS`](templated_uri::Uri::DATA_CLASS). The text between the values is written as is if it is the text of the template of the route, else redacted according to `Uri::DATA_CLASS`, as for what the wildcard of `/static/**` matched. If the request matches no route, the whole path is redacted according to `Uri::DATA_CLASS`. | `/books/1` | If the request URI has a path. |
 //! | `http.route.parameter.<name>` | string | The value of a [configured route parameter](TelemetryLayer::route_parameter_data_classes), percent-encoded as in the request, redacted according to its data class. | `1` | If the request matches a route that has the parameter. |
+//! | `exception.message` | string | The message of the error that the handler or the response body returned. | `the review has no text` | If the handler or the response body returned an error, and the layer was built with [`log_exception_messages(true)`](TelemetryLayer). |
 //! | `http.request.header.<name>` | string | The value of a [configured request header](TelemetryLayer), redacted according to its data class. The values of repeated header lines are joined with `, `, and bytes that are not valid UTF-8 become `�`. | `0f3a9c` | If the request has the header. |
 //! | `http.response.header.<name>` | string | The value of a [configured response header](TelemetryLayer), as for a request header. | `120` | If the response has the header. |
-//! | `http.request.body.content` | string | The start of the request body, up to the [size limit](TelemetryLayer), as text. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. It holds only the bytes that the handler read, unless the body is in memory. See [Bodies](#bodies). | `{"stars":5}` | If the [request body media types](TelemetryLayer) cover the `Content-Type` of the request. |
-//! | `http.response.body.content` | string | The start of the response body, up to the [size limit](TelemetryLayer), as text. If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. Empty for a response without content. See [Bodies](#bodies). | `{"book":"1"}` | If the [response body media types](TelemetryLayer) cover the `Content-Type` of the response. |
+//! | `http.request.body.content` | string | The start of the request body, up to the [size limit](TelemetryLayer), as text, redacted according to the [data class of the request bodies](TelemetryLayer). If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. It holds only the bytes that the handler read, unless the body is in memory. See [Bodies](#bodies). | `{"stars":5}` | If the [media types of the request bodies](TelemetryLayer) cover the `Content-Type` of the request. |
+//! | `http.response.body.content` | string | The start of the response body, up to the [size limit](TelemetryLayer), as text, redacted according to the [data class of the response bodies](TelemetryLayer). If it reaches the limit, an incomplete character at its end is left out. Bytes that are not valid UTF-8 become `�`. Empty for a response without content. See [Bodies](#bodies). | `{"book":"1"}` | If the [media types of the response bodies](TelemetryLayer) cover the `Content-Type` of the response. |
+//!
+//! The middleware does not redact `exception.message`, so the logs can contain personal data from
+//! the message of an error.
 //!
 //! ## Server metrics
 //!
@@ -101,6 +106,7 @@
 //! |---|---|---|---|---|
 //! | `http.request.method` | string | HTTP request method. `_OTHER` for any method other than `CONNECT`, `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST`, `PUT` and `TRACE`. | `GET`; `POST`; `_OTHER` | Always |
 //! | `url.scheme` | string | The scheme of the request URI. `_OTHER` for a scheme other than `http` and `https`. | `http`; `https`; `_OTHER` | If the request URI has a scheme. |
+//! | `network.protocol.name` | string | The protocol of the request. | `http` | Always |
 //! | `network.protocol.version` | string | Version of the HTTP protocol. `_OTHER` for a version other than 1.0, 1.1, 2 and 3. | `1.1`; `2` | Always |
 //! | `server.address` | string | Host of the server, from the request URI, else from the `Host` header. An IPv6 address keeps its brackets. | `example.com`; `[2001:db8::1]` | If the request URI or the `Host` header names a host. |
 //! | `server.port` | int | Port of the server, from the request URI, else 80 for `http` and 443 for `https`. A request URI without a host takes the port from the `Host` header. | `443`; `8080` | If the port is known. |
@@ -159,9 +165,10 @@
 //!
 //! ## Bodies
 //!
-//! The middleware logs no body of a direction while the list of media types of that direction is
-//! empty, which is the default. If the list is not empty, the middleware always logs a body whose
-//! `Content-Type` is one of these types:
+//! [`log_request_bodies`](TelemetryLayer) and [`log_response_bodies`](TelemetryLayer) set the list of
+//! media types of a direction and the data class of its bodies. The middleware logs no body of a
+//! direction while its list is empty, which is the default. If the list is not empty, the middleware
+//! always logs a body whose `Content-Type` is one of these types:
 //!
 //! - A `text` type, such as `text/plain` or `text/csv`.
 //! - An `application` type whose subtype ends with `+json` or `+xml`, such as
@@ -172,8 +179,9 @@
 //! `text/csv` and `application/soap+xml` bodies. ASCII case and the parameters of a `Content-Type`
 //! do not matter.
 //!
-//! The middleware does not redact the bodies that it logs, so the logs can contain personal data
-//! from the bodies. It does not log a body whose `Content-Encoding` names a coding other than
+//! Each processor redacts a logged body with its own redactor, according to the data class given for
+//! its direction. So one processor can log the text of a body, and another processor can erase it.
+//! The middleware does not log a body whose `Content-Encoding` names a coding other than
 //! `identity`, because the text of compressed bytes cannot be read. To log the bodies that the
 //! server layer of `http_compression` compresses or decompresses, put this layer after that layer
 //! in the tuple. To log the response bodies that its client layer decompresses, put this layer
@@ -224,19 +232,21 @@
 //! When a request ends, the middleware emits one of these events to an [`observed::Sink`], except
 //! in the cases listed under
 //! [When the client middleware emits no event](#when-the-client-middleware-emits-no-event). A
-//! layer emits the first three events. With
-//! [`report_total_duration(true)`](TelemetryLayer::report_total_duration), it emits the three total
+//! layer emits the events without `total` in their names. With
+//! [`report_total_duration(true)`](TelemetryLayer::report_total_duration), it emits the total
 //! events instead, which report a request with all its retries if the layer is outside retries and
 //! hedging.
 //!
 //! | Event | Severity | Message | When |
 //! |---|---|---|---|
-//! | `http.client.request.complete` | Debug | `HTTP request completed` | The handler returned a response, with any status. See [Bodies](#bodies) for a logged response body. |
-//! | `http.client.request.error` | Warn | `HTTP request failed` | The handler returned an error or panicked. |
-//! | `http.client.request.abandoned` | Warn | `HTTP request abandoned` | The caller dropped the request future before the handler returned. |
-//! | `http.client.request.total.complete` | Debug | `HTTP request with all its retries completed` | As `http.client.request.complete`, for a request with all its retries. |
-//! | `http.client.request.total.error` | Warn | `HTTP request with all its retries failed` | As `http.client.request.error`, for a request with all its retries. |
-//! | `http.client.request.total.abandoned` | Warn | `HTTP request with all its retries abandoned` | As `http.client.request.abandoned`, for a request with all its retries. |
+//! | `http.client.request.complete` | Info | `HTTP client request completed` | The handler returned a response with a status below 400 or above 599. See [Bodies](#bodies) for a logged response body. |
+//! | `http.client.request.complete` | Warn | `HTTP client request completed` | The handler returned a response with a status from 400 to 599. See [Bodies](#bodies) for a logged response body. |
+//! | `http.client.request.error` | Error | `HTTP client request failed` | The handler returned an error or panicked. |
+//! | `http.client.request.abandoned` | Warn | `HTTP client request abandoned` | The caller dropped the request future before the handler returned. |
+//! | `http.client.request.total.complete` | Info | `HTTP client request with all its retries completed` | As `http.client.request.complete` at Info, for a request with all its retries. |
+//! | `http.client.request.total.complete` | Error | `HTTP client request with all its retries completed` | As `http.client.request.complete` at Warn, for a request with all its retries. |
+//! | `http.client.request.total.error` | Error | `HTTP client request with all its retries failed` | As `http.client.request.error`, for a request with all its retries. |
+//! | `http.client.request.total.abandoned` | Warn | `HTTP client request with all its retries abandoned` | As `http.client.request.abandoned`, for a request with all its retries. |
 //!
 //! Each event has the [attributes](#metric-httpclientrequestduration) of its metric,
 //! `http.client.request.duration` or `http.client.request.total_duration`, and these fields:
@@ -246,12 +256,12 @@
 //! | `http.client.request.duration` | double | HTTP request duration in seconds. | `0.012` | In the events other than the total events. |
 //! | `http.client.request.total_duration` | double | HTTP request duration in seconds. | `0.012` | In the total events. |
 //! | `http.request.method_original` | string | The method of the request. | `PURGE` | If `http.request.method` is `_OTHER`. |
-//! | `url.path.redacted` | string | The path and the query of the request URI, redacted by the redactor of each processor. Each part of a [templated](templated_uri::templated) path is redacted according to its data class. A path without a template is redacted as a whole, with the data class [`Uri::DATA_CLASS`](templated_uri::Uri::DATA_CLASS). | `/books/1` | If the request URI has a path. |
-//! | `exception.message` | string | The message of the error that the handler returned. | `the review has no text` | If the handler returned an error. |
+//! | `url.full` | string | The URI of the request, without the port 80 of `http` and the port 443 of `https`. The scheme, the host, the port and the path of the [base URI](templated_uri::BaseUri) are written as is. The path and the query after them are redacted by the redactor of each processor. Each part of a [templated](templated_uri::templated) path is redacted according to its data class. A path without a template is redacted as a whole with its query, according to [`Uri::DATA_CLASS`](templated_uri::Uri::DATA_CLASS). | `https://example.com/api/v1/books/1` | If the request URI has a scheme and a host. |
+//! | `exception.message` | string | The message of the error that the handler returned. | `the review has no text` | If the handler returned an error, and the layer was built with [`log_exception_messages(true)`](TelemetryLayer). |
 //! | `http.request.header.<name>` | string | The value of a [configured request header](TelemetryLayer), as on the server. | `0f3a9c` | If the request has the header when it reaches the layer. |
 //! | `http.response.header.<name>` | string | The value of a [configured response header](TelemetryLayer), as on the server. | `120` | If the handler returned a response with the header. |
-//! | `http.request.body.content` | string | The start of the request body, as on the server. | `{"stars":5}` | If the [request body media types](TelemetryLayer) cover the `Content-Type` of the request. |
-//! | `http.response.body.content` | string | The start of the response body, up to the size limit, as text, as on the server. It holds only the bytes that the caller read before it dropped the body, unless the body is in memory. See [Bodies](#bodies). | `{"book":"1"}` | In the complete events, if the [response body media types](TelemetryLayer) cover the `Content-Type` of the response. |
+//! | `http.request.body.content` | string | The start of the request body, as on the server. | `{"stars":5}` | If the [media types of the request bodies](TelemetryLayer) cover the `Content-Type` of the request. |
+//! | `http.response.body.content` | string | The start of the response body, up to the size limit, as text, as on the server. It holds only the bytes that the caller read before it dropped the body, unless the body is in memory. See [Bodies](#bodies). | `{"book":"1"}` | In the complete events, if the [media types of the response bodies](TelemetryLayer) cover the `Content-Type` of the response. |
 //!
 //! The middleware does not redact `exception.message`, so the logs can contain personal data from
 //! the message of an error.
@@ -346,6 +356,7 @@
 //! ```
 
 mod body_buffer;
+mod body_field;
 mod client;
 mod drop_guard;
 mod header_fields;

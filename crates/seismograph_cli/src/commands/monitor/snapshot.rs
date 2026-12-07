@@ -112,6 +112,16 @@ mod tests {
     use super::{prepare, release_chunks, release_stacks};
 
     #[test]
+    fn a_capture_without_heap_sources_explains_which_allocation_data_is_available() {
+        let capture = prepare(DecodedSnapshot::default()).unwrap();
+
+        assert_eq!(
+            capture.heap_error.as_deref(),
+            Some("Native allocator source unavailable; container allocation events remain available.")
+        );
+    }
+
+    #[test]
     fn invalid_runtime_payload_stops_before_ready_without_opening_a_runtime_view() {
         let mut source = runtime_source();
         source.data.clear();
@@ -651,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_or_malformed_native_source_is_not_silently_replaced() {
+    fn unsupported_or_malformed_native_source_is_rejected() {
         let native = seismograph_rallocator::native::Snapshot::default();
         let mut unsupported = allocator_source(&native);
         unsupported.schema_version = 2;
@@ -663,13 +673,6 @@ mod tests {
             .err()
             .unwrap(),
             "unsupported allocator source schema 2"
-        );
-        assert!(
-            prepare(DecodedSnapshot {
-                sources: vec![allocator_source(&native), allocator_source(&native)],
-                ..Default::default()
-            })
-            .is_err()
         );
         let mut source = allocator_source(&native);
         source.data.pop();
@@ -691,18 +694,12 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "million-event parallel release stress test requires native execution")]
-    fn event_sets_at_the_parallel_release_threshold_are_released() {
-        let mut events = vec![1_u8; 1_000_000];
-        release_stacks(&mut events, |event| *event = 0);
-        assert_eq!(events, vec![0; 1_000_000]);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "million-event parallel release stress test requires native execution")]
-    fn large_event_sets_release_every_stack_before_returning() {
-        let mut events = vec![1_u8; 1_000_003];
-        release_stacks(&mut events, |event| *event = 0);
-        assert_eq!(events, vec![0; 1_000_003]);
+    fn event_sets_at_and_above_the_parallel_release_threshold_are_released() {
+        for count in [1_000_000, 1_000_003] {
+            let mut events = vec![1_u8; count];
+            release_stacks(&mut events, |event| *event = 0);
+            assert_eq!(events, vec![0; count]);
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use http_path_template::{PathTemplate, Segment};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 
-#[cfg(feature = "build-openapi")]
+#[cfg(any(test, feature = "build-openapi"))]
 use super::OpenApiInfo;
 use super::emit::generate_router_with_visibility;
 use super::http_rule::HttpRule;
@@ -61,7 +61,7 @@ pub struct ServiceDefinition {
     methods: Vec<ServiceMethod>,
     // OpenAPI schema state, populated only by `from_fds` (from a
     // `FileDescriptorSet`); there is no manual API to set it.
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     openapi: Option<super::openapi::Builder>,
 }
 
@@ -92,7 +92,7 @@ impl ServiceDefinition {
             module,
             doc,
             methods: Vec::new(),
-            #[cfg(feature = "build-openapi")]
+            #[cfg(any(test, feature = "build-openapi"))]
             openapi: None,
         }
     }
@@ -124,7 +124,7 @@ impl ServiceDefinition {
     /// Stores this service's OpenAPI schema state, built from a
     /// `FileDescriptorSet` by [`from_fds`](Self::from_fds). There is no public
     /// API to set this; it is available only for descriptor-decoded services.
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     pub(crate) fn set_openapi(&mut self, openapi: super::openapi::Builder) {
         self.openapi = Some(openapi);
     }
@@ -132,7 +132,7 @@ impl ServiceDefinition {
     /// Renders this service's OpenAPI 3.1 document (as pretty-printed JSON) using
     /// `info` for the title, version, and servers, or `None` if the service
     /// carries no OpenAPI state (i.e. it was not decoded from a descriptor).
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     pub(crate) fn openapi_spec(&self, info: &OpenApiInfo) -> std::io::Result<Option<String>> {
         self.openapi.as_ref().map(|builder| builder.render(info)).transpose()
     }
@@ -224,7 +224,7 @@ impl ServiceDefinition {
     /// # Errors
     ///
     /// Returns a [`DescriptorError`] if descriptor processing fails.
-    #[cfg(feature = "build")]
+    #[cfg(any(test, feature = "build"))]
     pub fn from_fds(descriptor_set: impl AsRef<[u8]>, options: &DescriptorOptions) -> Result<Vec<Self>, DescriptorError> {
         super::descriptor::definitions_from_descriptor(descriptor_set.as_ref(), options)
     }

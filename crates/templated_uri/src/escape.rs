@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize};
 
 use data_privacy::Sensitive;
-#[cfg(feature = "uuid")]
+#[cfg(any(test, feature = "uuid"))]
 use uuid::Uuid;
 
 use crate::{Escaped, EscapedString};
@@ -122,7 +122,7 @@ impl_escape!(NonZeroU64);
 impl_escape!(NonZeroU128);
 impl_escape!(NonZeroUsize);
 impl_escape!(IpAddr);
-#[cfg(feature = "uuid")]
+#[cfg(any(test, feature = "uuid"))]
 impl_escape!(Uuid);
 
 impl<T> Raw for Sensitive<T>

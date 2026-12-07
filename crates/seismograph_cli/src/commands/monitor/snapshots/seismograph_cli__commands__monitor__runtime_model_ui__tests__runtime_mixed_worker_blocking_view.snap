@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
+expression: buffer_text(&terminal)
+---
+120x20
+Runtime: runtime #1 (#1) | Async workers | Blocking workers
+┌ Blocking Workers · 1-1 of 1 · 0 live tasks ──────────────────────────────────────────────────────────────────────────┐
+│Worker ID▲   Types     Runs  Succeeded    Max queue     Max exec                                                      │
+│#1               2        1          1          1ns          1ns                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Blocking Task Types · #1 · 1-1 of 1 · 1 spawned · 0 unclassified ────────────────────────────────────────────────────┐
+│Spawned at                                  Closure B    Total     Live      Runs▼    Max queue     Max exec          │
+│#17                                                 -        1        0          1          1ns          1ns          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

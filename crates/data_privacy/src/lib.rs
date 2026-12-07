@@ -326,9 +326,9 @@ mod sensitive;
 
 pub use redaction_engine::RedactionEngine;
 pub use redaction_engine_builder::RedactionEngineBuilder;
-#[cfg(feature = "rapidhash")]
+#[cfg(any(test, feature = "rapidhash"))]
 pub use redactors::rapidhash_redactor;
 pub use redactors::simple_redactor;
-#[cfg(feature = "xxh3")]
+#[cfg(any(test, feature = "xxh3"))]
 pub use redactors::xxh3_redactor;
 pub use sensitive::Sensitive;

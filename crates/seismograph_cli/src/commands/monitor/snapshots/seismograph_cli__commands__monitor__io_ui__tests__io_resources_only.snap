@@ -1,0 +1,11 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/io_ui.rs
+expression: "render([AREAS[0], Rect::ZERO], Some(&snapshot), None, default_view)"
+---
+120x6
+┌ I/O Resources · 1-2 of 2 · 6 retained I/O events · capture: 7 accepted, 1 overwritten (14.2%) ───────────────────────┐
+│Resource▲             Kind             Reads    Writes            Requested            Completed    Errors            │
+│#1                    File                 1         1             8.00 KiB             4.00 KiB         1            │
+│#2                    TCP stream           0         1             4.00 KiB             2.00 KiB         1            │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

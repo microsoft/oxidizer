@@ -377,7 +377,7 @@ impl AccessControlAllowOriginOwned {
         }
     }
 
-    #[cfg(all(feature = "serde", feature = "headers-cors"))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-cors")))]
     pub(crate) const fn field_value(&self) -> &FieldValue {
         &self.value
     }

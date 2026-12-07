@@ -61,6 +61,9 @@ impl<F: Future> Future for ScopedStorage<F> {
 /// Obtain one from [`Runtime`](crate::runtime::Runtime). The thread pool chooses which worker runs
 /// each task. Inside a task, use [`Scheduler`](crate::task::Scheduler) (from [`Context`]) to stay
 /// on the same worker.
+///
+/// To preserve the caller's source location in a spawn wrapper, see
+/// [Task source locations](crate::task#task-source-locations).
 #[derive(Debug)]
 pub struct RuntimeScheduler {
     pub(crate) dispatcher: DispatcherClient,

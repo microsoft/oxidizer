@@ -15,6 +15,9 @@ use crate::task::handle::JoinHandle;
 ///
 /// Obtain one from [`Context`]. Clones target the same worker and do not keep the runtime running.
 /// Relocating a scheduler rebinds it only to another worker of the same runtime.
+///
+/// To preserve the caller's source location in a spawn wrapper, see
+/// [Task source locations](crate::task#task-source-locations).
 #[derive(Debug, Clone)]
 pub struct Scheduler {
     pub(crate) dispatcher: DispatcherClient,

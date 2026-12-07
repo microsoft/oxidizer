@@ -18,7 +18,7 @@ use crate::{FieldValue, FieldValueRef};
 /// assert!(!FieldSensitivity::NonSensitive.is_sensitive());
 /// assert!(FieldSensitivity::Sensitive.is_sensitive());
 /// ```
-#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(any(test, feature = "serde"), derive(serde::Deserialize, serde::Serialize))]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FieldSensitivity {
     /// The value may be logged or displayed normally.

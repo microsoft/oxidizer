@@ -168,6 +168,6 @@ pub(crate) use callbacks::{InjectionOutput, InjectionRate};
 pub use config::InjectionConfig;
 pub use layer::InjectionLayer;
 pub use service::Injection;
-#[cfg(feature = "tower-service")]
+#[cfg(any(test, feature = "tower-service"))]
 pub use service::InjectionFuture;
 pub(crate) use service::InjectionShared;

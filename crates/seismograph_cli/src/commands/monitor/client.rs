@@ -5,7 +5,7 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use seismograph_protocol::io::MonitorIo;
 use seismograph_protocol::message::{RecorderActivity, RecordingConfiguration, Request, Response, SnapshotOptions};
@@ -173,12 +173,17 @@ fn read_recorder_activity(stream: &mut ClientConnection) -> Result<RecorderActiv
 
 pub(super) fn save_snapshot(io: &MonitorIo, descriptor: &MonitorDescriptor, bytes: &[u8]) -> Result<PathBuf, Error> {
     let directory = std::path::Path::new(".");
-    save_snapshot_to(io, directory, descriptor, bytes)
+    save_snapshot_to(io, directory, descriptor, bytes, io.system_time())
 }
 
-fn save_snapshot_to(io: &MonitorIo, directory: &std::path::Path, descriptor: &MonitorDescriptor, bytes: &[u8]) -> Result<PathBuf, Error> {
-    let timestamp = io
-        .system_time()
+fn save_snapshot_to(
+    io: &MonitorIo,
+    directory: &std::path::Path,
+    descriptor: &MonitorDescriptor,
+    bytes: &[u8],
+    saved_at: SystemTime,
+) -> Result<PathBuf, Error> {
+    let timestamp = saved_at
         .duration_since(UNIX_EPOCH)
         .map_err(|error| Error::Clock(error.to_string()))?
         .as_nanos();
@@ -276,6 +281,7 @@ impl ClientConnection {
             deadline: None,
         };
         connection.set_read_timeout(Some(IO_TIMEOUT))?;
+        // #[gamma::skip(option.some_to_none, tag = "equivalent", reason = "Every write replaces this initial transport timeout with the remaining deadline before writing any bytes.")]
         connection.stream.set_write_timeout(Some(IO_TIMEOUT))?;
         Ok(connection)
     }
@@ -734,13 +740,11 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_file_names_replace_unsupported_characters() {
-        assert_eq!(sanitize("worker west/europe"), "worker-west-europe");
-    }
-
-    #[test]
-    fn empty_snapshot_file_name_uses_fallback() {
-        assert_eq!(sanitize(""), "seismograph");
+    fn snapshot_file_names_replace_unsupported_characters_and_use_a_fallback_when_empty() {
+        assert_eq!(
+            [sanitize("worker west/europe"), sanitize("")],
+            ["worker-west-europe", "seismograph"]
+        );
     }
 
     #[test]
@@ -912,7 +916,6 @@ mod tests {
     #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn handshake_does_not_hide_remote_errors_or_wrong_response_ids() {
         for (response_id, response, expected) in [
-            (1, Response::Acknowledged, "monitor returned an unexpected response"),
             (
                 2,
                 hello(&test_descriptor(), RecordingConfiguration::default()),
@@ -923,6 +926,7 @@ mod tests {
                 Response::Error("configuration unavailable".into()),
                 "monitor rejected the request: configuration unavailable",
             ),
+            (1, Response::Acknowledged, "monitor returned an unexpected response"),
         ] {
             let (descriptor, requests, worker) = serve(vec![vec![(response_id, response)]]);
             let error = handshake(&MonitorIo::new_native(), &descriptor).unwrap_err().to_string();
@@ -1211,7 +1215,8 @@ mod tests {
         ));
         let descriptor = test_descriptor();
 
-        let path = save_snapshot_to(&MonitorIo::new_native(), directory.path(), &descriptor, &[1, 2, 3]).unwrap();
+        let io = MonitorIo::new_native();
+        let path = save_snapshot_to(&io, directory.path(), &descriptor, &[1, 2, 3], io.system_time()).unwrap();
         let contents = fs::read(&path).unwrap();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let current_directory_path = save_snapshot(&MonitorIo::new_native(), &descriptor, &[4, 5, 6]).unwrap();

@@ -36,7 +36,7 @@
 //! # }
 //! ```
 
-#[cfg(feature = "tower")]
+#[cfg(any(test, feature = "tower"))]
 use core::convert::Infallible;
 use core::pin::Pin;
 use core::task::{Context, Poll};
@@ -406,7 +406,7 @@ where
 /// # }
 /// # }
 /// ```
-#[cfg(any(feature = "tower", feature = "layered"))]
+#[cfg(any(test, feature = "tower", feature = "layered"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "tower", feature = "layered"))))]
 #[derive(Debug, Clone)]
 pub struct RestService<T> {
@@ -414,7 +414,7 @@ pub struct RestService<T> {
     max_body_bytes: usize,
 }
 
-#[cfg(any(feature = "tower", feature = "layered"))]
+#[cfg(any(test, feature = "tower", feature = "layered"))]
 impl<T> RestService<T> {
     /// Wraps a [`Transcode`] implementation
     /// (typically a generated `Transcoder`) as a service.
@@ -463,7 +463,7 @@ impl<T> RestService<T> {
     }
 }
 
-#[cfg(feature = "tower")]
+#[cfg(any(test, feature = "tower"))]
 impl<B, T> tower_service::Service<Request<B>> for RestService<T>
 where
     B: Body + Send + 'static,
@@ -486,7 +486,7 @@ where
 }
 
 /// Serves a [`Transcode`] as a [`layered::Service`].
-#[cfg(feature = "layered")]
+#[cfg(any(test, feature = "layered"))]
 impl<B, T> layered::Service<Request<B>> for RestService<T>
 where
     B: Body + Send + 'static,

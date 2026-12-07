@@ -38,8 +38,11 @@ pub struct Server {
     pub(crate) response_header_data_classes: HeaderMap<DataClass>,
     pub(crate) response_header_fields: Option<Arc<[HeaderField]>>,
     pub(crate) request_body_media_types: MediaTypes,
+    pub(crate) request_body_data_class: Option<DataClass>,
     pub(crate) response_body_media_types: MediaTypes,
+    pub(crate) response_body_data_class: Option<DataClass>,
     pub(crate) body_size_limit: usize,
+    pub(crate) log_exception_messages: bool,
 }
 
 impl fmt::Debug for Server {
@@ -65,8 +68,11 @@ impl Telemetry<()> {
                 response_header_data_classes: HeaderMap::default(),
                 response_header_fields: None,
                 request_body_media_types: MediaTypes::default(),
+                request_body_data_class: None,
                 response_body_media_types: MediaTypes::default(),
+                response_body_data_class: None,
                 body_size_limit: DEFAULT_BODY_SIZE_LIMIT,
+                log_exception_messages: false,
             },
         )
     }
@@ -107,8 +113,10 @@ impl TelemetryLayer<Server> {
 
     /// Adds route parameters to log and their data classes for redaction.
     ///
-    /// By default, no route parameter is logged. A layer logs route parameters only if it has a
-    /// [resolver](Self::route_resolver).
+    /// By default, no route parameter is logged in a field of its own, and the value of each route parameter in
+    /// `url.path` is redacted according to [`Uri::DATA_CLASS`](templated_uri::Uri::DATA_CLASS). If the layer has a
+    /// [resolver](Self::route_resolver), each parameter added here is logged in a field of its own. Its value in this
+    /// field and in `url.path` is redacted according to its data class.
     #[must_use]
     pub fn route_parameter_data_classes(mut self, data_classes: impl IntoIterator<Item = (impl Into<String>, impl IntoDataClass)>) -> Self {
         for (name, class) in data_classes {
@@ -142,29 +150,43 @@ impl TelemetryLayer<Server> {
         self
     }
 
-    /// Sets the media types of the request bodies to log, such as `application/json`.
+    /// Sets the media types of the request bodies to log, such as `application/json`, and the data class of these
+    /// bodies for redaction.
     ///
-    /// If the list is not empty, the middleware also logs all `text/*`, `application/*+json` and `application/*+xml`
-    /// bodies. [Bodies](crate#bodies) tells which `Content-Type` values the types cover.
+    /// By default, no request body is logged. If the list is not empty, the middleware also logs all `text/*`,
+    /// `application/*+json` and `application/*+xml` bodies. [Bodies](crate#bodies) tells which `Content-Type` values the
+    /// types cover.
     ///
     /// # Errors
     ///
     /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
-    pub fn request_body_media_types(mut self, types: impl IntoIterator<Item = &'static str>) -> std::result::Result<Self, MediaTypeError> {
-        self.role.request_body_media_types = MediaTypes::parse(types)?;
+    pub fn log_request_bodies(
+        mut self,
+        media_types: impl IntoIterator<Item = &'static str>,
+        data_class: impl IntoDataClass,
+    ) -> std::result::Result<Self, MediaTypeError> {
+        self.role.request_body_media_types = MediaTypes::parse(media_types)?;
+        self.role.request_body_data_class = Some(data_class.into_data_class());
         Ok(self)
     }
 
-    /// Sets the media types of the response bodies to log, such as `application/json`.
+    /// Sets the media types of the response bodies to log, such as `application/json`, and the data class of these
+    /// bodies for redaction.
     ///
-    /// If the list is not empty, the middleware also logs all `text/*`, `application/*+json` and `application/*+xml`
-    /// bodies. [Bodies](crate#bodies) tells which `Content-Type` values the types cover.
+    /// By default, no response body is logged. If the list is not empty, the middleware also logs all `text/*`,
+    /// `application/*+json` and `application/*+xml` bodies. [Bodies](crate#bodies) tells which `Content-Type` values the
+    /// types cover.
     ///
     /// # Errors
     ///
     /// Returns an error if an entry is not a media type, such as `json` or `text/*`.
-    pub fn response_body_media_types(mut self, types: impl IntoIterator<Item = &'static str>) -> std::result::Result<Self, MediaTypeError> {
-        self.role.response_body_media_types = MediaTypes::parse(types)?;
+    pub fn log_response_bodies(
+        mut self,
+        media_types: impl IntoIterator<Item = &'static str>,
+        data_class: impl IntoDataClass,
+    ) -> std::result::Result<Self, MediaTypeError> {
+        self.role.response_body_media_types = MediaTypes::parse(media_types)?;
+        self.role.response_body_data_class = Some(data_class.into_data_class());
         Ok(self)
     }
 
@@ -174,6 +196,17 @@ impl TelemetryLayer<Server> {
     #[must_use]
     pub fn body_size_limit(mut self, limit: usize) -> Self {
         self.role.body_size_limit = limit.min(MAX_BODY_SIZE_LIMIT);
+        self
+    }
+
+    /// Sets whether the middleware logs the message of each error that the handler or the response body returns, as
+    /// `exception.message`.
+    ///
+    /// The middleware does not redact the message, so the logs can contain personal data from it. The default is
+    /// `false`.
+    #[must_use]
+    pub fn log_exception_messages(mut self, enabled: bool) -> Self {
+        self.role.log_exception_messages = enabled;
         self
     }
 }
@@ -186,7 +219,7 @@ impl<S> Layer<S> for TelemetryLayer<Server> {
             inner,
             sink: self.sink.clone(),
             clock: self.clock.clone(),
-            role: Role::Server(self.role.clone()),
+            role: Role::Server(Arc::new(self.role.clone())),
         }
     }
 }

@@ -49,7 +49,7 @@ fn qualified_associated_types_are_not_bare_wrapper_names() {
     ));
 }
 
-#[cfg(feature = "mockall")]
+#[cfg(any(test, feature = "mockall"))]
 #[test]
 fn higher_ranked_detection_recurses_without_inventing_elision() {
     for ty in [

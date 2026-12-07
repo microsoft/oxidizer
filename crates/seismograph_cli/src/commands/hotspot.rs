@@ -179,9 +179,34 @@ mod tests {
         insta::assert_snapshot!("hotspot_capped", markdown(&Analyzer::new(config).analyze(&model)));
     }
 
+    fn finding(kind: FindingKind, title: &str, location: &str) -> Finding {
+        Finding {
+            severity: Severity::High,
+            kind,
+            title: title.into(),
+            evidence: "observed".into(),
+            location: location.into(),
+            explanation: "matters".into(),
+            next_step: "act".into(),
+            score: 1,
+            source: None,
+        }
+    }
+
+    fn detailed_report() -> Report {
+        Report {
+            findings: vec![
+                finding(FindingKind::CacheErrors, "Cache finding", "`edge`"),
+                finding(FindingKind::IoFailures, "I/O finding", "`edge`"),
+            ],
+            omitted: 2,
+            capture_warning: Some("events lost".into()),
+        }
+    }
+
     #[test]
-    fn report_preserves_finding_order_details_and_escapes_snapshot_text() {
-        let finding = Finding {
+    fn report_renders_finding_order_labels_locations_and_escaped_text() {
+        let first = Finding {
             severity: Severity::High,
             kind: FindingKind::LongAsyncPoll,
             title: "Slow <task>\n# injected".into(),
@@ -192,20 +217,32 @@ mod tests {
             score: 100,
             source: None,
         };
-        let mut second = finding.clone();
+        let mut second = first.clone();
         second.title = "Second finding".into();
         let output = markdown(&Report {
-            findings: vec![finding, second],
+            findings: vec![first, second],
             omitted: 0,
             capture_warning: Some("Lost <events>".into()),
         });
         insta::assert_snapshot!("hotspot_markdown_escaping", output);
-    }
 
-    #[test]
-    fn report_propagates_output_errors() {
-        let mut output = io::Cursor::new([0_u8; 8]);
-        insta::assert_debug_snapshot!(write_report(&Report::default(), &mut output).unwrap_err().kind(), @"WriteZero");
+        insta::assert_snapshot!("hotspot_domain_labels", markdown(&detailed_report()));
+
+        let locations = [
+            ("Plain", "plain"),
+            ("Leading backtick", "`edge"),
+            ("Trailing backtick", "edge`"),
+            ("Embedded double backticks", "a``b"),
+            ("Line break", "line\r\nbreak"),
+        ];
+        let report = Report {
+            findings: locations
+                .map(|(title, location)| finding(FindingKind::LongAsyncPoll, title, location))
+                .into(),
+            omitted: 0,
+            capture_warning: None,
+        };
+        insta::assert_snapshot!("hotspot_location_code_spans", markdown(&report));
     }
 
     struct CountingWriter {
@@ -227,172 +264,82 @@ mod tests {
         }
     }
 
-    fn detailed_report() -> Report {
-        let finding = |kind, title: &str| Finding {
-            severity: Severity::High,
-            kind,
-            title: title.into(),
-            evidence: "observed".into(),
-            location: "`edge`".into(),
-            explanation: "matters".into(),
-            next_step: "act".into(),
-            score: 1,
-            source: None,
-        };
-        Report {
-            findings: vec![
-                finding(FindingKind::CacheErrors, "Cache finding"),
-                finding(FindingKind::IoFailures, "I/O finding"),
-            ],
-            omitted: 2,
-            capture_warning: Some("events lost".into()),
-        }
-    }
-
-    #[test]
-    fn every_report_write_error_is_returned_without_panicking() {
-        fn assert_failures(report: &Report) {
-            let mut complete = CountingWriter { writes: 0, fail_at: None };
-            write_report(report, &mut complete).unwrap();
-            assert!(complete.writes > 2);
-
-            for fail_at in 0..complete.writes {
-                let mut output = CountingWriter {
-                    writes: 0,
-                    fail_at: Some(fail_at),
-                };
-                let error = write_report(report, &mut output).unwrap_err();
-                assert_eq!(error.to_string(), "scripted write failure", "write {fail_at}");
-            }
-        }
-
-        assert_failures(&detailed_report());
-        assert_failures(&Report::default());
-        assert_failures(&Report {
-            omitted: 1,
-            ..Report::default()
-        });
-    }
-
-    #[test]
-    fn every_text_escape_write_error_is_returned_without_panicking() {
-        let text = "\\\nA";
+    /// Runs once to count writes, then injects a failure at every write position.
+    fn assert_every_write_failure_is_returned(write: impl Fn(&mut CountingWriter) -> io::Result<()>) {
         let mut complete = CountingWriter { writes: 0, fail_at: None };
-        write_text(&mut complete, text).unwrap();
-        assert!(complete.writes >= 3);
+        write(&mut complete).unwrap();
+        assert!(complete.writes > 2);
 
         for fail_at in 0..complete.writes {
             let mut output = CountingWriter {
                 writes: 0,
                 fail_at: Some(fail_at),
             };
-            let error = write_text(&mut output, text).unwrap_err();
+            let error = write(&mut output).unwrap_err();
             assert_eq!(error.to_string(), "scripted write failure", "write {fail_at}");
         }
     }
 
     #[test]
-    fn report_uses_domain_specific_location_labels() {
-        let output = markdown(&detailed_report());
+    fn every_write_error_is_returned_without_panicking() {
+        let report = detailed_report();
+        assert_every_write_failure_is_returned(|output| write_report(&report, output));
+        assert_every_write_failure_is_returned(|output| write_report(&Report::default(), output));
+        assert_every_write_failure_is_returned(|output| {
+            write_report(
+                &Report {
+                    omitted: 1,
+                    ..Report::default()
+                },
+                output,
+            )
+        });
+        assert_every_write_failure_is_returned(|output| write_text(output, "\\\nA"));
 
-        assert!(output.contains("**High · Cache**\n\n- Tier:"));
-        assert!(output.contains("**High · I/O**\n\n- Resource:"));
-    }
-
-    #[test]
-    fn location_code_spans_handle_edge_and_embedded_backticks() {
-        let render = |location| {
-            let mut output = Vec::new();
-            write_location(&mut output, location).unwrap();
-            String::from_utf8(output).unwrap()
-        };
-
-        assert_eq!(render("plain"), "`plain`");
-        assert_eq!(render("`edge"), "`` `edge ``");
-        assert_eq!(render("edge`"), "`` edge` ``");
-        assert_eq!(render("a``b"), "```a``b```");
-        assert_eq!(render("line\r\nbreak"), "`line  break`");
-    }
-
-    fn test_directory(name: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!("hotspot-{name}-{}", std::process::id()))
+        // A fixed-size writer reports a partial write as WriteZero.
+        let mut cursor = io::Cursor::new([0_u8; 8]);
+        let error = write_report(&Report::default(), &mut cursor).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
     }
 
     #[test]
     fn hotspot_file_and_configuration_errors_include_kind_and_path() {
-        let directory = test_directory("errors");
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("hotspot-errors-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let snapshot = directory.join("capture.seismograph");
         let configuration = directory.join("thresholds.json");
+        let failure = |snapshot_file: &Path, config: Option<&Path>| {
+            let args = VerbArgs {
+                snapshot_file: snapshot_file.to_path_buf(),
+                config: config.map(Path::to_path_buf),
+            };
+            run(args, &mut Vec::new()).unwrap_err().to_string()
+        };
+        // The operating system words the cause of an I/O failure, so only the stable prefix is exact.
+        let located = |kind: &str, path: &Path| format!("{kind} file '{}': ", path.display());
 
-        let missing_configuration = run(
-            VerbArgs {
-                snapshot_file: snapshot.clone(),
-                config: Some(configuration.clone()),
-            },
-            &mut Vec::new(),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(missing_configuration.contains("configuration file"));
-        assert!(missing_configuration.contains(&configuration.display().to_string()));
-
+        assert!(failure(&snapshot, Some(&configuration)).starts_with(&located("configuration", &configuration)));
         fs::write(&configuration, b"{invalid").unwrap();
-        let invalid_configuration = run(
-            VerbArgs {
-                snapshot_file: snapshot.clone(),
-                config: Some(configuration.clone()),
-            },
-            &mut Vec::new(),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(invalid_configuration.contains("configuration file"));
-        assert!(invalid_configuration.contains(&configuration.display().to_string()));
+        assert!(failure(&snapshot, Some(&configuration)).starts_with(&located("configuration", &configuration)));
 
+        // A valid configuration reaches the missing snapshot, including through the stdout-backed entry point.
         fs::write(&configuration, b"{}").unwrap();
-        let missing_snapshot = run(
-            VerbArgs {
-                snapshot_file: snapshot.clone(),
-                config: Some(configuration),
-            },
-            &mut Vec::new(),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(missing_snapshot.contains("snapshot file"));
-        assert!(missing_snapshot.contains(&snapshot.display().to_string()));
-
-        fs::write(&snapshot, b"not a snapshot").unwrap();
-        let invalid_snapshot = run(
-            VerbArgs {
-                snapshot_file: snapshot.clone(),
-                config: None,
-            },
-            &mut Vec::new(),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(invalid_snapshot.contains("snapshot file"));
-        assert!(invalid_snapshot.contains(&snapshot.display().to_string()));
-
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn verb_returns_file_errors_instead_of_reporting_success() {
-        let missing = test_directory("missing").join("capture.seismograph");
+        let missing_snapshot = located("snapshot", &snapshot);
+        assert!(failure(&snapshot, Some(&configuration)).starts_with(&missing_snapshot));
         let error = verb(VerbArgs {
-            snapshot_file: missing.clone(),
+            snapshot_file: snapshot.clone(),
             config: None,
         })
         .unwrap_err()
         .to_string();
+        assert!(error.starts_with(&missing_snapshot), "{error}");
 
-        assert!(error.contains("snapshot file"));
-        assert!(error.contains(&missing.display().to_string()));
+        fs::write(&snapshot, b"not a snapshot").unwrap();
+        assert!(failure(&snapshot, None).starts_with(&missing_snapshot));
+
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -415,8 +362,7 @@ mod tests {
         let error = analyze_snapshot(Config::default(), snapshot, invalid, &mut Vec::new())
             .unwrap_err()
             .to_string();
-        assert!(error.contains("snapshot file 'capture.seismograph'"), "{error}");
-        assert!(error.contains("retained I/O event does not contain an I/O payload"), "{error}");
+        insta::assert_snapshot!("hotspot_invalid_model_error", error);
 
         let mut output = CountingWriter {
             writes: 0,

@@ -1,0 +1,65 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/backend_tests.rs
+expression: mimalloc_text
+---
+180x60
+┌ backend-fixture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Backend: mimalloc · b: switch to snmalloc · both sources retained
+┌ Mimalloc state · b switches backend when both exist ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Mimalloc · session 7 · round 5 · capture 100 ns · publication enabled                                                                                                             │
+│Heap owners: 10 / 12 · inventory PARTIAL / bounded, truncated · active 8 · exited 2                                                                                               │
+│Contributed this round 1 · busy 2 · unobserved 2 · unavailable 1                                                                                                                  │
+│Arena scan: 2 arenas · PARTIAL / bounded, truncated · OS reservation 10240 B (arenas + direct OS, metadata already included)                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Mimalloc ────────────────────┐┌ Classes ─────────────┐┌ Heap #11 · class 73 · F1 ────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Global backend              ││  Class 27 · block var││Heap #11 · active · published · contributed this round                                                                    │
+│› Heap #11 · active · publishe││  Class 28 · block var││Contributor recorder thread 42 · session 7 · round 5 · capture 90 ns · age 10 ns at capture                               │
+│  Heap #12 · active · UNOBSERV││  Class 29 · block var││Page walk: PARTIAL / bounded, truncated · free-list walk: PARTIAL / bounded, truncated                                    │
+│  Heap #13 · active · UNAVAILA││  Class 30 · block var││Capacity is NOT application-live memory. Used blocks include uncollected pending remote frees.                            │
+│  Heap #14 · active · BUSY · u││  Class 31 · block var││Queued pages exclude abandoned pages. Page counts and free-list counts have separate visit budgets.                       │
+│  Heap #15 · active · BUSY · o││  Class 32 · block var││Class 73                                                                                                                  │
+│  Heap #16 · exited · publishe││  Class 33 · block var││Block size: variable / no fixed size                                                                                      │
+│  Heap #17 · active · publishe││  Class 34 · block var││Backing page size: variable / no ordinary page size                                                                       │
+│  Heap #18 · active · publishe││  Class 35 · block var││Queued pages: 1 (excludes abandoned pages)                                                                                │
+│  Heap #19 · active · publishe││  Class 36 · block var││Observed pages: 1 · PARTIAL / bounded, truncated                                                                          │
+│  Heap #20 · exited · UNOBSERV││  Class 37 · block var││Block counters below describe visited pages only, not omitted pages.                                                      │
+│                              ││  Class 38 · block var││Reserved blocks: 4 (includes uninitialized slots)                                                                         │
+│                              ││  Class 39 · block var││Initialized capacity blocks: 2                                                                                            │
+│                              ││  Class 40 · block var││Used blocks: 1 (includes uncollected pending remote frees)                                                                │
+│                              ││  Class 41 · block var││Allocation-ready free blocks: 1 · PARTIAL / bounded, truncated                                                            │
+│                              ││  Class 42 · block var││Locally deferred free blocks: 0 · PARTIAL / bounded, truncated                                                            │
+│                              ││  Class 43 · block var││Retired pages: 0 (active retirement countdown)                                                                            │
+│                              ││  Class 44 · block var││                                                                                                                          │
+│                              ││  Class 45 · block var││                                                                                                                          │
+│                              ││  Class 46 · block var││                                                                                                                          │
+│                              ││  Class 47 · block var││                                                                                                                          │
+│                              ││  Class 48 · block var││                                                                                                                          │
+│                              ││  Class 49 · block var││                                                                                                                          │
+│                              ││  Class 50 · block var││                                                                                                                          │
+│                              ││  Class 51 · block var││                                                                                                                          │
+│                              ││  Class 52 · block var││                                                                                                                          │
+│                              ││  Class 53 · block var││                                                                                                                          │
+│                              ││  Class 54 · block var││                                                                                                                          │
+│                              ││  Class 55 · block var││                                                                                                                          │
+│                              ││  Class 56 · block var││                                                                                                                          │
+│                              ││  Class 57 · block var││                                                                                                                          │
+│                              ││  Class 58 · block var││                                                                                                                          │
+│                              ││  Class 59 · block var││                                                                                                                          │
+│                              ││  Class 60 · block var││                                                                                                                          │
+│                              ││  Class 61 · block var││                                                                                                                          │
+│                              ││  Class 62 · block var││                                                                                                                          │
+│                              ││  Class 63 · block var││                                                                                                                          │
+│                              ││  Class 64 · block var││                                                                                                                          │
+│                              ││  Class 65 · block var││                                                                                                                          │
+│                              ││  Class 66 · block var││                                                                                                                          │
+│                              ││  Class 67 · block var││                                                                                                                          │
+│                              ││  Class 68 · block var││                                                                                                                          │
+│                              ││  Class 69 · block var││                                                                                                                          │
+│                              ││  Class 70 · block var││                                                                                                                          │
+│                              ││  Class 71 · block var││                                                                                                                          │
+│                              ││  Class 72 · block var││                                                                                                                          │
+│                              ││› Class 73 · block var││                                                                                                                          │
+└──────────────────────────────┘└──────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

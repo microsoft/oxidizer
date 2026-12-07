@@ -37,6 +37,43 @@
 //! # }
 //! # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
 //! ```
+//!
+//! # Task source locations
+//!
+//! Arty records each task's source file, line, and column for diagnostics.
+//! Async task locations also appear in [`TaskSpawn`](crate::runtime::hook::TaskSpawn)
+//! debug output.
+//! The compiler creates the location data at compile time. Capture is cheap:
+//! it passes a static reference, without a stack walk.
+//!
+//! For direct calls, add `#[track_caller]` to every helper in the spawn call
+//! chain to preserve the caller's location. Use regular `fn` wrappers, not
+//! `async fn`: the attribute does not track callers across future polls or
+//! callbacks. Calls through a function pointer report the tracked wrapper's
+//! definition location instead of the outer call site.
+//!
+//! ```
+//! # #[cfg(all(feature = "macros", feature = "rt"))]
+//! use arty::task::{JoinHandle, Scheduler};
+//!
+//! # #[cfg(all(feature = "macros", feature = "rt"))]
+//! #[track_caller]
+//! fn spawn_answer(scheduler: &Scheduler) -> JoinHandle<u32> {
+//!     scheduler.spawn(async |_| 42)
+//! }
+//!
+//! # #[cfg(all(feature = "macros", feature = "rt"))]
+//! #[arty::main]
+//! async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
+//!     // Arty records this line, not the spawn inside the helper.
+//!     let task = spawn_answer(cx.scheduler());
+//!     assert_eq!(task.await?, 42);
+//!     Ok(())
+//! }
+//! # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
+//! ```
+//!
+//! This adds source information, not task names or application metadata.
 
 pub(crate) mod context;
 pub(crate) mod handle;

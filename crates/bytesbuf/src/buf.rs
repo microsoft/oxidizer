@@ -13,7 +13,7 @@ use core::ptr;
 
 use smallvec::SmallVec;
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 use crate::BytesBufWriter;
 use crate::mem::{Block, BlockMeta, BlockSize, Memory};
 use crate::telemetry::BufferIdentity;
@@ -189,7 +189,7 @@ impl BytesBuf {
     }
 
     /// Creates a buffer backed by the capacity of a single memory block.
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     pub(crate) fn from_block(block: Block) -> Self {
         let span_builder = block.into_span_builder();
         let available = span_builder.remaining_capacity();
@@ -1246,7 +1246,7 @@ impl BytesBuf {
     /// # }
     /// # }
     /// ```
-    #[cfg(feature = "std")]
+    #[cfg(any(test, feature = "std"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     #[inline]
     pub fn into_writer<M: Memory>(self, memory: M) -> BytesBufWriter<M> {
@@ -1509,7 +1509,7 @@ impl From<BytesView> for BytesBuf {
     }
 }
 
-#[cfg(feature = "seismograph")]
+#[cfg(any(test, feature = "seismograph"))]
 impl seismograph_io::Buffer for BytesBuf {
     fn recording_state(&self) -> seismograph_io::BufferState {
         seismograph_io::BufferState::new(
@@ -1587,7 +1587,7 @@ mod tests {
         buffer.available = 0;
     }
 
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     #[test]
     fn append_nonempty_buffer_does_not_inherit_incoming_identity() {
         let mut buffer = super::BytesBuf::new();
@@ -1644,7 +1644,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     #[test]
     fn identity_transfers_only_for_nonempty_consumption() {
         use crate::mem::testing::TransparentMemory;

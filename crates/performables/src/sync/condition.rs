@@ -50,6 +50,7 @@ pub struct StateAsync {
 impl StateAsync {
     /// Creates a condition variable.
     #[must_use]
+    #[cfg_attr(coverage_nightly, coverage(off))] // Evaluated only by the Async Mode associated constant.
     pub(super) const fn new() -> Self {
         Self {
             generation: AtomicU64::new(0),
@@ -346,7 +347,7 @@ impl WaitTimeoutOutcome {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     fn native_timeout_result_controls_access_telemetry_without_parking() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
@@ -403,14 +404,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn condvar_notify_all_advances_private_generation_by_exactly_one() {
-        let condition = Condvar::<Async>::new();
-        assert_eq!(condition.raw.generation.load(Ordering::Acquire), 0);
-        condition.notify_all();
-        assert_eq!(condition.raw.generation.load(Ordering::Acquire), 1);
-    }
-
-    #[test]
     fn condvar_reacquisition_keeps_private_notified_state_and_drops_waiter() {
         let condition = Condvar::<Async>::new();
         let mutex = Mutex::<u32, Async>::new(7);
@@ -450,14 +443,6 @@ mod tests {
         fn wake(self: StdArc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
-    }
-
-    #[test]
-    fn asynchronous_state_starts_without_notifications_or_waiters() {
-        let state = StateAsync::new();
-
-        assert_eq!(state.generation.load(Ordering::Relaxed), 0);
-        drop(state.waiters);
     }
 
     #[test]

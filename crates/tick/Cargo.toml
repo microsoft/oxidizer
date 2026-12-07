@@ -92,6 +92,18 @@ name = "tick_instant"
 harness = false
 required-features = ["coarse-time"]
 
+[[test]]
+name = "controlled_clock"
+required-features = ["test-util", "coarse-time", "tokio"]
+
+[[test]]
+name = "timer_boundaries"
+required-features = ["test-util"]
+
+[[test]]
+name = "tokio_driver"
+required-features = ["tokio"]
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true
