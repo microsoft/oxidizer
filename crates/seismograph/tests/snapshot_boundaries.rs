@@ -198,6 +198,23 @@ fn independent_postcard_fixture_preserves_threads_sources_and_stacks() {
 }
 
 #[test]
+fn decoder_rejects_payloads_that_do_not_match_the_event_kind() {
+    let mut wire = empty_wire();
+    wire.events.push(WireEvent {
+        thread_id: 1,
+        sequence: 1,
+        timestamp: 1,
+        kind: 3,
+        stack_id: 0,
+        payload: WirePayload::Object(17),
+    });
+    decode(&encoded(&wire)).unwrap();
+
+    wire.events[0].kind = 14;
+    decode(&encoded(&wire)).unwrap_err();
+}
+
+#[test]
 fn source_debug_has_exact_type_label() {
     assert_eq!(
         format!("{:?}", SourceData::copy_from(&[1, 2, 3]).unwrap()),

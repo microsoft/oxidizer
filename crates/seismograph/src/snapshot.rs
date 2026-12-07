@@ -29,6 +29,7 @@ use crate::system::SystemSlice;
 const MAGIC: [u8; 8] = *b"SEISMOG\0";
 const FORMAT_VERSION: u16 = 13;
 const HEADER_LEN: usize = 12;
+const MAX_DECOMPRESSED_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
 
 static SOURCES: AtomicPtr<Source> = AtomicPtr::new(ptr::null_mut());
 
@@ -483,13 +484,7 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedSnapshot, Error> {
     }
     // Expand the zlib stream before Postcard decoding. The decoder's byte
     // count also rejects data appended after the end of the zlib stream.
-    let compressed = &bytes[HEADER_LEN..];
-    let mut decoder = ZlibDecoder::new(compressed);
-    let mut body = Vec::new();
-    decoder.read_to_end(&mut body).map_err(|_error| Error::invalid_format())?;
-    if decoder.total_in() != compressed.len() as u64 {
-        return Err(Error::invalid_format());
-    }
+    let body = decompress_body(&bytes[HEADER_LEN..], MAX_DECOMPRESSED_SNAPSHOT_BYTES)?;
     // Postcard must consume the complete body. Conversion from the private DTO
     // then validates stack IDs, event payloads, sources, and symbols.
     let (wire, remaining) = postcard::take_from_bytes::<wire::WireSnapshot<'_>>(&body).map_err(|_error| Error::invalid_format())?;
@@ -497,6 +492,18 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedSnapshot, Error> {
         return Err(Error::invalid_format());
     }
     wire::into_snapshot(wire)
+}
+
+fn decompress_body(compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, Error> {
+    let limit = u64::try_from(maximum_bytes).unwrap_or(u64::MAX).saturating_add(1);
+    let mut decoder = ZlibDecoder::new(compressed).take(limit);
+    let mut body = Vec::new();
+    decoder.read_to_end(&mut body).map_err(|_error| Error::invalid_format())?;
+    let decoder = decoder.into_inner();
+    if body.len() > maximum_bytes || decoder.total_in() != compressed.len() as u64 {
+        return Err(Error::invalid_format());
+    }
+    Ok(body)
 }
 
 fn capture_sources(context: SnapshotContext<'_>) -> Result<Vec<SourceSnapshot>, Error> {

@@ -198,6 +198,7 @@ fn decoder_rejects_bad_envelopes_truncation_and_trailing_bytes() {
     for length in 0..valid.len() {
         decode(&valid[..length]).unwrap_err();
     }
+
     for (offset, value) in [(0, 0), (8, 0), (10, 1)] {
         let mut invalid = valid.clone();
         invalid[offset] = value;
@@ -210,6 +211,21 @@ fn decoder_rejects_bad_envelopes_truncation_and_trailing_bytes() {
     let mut invalid_body = valid;
     invalid_body[HEADER_LEN] = 0xff;
     decode(&invalid_body).unwrap_err();
+}
+
+#[test]
+fn decompression_rejects_output_above_the_budget() {
+    use std::io::Write;
+
+    use flate2::Compression;
+    use flate2::write::ZlibEncoder;
+
+    let mut compressor = ZlibEncoder::new(Vec::new(), Compression::new(1));
+    compressor.write_all(&[0; 17]).unwrap();
+    let compressed = compressor.finish().unwrap();
+
+    decompress_body(&compressed, 16).unwrap_err();
+    assert_eq!(decompress_body(&compressed, 17).unwrap(), [0; 17]);
 }
 
 #[test]
