@@ -41,11 +41,11 @@ pub(crate) fn target(io: &MonitorIo, process_id: u32) -> Result<Monitor, Error> 
     if process_id == 0 {
         return Err(Error::InvalidProcessId);
     }
-    discover_matching(io, Some(process_id))?
-        .monitors
-        .into_iter()
-        .next()
-        .ok_or(Error::ProcessNotFound(process_id))
+    let discovery = discover_matching(io, Some(process_id))?;
+    discovery.monitors.into_iter().next().ok_or_else(|| Error::ProcessNotFound {
+        process_id,
+        warnings: discovery.warnings,
+    })
 }
 
 fn discover_matching(io: &MonitorIo, process_id: Option<u32>) -> Result<Discovery, Error> {
@@ -308,7 +308,7 @@ pub(crate) enum Error {
     UnexpectedResponse,
     ConfigurationMismatch,
     RecordingUnconfirmed(Box<Self>),
-    ProcessNotFound(u32),
+    ProcessNotFound { process_id: u32, warnings: Vec<String> },
     InvalidProcessId,
 }
 
@@ -336,8 +336,12 @@ impl fmt::Display for Error {
             Self::RecordingUnconfirmed(error) => {
                 write!(formatter, "recording configuration was applied but could not be confirmed: {error}")
             }
-            Self::ProcessNotFound(process_id) => {
-                write!(formatter, "no live Seismograph monitor found for process {process_id}")
+            Self::ProcessNotFound { process_id, warnings } => {
+                write!(formatter, "no live Seismograph monitor found for process {process_id}")?;
+                if !warnings.is_empty() {
+                    write!(formatter, " (discovery warnings: {})", warnings.join("; "))?;
+                }
+                Ok(())
             }
             Self::InvalidProcessId => formatter.write_str("process ID must be greater than zero"),
         }
@@ -353,7 +357,7 @@ impl std::error::Error for Error {
             Self::Remote(_)
             | Self::UnexpectedResponse
             | Self::ConfigurationMismatch
-            | Self::ProcessNotFound(_)
+            | Self::ProcessNotFound { .. }
             | Self::InvalidProcessId => None,
         }
     }
@@ -474,5 +478,19 @@ mod tests {
         assert_eq!(connection.read(&mut [0; 5]).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         control.fail_next(IoOperation::WriteTimeout, io::ErrorKind::PermissionDenied.into());
         assert_eq!(connection.write(b"request").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn target_preserves_discovery_warnings_when_no_monitor_is_found() {
+        let (io, files) = MonitorIo::new_mocked();
+        let error = target(&io, 42).unwrap_err().to_string();
+        assert_eq!(error, "no live Seismograph monitor found for process 42");
+
+        let directory = Directory::current(&io).unwrap();
+        files.put_file(directory.path(), directory.owner().clone(), Vec::new());
+        let error = target(&io, 42).unwrap_err().to_string();
+        assert!(error.contains("no live Seismograph monitor found for process 42"));
+        assert!(error.contains("discovery warnings:"));
+        assert!(error.contains(&directory.path().display().to_string()));
     }
 }

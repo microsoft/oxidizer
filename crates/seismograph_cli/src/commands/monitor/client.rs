@@ -18,7 +18,7 @@ use seismograph_protocol::monitor::MonitorDescriptor;
 #[cfg(test)]
 use seismograph_protocol::transport::Connection;
 #[cfg(test)]
-use seismograph_protocol::{read_control_response, read_response, write_request};
+use seismograph_protocol::{read_control_response, write_request};
 
 use super::super::control;
 #[cfg(test)]
@@ -92,15 +92,6 @@ pub(super) fn recorder_activity(io: &MonitorIo, descriptor: &MonitorDescriptor) 
     control::recorder_activity(io, descriptor).map_err(Into::into)
 }
 
-#[cfg(test)]
-fn read_recorder_activity(stream: &mut ClientConnection) -> Result<RecorderActivity, Error> {
-    match read_response(stream).map_err(Error::Protocol)? {
-        (2, Response::RecorderActivity(activity)) => Ok(activity),
-        (2, Response::Error(message)) => Err(Error::Remote(message)),
-        _ => Err(Error::UnexpectedResponse),
-    }
-}
-
 pub(super) fn save_snapshot(io: &MonitorIo, descriptor: &MonitorDescriptor, bytes: &[u8]) -> Result<PathBuf, Error> {
     let directory = std::path::Path::new(".");
     save_snapshot_to(io, directory, descriptor, bytes, io.system_time())
@@ -132,15 +123,6 @@ fn server_version(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<Stri
 }
 
 #[cfg(test)]
-fn read_server_version(stream: &mut ClientConnection) -> Result<String, Error> {
-    match read_control_response(stream).map_err(Error::Protocol)? {
-        (2, Response::ServerVersion(version)) => Ok(version),
-        (2, Response::Error(message)) => Err(Error::Remote(message)),
-        _ => Err(Error::UnexpectedResponse),
-    }
-}
-
-#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod io_tests;
 
@@ -157,7 +139,7 @@ mod tests {
     use seismograph_protocol::write_response;
 
     use super::*;
-    use crate::commands::test_support::serve_script;
+    use crate::commands::test_support::{accept_bounded, read_request_bounded, serve_script};
 
     type ScriptedServer = (
         MonitorIo,
@@ -166,12 +148,24 @@ mod tests {
         thread::JoinHandle<()>,
     );
 
-    fn connected_pair() -> (MonitorIoControl, ClientConnection, Connection) {
-        let (io, clock) = MonitorIo::new_mocked();
-        let (client, server) = clock.connected_pair();
-        let client = ClientConnection::new(&io, client).unwrap();
-        assert!(client.remaining().unwrap().is_some());
-        (clock, client, server)
+    fn serve_raw_after_hello(
+        expected: Request,
+        action: impl FnOnce(&MonitorIoControl, Connection) + Send + 'static,
+    ) -> (MonitorIo, MonitorDescriptor, thread::JoinHandle<()>) {
+        let (io, control) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        let descriptor = descriptor_in(&directory, "worker", InstanceId::from_bytes([1; 16]));
+        let listener = Listener::bind(&io, &descriptor).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let reply = hello(RecordingConfiguration::default());
+        let worker = thread::spawn(move || {
+            let mut connection = accept_bounded(&listener);
+            assert_eq!(read_request_bounded(&connection).unwrap(), (1, Request::Hello));
+            write_response(&mut connection, 1, &reply).unwrap();
+            assert_eq!(read_request_bounded(&connection).unwrap(), (2, expected));
+            action(&control, connection);
+        });
+        (io, descriptor, worker)
     }
 
     fn descriptor_in(directory: &Directory, name: &str, instance_id: InstanceId) -> MonitorDescriptor {
@@ -327,22 +321,24 @@ mod tests {
             bytes[20] = 0xff;
             bytes
         }] {
-            let (_, mut client, server) = connected_pair();
-
-            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut server = server;
-            server.write_all(&bytes).unwrap();
-            drop(server);
-            assert!(matches!(read_server_version(&mut client), Err(Error::Protocol(_))));
+            let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadServerVersion, move |_, mut server| {
+                server.write_all(&bytes).unwrap();
+            });
+            assert!(matches!(server_version(&io, &descriptor), Err(Error::Protocol(_))));
+            worker.join().unwrap();
         }
-        let (clock, mut client, _server) = connected_pair();
-        client.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
-        clock.advance_time(Duration::from_millis(20));
+        let (done_tx, done_rx) = mpsc::channel();
+        let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadServerVersion, move |control, _server| {
+            control.advance_time(Duration::from_secs(10));
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        });
 
         assert!(matches!(
-            read_server_version(&mut client),
+            server_version(&io, &descriptor),
             Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
         ));
+        let _ = done_tx.send(());
+        worker.join().unwrap();
     }
 
     #[test]
@@ -419,27 +415,36 @@ mod tests {
             bytes.pop();
             bytes
         }] {
-            let (_, mut client, server) = connected_pair();
-
-            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut server = server;
-            server.write_all(&bytes).unwrap();
-            drop(server);
-            assert!(matches!(read_recorder_activity(&mut client), Err(Error::Protocol(_))));
+            let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadRecorderActivity, move |_, mut server| {
+                server.write_all(&bytes).unwrap();
+            });
+            assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::Protocol(_))));
+            worker.join().unwrap();
         }
-        let (clock, mut client, _server) = connected_pair();
-        client.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
-        clock.advance_time(Duration::from_millis(20));
-        assert!(matches!(read_recorder_activity(&mut client), Err(Error::Protocol(_))));
-        let (_, mut client, mut server) = connected_pair();
-        write_response(&mut server, 2, &Response::Error("busy".into())).unwrap();
-        assert!(matches!(read_recorder_activity(&mut client), Err(Error::Remote(message)) if message == "busy"));
+        let (done_tx, done_rx) = mpsc::channel();
+        let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadRecorderActivity, move |control, _server| {
+            control.advance_time(Duration::from_secs(10));
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        });
+        assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::Protocol(_))));
+        let _ = done_tx.send(());
+        worker.join().unwrap();
 
-        let (_, mut client, server) = connected_pair();
+        let (io, descriptor, requests, worker) = serve(vec![vec![
+            (1, hello(RecordingConfiguration::default())),
+            (2, Response::Error("busy".into())),
+        ]]);
+        assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::Remote(message)) if message == "busy"));
+        requests.recv().unwrap();
+        worker.join().unwrap();
 
-        let mut server = server;
-        write_response(&mut server, 3, &Response::Acknowledged).unwrap();
-        assert!(matches!(read_recorder_activity(&mut client), Err(Error::UnexpectedResponse)));
+        let (io, descriptor, requests, worker) = serve(vec![vec![
+            (1, hello(RecordingConfiguration::default())),
+            (3, Response::Acknowledged),
+        ]]);
+        assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::UnexpectedResponse)));
+        requests.recv().unwrap();
+        worker.join().unwrap();
     }
 
     fn publish_with_version(

@@ -523,27 +523,66 @@ fn snapshot_saving_rejects_a_wall_time_before_the_unix_epoch() {
 #[test]
 fn required_metadata_responses_reject_eof_truncation_and_io_failures() {
     let (io, control) = MonitorIo::new_mocked();
-    let (mut peer, connection) = control.connected_pair();
-    let mut connection = ClientConnection::new(&io, connection).unwrap();
-    write_response(&mut peer, 2, &Response::ServerVersion("current".into())).unwrap();
-    control.fail_next(IoOperation::Read, io::ErrorKind::TimedOut.into());
-    assert!(
-        matches!(read_server_version(&mut connection), Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::TimedOut)
-    );
-    assert_eq!(read_server_version(&mut connection).unwrap(), "current");
-    peer.write_all(b"SGMP").unwrap();
-    drop(peer);
-    assert!(matches!(
-        read_server_version(&mut connection),
-        Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::UnexpectedEof
-    ));
-    let (peer, connection) = control.connected_pair();
-    let mut connection = ClientConnection::new(&io, connection).unwrap();
-    drop(peer);
-    assert!(
-        matches!(read_server_version(&mut connection), Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::UnexpectedEof)
-    );
-    assert!(
-        matches!(read_recorder_activity(&mut connection), Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::UnexpectedEof)
-    );
+    let (_, descriptor) = descriptor(&io);
+    let listener = Listener::bind(&io, &descriptor).unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    thread::scope(|scope| {
+        let client = scope.spawn(|| server_version(&io, &descriptor));
+        let mut peer = accept(&listener);
+        assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+        write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
+        assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadServerVersion));
+        control.fail_next(IoOperation::Read, io::ErrorKind::TimedOut.into());
+        // Write a single byte so even a client already blocked inside read() issues a follow-up read() and hits the injected error.
+        let mut frame = Vec::new();
+        write_response(&mut frame, 2, &Response::ServerVersion("current".into())).unwrap();
+        peer.write_all(&frame[..1]).unwrap();
+        assert!(matches!(
+            client.join().unwrap(),
+            Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::TimedOut
+        ));
+
+        let client = scope.spawn(|| server_version(&io, &descriptor));
+        let mut peer = accept(&listener);
+        assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+        write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
+        assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadServerVersion));
+        write_response(&mut peer, 2, &Response::ServerVersion("current".into())).unwrap();
+        assert_eq!(client.join().unwrap().unwrap(), "current");
+
+        let client = scope.spawn(|| server_version(&io, &descriptor));
+        let mut peer = accept(&listener);
+        assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+        write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
+        assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadServerVersion));
+        peer.write_all(b"SGMP").unwrap();
+        drop(peer);
+        assert!(matches!(
+            client.join().unwrap(),
+            Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::UnexpectedEof
+        ));
+
+        let client = scope.spawn(|| server_version(&io, &descriptor));
+        let mut peer = accept(&listener);
+        assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+        write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
+        assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadServerVersion));
+        drop(peer);
+        assert!(matches!(
+            client.join().unwrap(),
+            Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::UnexpectedEof
+        ));
+
+        let client = scope.spawn(|| recorder_activity(&io, &descriptor));
+        let mut peer = accept(&listener);
+        assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
+        write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
+        assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadRecorderActivity));
+        drop(peer);
+        assert!(matches!(
+            client.join().unwrap(),
+            Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if error.kind() == io::ErrorKind::UnexpectedEof
+        ));
+    });
 }

@@ -26,8 +26,13 @@ pub(crate) struct SnapshotArgs {
 }
 
 pub(super) fn run(args: &SnapshotArgs, client: &MonitorIo) -> Result<PathBuf, Error> {
+    run_with(args, client, |path| std::fs::create_dir_all(path))
+}
+
+fn run_with(args: &SnapshotArgs, client: &MonitorIo, create_dir_all: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<PathBuf, Error> {
     let process = target(client, args.process_id)?;
-    let capture = prepare_snapshot_path(client, &process, args.output.as_deref()).and_then(|path| capture_to(client, &process, path));
+    let capture = prepare_snapshot_path_with(client, &process, args.output.as_deref(), create_dir_all)
+        .and_then(|path| capture_to(client, &process, path));
     if args.stop {
         finish(capture, stop_recording(client, &process))
     } else {
@@ -36,10 +41,18 @@ pub(super) fn run(args: &SnapshotArgs, client: &MonitorIo) -> Result<PathBuf, Er
 }
 
 pub(super) fn prepare_snapshot_path(client: &MonitorIo, process: &MonitorDescriptor, output: Option<&Path>) -> Result<PathBuf, Error> {
+    prepare_snapshot_path_with(client, process, output, |path| std::fs::create_dir_all(path))
+}
+
+fn prepare_snapshot_path_with(
+    client: &MonitorIo,
+    process: &MonitorDescriptor,
+    output: Option<&Path>,
+    create_dir_all: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<PathBuf, Error> {
     if let Some(output) = output {
         if let Some(parent) = output.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, reason = "Exercising a native directory-creation failure requires host filesystem I/O")]
-            std::fs::create_dir_all(parent).map_err(|error| Error::stage("prepare output directory", error))?;
+            create_dir_all(parent).map_err(|error| Error::stage("prepare output directory", error))?;
         }
         return Ok(output.to_owned());
     }
@@ -303,9 +316,70 @@ mod tests {
     #[test]
     fn finish_names_capture_and_stop_failures_separately() {
         let capture = Error::stage("capture snapshot", "capture unavailable");
-        let stop = control::Error::ProcessNotFound(42);
+        let stop = control::Error::ProcessNotFound {
+            process_id: 42,
+            warnings: Vec::new(),
+        };
         let error = finish(Err(capture), Err(stop)).unwrap_err().to_string();
         assert!(error.contains("failed to capture snapshot: capture unavailable"));
         assert!(error.contains("failed to stop recording: no live Seismograph monitor found for process 42"));
+    }
+
+    #[test]
+    fn prepares_nested_output_directories_and_propagates_failures() {
+        let (client, _) = MonitorIo::new_mocked();
+        let (descriptor, _listener) = publish_monitor(&client);
+        let mut created = None;
+        let nested = Path::new("captures/nested/out.seismograph");
+        let prepared = prepare_snapshot_path_with(&client, &descriptor, Some(nested), |parent| {
+            created = Some(parent.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(prepared, nested);
+        assert_eq!(created.as_deref(), Some(Path::new("captures/nested")));
+
+        let flat = Path::new("flat.seismograph");
+        let prepared = prepare_snapshot_path_with(&client, &descriptor, Some(flat), |_| {
+            panic!("parentless output paths must not create directories")
+        })
+        .unwrap();
+        assert_eq!(prepared, flat);
+
+        let error = prepare_snapshot_path_with(&client, &descriptor, Some(nested), |_| {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "mkdir denied"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "failed to prepare output directory: mkdir denied");
+    }
+
+    #[test]
+    fn stops_recording_when_directory_preparation_fails_with_stop_flag() {
+        let (client, descriptor, listener) = fixture();
+        let active = hello(&descriptor, full_configuration());
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, active.clone())],
+                vec![(1, active), (2, Response::Acknowledged)],
+                vec![(1, hello(&descriptor, RecordingConfiguration::default()))],
+            ],
+        );
+        let error = run_with(
+            &SnapshotArgs {
+                process_id: 42,
+                output: Some(PathBuf::from("captures/blocked.seismograph")),
+                stop: true,
+            },
+            &client,
+            |_| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "mkdir denied")),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "failed to prepare output directory: mkdir denied");
+        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(observed.iter().any(|(_, request)| {
+            matches!(request, seismograph_protocol::message::Request::SetRecording(config) if *config == RecordingConfiguration::default())
+        }));
+        worker.join().unwrap();
     }
 }

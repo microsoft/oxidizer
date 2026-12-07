@@ -422,7 +422,7 @@ impl From<super::control::Error> for Error {
             super::control::Error::Remote(message) => Self::Remote(message),
             super::control::Error::UnexpectedResponse => Self::UnexpectedResponse,
             super::control::Error::RecordingUnconfirmed(error) => Self::from(*error),
-            error @ (super::control::Error::ProcessNotFound(_)
+            error @ (super::control::Error::ProcessNotFound { .. }
             | super::control::Error::InvalidProcessId
             | super::control::Error::ConfigurationMismatch) => Self::Remote(error.to_string()),
         }
