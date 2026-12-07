@@ -1618,6 +1618,28 @@ mod tests {
     }
 
     #[test]
+    fn poll_recv_records_one_contention_for_each_wait() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        crate::telemetry_test_util::enable_recording();
+        let count = || crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention);
+        let (sender, mut receiver) = bounded::<u32>(1);
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let before = count();
+        for _ in 0..3 {
+            assert!(receiver.poll_recv(&mut cx).is_pending());
+        }
+        let after_wait = count();
+        sender.try_send(1).unwrap();
+        assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Ok(1)));
+        let after_value = count();
+        assert!(receiver.poll_recv(&mut cx).is_pending());
+
+        assert_eq!([after_wait - before, after_value - after_wait, count() - after_value], [1, 0, 1]);
+    }
+
+    #[test]
     #[cfg(any(test, feature = "seismograph"))]
     fn channel_retries_record_contention_once_after_readiness_is_stolen() {
         use seismograph::recorder::event::EventKind as RecordedKind;

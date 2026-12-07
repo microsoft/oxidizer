@@ -116,27 +116,6 @@ fn delta(kind: EventKind, expected: usize, operation: impl FnOnce()) {
 }
 
 #[test]
-fn poll_recv_records_one_contention_for_each_wait() {
-    let _recording = Recording::start(1024);
-    let (sender, mut receiver) = bounded::<u32>(1);
-    let mut cx = Context::from_waker(Waker::noop());
-
-    delta(EventKind::ChannelReceiveContention, 1, || {
-        for _ in 0..3 {
-            assert!(receiver.poll_recv(&mut cx).is_pending());
-        }
-    });
-    sender.try_send(1).unwrap();
-    delta(EventKind::ChannelReceiveContention, 0, || {
-        assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Ok(1)));
-    });
-    delta(EventKind::ChannelReceiveContention, 1, || {
-        assert!(receiver.poll_recv(&mut cx).is_pending());
-    });
-    drop((sender, receiver));
-}
-
-#[test]
 fn telemetry_records_one_contention_and_only_actual_state_transitions() {
     let _recording = Recording::start(if cfg!(miri) { 128 } else { 1024 });
     ready_lock_and_cell_events();

@@ -1,6 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+//! Seismograph events for the synchronization primitives.
+//!
+//! The events compile with the `seismograph` feature, and in every test build
+//! of this crate, so that the library tests can count them without the
+//! feature. Other builds get no-op functions.
+
 #[cfg(any(test, feature = "seismograph"))]
 use seismograph::recorder::event::{EventClass, EventKind as SeismographEventKind, ObjectId, Record};
 
@@ -142,10 +148,7 @@ mod tests {
                 Some(ptr::null())
             });
         };
-        #[cfg(any(test, feature = "seismograph"))]
         seismograph::recorder::without_recording(record);
-        #[cfg(not(any(test, feature = "seismograph")))]
-        record();
 
         assert!(!resolved.get());
     }
