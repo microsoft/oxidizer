@@ -8,6 +8,8 @@
 
 //! Integration tests for log samplers attached to log destinations.
 
+mod support;
+
 use std::time::{Duration, SystemTime};
 use std::{fmt, mem, thread};
 
@@ -17,7 +19,6 @@ use observed::metadata::EventDescription;
 use observed::processing::{EventProcessor, EventView};
 use observed::{Enrichment, FlushError, Sink, emit, event};
 use observed_destination_core::{DestinationResult, LogDestination};
-use observed_destination_memory::memory_metrics;
 use observed_otel::sampling::{LogSampler, LogSamplingContext, SamplingBatch};
 use observed_otel::{LogDestinationExt, RedactionPolicy, builder, processor_builder};
 use opentelemetry::baggage::BaggageExt;
@@ -33,6 +34,8 @@ use performables::arc::{Arc, Arc as PerformablesArc};
 use performables::sync::channel as mpsc;
 use performables::sync::mutex::Mutex;
 use tick::SimpleClock;
+
+use crate::support::FlushedMetrics;
 
 #[event("sampling.message")]
 #[info("Message")]
@@ -673,7 +676,7 @@ fn late_log_sampling_does_not_change_metric_delivery() {
     let metrics = InMemoryMetricExporter::default();
     let sink = builder()
         .log(logs.clone().with_sampler(Discard))
-        .metric(memory_metrics(metrics.clone()))
+        .metric(FlushedMetrics(metrics.clone()))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();

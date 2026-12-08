@@ -291,13 +291,13 @@ impl<D: IntoMetricDestination> From<DestinationOverlay<D>> for ErasedMetricDesti
 mod tests {
     use observed::enrichment::EnrichFnExt;
     use observed::{Enrichment, emit, event};
-    use observed_destination_memory::{memory_logs, memory_metrics};
+    use observed_destination_memory::memory_logs;
     use opentelemetry::KeyValue;
     use opentelemetry_sdk::logs::InMemoryLogExporter;
     use opentelemetry_sdk::metrics::InMemoryMetricExporter;
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
 
-    use crate::test_support::TestRequestCount;
+    use crate::test_support::{FlushedMetrics, TestRequestCount};
 
     #[test]
     #[cfg_attr(
@@ -337,7 +337,7 @@ mod tests {
         let metric_exporter = InMemoryMetricExporter::default();
         let sink = builder()
             .log(memory_logs(log_exporter.clone()))
-            .metric(memory_metrics(metric_exporter.clone()))
+            .metric(FlushedMetrics(metric_exporter.clone()))
             .clock(SimpleClock::new_frozen())
             .build()
             .unwrap();
@@ -421,7 +421,7 @@ mod tests {
             .build();
 
         let sink = crate::builder()
-            .metric(memory_metrics(exporter).with_scope(scope))
+            .metric(FlushedMetrics(exporter).with_scope(scope))
             .clock(tick::SimpleClock::new_frozen())
             .build()
             .expect("build");
@@ -453,7 +453,7 @@ mod tests {
         use crate::MetricDestinationExt;
 
         let exporter = InMemoryMetricExporter::default();
-        let destination = memory_metrics(exporter.clone()).with_scope("original.library");
+        let destination = FlushedMetrics(exporter.clone()).with_scope("original.library");
         let sink = crate::builder()
             .metric(destination.with_scope("name.only.library"))
             .clock(tick::SimpleClock::new_frozen())

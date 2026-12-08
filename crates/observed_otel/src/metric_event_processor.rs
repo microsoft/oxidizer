@@ -7,6 +7,7 @@ use observed::FlushError;
 use observed::metadata::EventDescription;
 use observed::processing::{EventProcessor, EventView};
 use observed_destination_core::FlushableMetricsProvider;
+use smallvec::SmallVec;
 
 use crate::instrument_cache::InstrumentCache;
 
@@ -77,11 +78,15 @@ impl EventProcessor for MetricEventProcessor {
     }
 
     fn process(&self, event: &EventView<'_>) {
+        // Events typically carry few instruments and dimensions; reserve stack space to avoid heap alloc in the common case.
+        const EXPECTED_FIELD_METRICS_COUNT: usize = 4;
+        const EXPECTED_DIMENSIONS_COUNT: usize = 8;
+
         let engine = &self.redaction_engine;
         let description = event.description();
         let event_metric = description.metric();
-        let mut field_metrics: Vec<(observed::metadata::MetricDescription, f64)> = Vec::new();
-        let mut dimensions: Vec<opentelemetry::KeyValue> = Vec::new();
+        let mut field_metrics: SmallVec<[(observed::metadata::MetricDescription, f64); EXPECTED_FIELD_METRICS_COUNT]> = SmallVec::new();
+        let mut dimensions: SmallVec<[opentelemetry::KeyValue; EXPECTED_DIMENSIONS_COUNT]> = SmallVec::new();
 
         // Visit event fields once, collecting metric values and shared dimensions.
         let _ = event.visit_fields(&mut |desc, get_value| {
@@ -148,18 +153,17 @@ mod tests {
     use observed::metadata::{EventDescription, FieldDescriptor, InstrumentKind, MetricDescription, MetricFieldEntry};
     use observed::processing::{EventProcessor, EventView, FieldVisitorFn};
     use observed::{Enrichment, Event, SinkId, Value, VisitFields, emit, event};
-    use observed_destination_memory::memory_metrics;
     use opentelemetry::KeyValue;
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
     use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
 
     use crate::MetricEventProcessor;
-    use crate::test_support::{LogOnly, TestRequestCount, UnsourcedEvent};
+    use crate::test_support::{FlushedMetrics, LogOnly, TestRequestCount, UnsourcedEvent, flushed_reader};
 
     #[test]
     fn metric_processor_ignores_events_without_metrics() {
         let exporter = InMemoryMetricExporter::default();
-        let provider = SdkMeterProvider::builder().with_periodic_exporter(exporter.clone()).build();
+        let provider = SdkMeterProvider::builder().with_reader(flushed_reader(exporter.clone())).build();
         let processor = MetricEventProcessor::new(provider, RedactionEngine::builder().build(), None);
 
         // Bypass Sink's interest check to reach the processor's no-metrics return.
@@ -276,7 +280,7 @@ mod tests {
         // Classified values become text even when redaction passes their contents through.
         for mode in [SimpleRedactorMode::Erase, SimpleRedactorMode::Passthrough] {
             let exporter = InMemoryMetricExporter::default();
-            let provider = SdkMeterProvider::builder().with_periodic_exporter(exporter.clone()).build();
+            let provider = SdkMeterProvider::builder().with_reader(flushed_reader(exporter.clone())).build();
             let redaction_engine = RedactionEngine::builder()
                 .add_class_redactor(TEST_DC, SimpleRedactor::with_mode(mode))
                 .build();
@@ -356,7 +360,7 @@ mod tests {
 
     fn emit_test_request(exporter: &InMemoryMetricExporter) -> Vec<opentelemetry_sdk::metrics::data::ResourceMetrics> {
         let sink = crate::builder()
-            .metric(memory_metrics(exporter.clone()))
+            .metric(FlushedMetrics(exporter.clone()))
             .clock(tick::SimpleClock::new_frozen())
             .build()
             .expect("build should succeed");
@@ -376,7 +380,7 @@ mod tests {
 
     fn emit_test_request_count(exporter: &InMemoryMetricExporter) -> Vec<opentelemetry_sdk::metrics::data::ResourceMetrics> {
         let sink = crate::builder()
-            .metric(memory_metrics(exporter.clone()))
+            .metric(FlushedMetrics(exporter.clone()))
             .clock(tick::SimpleClock::new_frozen())
             .build()
             .expect("build should succeed");
@@ -389,7 +393,7 @@ mod tests {
 
     fn emit_test_multi_metric(exporter: &InMemoryMetricExporter) -> Vec<opentelemetry_sdk::metrics::data::ResourceMetrics> {
         let sink = crate::builder()
-            .metric(memory_metrics(exporter.clone()))
+            .metric(FlushedMetrics(exporter.clone()))
             .clock(tick::SimpleClock::new_frozen())
             .build()
             .expect("build should succeed");
@@ -409,7 +413,7 @@ mod tests {
 
     fn emit_test_request_with_enrichment(exporter: &InMemoryMetricExporter) -> Vec<opentelemetry_sdk::metrics::data::ResourceMetrics> {
         let sink = crate::builder()
-            .metric(memory_metrics(exporter.clone()))
+            .metric(FlushedMetrics(exporter.clone()))
             .clock(tick::SimpleClock::new_frozen())
             .build()
             .expect("build should succeed");
@@ -617,7 +621,7 @@ mod tests {
         let exporter_clone = exporter.clone();
         let sink = crate::builder()
             .id(ID)
-            .metric(memory_metrics(exporter))
+            .metric(FlushedMetrics(exporter))
             .clock(tick::SimpleClock::new_frozen())
             .build()
             .expect("build should succeed");

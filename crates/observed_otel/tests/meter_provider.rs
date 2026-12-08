@@ -126,7 +126,11 @@ struct Context {
 )]
 fn full_provider_records_metadata_and_redacted_dimensions() {
     let exporter = InMemoryMetricExporter::default();
-    let provider = SdkMeterProvider::builder().with_periodic_exporter(exporter.clone()).build();
+    // Only flush and shutdown export, so the exporter holds exactly the batches the test triggers.
+    let reader = PeriodicReader::builder(exporter.clone())
+        .with_interval(Duration::from_hours(1))
+        .build();
+    let provider = SdkMeterProvider::builder().with_reader(reader).build();
     let scope = InstrumentationScope::builder("external.host")
         .with_version("1.2.3")
         .with_schema_url("https://example.com/schema")

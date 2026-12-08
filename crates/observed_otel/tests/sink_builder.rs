@@ -10,6 +10,8 @@
 //! destination path and the accompanying [`observed::Sink::flush`] /
 //! `Drop`-based flush semantics.
 
+mod support;
+
 use std::any::type_name;
 use std::error::Error;
 use std::fmt::{self, Display};
@@ -18,7 +20,7 @@ use data_privacy::DataClass;
 use observed::enrichment::EnrichFnExt;
 use observed::{Enrichment, EventSampler, EventSamplingContext, EventSamplingDecision, Sink, SinkId, emit, event};
 use observed_destination_core::{DestinationResult, LogDestination};
-use observed_destination_memory::{memory_logs, memory_metrics};
+use observed_destination_memory::memory_logs;
 use observed_otel::{
     ErasedLogDestination, ErasedMetricDestination, LogDestinationExt, MetricDestinationExt, RedactionPolicy, processor_builder,
 };
@@ -26,6 +28,8 @@ use opentelemetry::{Key, KeyValue, Value};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::{InMemoryLogExporter, LoggerProviderBuilder};
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+
+use crate::support::FlushedMetrics;
 
 const DC: DataClass = DataClass::new("test", "public");
 
@@ -78,8 +82,7 @@ fn log_and_metric_destinations_keep_independent_resource_overlays() {
 
     assert!(format!("{log_destination:?}").contains("logs"));
 
-    let metric_destination = memory_metrics(metric_exporter.clone())
-        .build()
+    let metric_destination = FlushedMetrics(metric_exporter.clone())
         .extend_resource(obsolete)
         .extend_resource(metric_resource);
     let metric_destination = ErasedMetricDestination::from(metric_destination);
@@ -140,7 +143,7 @@ fn extend_resource_on_destination_reaches_its_exports() {
     // One overlay call per destination, so only the extension trait decides each resource.
     let sink = observed_otel::builder()
         .log(memory_logs(log_exporter.clone()).extend_resource(service("logs")))
-        .metric(memory_metrics(metric_exporter.clone()).extend_resource(service("metrics")))
+        .metric(FlushedMetrics(metric_exporter.clone()).extend_resource(service("metrics")))
         .clock(tick::SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -238,7 +241,7 @@ fn metric_description_and_unit_reach_otel_exporter() {
 
     let exporter = InMemoryMetricExporter::default();
     let sink = builder()
-        .metric(memory_metrics(exporter.clone()))
+        .metric(FlushedMetrics(exporter.clone()))
         .clock(SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -263,12 +266,75 @@ fn metric_description_and_unit_reach_otel_exporter() {
     miri,
     ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
 )]
+fn histogram_boundaries_reach_otel_exporter() {
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
+
+    const BOUNDARIES: &[f64] = &[0.1, 0.5, 1.0];
+    const NO_BUCKETS: &[f64] = &[];
+
+    // Three histograms that differ only in their boundaries.
+    #[event("test.latency")]
+    #[histogram(configured, name = "test.latency.configured", boundaries = BOUNDARIES)]
+    #[histogram(unbucketed, name = "test.latency.unbucketed", boundaries = NO_BUCKETS)]
+    #[histogram(defaulted, name = "test.latency.default")]
+    struct Latency {
+        #[unredacted]
+        configured: f64,
+        #[unredacted]
+        unbucketed: f64,
+        #[unredacted]
+        defaulted: f64,
+    }
+
+    let exporter = InMemoryMetricExporter::default();
+    let sink = observed_otel::builder()
+        .metric(FlushedMetrics(exporter.clone()))
+        .clock(tick::SimpleClock::new_frozen())
+        .build()
+        .unwrap();
+
+    emit!(
+        sink,
+        Latency {
+            configured: 0.3,
+            unbucketed: 0.3,
+            defaulted: 0.3,
+        }
+    );
+    sink.flush().unwrap();
+
+    let metrics = exporter.get_finished_metrics().unwrap();
+    let bounds = |name: &str| -> Vec<f64> {
+        let metric = metrics
+            .iter()
+            .flat_map(ResourceMetrics::scope_metrics)
+            .flat_map(ScopeMetrics::metrics)
+            .find(|metric| metric.name() == name)
+            .unwrap();
+        let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
+            panic!("expected an f64 histogram for {name}");
+        };
+        histogram.data_points().next().unwrap().bounds().collect()
+    };
+
+    assert_eq!(bounds("test.latency.configured"), BOUNDARIES);
+    // An empty list asks for a histogram without buckets rather than for the defaults.
+    assert!(bounds("test.latency.unbucketed").is_empty());
+    // Unset boundaries keep the SDK's default buckets.
+    assert!(!bounds("test.latency.default").is_empty());
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "opentelemetry_sdk metric aggregation reads the realtime clock, unavailable under Miri isolation; native and cargo careful runs retain this coverage"
+)]
 fn flush_pushes_metrics_to_exporter() {
     let exporter = InMemoryMetricExporter::default();
     let exporter_clone = exporter.clone();
 
     let sink = observed_otel::builder()
-        .metric(memory_metrics(exporter))
+        .metric(FlushedMetrics(exporter))
         .clock(tick::SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -304,7 +370,7 @@ fn drop_flushes_metrics_to_exporter() {
 
     {
         let sink = observed_otel::builder()
-            .metric(memory_metrics(exporter))
+            .metric(FlushedMetrics(exporter))
             .clock(tick::SimpleClock::new_frozen())
             .build()
             .unwrap();
@@ -333,7 +399,7 @@ fn drop_flushes_metrics_to_exporter() {
 fn flush_is_idempotent_and_non_terminating() {
     let exporter = InMemoryMetricExporter::default();
     let sink = observed_otel::builder()
-        .metric(memory_metrics(exporter))
+        .metric(FlushedMetrics(exporter))
         .clock(tick::SimpleClock::new_frozen())
         .build()
         .unwrap();
@@ -608,9 +674,9 @@ fn extend_redaction_applies_only_to_that_metric_destination() {
 
     let sink = builder()
         .redaction(baseline)
-        .metric(memory_metrics(erase_metrics.clone()))
+        .metric(FlushedMetrics(erase_metrics.clone()))
         .metric(
-            memory_metrics(passthrough_metrics.clone())
+            FlushedMetrics(passthrough_metrics.clone())
                 .extend_redaction(RedactionPolicy::new())
                 .extend_redaction(passthrough_overlay),
         )
@@ -653,7 +719,7 @@ fn extend_redaction_on_metric_destination_applies_to_its_dimensions() {
 
     // Without this overlay, the default fallback redactor would erase the dimension.
     let sink = observed_otel::builder()
-        .metric(memory_metrics(exporter.clone()).extend_redaction(passthrough))
+        .metric(FlushedMetrics(exporter.clone()).extend_redaction(passthrough))
         .clock(tick::SimpleClock::new_frozen())
         .build()
         .unwrap();

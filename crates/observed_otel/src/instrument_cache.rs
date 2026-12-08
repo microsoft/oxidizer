@@ -134,13 +134,18 @@ impl InstrumentCache {
         // `InstrumentKind` is `#[non_exhaustive]`; `Counter` and any future
         // variant both fall back to `Counter`.
         match metric.kind() {
-            InstrumentKind::Histogram => Instrument::Histogram(
-                self.meter
+            InstrumentKind::Histogram => {
+                let builder = self
+                    .meter
                     .f64_histogram(metric.instrument_name())
                     .with_description(metric.description())
-                    .with_unit(metric.unit())
-                    .build(),
-            ),
+                    .with_unit(metric.unit());
+                let builder = match metric.boundaries() {
+                    Some(boundaries) => builder.with_boundaries(boundaries.to_vec()),
+                    None => builder,
+                };
+                Instrument::Histogram(builder.build())
+            }
             InstrumentKind::Gauge => Instrument::Gauge(
                 self.meter
                     .f64_gauge(metric.instrument_name())
@@ -183,6 +188,7 @@ mod tests {
     use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
 
     use super::*;
+    use crate::test_support::flushed_reader;
 
     fn md(name: &'static str, kind: InstrumentKind) -> MetricDescription {
         MetricDescription::new(name, kind, "", "")
@@ -196,7 +202,7 @@ mod tests {
 
     fn record_samples(description: &MetricDescription, values: &[f64]) -> Vec<ResourceMetrics> {
         let exporter = InMemoryMetricExporter::default();
-        let provider = SdkMeterProvider::builder().with_periodic_exporter(exporter.clone()).build();
+        let provider = SdkMeterProvider::builder().with_reader(flushed_reader(exporter.clone())).build();
         let cache = InstrumentCache::new(provider.meter("cache"));
 
         for &value in values {

@@ -136,11 +136,14 @@ pub use redaction_policy::RedactionPolicy;
 mod test_support {
     use std::borrow::Cow;
     use std::ops::ControlFlow;
+    use std::time::Duration;
 
     use observed::event;
     use observed::interop::DynEvent;
     use observed::metadata::EventDescription;
     use observed::processing::FieldVisitorFn;
+    use observed_destination_core::{DestinationResult, MetricDestination};
+    use opentelemetry_sdk::metrics::{InMemoryMetricExporter, MeterProviderBuilder, PeriodicReader};
 
     #[event("test.log_only")]
     #[info]
@@ -186,5 +189,24 @@ mod test_support {
         #[dimension(metric = "status")]
         #[unredacted]
         pub(crate) status: i64,
+    }
+
+    /// An in-memory metric destination that exports only when its provider flushes or shuts down.
+    ///
+    /// `memory_metrics` also exports on a timer that `OTEL_METRIC_EXPORT_INTERVAL` sets, which can
+    /// add export batches that a test does not expect.
+    #[derive(Debug)]
+    pub(crate) struct FlushedMetrics(pub(crate) InMemoryMetricExporter);
+
+    impl MetricDestination for FlushedMetrics {
+        fn register(self, builder: MeterProviderBuilder) -> DestinationResult<MeterProviderBuilder> {
+            Ok(builder.with_reader(flushed_reader(self.0)))
+        }
+    }
+
+    /// A periodic reader that exports only when its provider flushes or shuts down.
+    pub(crate) fn flushed_reader(exporter: InMemoryMetricExporter) -> PeriodicReader<InMemoryMetricExporter> {
+        // At the maximum interval, the timer never starts an export. An explicit interval also overrides the environment variable.
+        PeriodicReader::builder(exporter).with_interval(Duration::MAX).build()
     }
 }
