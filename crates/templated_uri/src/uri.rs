@@ -219,8 +219,8 @@ impl Uri {
 }
 
 impl RedactedDisplay for Uri {
-    /// Writes the redacted base URI. Then writes the path and the query, redacted according to their data classes,
-    /// without the slashes that the request drops when it joins them to the base path.
+    /// Writes the base URI without redaction. Then writes the path and the query, redacted according to their data
+    /// classes, without the slashes that the request drops when it joins them to the base path.
     fn fmt(&self, redactor: &dyn Redactor, f: &mut Formatter) -> fmt::Result {
         match (&self.base_uri, &self.path_and_query) {
             (Some(base_uri), Some(path_and_query)) => {
