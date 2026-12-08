@@ -993,7 +993,7 @@ fn build_example(target: &str) -> PathBuf {
         .output()
         .unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
-    let built = String::from_utf8_lossy(&build.stdout)
+    let artifact = String::from_utf8_lossy(&build.stdout)
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find_map(|message| {
@@ -1004,7 +1004,7 @@ fn build_example(target: &str) -> PathBuf {
         .unwrap();
     // Keep a stable binary even if another run rebuilds the shared Cargo target.
     let temporary = executable.with_extension("building");
-    std::fs::copy(built, &temporary).unwrap();
+    std::fs::copy(artifact, &temporary).unwrap();
     std::fs::rename(temporary, &executable).unwrap();
     executable
 }
