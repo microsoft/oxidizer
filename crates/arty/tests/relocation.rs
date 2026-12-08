@@ -551,7 +551,7 @@ fn foreign_owner_relocation_preserves_runtime_binding() {
 #[test]
 fn repeated_spawn_after_relocation_uses_destination() {
     // Exercise the cached route repeatedly without turning this regression test into a load test.
-    const SPAWN_COUNT: usize = 100;
+    const SPAWN_COUNT: usize = if cfg!(miri) { 8 } else { 100 };
 
     let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(2)).build().unwrap();
     let workers: Vec<_> = (0..2)

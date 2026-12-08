@@ -11,18 +11,12 @@ use super::as_blocking_task;
 use crate::runtime::worker::asynchronous::QueuedFactory;
 use crate::task::Context;
 
-/// An async task that the runtime places, before a worker starts it.
+/// A placed async task waiting to run on a worker.
 ///
-/// Arty creates a remote task for each task from `spawn_anywhere` and
-/// [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on), and passes it to
-/// [`Pool::submit_remote`](crate::runtime::threads::Pool::submit_remote). The worker that receives
-/// it from [`Pool::request_remote`](crate::runtime::threads::Pool::request_remote) creates the future
-/// of the task, so the future does not have to be [`Send`]. Tasks from `spawn` and `spawn_at` never
-/// become remote tasks.
-///
-/// Dropping a remote task cancels it, and its `JoinHandle` reports
-/// [`JoinError::is_cancelled`](crate::task::JoinError::is_cancelled), or shutdown if runtime shutdown
-/// started. A worker of another runtime also cancels it.
+/// Arty passes remote tasks to a [`Pool`](crate::runtime::thread::Pool) via
+/// [`submit_remote`](crate::runtime::thread::Pool::submit_remote), and workers pull them through
+/// [`request_remote`](crate::runtime::thread::Pool::request_remote). Dropping a remote task
+/// cancels it.
 pub struct RemoteTask {
     /// The task until a worker starts it.
     factory: Option<QueuedFactory>,
@@ -74,7 +68,7 @@ mod tests {
     use thread_aware::ThreadBuilder;
 
     use super::*;
-    use crate::runtime::threads::BlockingTask;
+    use crate::runtime::thread::BlockingTask;
     use crate::task::preparation::RemoteFutureFactory;
 
     /// Sends whether its thread runs a blocking task when it drops.

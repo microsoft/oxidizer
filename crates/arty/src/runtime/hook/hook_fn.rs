@@ -3,22 +3,16 @@
 
 use thread_aware::ThreadAware;
 
-use super::{Hook, TaskPanic, TaskSpawn, WorkerRun};
-use crate::runtime::threads::ThreadError;
+use super::{Error, Hook, TaskPanic, TaskSpawn, WorkerRun};
 
 /// The callback of a [`HookFn`].
-type Callback<H, D> = for<'a> fn(&mut <H as Hook>::Event<'a>, &D) -> Result<(), ThreadError>;
+type Callback<H, D> = for<'a> fn(&mut <H as Hook>::Event<'a>, &D) -> Result<(), Error>;
 
-/// A runtime hook callback and its relocatable data.
+/// A runtime hook callback paired with its relocatable data.
 ///
-/// The callback receives the [event](Hook::Event) of the hook and the data. It is
-/// a function pointer, so it cannot capture data that bypasses relocation. The
-/// worker-neutral instance of a [`TaskSpawn`] hook can run concurrently, so
-/// registering one requires `D: Sync`. Other hooks accept data that is not `Sync`.
-/// See [`WorkerRun`] for an example.
-///
-/// If the callback returns an error, the runtime stops, and
-/// [`Runtime::stop`](crate::runtime::Runtime::stop) returns that error.
+/// The callback is a function pointer so all captured state passes through `data` and
+/// [relocation](crate::core::ThreadAware). Registering a [`TaskSpawn`] hook requires `D: Sync`.
+/// Returning an [`Error`] stops the runtime. See [`WorkerRun`] for an example.
 #[derive(Debug)]
 pub struct HookFn<H, D>
 where
@@ -36,9 +30,9 @@ where
 {
     /// Creates a hook from relocatable data and a callback.
     ///
-    /// The compiler does not infer the hook type from the callback. If the code
-    /// around the call does not determine it, name it, as in `HookFn::<TaskSpawn, _>::new`.
-    pub const fn new(data: D, callback: for<'a> fn(&mut H::Event<'a>, &D) -> Result<(), ThreadError>) -> Self {
+    /// Specify the hook type explicitly when type inference needs it, such as
+    /// `HookFn::<TaskSpawn, _>::new`.
+    pub const fn new(data: D, callback: for<'a> fn(&mut H::Event<'a>, &D) -> Result<(), Error>) -> Self {
         Self { data, callback }
     }
 }
@@ -68,7 +62,7 @@ where
 
 trait ErasedCallback<H: Hook>: Send + ThreadAware {
     fn clone_box(&self) -> Box<dyn ErasedCallback<H>>;
-    fn execute(&self, event: &mut H::Event<'_>) -> Result<(), ThreadError>;
+    fn execute(&self, event: &mut H::Event<'_>) -> Result<(), Error>;
 }
 
 impl<H, D> ErasedCallback<H> for HookFn<H, D>
@@ -80,7 +74,7 @@ where
         Box::new(self.clone())
     }
 
-    fn execute(&self, event: &mut H::Event<'_>) -> Result<(), ThreadError> {
+    fn execute(&self, event: &mut H::Event<'_>) -> Result<(), Error> {
         (self.callback)(event, &self.data)
     }
 }
@@ -99,7 +93,7 @@ impl<H: Hook> ErasedHookFn<H> {
         Self { callback: Box::new(hook) }
     }
 
-    pub(crate) fn execute(&self, event: &mut H::Event<'_>) -> Result<(), ThreadError> {
+    pub(crate) fn execute(&self, event: &mut H::Event<'_>) -> Result<(), Error> {
         self.callback.execute(event)
     }
 }

@@ -80,7 +80,7 @@
 //! accepts them through its own builder as application-level values, such as `OpaqueMemory`,
 //! instead of exposing [`IoContext::ContextOptions`](arty_io_core::IoContext::ContextOptions).
 //! The builder keeps the [`Io`] and the other dependencies. When it builds the endpoint, it
-//! assembles the context options and calls [`Io::context`].
+//! assembles the context options and calls [`context`](Io::context).
 //!
 //! # Driver roles
 //!

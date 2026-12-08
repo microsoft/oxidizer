@@ -11,7 +11,9 @@ mod support;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::error::Error as StdError;
 use std::future::poll_fn;
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::task::Poll;
@@ -19,8 +21,7 @@ use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use arty::core::{Thread, ThreadAware};
-use arty::runtime::hook::{HookFn, TaskObserver, TaskPanic, TaskSpawn, WorkerRun};
-use arty::runtime::threads::ThreadError;
+use arty::runtime::hook::{self, HookFn, TaskObserver, TaskPanic, TaskSpawn, WorkerRun};
 use arty::runtime::{Runtime, RuntimeControl, ThreadPool};
 use arty::task::{Context, JoinHandle, Scheduler};
 use support::{JoinHandleExt as _, attachable_runtime, build_attachable};
@@ -1723,7 +1724,7 @@ impl ThreadAware for ScopeId {
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "a hook callback returns a Result")]
-fn enter_scope(event: &mut WorkerRun<'_>, id: &ScopeId) -> Result<(), ThreadError> {
+fn enter_scope(event: &mut WorkerRun<'_>, id: &ScopeId) -> Result<(), hook::Error> {
     assert_eq!(event.thread().id(), thread::current().id());
     RUN_SCOPES.with_borrow_mut(|scopes| scopes.push(id.0));
     event.run();
@@ -1882,7 +1883,7 @@ fn a_worker_run_hook_registered_while_workers_run_applies_from_their_next_cycle(
 #[test]
 fn a_worker_run_error_before_run_stops_the_runtime_with_that_error() {
     let runtime = Runtime::builder()
-        .on(HookFn::<WorkerRun, _>::new((), |_event, ()| Err(ThreadError::new("setup failed"))))
+        .on(HookFn::<WorkerRun, _>::new((), |_event, ()| Err(hook::Error::new("setup failed"))))
         .build()
         .unwrap();
 
@@ -1895,7 +1896,7 @@ fn a_worker_run_error_after_run_is_reported_also_after_a_requested_stop() {
     let runtime = Runtime::builder()
         .on(HookFn::<WorkerRun, _>::new((), |event, ()| {
             event.run();
-            Err(ThreadError::new("cleanup failed"))
+            Err(hook::Error::new("cleanup failed"))
         }))
         .build()
         .unwrap();
@@ -1914,7 +1915,7 @@ fn an_inner_worker_run_error_ends_the_outer_callback_and_stops_the_runtime() {
             Ok(())
         }))
         .on(HookFn::<WorkerRun, _>::new((), |_event, ()| {
-            Err(ThreadError::new("inner setup failed"))
+            Err(hook::Error::new("inner setup failed"))
         }))
         .build()
         .unwrap();
@@ -1934,7 +1935,7 @@ impl ThreadAware for SpawnCount {
 fn a_task_spawn_error_rejects_the_task_skips_later_hooks_and_stops_the_runtime() {
     let later_calls = Arc::new(AtomicUsize::new(0));
     let runtime = Runtime::builder()
-        .on(HookFn::<TaskSpawn, _>::new((), |_event, ()| Err(ThreadError::new("spawn refused"))))
+        .on(HookFn::<TaskSpawn, _>::new((), |_event, ()| Err(hook::Error::new("spawn refused"))))
         .on(HookFn::<TaskSpawn, _>::new(
             SpawnCount(Arc::clone(&later_calls)),
             |_event, calls| {
@@ -1963,7 +1964,7 @@ fn a_task_spawn_error_on_a_worker_rejects_the_task_and_stops_the_runtime() {
                 if spawns.0.fetch_add(1, Ordering::SeqCst) == 0 {
                     Ok(())
                 } else {
-                    Err(ThreadError::new("spawn refused"))
+                    Err(hook::Error::new("spawn refused"))
                 }
             },
         ))
@@ -1989,7 +1990,7 @@ fn assert_a_task_spawn_error_rejects(submit: impl FnOnce(&Scheduler, &Thread) ->
             thread_aware::Unaware(Arc::clone(&armed)),
             |_event, armed| {
                 if armed.0.load(Ordering::SeqCst) {
-                    Err(ThreadError::new("spawn refused"))
+                    Err(hook::Error::new("spawn refused"))
                 } else {
                     Ok(())
                 }
@@ -2030,7 +2031,7 @@ fn a_task_panic_error_stops_the_runtime_with_that_error_also_after_an_ignore() {
         .thread_pool(ThreadPool::new().async_workers(1))
         .on(TaskPanic::ignore())
         .on(HookFn::<TaskPanic, _>::new((), |_event, ()| {
-            Err(ThreadError::new("panic report failed"))
+            Err(hook::Error::new("panic report failed"))
         }))
         .build()
         .unwrap();
@@ -2043,4 +2044,32 @@ fn a_task_panic_error_stops_the_runtime_with_that_error_also_after_an_ignore() {
 
     assert!(error.is_panic());
     assert_eq!(runtime.stop().unwrap_err().to_string(), "panic report failed");
+}
+
+#[test]
+fn a_hook_error_shows_and_returns_its_source() {
+    let error = hook::Error::from(io::Error::other("context setup failed"));
+
+    assert_eq!(error.to_string(), "context setup failed");
+    assert!(error.source().unwrap().downcast_ref::<io::Error>().is_some());
+}
+
+#[test]
+fn a_hook_error_from_runtime_error_stops_the_runtime_with_that_error() {
+    let runtime = Runtime::builder()
+        .on(HookFn::<WorkerRun, _>::new((), |_event, ()| {
+            Runtime::builder().name("bad\0name").build()?;
+            Ok(())
+        }))
+        .build()
+        .unwrap();
+
+    runtime.scheduler().block_on(async |_| 42).unwrap_err();
+    let error = runtime.stop().unwrap_err();
+
+    assert_eq!(error.to_string(), "runtime name must not contain a null character");
+    let runtime_errors = std::iter::successors(Some(&error as &dyn StdError), |err| (*err).source())
+        .filter(|err| err.is::<arty::runtime::Error>())
+        .count();
+    assert_eq!(runtime_errors, 2);
 }

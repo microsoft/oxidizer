@@ -26,14 +26,14 @@ can share application data.
 ## Threads
 
 A thread pool creates the threads, not the runtime. The application passes a
-value that implements `threads::Pool` to `RuntimeBuilder::thread_pool`. The pool
+value that implements `thread::Pool` to `RuntimeBuilder::thread_pool`. The pool
 starts the threads of the async workers and runs the functions from
 `spawn_blocking`. It decides how many threads exist, which processors they use,
 and their names and stack sizes. The default pool, `ThreadPool`, starts one
 pinned async worker for each selected processor. It runs blocking functions on a
 separate set of threads.
 
-A thread becomes an async worker when it calls `ThreadRegistry::attach_worker`
+A thread becomes an async worker when it calls `Registry::attach_worker`
 on itself. Only the pool receives the registry, in `Pool::start`. The thread
 runs the tasks of its worker in `Worker::run`, which returns only when runtime
 shutdown reaches the worker. So after a worker starts to run, a pool cannot end
@@ -41,7 +41,7 @@ it while the runtime runs. The pool also never drops the tasks that other code
 gave to that worker. Before it calls `run`, a pool can drop the `Worker`. The
 worker then detaches from the runtime, and Arty cancels the tasks that the
 worker already received. A pool that cannot start its threads returns a
-`ThreadError` from `Pool::start`, and `RuntimeBuilder::build` then fails with
+`thread::Error` from `Pool::start`, and `RuntimeBuilder::build` then fails with
 the message of that error.
 
 The pool also chooses the worker for each task that the runtime places, that is,

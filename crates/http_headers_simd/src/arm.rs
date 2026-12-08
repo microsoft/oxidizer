@@ -424,6 +424,10 @@ mod tests {
 
     /// Puts every byte value in every lane natively; Miri separates the axes.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while neon_matches_scalar exercises the unsafe NEON kernels under Miri"
+    )]
     fn token_list_lanes_match_scalar_for_every_byte() {
         if !arch::is_aarch64_feature_detected!("neon") {
             return;
@@ -498,6 +502,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while range_scan_matches_scalar_for_every_short_payload exercises NEON range_masks under Miri"
+    )]
     fn range_lanes_match_scalar_for_every_byte() {
         if !arch::is_aarch64_feature_detected!("neon") {
             return;
@@ -515,6 +523,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive byte-by-lane Cartesian sweep; native and cargo careful cover every byte while neon_matches_scalar exercises NEON base64 and URI kernels under Miri"
+    )]
     fn base64_and_uri_lanes_match_neon() {
         if !arch::is_aarch64_feature_detected!("neon") {
             return;

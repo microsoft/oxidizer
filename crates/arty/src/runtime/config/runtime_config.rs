@@ -7,7 +7,7 @@ use crate::runtime::ThreadPool;
 use crate::runtime::config::RuntimeName;
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::policy::MonitorPolicy;
-use crate::runtime::threads::Pool;
+use crate::runtime::thread::Pool;
 
 /// Settings validated during runtime construction.
 #[derive(Debug)]

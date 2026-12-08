@@ -3,16 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::{Reader, Writer, validate_count_fits};
-use crate::Error;
 use crate::recorder::event::{Address, Events};
-
-const FIXED_LEN: usize = 28;
-const NAME_PRESENT: u32 = 1;
-const FILENAME_PRESENT: u32 = 2;
-const LINE_PRESENT: u32 = 4;
-const COLUMN_PRESENT: u32 = 8;
-const ALL_FIELDS: u32 = NAME_PRESENT | FILENAME_PRESENT | LINE_PRESENT | COLUMN_PRESENT;
 
 /// Symbol information for one recorded instruction address.
 ///
@@ -141,99 +132,6 @@ pub(super) fn resolve(lookup: &mut Symbol, resolve_address: impl FnOnce(*mut std
     });
 }
 
-pub(super) fn encoded_len(symbols: &[Symbol]) -> Option<usize> {
-    // Owned strings and the larger in-memory symbol rows fit the address space.
-    // #[gamma::skip(try.propagate_to_unwrap)]
-    symbols.iter().try_fold(4_usize, |len, symbol| {
-        len.checked_add(FIXED_LEN)?
-            .checked_add(symbol.name.as_ref().map_or(0, String::len))?
-            .checked_add(symbol.filename.as_ref().map_or(0, String::len))
-    })
-}
-
-pub(super) fn encode(symbols: &[Symbol], writer: &mut Writer<'_>) -> Result<(), Error> {
-    // Exercising this error needs more than u32::MAX owned symbol rows.
-    // #[gamma::skip(try.propagate_to_unwrap)]
-    let count = u32::try_from(symbols.len()).map_err(|_error| Error::invalid_format())?;
-    writer.u32(count)?;
-    let mut previous = 0;
-    for symbol in symbols {
-        if symbol.address.get() <= previous {
-            return Err(Error::invalid_format());
-        }
-        previous = symbol.address.get();
-        let fields = u32::from(symbol.name.is_some())
-            | (u32::from(symbol.filename.is_some()) * FILENAME_PRESENT)
-            | (u32::from(symbol.line.is_some()) * LINE_PRESENT)
-            | (u32::from(symbol.column.is_some()) * COLUMN_PRESENT);
-        writer.u64(symbol.address.get())?;
-        writer.u32(fields)?;
-        let name = symbol.name.as_deref().unwrap_or("");
-        let filename = symbol.filename.as_deref().unwrap_or("");
-        // Exercising these limits needs strings larger than four GiB.
-        // #[gamma::skip(try.propagate_to_unwrap)]
-        let name_len = u32::try_from(name.len()).map_err(|_error| Error::invalid_format())?;
-        // #[gamma::skip(try.propagate_to_unwrap)]
-        let filename_len = u32::try_from(filename.len()).map_err(|_error| Error::invalid_format())?;
-        writer.u32(name_len)?;
-        writer.u32(filename_len)?;
-        writer.u32(symbol.line.unwrap_or(0))?;
-        writer.u32(symbol.column.unwrap_or(0))?;
-        writer.write(name.as_bytes())?;
-        writer.write(filename.as_bytes())?;
-    }
-    Ok(())
-}
-
-pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Vec<Symbol>, Error> {
-    let count = reader.u32()? as usize;
-    // A smaller preallocation bound still rejects truncation in the field reads.
-    // #[gamma::skip(expr.decrement)]
-    validate_count_fits(count, reader.remaining().len(), FIXED_LEN)?;
-    let mut symbols = Vec::with_capacity(count);
-    let mut previous = 0;
-    for _ in 0..count {
-        // The count check reserves every fixed field before this loop.
-        // #[gamma::skip(try.propagate_to_unwrap)]
-        let address = reader.u64()?;
-        // #[gamma::skip(try.propagate_to_unwrap)]
-        let fields = reader.u32()?;
-        // #[gamma::skip(try.propagate_to_unwrap)]
-        let name_len = reader.u32()? as usize;
-        // #[gamma::skip(try.propagate_to_unwrap)]
-        let filename_len = reader.u32()? as usize;
-        // #[gamma::skip(try.propagate_to_unwrap)]
-        let line = reader.u32()?;
-        // #[gamma::skip(try.propagate_to_unwrap)]
-        let column = reader.u32()?;
-        if address <= previous
-            || fields & !ALL_FIELDS != 0
-            || (fields & LINE_PRESENT == 0 && line != 0)
-            || (fields & COLUMN_PRESENT == 0 && column != 0)
-        {
-            return Err(Error::invalid_format());
-        }
-        previous = address;
-        symbols.push(Symbol {
-            address: Address::new(address),
-            name: decode_text(reader, fields & NAME_PRESENT != 0, name_len)?,
-            filename: decode_text(reader, fields & FILENAME_PRESENT != 0, filename_len)?,
-            line: (fields & LINE_PRESENT != 0).then_some(line),
-            column: (fields & COLUMN_PRESENT != 0).then_some(column),
-        });
-    }
-    Ok(symbols)
-}
-
-fn decode_text(reader: &mut Reader<'_>, present: bool, len: usize) -> Result<Option<String>, Error> {
-    if !present {
-        return if len == 0 { Ok(None) } else { Err(Error::invalid_format()) };
-    }
-    std::str::from_utf8(reader.read(len)?)
-        .map(|text| Some(text.to_owned()))
-        .map_err(|_error| Error::invalid_format())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,12 +146,6 @@ mod tests {
             line: None,
             column: None,
         }
-    }
-
-    fn encoded(symbols: &[Symbol]) -> Vec<u8> {
-        let mut bytes = vec![0; encoded_len(symbols).unwrap()];
-        encode(symbols, &mut Writer::new(&mut bytes)).unwrap();
-        bytes
     }
 
     #[test]
@@ -344,132 +236,5 @@ mod tests {
                 ..unresolved(17)
             }
         );
-    }
-
-    #[test]
-    fn symbol_codec_preserves_resolved_unresolved_and_empty_optional_fields() {
-        let symbols = vec![
-            Symbol {
-                name: Some("application::allocate<&str>".into()),
-                filename: Some("src\\main.rs".into()),
-                line: Some(31),
-                column: Some(7),
-                ..unresolved(1)
-            },
-            unresolved(32),
-            Symbol {
-                name: Some(String::new()),
-                filename: Some(String::new()),
-                line: Some(0),
-                column: Some(u32::MAX),
-                ..unresolved(48)
-            },
-        ];
-        let bytes = encoded(&symbols);
-        let mut reader = Reader::new(&bytes);
-
-        let decoded = decode(&mut reader).unwrap();
-
-        assert_eq!((decoded, reader.remaining()), (symbols, [].as_slice()));
-    }
-
-    #[test]
-    fn empty_symbol_table_round_trips() {
-        let bytes = encoded(&[]);
-
-        assert_eq!(decode(&mut Reader::new(&bytes)).unwrap(), []);
-    }
-
-    #[test]
-    fn a_minimal_symbol_record_needs_no_trailing_padding() {
-        let symbols = [unresolved(1)];
-        let bytes = encoded(&symbols);
-        let mut reader = Reader::new(&bytes);
-
-        assert_eq!(decode(&mut reader).unwrap(), symbols);
-        assert!(reader.remaining().is_empty());
-    }
-
-    #[test]
-    fn symbol_encoding_rejects_every_short_output() {
-        let symbols = [Symbol {
-            name: Some("application".into()),
-            filename: Some("main.rs".into()),
-            line: Some(3),
-            column: Some(5),
-            ..unresolved(1)
-        }];
-        for length in 0..encoded_len(&symbols).unwrap() {
-            let mut bytes = vec![0; length];
-
-            assert!(encode(&symbols, &mut Writer::new(&mut bytes)).is_err(), "output length {length}");
-        }
-    }
-
-    #[test]
-    fn truncated_symbol_records_are_rejected() {
-        let bytes = encoded(&[Symbol {
-            name: Some("application".into()),
-            filename: Some("main.rs".into()),
-            ..unresolved(16)
-        }]);
-
-        for end in 0..bytes.len() {
-            assert!(decode(&mut Reader::new(&bytes[..end])).is_err(), "accepted prefix length {end}");
-        }
-    }
-
-    #[test]
-    fn malformed_counts_flags_and_optional_values_are_rejected() {
-        let bytes = encoded(&[Symbol {
-            name: Some("n".into()),
-            filename: Some("f".into()),
-            line: Some(3),
-            column: Some(5),
-            ..unresolved(16)
-        }]);
-        let mutations = [
-            (0, u32::MAX),
-            (12, ALL_FIELDS | 16),
-            (12, ALL_FIELDS & !NAME_PRESENT),
-            (12, ALL_FIELDS & !FILENAME_PRESENT),
-            (12, ALL_FIELDS & !LINE_PRESENT),
-            (12, ALL_FIELDS & !COLUMN_PRESENT),
-            (16, u32::MAX),
-            (20, u32::MAX),
-        ];
-
-        for (offset, value) in mutations {
-            let mut invalid = bytes.clone();
-            invalid[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-            assert!(decode(&mut Reader::new(&invalid)).is_err(), "accepted field {offset} = {value}");
-        }
-        for offset in [32, 33] {
-            let mut invalid = bytes.clone();
-            invalid[offset] = 0xff;
-            assert!(decode(&mut Reader::new(&invalid)).is_err(), "accepted invalid UTF-8 at {offset}");
-        }
-    }
-
-    #[test]
-    fn zero_duplicate_and_unordered_addresses_are_rejected() {
-        let bytes = encoded(&[unresolved(16), unresolved(32)]);
-
-        for (offset, address) in [(4, 0_u64), (32, 16), (32, 8)] {
-            let mut invalid = bytes.clone();
-            invalid[offset..offset + 8].copy_from_slice(&address.to_le_bytes());
-            assert!(
-                decode(&mut Reader::new(&invalid)).is_err(),
-                "accepted address {address} at {offset}"
-            );
-        }
-        for symbols in [
-            vec![unresolved(0)],
-            vec![unresolved(16), unresolved(16)],
-            vec![unresolved(32), unresolved(16)],
-        ] {
-            let mut bytes = vec![0; encoded_len(&symbols).unwrap()];
-            assert!(encode(&symbols, &mut Writer::new(&mut bytes)).is_err());
-        }
     }
 }

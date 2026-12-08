@@ -143,17 +143,19 @@ fn descriptor_name_owner_endpoint_and_empty_instance_checks() {
         invalid.write_file(&io, directory.path().join("empty")),
         Err(Error::InvalidDescriptor)
     ));
-    for field in [0, 1] {
-        invalid = valid.clone();
-        if field == 0 {
-            invalid.name = "x".repeat(65_536);
-        } else {
-            invalid.instance = Some("x".repeat(65_536));
+    if !cfg!(miri) {
+        for field in [0, 1] {
+            invalid = valid.clone();
+            if field == 0 {
+                invalid.name = "x".repeat(65_536);
+            } else {
+                invalid.instance = Some("x".repeat(65_536));
+            }
+            assert!(matches!(
+                invalid.write_file(&io, directory.path().join("large")),
+                Err(Error::MessageTooLarge)
+            ));
         }
-        assert!(matches!(
-            invalid.write_file(&io, directory.path().join("large")),
-            Err(Error::MessageTooLarge)
-        ));
     }
     let mut empty_instance = bytes;
     empty_instance.truncate(empty_instance.len() - 5);
@@ -179,7 +181,7 @@ fn descriptor_read_and_publication_failures_keep_context_and_cleanup() {
     let error = io.publish_descriptor(&directory, &valid).unwrap_err();
     assert_eq!(registry_error(error, &path, io::ErrorKind::Other).to_string(), "rename refused");
     assert!(control.file_bytes(&path.with_extension("monitor.tmp")).is_none());
-    control.set_max_chunk(3);
+    control.set_max_chunk(if cfg!(miri) { 64 } else { 3 });
     io.publish_descriptor(&directory, &valid).unwrap();
     assert_eq!(MonitorDescriptor::read_file(&io, &path).unwrap(), valid);
     control.set_secure(&path, false);

@@ -10,15 +10,13 @@ use crate::runtime::error::Error;
 use crate::runtime::handle::Runtime;
 use crate::runtime::hook::{Hook, HookFn, RegisterHook};
 use crate::runtime::policy::MonitorPolicy;
-use crate::runtime::threads::Pool;
+use crate::runtime::thread::Pool;
 use crate::runtime::{ThreadPool, bootstrap};
 
-/// Configures workers and clocks before starting a runtime.
+/// Configures a [`Runtime`] before startup.
 ///
-/// Obtain a builder from [`Runtime::builder`]. A new builder holds the
-/// [runtime defaults](crate::runtime#defaults), and [`build`](Self::build) starts the workers.
-/// Setters replace any earlier value, and [`on`](Self::on) appends hooks in registration order.
-/// Configuring a builder does not start threads.
+/// Create one through [`Runtime`] with [`builder`](Runtime::builder). Setters replace earlier
+/// values, and [`on`](Self::on) appends hooks in registration order.
 ///
 /// # Examples
 ///
@@ -36,26 +34,20 @@ pub struct RuntimeBuilder {
 }
 
 impl RuntimeBuilder {
-    /// Sets the runtime name used in worker thread names and monitoring.
+    /// Sets the runtime name for worker threads and monitoring.
     ///
-    /// The default name is `arty`. A [`ThreadPool`] names its async threads `<name>-async-<index>`,
-    /// with indices that start at zero, and its blocking threads `<name>-blocking-<thread index>`.
-    /// Other pools name their own threads. Empty names are valid. [`build`](Self::build) rejects a
-    /// name that contains a null character (`\0`). Operating systems can truncate thread names in
-    /// diagnostic tools.
+    /// The default name is `arty`. [`build`](Self::build) rejects a name that contains a null
+    /// character (`\0`).
     #[must_use]
     pub fn name(mut self, name: impl AsRef<str>) -> Self {
         self.config.name = RuntimeName::new(name);
         self
     }
 
-    /// Registers a runtime hook with relocatable callback data.
+    /// Registers a runtime [hook](crate::runtime::hook).
     ///
-    /// Arty clones the hook data for each worker and relocates it there before a callback runs.
-    /// Registering another hook of the same type appends it after the earlier ones. If the callback
-    /// returns an error, the runtime stops, and [`Runtime::stop`](crate::runtime::Runtime::stop)
-    /// returns that error. The callback must not panic, because Arty does not catch its panics. See
-    /// [`hook`](crate::runtime::hook) for the available hooks.
+    /// Multiple hooks of the same type run in registration order. Arty clones and relocates the
+    /// hook data for each worker.
     ///
     /// # Examples
     ///
@@ -82,11 +74,9 @@ impl RuntimeBuilder {
         self
     }
 
-    /// Sets the runtime's monitoring configuration.
+    /// Sets the runtime's [monitoring](crate::runtime#monitoring) policy.
     ///
-    /// The default is [`MonitorPolicy::auto`]. With monitoring enabled, [`build`](Self::build)
-    /// starts a local connection for the Seismograph CLI. Monitoring does not change which tasks
-    /// run. See [Monitoring](crate::runtime#monitoring).
+    /// Defaults to [`auto`](MonitorPolicy::auto).
     ///
     /// # Examples
     ///
@@ -101,11 +91,9 @@ impl RuntimeBuilder {
         self
     }
 
-    /// Sets the pool that provides the runtime's threads.
+    /// Sets the [`Pool`] that provides the runtime's threads.
     ///
-    /// The pool starts the async workers and runs the functions from `spawn_blocking`. The default
-    /// is [`ThreadPool::new`]. Pass a configured [`ThreadPool`], or any [`Pool`] to control the
-    /// threads yourself.
+    /// Defaults to [`ThreadPool`].
     #[must_use]
     pub fn thread_pool(mut self, mut pool: impl Pool) -> Self {
         // The runtime runs the blocking functions of a `ThreadPool` itself, so that
@@ -119,10 +107,8 @@ impl RuntimeBuilder {
 
     /// Sets the clock used by runtime workers.
     ///
-    /// The default follows real time. Pass an [`InactiveClock`] or, with `test-util` enabled, a
-    /// `ClockControl` to choose a different time source. Workers wake tasks when their timers
-    /// expire. With controlled time, use `ClockControl` to advance time yourself or automatically.
-    /// See the [`time`](crate::time) module.
+    /// The default follows system real time. Pass an [`InactiveClock`], or a `ClockControl` with
+    /// the `test-util` feature for simulated time.
     ///
     /// # Examples
     ///
@@ -141,16 +127,12 @@ impl RuntimeBuilder {
         self
     }
 
-    /// Starts the thread pool and returns the runtime.
-    ///
-    /// Calls [`Pool::start`] on the calling thread. A [`ThreadPool`] returns after its workers are
-    /// ready to receive tasks.
+    /// Starts the thread pool and returns the [`Runtime`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] if the runtime name contains a null character (`\0`), if the thread pool
-    /// fails to start, or if monitoring is enabled and the local monitor cannot start. A
-    /// [`ThreadPool`] fails when it cannot start a thread.
+    /// Returns an [`Error`] if the runtime name is invalid, the thread pool fails to start, or the
+    /// monitor fails to start.
     pub fn build(self) -> Result<Runtime, Error> {
         bootstrap::build(self.config, &self.clock)
     }
@@ -171,20 +153,20 @@ impl RuntimeBuilder {
 // Stored monitor configuration and unbuilt pools have no public getters.
 mod tests {
     use super::*;
+    use crate::runtime::thread::{self, BlockingTask, Registry, RemoteRequest, RemoteTask};
     use crate::runtime::thread_pool::AsyncWorkers;
-    use crate::runtime::threads::{BlockingTask, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
 
     /// A pool that starts no worker and runs each blocking function on the calling thread.
     struct Inline;
 
     impl Pool for Inline {
-        fn start(&self, _: &ThreadRegistry) -> Result<(), ThreadError> {
+        fn start(&self, _: &Registry) -> Result<(), thread::Error> {
             Ok(())
         }
 
         fn submit_remote(&self, _task: RemoteTask) {}
 
-        fn request_remote(&self, _request: &WorkRequest<'_>) -> Option<RemoteTask> {
+        fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
             None
         }
 

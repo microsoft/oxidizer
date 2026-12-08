@@ -142,7 +142,7 @@ fetch_winhttp_impl = { path = "crates/fetch_winhttp_impl", default-features = fa
 file-rotate = { version = "0.9.0", default-features = false }
 flate2 = { version = "1.1.10", default-features = false }
 fluent-uri = { version = "0.1.4", default-features = false }
-flume = { version = "0.11.1", default-features = false, features = ["async"] }
+flume = { version = "0.12.0", default-features = false, features = ["async"] }
 foldhash = { version = "0.2.0", default-features = false }
 fundle = { path = "crates/fundle", default-features = false, version = "0.4.2" }
 fundle_macros = { path = "crates/fundle_macros", default-features = false, version = "=0.4.2" }
@@ -196,6 +196,7 @@ metabench_macros = { path = "crates/metabench_macros", default-features = false,
 metabench_macros_impl = { path = "crates/metabench_macros_impl", default-features = false, version = "=0.3.1" }
 mimalloc = { version = "0.1.52", default-features = false }
 mime = { version = "0.3.17", default-features = false }
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 mockall = { version = "0.14.0", default-features = false }
 moka = { version = "0.12.14", default-features = false }
 msvc_spectre_libs_build = { path = "crates/msvc_spectre_libs_build", default-features = false, version = "0.1.4" }
@@ -276,7 +277,7 @@ seismograph_runtime = { path = "crates/seismograph_runtime", default-features = 
 serde = { version = "1.0.228", default-features = false }
 serde_core = { version = "1.0.228", default-features = false }
 serde_html_form = { version = "0.4.1", default-features = false }
-serde_json = { version = "1.0.150", default-features = false }
+serde_json = { version = "1.0.157", default-features = false }
 serde_urlencoded = { version = "0.7.1", default-features = false }
 serial_test = { version = "4.0.1", default-features = false }
 sha1 = { version = "0.10.7", default-features = false }
@@ -355,7 +356,6 @@ unused_lifetimes = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(coverage,coverage_nightly)',
     'cfg(loom)',
-    'cfg(anvil_miri_exhaustive)',
     'cfg(miri_race_coverage)',
     'cfg(miri_strict_provenance)',
     'cfg(miri_tree_borrows)',

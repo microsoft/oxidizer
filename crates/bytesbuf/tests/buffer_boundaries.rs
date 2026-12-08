@@ -104,10 +104,22 @@ fn segmented(data: &[u8], width: usize) -> BytesView {
 #[test]
 fn range_bound_matrix() {
     let data: Vec<u8> = (0..23).collect();
-    for width in [1, 2, 3, 4, 7, 23] {
+    let widths: &[usize] = if cfg!(miri) { &[1, 4, 23] } else { &[1, 2, 3, 4, 7, 23] };
+    let miri_points: &[usize] = &[0, 1, 3, 4, 7, 12, 22, 23];
+    for &width in widths {
         let view = segmented(&data, width);
-        for start in 0..=data.len() {
-            for end in start..=data.len() {
+        let starts: Vec<usize> = if cfg!(miri) {
+            miri_points.to_vec()
+        } else {
+            (0..=data.len()).collect()
+        };
+        for &start in &starts {
+            let ends: Vec<usize> = if cfg!(miri) {
+                miri_points.iter().copied().filter(|&end| end >= start).collect()
+            } else {
+                (start..=data.len()).collect()
+            };
+            for end in ends {
                 let range = view.range_checked(start..end).unwrap();
                 assert_eq!(range.len(), end - start);
                 assert_eq!(range.to_vec(), data[start..end]);
@@ -160,8 +172,14 @@ fn small_range_keeps_metadata_inline() {
 #[test]
 fn copy_numeric_equality_and_consumption() {
     let data: Vec<u8> = (0..40).collect();
-    for width in [1, 2, 4, 8, 13, 40] {
-        for count in 0..=40 {
+    let widths: &[usize] = if cfg!(miri) { &[1, 4, 13, 40] } else { &[1, 2, 4, 8, 13, 40] };
+    let counts: Vec<usize> = if cfg!(miri) {
+        vec![0, 1, 3, 4, 8, 13, 20, 39, 40]
+    } else {
+        (0..=40).collect()
+    };
+    for &width in widths {
+        for &count in &counts {
             let original = segmented(&data, width);
             let mut view = original.clone();
             let mut destination = vec![255; count];
@@ -212,13 +230,19 @@ impl Hasher for CapturedHash {
 
 #[test]
 fn hash_has_exact_length_and_bytes_across_boundaries() {
-    for length in [0_usize, 1, 63, 64, 65, 127, 128, 129, 257] {
+    let lengths: &[usize] = if cfg!(miri) {
+        &[0_usize, 1, 63, 64, 65]
+    } else {
+        &[0_usize, 1, 63, 64, 65, 127, 128, 129, 257]
+    };
+    let widths: &[usize] = if cfg!(miri) { &[1, 17, 64] } else { &[1, 3, 17, 64, 65] };
+    for &length in lengths {
         let data: Vec<u8> = (0..length).map(|index| u8::try_from(index % 251).unwrap()).collect();
         let mut expected = CapturedHash::default();
         BytesView::from(data.clone()).hash(&mut expected);
         assert_eq!(expected.0[0], length.to_ne_bytes());
         assert_eq!(expected.0[1..].concat(), data);
-        for width in [1, 3, 17, 64, 65] {
+        for &width in widths {
             let mut actual = CapturedHash::default();
             segmented(&data, width).hash(&mut actual);
             assert_eq!(actual.0, expected.0);
@@ -229,8 +253,22 @@ fn hash_has_exact_length_and_bytes_across_boundaries() {
 #[test]
 fn buffer_split_consume_and_peek_matrix() {
     let memory = FixedBlockMemory::new(NonZero::new(5).unwrap());
-    for written in 0..=20 {
-        for split in 0..=20 - written {
+    let written_values: Vec<usize> = if cfg!(miri) {
+        vec![0, 1, 5, 10, 19, 20]
+    } else {
+        (0..=20).collect()
+    };
+    for written in written_values {
+        let max_split = 20 - written;
+        let split_values: Vec<usize> = if cfg!(miri) {
+            let mut values = vec![0, 1.min(max_split), max_split / 2, max_split];
+            values.sort_unstable();
+            values.dedup();
+            values
+        } else {
+            (0..=max_split).collect()
+        };
+        for split in split_values {
             let mut buffer = memory.reserve(20);
             let mut data: Vec<u8> = (0..written).map(|index| u8::try_from(index).unwrap()).collect();
             buffer.put_slice(data.as_slice());
@@ -376,9 +414,14 @@ fn vec_backing_freed_only_after_last_guard() {
 #[test]
 fn pool_reservation_and_live_clone_reuse() {
     let memory = GlobalPool::new();
-    for capacity in [
-        0_usize, 1, 1023, 1024, 1025, 4095, 4096, 4097, 16_383, 16_384, 16_385, 65_535, 65_536, 65_537, 262_145,
-    ] {
+    let capacities: &[usize] = if cfg!(miri) {
+        &[0_usize, 1, 1024, 1025, 4096, 4097]
+    } else {
+        &[
+            0_usize, 1, 1023, 1024, 1025, 4095, 4096, 4097, 16_383, 16_384, 16_385, 65_535, 65_536, 65_537, 262_145,
+        ]
+    };
+    for &capacity in capacities {
         let mut buffer = memory.reserve(capacity);
         let block_size = match capacity {
             0..=1024 => 1024,

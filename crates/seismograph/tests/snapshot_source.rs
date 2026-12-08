@@ -67,8 +67,11 @@ fn invalid_utf8_source_name_is_rejected() {
     let mut bytes = encoded.as_bytes().to_vec();
     assert_eq!(snapshot::decode(&bytes).unwrap().sources, fixture.sources);
 
-    let name_offset = bytes.windows(b"source".len()).rposition(|value| value == b"source").unwrap();
-    bytes[name_offset] = 0xff;
+    let mut body = miniz_oxide::inflate::decompress_to_vec_zlib(&bytes[12..]).expect("the valid fixture body must decompress");
+    let name_offset = body.windows(b"source".len()).rposition(|value| value == b"source").unwrap();
+    body[name_offset] = 0xff;
+    bytes.truncate(12);
+    bytes.extend_from_slice(&miniz_oxide::deflate::compress_to_vec_zlib(&body, 1));
 
     assert_eq!(
         snapshot::decode(&bytes).unwrap_err().to_string(),

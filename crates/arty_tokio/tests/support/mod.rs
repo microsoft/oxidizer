@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
-use arty::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
+use arty::runtime::thread::{self, BlockingTask, Pool, Registry, RemoteRequest, RemoteTask};
 use arty::runtime::{Runtime, RuntimeBuilder, ThreadPool};
 
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -12,11 +12,11 @@ pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A `ThreadPool` that also gives its registry to the test, so that a test thread can attach.
 struct Attachable {
     pool: ThreadPool,
-    registry: Arc<OnceLock<ThreadRegistry>>,
+    registry: Arc<OnceLock<Registry>>,
 }
 
 impl Pool for Attachable {
-    fn start(&self, registry: &ThreadRegistry) -> Result<(), ThreadError> {
+    fn start(&self, registry: &Registry) -> Result<(), thread::Error> {
         _ = self.registry.set(registry.clone());
         self.pool.start(registry)
     }
@@ -25,7 +25,7 @@ impl Pool for Attachable {
         self.pool.submit_remote(task);
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.pool.request_remote(request)
     }
 
@@ -35,7 +35,7 @@ impl Pool for Attachable {
 }
 
 /// Builds a runtime with a `ThreadPool`, and returns it with its thread registry.
-pub(crate) fn build_attachable(builder: RuntimeBuilder) -> (Runtime, ThreadRegistry) {
+pub(crate) fn build_attachable(builder: RuntimeBuilder) -> (Runtime, Registry) {
     let registry = Arc::new(OnceLock::new());
     let runtime = builder
         .thread_pool(Attachable {
@@ -48,7 +48,7 @@ pub(crate) fn build_attachable(builder: RuntimeBuilder) -> (Runtime, ThreadRegis
     (runtime, registry)
 }
 
-const _: fn(RuntimeBuilder) -> (Runtime, ThreadRegistry) = build_attachable;
+const _: fn(RuntimeBuilder) -> (Runtime, Registry) = build_attachable;
 
 pub(crate) fn stop_bounded(runtime: Runtime) {
     let (finished, completion) = mpsc::sync_channel(1);

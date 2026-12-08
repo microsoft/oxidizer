@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, OnceLock, mpsc};
 
-use arty::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
+use arty::runtime::thread::{self, BlockingTask, Pool, Registry, RemoteRequest, RemoteTask};
 use arty::runtime::{Runtime, RuntimeBuilder, RuntimeControl, ThreadPool};
 use arty::task::{Context, JoinError, JoinHandle};
 use testing_aids::TEST_TIMEOUT;
@@ -15,11 +15,11 @@ use testing_aids::TEST_TIMEOUT;
 /// start on it or that name it.
 struct Attachable<P> {
     pool: P,
-    registry: Arc<OnceLock<ThreadRegistry>>,
+    registry: Arc<OnceLock<Registry>>,
 }
 
 impl<P: Pool> Pool for Attachable<P> {
-    fn start(&self, registry: &ThreadRegistry) -> Result<(), ThreadError> {
+    fn start(&self, registry: &Registry) -> Result<(), thread::Error> {
         _ = self.registry.set(registry.clone());
         self.pool.start(registry)
     }
@@ -28,7 +28,7 @@ impl<P: Pool> Pool for Attachable<P> {
         self.pool.submit_remote(task);
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.pool.request_remote(request)
     }
 
@@ -38,7 +38,7 @@ impl<P: Pool> Pool for Attachable<P> {
 }
 
 /// Builds a runtime with `pool`, and returns it with its thread registry.
-pub(crate) fn build_attachable<P: Pool>(builder: RuntimeBuilder, pool: P) -> (Runtime, ThreadRegistry) {
+pub(crate) fn build_attachable<P: Pool>(builder: RuntimeBuilder, pool: P) -> (Runtime, Registry) {
     let registry = Arc::new(OnceLock::new());
     let runtime = builder
         .thread_pool(Attachable {
@@ -52,14 +52,14 @@ pub(crate) fn build_attachable<P: Pool>(builder: RuntimeBuilder, pool: P) -> (Ru
 }
 
 /// Builds a runtime with one `ThreadPool` worker, and returns it with its thread registry.
-pub(crate) fn attachable_runtime() -> (Runtime, ThreadRegistry) {
+pub(crate) fn attachable_runtime() -> (Runtime, Registry) {
     build_attachable(Runtime::builder(), ThreadPool::new())
 }
 
 /// Makes a new thread a worker of `registry`'s runtime, and runs it until runtime shutdown.
 ///
 /// Returns the context of the worker and the thread, which ends after shutdown.
-pub(crate) fn spawn_worker(registry: &ThreadRegistry) -> (Context, std::thread::JoinHandle<()>) {
+pub(crate) fn spawn_worker(registry: &Registry) -> (Context, std::thread::JoinHandle<()>) {
     let registry = registry.clone();
     let (attached_tx, attached) = mpsc::channel();
     let thread = std::thread::spawn(move || {
@@ -71,9 +71,9 @@ pub(crate) fn spawn_worker(registry: &ThreadRegistry) -> (Context, std::thread::
     (context, thread)
 }
 
-const _: fn(RuntimeBuilder, ThreadPool) -> (Runtime, ThreadRegistry) = build_attachable::<ThreadPool>;
-const _: fn() -> (Runtime, ThreadRegistry) = attachable_runtime;
-const _: fn(&ThreadRegistry) -> (Context, std::thread::JoinHandle<()>) = spawn_worker;
+const _: fn(RuntimeBuilder, ThreadPool) -> (Runtime, Registry) = build_attachable::<ThreadPool>;
+const _: fn() -> (Runtime, Registry) = attachable_runtime;
+const _: fn(&Registry) -> (Context, std::thread::JoinHandle<()>) = spawn_worker;
 
 pub(crate) fn runtime_control(runtime: &Runtime) -> RuntimeControl {
     runtime
@@ -91,7 +91,7 @@ pub(crate) struct WithBlocking<F> {
 }
 
 impl<F: Fn(BlockingTask) + Send + Sync + 'static> Pool for WithBlocking<F> {
-    fn start(&self, registry: &ThreadRegistry) -> Result<(), ThreadError> {
+    fn start(&self, registry: &Registry) -> Result<(), thread::Error> {
         self.workers.start(registry)
     }
 
@@ -99,7 +99,7 @@ impl<F: Fn(BlockingTask) + Send + Sync + 'static> Pool for WithBlocking<F> {
         self.workers.submit_remote(task);
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.workers.request_remote(request)
     }
 
