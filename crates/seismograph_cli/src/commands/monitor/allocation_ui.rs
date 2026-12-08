@@ -380,7 +380,7 @@ fn draw_capture(
             |row, index, width| {
                 // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "Metric columns 0..6 never exceed their fixed widths, so tail-truncating them returns the same string.")]
                 if index == 6 && row.recorded_location.is_some() {
-                    format_location_tail(&row.location, width)
+                    format_location_tail(&row.location, usize::from(width))
                 } else {
                     (columns[index].format)(row)
                 }

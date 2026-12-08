@@ -3,14 +3,58 @@
 
 //! Event location capture, Location representation, and snapshot wire encoding.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::panic::Location as PanicLocation;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use seismograph::Location;
 use seismograph::recorder::event::{EventClass, EventKind, ObjectId, Record};
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use seismograph::snapshot::{self, SnapshotOptions};
+
+struct TrackingAllocator;
+
+thread_local! {
+    static TRACK_ALLOCATIONS: Cell<bool> = const { Cell::new(false) };
+}
+
+static OBSERVED_ALLOCS: AtomicUsize = AtomicUsize::new(0);
+static OBSERVED_DEALLOCS: AtomicUsize = AtomicUsize::new(0);
+
+#[global_allocator]
+static ALLOCATOR: TrackingAllocator = TrackingAllocator;
+
+// SAFETY: delegates directly to `std::alloc::System` and only reads a const-initialized
+// thread-local flag plus recorder atomics when tracking is enabled.
+unsafe impl GlobalAlloc for TrackingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: forwards caller's valid layout directly to the system allocator.
+        let ptr = unsafe { System.alloc(layout) };
+        if TRACK_ALLOCATIONS.try_with(Cell::get).unwrap_or(false) && seismograph::recorder::is_enabled(EventClass::Allocation) {
+            OBSERVED_ALLOCS.fetch_add(1, Ordering::Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if TRACK_ALLOCATIONS.try_with(Cell::get).unwrap_or(false) && seismograph::recorder::is_enabled(EventClass::Allocation) {
+            OBSERVED_DEALLOCS.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: forwards caller's valid pointer and layout directly to the system allocator.
+        unsafe { System.dealloc(ptr, layout) };
+    }
+}
+
+struct StopTracking;
+
+impl Drop for StopTracking {
+    fn drop(&mut self) {
+        TRACK_ALLOCATIONS.with(|flag| flag.set(false));
+    }
+}
 
 static SNAPSHOTS: Mutex<()> = Mutex::new(());
 
@@ -157,4 +201,28 @@ fn snapshot_codec_round_trips_mixed_static_and_owned_locations() {
     let encoded = snapshot::test_util::encode(&model).unwrap();
     let decoded = snapshot::decode(encoded.as_bytes()).unwrap();
     assert_eq!(decoded, model);
+}
+
+#[test]
+fn owned_location_creation_and_drop_are_suppressed_from_allocation_recording() {
+    let _snapshots = SNAPSHOTS.lock().unwrap();
+    let _stop = StopRecording;
+    seismograph::recorder(Configuration::new().allocations(Policy::enabled()));
+    // Prime TLS before tracking so the first access inside the allocator does not initialize TLS.
+    let _ = seismograph::recorder::is_enabled(EventClass::Allocation);
+
+    OBSERVED_ALLOCS.store(0, Ordering::Relaxed);
+    OBSERVED_DEALLOCS.store(0, Ordering::Relaxed);
+    TRACK_ALLOCATIONS.with(|flag| flag.set(true));
+    let _stop_tracking = StopTracking;
+
+    let owned = Location::new("src/suppressed.rs", 12, 3);
+    assert_eq!(OBSERVED_ALLOCS.load(Ordering::Relaxed), 0);
+    drop(owned);
+    assert_eq!(OBSERVED_DEALLOCS.load(Ordering::Relaxed), 0);
+
+    let boxed = std::hint::black_box(Box::new([1_u8; 64]));
+    assert!(OBSERVED_ALLOCS.load(Ordering::Relaxed) > 0);
+    drop(boxed);
+    assert!(OBSERVED_DEALLOCS.load(Ordering::Relaxed) > 0);
 }

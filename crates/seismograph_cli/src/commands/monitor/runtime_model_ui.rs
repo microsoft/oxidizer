@@ -408,7 +408,7 @@ pub(super) fn draw(
                 },
                 |row, index, width| {
                     if index == 0 {
-                        format_location_tail(&group_location(row), width)
+                        format_location_tail(&group_location(row), usize::from(width))
                     } else {
                         (columns[index].format)(row)
                     }

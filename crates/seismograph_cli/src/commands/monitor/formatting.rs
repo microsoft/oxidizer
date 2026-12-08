@@ -16,8 +16,7 @@ pub(super) fn format_location(location: Option<&(impl std::fmt::Display + ?Sized
     location.map_or_else(|| LOCATION_UNAVAILABLE.to_owned(), ToString::to_string)
 }
 
-pub(super) fn format_location_tail(location: &str, max_width: u16) -> String {
-    let limit = usize::from(max_width);
+pub(super) fn format_location_tail(location: &str, limit: usize) -> String {
     if limit == 0 {
         return String::new();
     }

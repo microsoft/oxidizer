@@ -410,8 +410,8 @@ fn draw_operations(
                 row.resource_kind_label
             );
             let location = format_location(row.location.as_deref());
-            let available = area.width.saturating_sub(4);
-            let fixed_width = u16::try_from(Line::from("Location: ").width() + Line::from(suffix.as_str()).width()).unwrap_or(u16::MAX);
+            let available = usize::from(area.width.saturating_sub(4));
+            let fixed_width = Line::from("Location: ").width() + Line::from(suffix.as_str()).width();
             let max_width = available.saturating_sub(fixed_width).max(1);
             format!("Location: {}{suffix}", format_location_tail(&location, max_width))
         })

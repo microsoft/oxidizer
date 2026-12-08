@@ -551,7 +551,7 @@ fn draw_capture(
         |row, index, width| {
             // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "Column 0 formats event counts that never exceed its 12-cell width, so tail-truncating column 0 returns the same string.")]
             if index == 1 && row.recorded_location.is_some() {
-                format_location_tail(&row.location, width)
+                format_location_tail(&row.location, usize::from(width))
             } else {
                 (columns[index].format)(row)
             }

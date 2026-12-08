@@ -181,7 +181,7 @@ pub(super) fn from_snapshot(snapshot: &DecodedSnapshot) -> Result<WireSnapshot<'
         };
         let location_id = match &event.location {
             None => 0,
-            Some(location) => intern_location(location, &mut locations, &mut location_by_ptr, &mut location_by_key)?,
+            Some(location) => intern_location(location, &mut locations, &mut location_by_ptr, &mut location_by_key),
         };
         events.push(WireEvent {
             thread_id: event.thread_id.get(),
@@ -258,39 +258,32 @@ fn intern_location<'a>(
     locations: &mut Vec<WireLocation<'a>>,
     by_ptr: &mut HashMap<usize, u32>,
     by_key: &mut HashMap<(&'a str, u32, u32), u32>,
-) -> Result<u32, Error> {
-    if let Some(addr) = location.static_addr() {
-        if let Some(&id) = by_ptr.get(&addr) {
-            return Ok(id);
-        }
-        let id = intern_location_by_key(location, locations, by_key)?;
-        // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "by_ptr is a pointer-identity memoization cache over by_key; skipping insertion falls back to by_key and yields the exact same deduplicated IDs.")]
-        by_ptr.insert(addr, id);
-        return Ok(id);
+) -> u32 {
+    let static_addr = location.static_addr();
+    if let Some(addr) = static_addr
+        && let Some(&id) = by_ptr.get(&addr)
+    {
+        return id;
     }
-    intern_location_by_key(location, locations, by_key)
-}
-
-fn intern_location_by_key<'a>(
-    location: &'a Location,
-    locations: &mut Vec<WireLocation<'a>>,
-    by_key: &mut HashMap<(&'a str, u32, u32), u32>,
-) -> Result<u32, Error> {
     let key = (location.file(), location.line(), location.column());
-    match by_key.entry(key) {
-        Entry::Occupied(entry) => Ok(*entry.get()),
+    let id = match by_key.entry(key) {
+        Entry::Occupied(entry) => *entry.get(),
         Entry::Vacant(entry) => {
-            // #[gamma::skip(try.propagate_to_unwrap, reason = "A Vec cannot contain enough unique locations to reach either overflow without first exhausting memory.")]
-            let id = wire_count(locations.len().checked_add(1).ok_or_else(Error::allocation_failed)?)?;
+            let id = u32::try_from(locations.len() + 1).expect("unique locations cannot exceed validated u32 event count");
             locations.push(WireLocation {
                 file: Cow::Borrowed(key.0),
                 line: key.1,
                 column: key.2,
             });
             entry.insert(id);
-            Ok(id)
+            id
         }
+    };
+    if let Some(addr) = static_addr {
+        // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "by_ptr is a pointer-identity memoization cache over by_key; skipping insertion falls back to by_key and yields the exact same deduplicated IDs.")]
+        by_ptr.insert(addr, id);
     }
+    id
 }
 
 pub(super) fn into_snapshot(wire: WireSnapshot<'_>) -> Result<DecodedSnapshot, Error> {

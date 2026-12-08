@@ -174,3 +174,18 @@ impl fmt::Display for Location {
         write!(f, "{}:{}:{}", self.file(), self.line(), self.column())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_addr_matches_pointer_for_static_locations_only() {
+        let caller = PanicLocation::caller();
+        let static_location = Location::from_static(caller);
+        let owned_location = Location::new(caller.file(), caller.line(), caller.column());
+
+        assert_eq!(static_location.static_addr(), Some(std::ptr::from_ref(caller) as usize));
+        assert_eq!(owned_location.static_addr(), None);
+    }
+}

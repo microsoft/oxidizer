@@ -230,7 +230,7 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
         },
         |row, index, width| {
             if index == 3 {
-                format_location_tail(&format_location(row.location.as_deref()), width)
+                format_location_tail(&format_location(row.location.as_deref()), usize::from(width))
             } else {
                 (columns[index].format)(row)
             }
