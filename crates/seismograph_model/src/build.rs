@@ -75,11 +75,13 @@ struct BuildContext {
 
 pub(crate) fn model(snapshot: DecodedSnapshot) -> Result<ModelData, Error> {
     let DecodedSnapshot {
-        capture_duration_nanos,
+        capture_duration,
         events,
         sources,
         symbols,
+        ..
     } = snapshot;
+    let capture_duration_nanos = u64::try_from(capture_duration.as_nanos()).unwrap_or(u64::MAX);
     // #[gamma::skip(try.propagate_to_unwrap, literal.str_to_empty, literal.str_to_xyzzy, reason = "This error needs more than u32::MAX retained events, which cannot fit in a valid snapshot on supported targets.")]
     u32::try_from(events.events.len()).map_err(|source| Error::source("retained event count exceeds 32 bits", source))?;
     let source_metadata = source::decode(&sources)?;
@@ -151,8 +153,8 @@ pub(crate) fn filtered_model(base: &ModelData, requested: &Filter) -> Result<Mod
     debug_assert!(requested.is_active());
     let storage = &base.capture.storage;
     let selected = base.filter.select(storage, requested);
-    let runtime_source = base.filter.selected_runtime_source(storage, &selected.events);
-    let mut builders = Builders::new(&storage.thread_logs, runtime_source.as_ref(), storage.recording, true);
+    let runtime_source = base.filter.runtime_source();
+    let mut builders = Builders::new(&storage.thread_logs, runtime_source, storage.recording, true);
     for &index in &selected.events {
         let event = &storage.events[index];
         builders.observe(EventObservation {
@@ -360,7 +362,7 @@ fn maximum_supported_subtraction(maximum: u64, mut is_supported: impl FnMut(u64)
 
 #[cfg(test)]
 mod tests {
-    use seismograph::recorder::event::{EventPayload, EventSequence, NumericEvent, ObjectId};
+    use seismograph::recorder::event::{EventSequence, NumericEvent, ObjectId};
 
     use super::*;
 
@@ -379,16 +381,14 @@ mod tests {
     #[test]
     fn dispatch_observes_each_source_event_once() {
         let events = (0..5)
-            .map(|index| Event {
-                thread_id: ThreadId::new(1),
-                sequence: EventSequence::new(index),
-                timestamp: EventTimestamp::from_ticks(index),
-                kind: EventKind::CacheHit,
-                payload: EventPayload::Numeric(NumericEvent {
-                    object_id: ObjectId::new(index),
-                    value: index,
-                }),
-                call_stack: Vec::new(),
+            .map(|index| {
+                Event::new(
+                    ThreadId::new(1),
+                    EventSequence::new(index),
+                    EventKind::CacheHit,
+                    NumericEvent::new(ObjectId::new(index)).value(index),
+                )
+                .timestamp(EventTimestamp::from_ticks(index))
             })
             .collect();
         let mut context = BuildContext {

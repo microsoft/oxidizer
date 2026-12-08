@@ -4,8 +4,7 @@
 use seismograph::recorder::alloc::HeapKind;
 use seismograph::recorder::event::{EventClass, EventClock, EventKind};
 use seismograph::recorder::io::{IoOutcome, IoResourceKind};
-use seismograph_runtime::WorkerRole;
-use seismograph_runtime::snapshot::{RuntimeState, WorkerState};
+use seismograph_runtime::snapshot::RuntimeState;
 
 use crate::runtime::TaskState;
 
@@ -104,8 +103,6 @@ labels!(EventKind,
     WorkerParked => "worker parked",
     WorkerUnparked => "worker unparked",
     TaskSpawned => "task spawned",
-    TaskEnqueued => "task enqueued",
-    TaskMaterialized => "task materialized",
     TaskPollStarted => "task poll started",
     TaskPollFinished => "task poll finished",
     TaskCompleted => "task completed",
@@ -149,23 +146,10 @@ labels!(EventKind,
     NotifySignal => "Notify notification",
     Reallocation => "Allocation resize",
     BlockingTaskSpawned => "blocking task spawned",
-    BlockingTaskEnqueued => "blocking task enqueued",
     BlockingTaskStarted => "blocking task started",
     BlockingTaskCompleted => "blocking task completed",
     BlockingTaskCanceled => "blocking task canceled",
     BlockingTaskPanicked => "blocking task panicked",
-);
-
-labels!(WorkerRole,
-    Core => "Core",
-    Blocking => "Blocking",
-    Io => "Io",
-);
-
-labels!(WorkerState,
-    Running => "Running",
-    Parked => "Parked",
-    Stopped => "Stopped",
 );
 
 labels!(RuntimeState,
@@ -322,7 +306,6 @@ impl crate::runtime::DiagnosticKind {
             Self::ConflictingPoll => "Conflicting poll",
             Self::DiscontinuousPoll => "Discontinuous poll",
             Self::ReversedPollTimestamp => "Reversed poll timestamp",
-            Self::PollDurationMismatch => "Poll duration mismatch",
             Self::RuntimeEventsDisabled => "Runtime events disabled",
             Self::RuntimeEventsSampled => "Runtime events sampled",
             Self::ConcurrentPoll => "Concurrent poll",
@@ -407,8 +390,8 @@ impl crate::hotspot::FindingKind {
             Self::Contention => "Contention",
             Self::SlowTaskPoll => "Frequent slow polls",
             Self::LongAsyncPoll => "Long async polls",
-            Self::LongSchedulingDelay => "Long scheduling delays",
-            Self::BlockingQueue => "Blocking queue delay",
+            Self::LongPollDelay => "Long poll delays",
+            Self::BlockingQueue => "Blocking queue time",
             Self::CacheErrors => "Cache errors",
             Self::CacheMisses => "Cache misses",
             Self::IoFailures => "I/O failures",

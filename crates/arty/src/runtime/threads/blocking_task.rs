@@ -8,9 +8,9 @@ use std::sync::Arc;
 use arty_executor::discard_task_panic_payload;
 use thread_aware::Thread;
 
-use crate::runtime::monitoring::BlockingJob as QueuedBody;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::threads::PoolContext;
+use crate::task::preparation::BlockingJob as QueuedBody;
 
 thread_local! {
     /// Number of blocking tasks that run on this thread now. Inline runs can nest.
@@ -94,7 +94,7 @@ impl BlockingTask {
         let _running = RunningTask::enter();
         match pool {
             Some(pool) => pool.monitoring().run(body),
-            None => body.run(false),
+            None => std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)),
         }
     }
 
@@ -105,7 +105,7 @@ impl BlockingTask {
     pub(crate) fn run_forwarded(body: QueuedBody, pool: &PoolContext, canceled: bool) -> std::thread::Result<()> {
         if canceled {
             // Dropping the function cancels it.
-            return body.run(true);
+            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(body)));
         }
         Self::run_body(body, Some(pool))
     }
@@ -206,7 +206,7 @@ mod tests {
         // A function from `spawn_blocking` sends its own panic to its `JoinHandle`. This raw body panics outside that.
         let drops = Arc::new(AtomicUsize::new(0));
         let payload = Payload(Arc::clone(&drops));
-        let body = QueuedBody::Plain(Box::new(move || std::panic::panic_any(payload)));
+        let body: QueuedBody = Box::new(move || std::panic::panic_any(payload));
 
         BlockingTask::new(body, Shutdown::default(), None, None).run();
 

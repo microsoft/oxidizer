@@ -105,7 +105,7 @@ impl Executor {
         owner_waker: task::Waker,
         thread_id: ThreadId,
         panic_policy: crate::PanicPolicy,
-        monitoring: Option<seismograph_runtime::asynchronous::Worker>,
+        monitoring: Option<seismograph_runtime::Runtime>,
     ) -> Self {
         let shared = ExecutorShared::new_with_monitoring(owner_waker, thread_id, panic_policy, monitoring);
         let stopwatch = Stopwatch::new_coarse(SimpleClock::new_system());
@@ -157,11 +157,7 @@ impl Executor {
     /// continue to use the executor after such a panic.
     #[must_use]
     pub fn execute_cycle(&mut self) -> CycleOutcome {
-        if self
-            .shared
-            .monitoring()
-            .is_some_and(seismograph_runtime::asynchronous::Worker::is_recording)
-        {
+        if self.shared.monitoring().is_some_and(seismograph_runtime::Runtime::is_recording) {
             self.execute_cycle_with(RecordedPoll)
         } else {
             self.execute_cycle_with(SilentPoll)

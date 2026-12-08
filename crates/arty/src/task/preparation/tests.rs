@@ -90,7 +90,7 @@ impl Wake for PanicWake {
 fn blocking_task_delivers_its_result() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
     let (task, handle) = prepare_blocking(&result_pool, || 42, None);
-    task.run(false).unwrap();
+    task();
 
     assert_eq!(block_on(handle).unwrap(), 42);
     assert!(result_pool.shutdown().cause().is_none());
@@ -100,7 +100,7 @@ fn blocking_task_delivers_its_result() {
 fn blocking_panic_is_delivered_to_joiner() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
     let (task, handle) = prepare_blocking(&result_pool, || panic!("blocking task"), None);
-    task.run(false).unwrap();
+    task();
 
     assert!(block_on(handle).unwrap_err().is_panic());
     assert!(result_pool.shutdown().cause().is_none());

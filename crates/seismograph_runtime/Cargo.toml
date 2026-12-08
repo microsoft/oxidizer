@@ -34,6 +34,9 @@ test-util = []
 [dependencies]
 seismograph.workspace = true
 
+[dev-dependencies]
+seismograph = { path = "../seismograph", features = ["test-util"] }
+
 # >>> anvil-managed: anvil-lints
 [lints]
 workspace = true
