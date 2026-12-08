@@ -3790,6 +3790,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "observed_arty"
+version = "0.1.0"
+dependencies = [
+ "alloc_tracker",
+ "arty",
+ "criterion",
+ "futures",
+ "metabench",
+ "observed",
+ "ohno 0.5.5",
+ "static_assertions",
+ "testing_aids",
+ "thread_aware",
+ "tick",
+]
+
+[[package]]
 name = "observed_destination_core"
 version = "0.29.3"
 dependencies = [
