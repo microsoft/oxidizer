@@ -18,7 +18,7 @@ use performables::sync::channel;
 use tick::Clock;
 
 use super::ActorId;
-use crate::error::AskTimeoutError;
+use crate::error::{AskTimeoutError, CanceledError};
 use crate::inbox::{Control, Sender, TrySendError};
 use crate::{AskError, Message, Reply, TellError};
 
@@ -352,7 +352,7 @@ where
     {
         let (reply, answer) = Reply::channel();
         self.tell(request(reply)).await?;
-        answer.await.map_err(Into::into)
+        answer.await.map_err(|error| CanceledError::caused_by(error).into())
     }
 
     /// Sends a request with one data field and waits for the answer.
@@ -383,7 +383,7 @@ where
     {
         let (reply, answer) = Reply::channel();
         self.tell(request(payload, reply)).await?;
-        answer.await.map_err(Into::into)
+        answer.await.map_err(|error| CanceledError::caused_by(error).into())
     }
 
     /// Sends a request like [`ask`](Self::ask), and waits at most `timeout`.
@@ -506,7 +506,7 @@ where
             Either::Left(((), _)) | Either::Right((None, _)) => return Err(AskTimeoutError::new(timeout).into()),
         }
         match select(answer, deadline).await {
-            Either::Left((answer, _deadline)) => answer.map_err(AskError::from),
+            Either::Left((answer, _deadline)) => answer.map_err(|error| CanceledError::caused_by(error).into()),
             Either::Right((_elapsed, _answer)) => Err(AskTimeoutError::new(timeout).into()),
         }
     }

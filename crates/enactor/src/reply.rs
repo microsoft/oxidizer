@@ -54,13 +54,15 @@ impl<T> Reply<T> {
     /// # Examples
     ///
     /// ```
-    /// # use enactor::{ActorRef, AskError, Reply};
+    /// # use enactor::{ActorRef, Reply};
     /// enum Message {
     ///     Snapshot(Reply<Vec<u8>>),
     /// }
     ///
     /// // Send the request now, and read the answer after other work.
-    /// async fn snapshot(store: &ActorRef<Message>) -> Result<Vec<u8>, AskError> {
+    /// async fn snapshot(
+    ///     store: &ActorRef<Message>,
+    /// ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
     ///     let (reply, answer) = Reply::channel();
     ///     store.tell(Message::Snapshot(reply)).await?;
     ///     // ... other work ...
