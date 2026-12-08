@@ -12,8 +12,9 @@ mod symbols;
 pub mod test_util;
 mod wire;
 
+use std::io::Read;
 #[cfg(not(miri))]
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
@@ -21,14 +22,11 @@ use std::{fmt, ptr};
 
 #[cfg(not(miri))]
 use flate2::Compression;
-#[cfg(not(miri))]
 use flate2::read::ZlibDecoder;
 #[cfg(not(miri))]
 use flate2::write::ZlibEncoder;
 pub use symbols::Symbol;
 
-#[cfg(miri)]
-use self::decompress_body_miniz as decompress_body;
 use crate::Error;
 use crate::recorder::event::{EventClock, Events};
 use crate::recorder::{self, SuppressionGuard};
@@ -539,7 +537,6 @@ fn compress_body(body: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(miniz_oxide::deflate::compress_to_vec_zlib(body, 1))
 }
 
-#[cfg(not(miri))]
 fn decompress_body(compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, Error> {
     // #[gamma::skip(expr.increment, literal.int_increment, tag = "equivalent", reason = "The body-length check below rejects every byte beyond maximum_bytes regardless of whether the reader buffers one or two extra bytes.")]
     // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize converts to u64 on every supported 32-bit and 64-bit target, so the fallback is never observed.")]
@@ -552,35 +549,6 @@ fn decompress_body(compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, E
         return Err(Error::invalid_format());
     }
     Ok(body)
-}
-
-#[cfg(any(test, miri))]
-fn decompress_body_miniz(mut compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, Error> {
-    use miniz_oxide::inflate::stream::{InflateState, inflate};
-    use miniz_oxide::{DataFormat, MZFlush, MZStatus};
-
-    let mut state = InflateState::new_boxed(DataFormat::Zlib);
-    let mut body = Vec::new();
-    let mut chunk = [0; 4096];
-    loop {
-        let result = inflate(&mut state, compressed, &mut chunk, MZFlush::None);
-        let status = result.status.map_err(|_error| Error::invalid_format())?;
-        if result.bytes_written > maximum_bytes.saturating_sub(body.len()) {
-            return Err(Error::invalid_format());
-        }
-        body.extend_from_slice(&chunk[..result.bytes_written]);
-        compressed = &compressed[result.bytes_consumed..];
-        if status == MZStatus::StreamEnd {
-            return if compressed.is_empty() {
-                Ok(body)
-            } else {
-                Err(Error::invalid_format())
-            };
-        }
-        if status != MZStatus::Ok || (result.bytes_consumed == 0 && result.bytes_written == 0) {
-            return Err(Error::invalid_format());
-        }
-    }
 }
 
 fn capture_sources(context: SnapshotContext<'_>) -> Result<Vec<SourceSnapshot>, Error> {

@@ -270,40 +270,40 @@ fn encoding_rejects_bodies_above_the_decode_budget() {
 }
 
 #[test]
-fn miniz_decompression_enforces_stream_and_output_boundaries() {
+fn decompression_enforces_stream_and_output_boundaries() {
     for body in [Vec::new(), vec![0; 17], vec![0; 4096], vec![0; 8193]] {
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
-        assert_eq!(decompress_body_miniz(&compressed, body.len()).unwrap(), body);
+        assert_eq!(decompress_body(&compressed, body.len()).unwrap(), body);
         if !body.is_empty() {
             assert!(matches!(
-                decompress_body_miniz(&compressed, body.len() - 1).unwrap_err().kind,
+                decompress_body(&compressed, body.len() - 1).unwrap_err().kind,
                 crate::ErrorKind::InvalidFormat
             ));
         }
         for length in 0..compressed.len() {
             assert!(matches!(
-                decompress_body_miniz(&compressed[..length], body.len()).unwrap_err().kind,
+                decompress_body(&compressed[..length], body.len()).unwrap_err().kind,
                 crate::ErrorKind::InvalidFormat
             ));
         }
         let mut trailing = compressed.clone();
         trailing.push(0);
         assert!(matches!(
-            decompress_body_miniz(&trailing, body.len()).unwrap_err().kind,
+            decompress_body(&trailing, body.len()).unwrap_err().kind,
             crate::ErrorKind::InvalidFormat
         ));
 
         let mut concatenated = compressed.clone();
         concatenated.extend_from_slice(&compressed);
         assert!(matches!(
-            decompress_body_miniz(&concatenated, body.len()).unwrap_err().kind,
+            decompress_body(&concatenated, body.len()).unwrap_err().kind,
             crate::ErrorKind::InvalidFormat
         ));
 
         let mut corrupt = compressed;
         *corrupt.last_mut().unwrap() ^= 1;
         assert!(matches!(
-            decompress_body_miniz(&corrupt, body.len()).unwrap_err().kind,
+            decompress_body(&corrupt, body.len()).unwrap_err().kind,
             crate::ErrorKind::InvalidFormat
         ));
     }
