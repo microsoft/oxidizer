@@ -5336,8 +5336,12 @@ version = "0.6.0"
 dependencies = [
  "backtrace",
  "derive_more",
+ "flate2",
+ "foldhash 0.2.0",
  "insta",
  "libc",
+ "miniz_oxide",
+ "postcard",
  "seismograph_protocol",
  "serde",
  "serde_json",
