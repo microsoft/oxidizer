@@ -137,16 +137,18 @@ fn stream_frame_capacity_clamps() {
     let frames = block_on(encode_frames(stream::iter([Ok::<_, Status>(1), Ok(2)]), StreamEncoding::NdJson).collect::<Vec<_>>());
     assert_eq!(frames[0].as_ref().unwrap().capacity(), 136);
     assert_eq!(frames[1].as_ref().unwrap().capacity(), 136);
-    let frames = block_on(
-        encode_frames(
-            stream::iter([Ok::<_, Status>("x".repeat(70_000)), Ok("small".into()), Ok("last".into())]),
-            StreamEncoding::NdJson,
-        )
-        .collect::<Vec<_>>(),
-    );
-    assert_eq!(frames[1].as_ref().unwrap().capacity(), 65_536);
-    assert_eq!(frames[2].as_ref().unwrap().capacity(), 136);
-    assert_eq!(frames[1].as_ref().unwrap().as_slice(), b"\"small\"\n");
+    if !cfg!(miri) {
+        let frames = block_on(
+            encode_frames(
+                stream::iter([Ok::<_, Status>("x".repeat(70_000)), Ok("small".into()), Ok("last".into())]),
+                StreamEncoding::NdJson,
+            )
+            .collect::<Vec<_>>(),
+        );
+        assert_eq!(frames[1].as_ref().unwrap().capacity(), 65_536);
+        assert_eq!(frames[2].as_ref().unwrap().capacity(), 136);
+        assert_eq!(frames[1].as_ref().unwrap().as_slice(), b"\"small\"\n");
+    }
 }
 
 struct Bad;
@@ -413,46 +415,48 @@ fn raw_query_and_decode_budget_boundaries() {
         parse_query("&&a=x=y&flag&=empty&&").as_slice(),
         [("a", "x=y"), ("flag", ""), ("", "empty")]
     );
-    for (input, accepted) in [
-        ("a=x&".repeat(128), true),
-        ("a=x&".repeat(129), false),
-        ("k".repeat(4096), true),
-        ("k".repeat(4097), false),
-        ("&".repeat(16384), true),
-        ("&".repeat(16385), false),
-    ] {
-        assert_eq!(QueryPairs::parse_limited(&input).is_ok(), accepted);
+    if !cfg!(miri) {
+        for (input, accepted) in [
+            ("a=x&".repeat(128), true),
+            ("a=x&".repeat(129), false),
+            ("k".repeat(4096), true),
+            ("k".repeat(4097), false),
+            ("&".repeat(16384), true),
+            ("&".repeat(16385), false),
+        ] {
+            assert_eq!(QueryPairs::parse_limited(&input).is_ok(), accepted);
+        }
+        let pairs = vec![("x", "1"); 128];
+        let decoded: BTreeMap<String, Vec<u32>> = decode_request(&pairs, b"", RequestBodyKind::None).unwrap();
+        assert_eq!(decoded["x"], vec![1; 128]);
+        let too_many = vec![("x", "1"); 129];
+        assert!(
+            decode_request::<Value>(&too_many, b"", RequestBodyKind::None)
+                .unwrap_err()
+                .to_string()
+                .contains("parameter count")
+        );
+        let name = "k".repeat(4096);
+        assert_eq!(
+            decode_request::<Value>(&[(&name, "x")], b"", RequestBodyKind::None).unwrap(),
+            Value::Object(serde_json::Map::from_iter([(name.clone(), json!("x"))]))
+        );
+        assert!(
+            decode_request::<Value>(&[(&format!("{name}k"), "x")], b"", RequestBodyKind::None)
+                .unwrap_err()
+                .to_string()
+                .contains("field-name size")
+        );
+        let value = "x".repeat(16383);
+        let decoded: BTreeMap<String, String> = decode_request(&[("k", &value)], b"", RequestBodyKind::None).unwrap();
+        assert_eq!(decoded["k"], value);
+        assert!(
+            decode_request::<Value>(&[("k", &format!("{value}x"))], b"", RequestBodyKind::None)
+                .unwrap_err()
+                .to_string()
+                .contains("query size")
+        );
     }
-    let pairs = vec![("x", "1"); 128];
-    let decoded: BTreeMap<String, Vec<u32>> = decode_request(&pairs, b"", RequestBodyKind::None).unwrap();
-    assert_eq!(decoded["x"], vec![1; 128]);
-    let too_many = vec![("x", "1"); 129];
-    assert!(
-        decode_request::<Value>(&too_many, b"", RequestBodyKind::None)
-            .unwrap_err()
-            .to_string()
-            .contains("parameter count")
-    );
-    let name = "k".repeat(4096);
-    assert_eq!(
-        decode_request::<Value>(&[(&name, "x")], b"", RequestBodyKind::None).unwrap(),
-        Value::Object(serde_json::Map::from_iter([(name.clone(), json!("x"))]))
-    );
-    assert!(
-        decode_request::<Value>(&[(&format!("{name}k"), "x")], b"", RequestBodyKind::None)
-            .unwrap_err()
-            .to_string()
-            .contains("field-name size")
-    );
-    let value = "x".repeat(16383);
-    let decoded: BTreeMap<String, String> = decode_request(&[("k", &value)], b"", RequestBodyKind::None).unwrap();
-    assert_eq!(decoded["k"], value);
-    assert!(
-        decode_request::<Value>(&[("k", &format!("{value}x"))], b"", RequestBodyKind::None)
-            .unwrap_err()
-            .to_string()
-            .contains("query size")
-    );
 }
 
 #[test]
@@ -670,14 +674,16 @@ fn query_scalar_repeats_eof_and_precise_error_details() {
     }
     let error = decode_request::<Value>(&[("x", "1")], br#"{"nested":{"leaf":"#, RequestBodyKind::Whole).unwrap_err();
     assert!(error.to_string().contains("invalid request body JSON"), "{error}");
-    for query in ["&".repeat(16385), "a=x&".repeat(129), "k".repeat(4097)] {
-        let error = QueryPairs::parse_limited(&query).unwrap_err();
-        let expected = if query.len() > 16384 {
-            "query exceeds the request query size limit"
-        } else {
-            "query exceeds the parameter count or field-name size limit"
-        };
-        assert!(error.to_string().contains(expected), "{error}");
+    if !cfg!(miri) {
+        for query in ["&".repeat(16385), "a=x&".repeat(129), "k".repeat(4097)] {
+            let error = QueryPairs::parse_limited(&query).unwrap_err();
+            let expected = if query.len() > 16384 {
+                "query exceeds the request query size limit"
+            } else {
+                "query exceeds the parameter count or field-name size limit"
+            };
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
     let missing = HttpResponse::not_found();
     assert_eq!(

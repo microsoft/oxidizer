@@ -17,14 +17,14 @@ use std::{io, thread};
 
 use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn, WorkerRun};
 use arty::runtime::policy::MonitorPolicy;
-use arty::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, ThreadRegistry, WorkRequest, Worker};
+use arty::runtime::thread::{BlockingTask, Error, Pool, Registry, RemoteRequest, RemoteTask, Worker};
 use arty::runtime::{Runtime, ThreadPool};
 use testing_aids::TEST_TIMEOUT;
 use thread_aware::{Thread, ThreadAware, Unaware};
 
 use crate::support::{JoinHandleExt as _, WithBlocking, attachable_runtime, build_attachable, spawn_worker};
 
-type StartResult = Result<(), ThreadError>;
+type StartResult = Result<(), Error>;
 
 /// Gives placed tasks to the registered workers in turn. Each worker has its own queue.
 #[derive(Default)]
@@ -62,7 +62,7 @@ impl RoundRobin {
         waker.wake();
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         let mut state = self.0.lock().expect("no test thread panics while it holds the lock");
         let (_, _, jobs) = state.workers.iter_mut().find(|(id, _, _)| *id == request.thread().id())?;
         jobs.pop_front()
@@ -77,7 +77,7 @@ struct NamedThreads {
 }
 
 impl Pool for NamedThreads {
-    fn start(&self, registry: &ThreadRegistry) -> StartResult {
+    fn start(&self, registry: &Registry) -> StartResult {
         for index in 0..self.count {
             let registry = registry.clone();
             let placement = Arc::clone(&self.placement);
@@ -92,7 +92,7 @@ impl Pool for NamedThreads {
                 .lock()
                 .expect("no test thread panics while it holds the lock")
                 .push(thread);
-            attached_rx.recv_timeout(TEST_TIMEOUT).map_err(ThreadError::new)?;
+            attached_rx.recv_timeout(TEST_TIMEOUT).map_err(Error::new)?;
         }
         Ok(())
     }
@@ -101,7 +101,7 @@ impl Pool for NamedThreads {
         self.placement.submit_remote(task);
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.placement.request_remote(request)
     }
 
@@ -161,7 +161,7 @@ struct OneQueue {
 }
 
 impl Pool for OneQueue {
-    fn start(&self, registry: &ThreadRegistry) -> StartResult {
+    fn start(&self, registry: &Registry) -> StartResult {
         let registry = registry.clone();
         let (attached_tx, attached_rx) = mpsc::channel();
         let thread = thread::spawn(move || {
@@ -170,7 +170,7 @@ impl Pool for OneQueue {
             worker.run();
         });
         *self.thread.lock().expect("no test thread panics while it holds the lock") = Some(thread);
-        attached_rx.recv_timeout(TEST_TIMEOUT).map_err(ThreadError::new)?;
+        attached_rx.recv_timeout(TEST_TIMEOUT).map_err(Error::new)?;
         Ok(())
     }
 
@@ -184,7 +184,7 @@ impl Pool for OneQueue {
         }
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         let mut queue = self.queue.lock().expect("no test thread panics while it holds the lock");
         // The worker asks before it sleeps, so a task that arrives before the first request still runs.
         queue.waker = Some(request.waker().clone());
@@ -233,7 +233,7 @@ fn a_task_that_waits_in_the_pool_ends_when_shutdown_reaches_its_worker() {
 struct FailingStart(Arc<Mutex<Option<thread::JoinHandle<()>>>>);
 
 impl Pool for FailingStart {
-    fn start(&self, registry: &ThreadRegistry) -> StartResult {
+    fn start(&self, registry: &Registry) -> StartResult {
         let registry = registry.clone();
         let (attached_tx, attached_rx) = mpsc::channel();
         let thread = thread::spawn(move || {
@@ -241,14 +241,14 @@ impl Pool for FailingStart {
             attached_tx.send(()).expect("start waits for the worker to attach");
             worker.run();
         });
-        attached_rx.recv_timeout(TEST_TIMEOUT).map_err(ThreadError::new)?;
+        attached_rx.recv_timeout(TEST_TIMEOUT).map_err(Error::new)?;
         *self.0.lock().expect("no test thread panics while it holds the lock") = Some(thread);
         Err(io::Error::other("the second processor is offline").into())
     }
 
     fn submit_remote(&self, _task: RemoteTask) {}
 
-    fn request_remote(&self, _request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         None
     }
 
@@ -275,7 +275,7 @@ fn a_start_error_stops_attached_workers_and_returns_from_build() {
 
 #[test]
 fn a_thread_error_shows_and_returns_its_source() {
-    let error = ThreadError::from(io::Error::other("no processor is available"));
+    let error = Error::from(io::Error::other("no processor is available"));
 
     assert_eq!(error.to_string(), "no processor is available");
     assert!(error.source().unwrap().downcast_ref::<io::Error>().is_some());
@@ -285,7 +285,7 @@ fn a_thread_error_shows_and_returns_its_source() {
 struct StartsAfterShutdown(ThreadPool);
 
 impl Pool for StartsAfterShutdown {
-    fn start(&self, registry: &ThreadRegistry) -> StartResult {
+    fn start(&self, registry: &Registry) -> StartResult {
         let worker = registry.attach_worker()?;
         worker.context().control().shutdown();
         drop(worker);
@@ -296,7 +296,7 @@ impl Pool for StartsAfterShutdown {
         self.0.submit_remote(task);
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.0.request_remote(request)
     }
 
@@ -600,13 +600,13 @@ struct CallerRuns<P> {
 }
 
 impl<P: Pool> Pool for CallerRuns<P> {
-    fn start(&self, _: &ThreadRegistry) -> StartResult {
+    fn start(&self, _: &Registry) -> StartResult {
         Ok(())
     }
 
     fn submit_remote(&self, _task: RemoteTask) {}
 
-    fn request_remote(&self, _request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         None
     }
 
@@ -777,7 +777,7 @@ struct DeferredPool {
 }
 
 impl Pool for DeferredPool {
-    fn start(&self, registry: &ThreadRegistry) -> StartResult {
+    fn start(&self, registry: &Registry) -> StartResult {
         self.workers.start(registry)
     }
 
@@ -785,7 +785,7 @@ impl Pool for DeferredPool {
         self.workers.submit_remote(task);
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.workers.request_remote(request)
     }
 
@@ -850,7 +850,7 @@ struct ReportsItsDrop {
 }
 
 impl Pool for ReportsItsDrop {
-    fn start(&self, registry: &ThreadRegistry) -> StartResult {
+    fn start(&self, registry: &Registry) -> StartResult {
         self.workers.start(registry)
     }
 
@@ -858,7 +858,7 @@ impl Pool for ReportsItsDrop {
         self.workers.submit_remote(task);
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.workers.request_remote(request)
     }
 
@@ -945,7 +945,7 @@ struct DropsTasks {
 }
 
 impl Pool for DropsTasks {
-    fn start(&self, registry: &ThreadRegistry) -> StartResult {
+    fn start(&self, registry: &Registry) -> StartResult {
         self.workers.start(registry)
     }
 
@@ -955,7 +955,7 @@ impl Pool for DropsTasks {
         }
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.workers.request_remote(request)
     }
 
@@ -1054,13 +1054,13 @@ struct ForwardWhenDropped {
 }
 
 impl Pool for ForwardWhenDropped {
-    fn start(&self, _: &ThreadRegistry) -> StartResult {
+    fn start(&self, _: &Registry) -> StartResult {
         Ok(())
     }
 
     fn submit_remote(&self, _task: RemoteTask) {}
 
-    fn request_remote(&self, _request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         None
     }
 
@@ -1121,7 +1121,7 @@ fn a_monitored_job_forwarded_to_a_thread_pool_after_shutdown_is_cancelled() {
 struct StartsTwice(ThreadPool);
 
 impl Pool for StartsTwice {
-    fn start(&self, registry: &ThreadRegistry) -> StartResult {
+    fn start(&self, registry: &Registry) -> StartResult {
         self.0.start(registry)?;
         self.0.start(registry)
     }
@@ -1130,7 +1130,7 @@ impl Pool for StartsTwice {
         self.0.submit_remote(task);
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.0.request_remote(request)
     }
 
@@ -1153,7 +1153,7 @@ struct TwoPools {
 }
 
 impl Pool for TwoPools {
-    fn start(&self, registry: &ThreadRegistry) -> StartResult {
+    fn start(&self, registry: &Registry) -> StartResult {
         self.first.start(registry)?;
         self.second.start(registry)
     }
@@ -1162,7 +1162,7 @@ impl Pool for TwoPools {
         self.second.submit_remote(task);
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.first.request_remote(request).or_else(|| self.second.request_remote(request))
     }
 
@@ -1328,14 +1328,14 @@ fn blocking_threads_do_not_inherit_the_affinity_of_a_pinned_worker() {
 struct PanicsInEveryRequest(Mutex<Option<mpsc::Sender<thread::Result<()>>>>);
 
 impl Pool for PanicsInEveryRequest {
-    fn start(&self, registry: &ThreadRegistry) -> StartResult {
+    fn start(&self, registry: &Registry) -> StartResult {
         let registry = registry.clone();
         let report = self
             .0
             .lock()
             .expect("no test thread panics while it holds the lock")
             .take()
-            .ok_or_else(|| ThreadError::new("the runtime starts its pool once"))?;
+            .ok_or_else(|| Error::new("the runtime starts its pool once"))?;
         thread::spawn(move || {
             let worker = registry.attach_worker().expect("the runtime accepts workers while its pool starts");
             _ = report.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run())));
@@ -1346,7 +1346,7 @@ impl Pool for PanicsInEveryRequest {
     fn submit_remote(&self, _task: RemoteTask) {}
 
     #[expect(clippy::panic, reason = "this pool fails in every request")]
-    fn request_remote(&self, _request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         std::panic::panic_any("the pool fails in every request")
     }
 

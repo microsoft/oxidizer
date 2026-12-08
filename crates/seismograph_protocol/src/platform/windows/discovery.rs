@@ -791,7 +791,7 @@ mod tests {
         for (expand, path, expected_flags) in [
             (true, r"C:\Profiles\Alice".to_owned(), 0x0000_ffff),
             (false, "relative".to_owned(), 0x1000_ffff),
-            (false, "x".repeat(20_000), 0x1000_ffff),
+            (false, "x".repeat(if cfg!(miri) { 256 } else { 20_000 }), 0x1000_ffff),
         ] {
             let data = path.encode_utf16().chain([0]).collect::<Vec<_>>();
             let result = registry_string_with("round2-key", "round2-value", expand, |key, value, flags, kind, output, bytes| {

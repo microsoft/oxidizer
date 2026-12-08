@@ -4,19 +4,13 @@
 //! Callbacks for runtime events.
 //!
 //! - [`TaskSpawn`] runs when Arty submits an async task.
-//! - [`WorkerRun`] runs around the run loop of each async worker.
-//! - [`TaskPanic`] runs when Arty contains a panic from an async task factory or
-//!   task poll. It selects whether the runtime stops.
+//! - [`WorkerRun`]<sup>r</sup> wraps the run loop of each async worker.
+//! - [`TaskPanic`] runs when Arty catches a panic from an async task.
 //!
-//! Register a hook before startup with [`RuntimeBuilder::on`], or after startup
-//! with [`RuntimeControl::on`]. A [`HookFn`] holds the callback and its data.
-//! Arty clones the data for each worker and [relocates](crate::core::ThreadAware)
-//! the clone before a callback runs there. [`TaskSpawn`] hooks also keep a
-//! worker-neutral instance for submissions from outside the workers.
-//!
-//! A callback returns `Result<(), ThreadError>`. If it returns an error, the runtime
-//! stops, and [`Runtime::stop`] returns that error. Arty does not catch a panic from
-//! a hook callback. Each callback must complete without a panic.
+//! Register hooks before startup with [`RuntimeBuilder`] or while running with [`RuntimeControl`],
+//! using each type's `on` method. A [`HookFn`] pairs a callback with relocatable data. If a
+//! callback returns an [`Error`], the runtime stops and [`Runtime`] reports that error from
+//! [`stop`](crate::runtime::Runtime::stop). Callbacks must not panic.
 //!
 //! ```
 //! # use arty::runtime::Runtime;
@@ -26,10 +20,16 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! [`RuntimeBuilder::on`]: crate::runtime::RuntimeBuilder::on
-//! [`RuntimeControl::on`]: crate::runtime::RuntimeControl::on
-//! [`Runtime::stop`]: crate::runtime::Runtime::stop
+//! ---
+//!
+//! <sup>r</sup> Retained event: hooks registered through [`RuntimeControl`] after workers start
+//! still fire for those running workers.
+//!
+//! [`RuntimeBuilder`]: crate::runtime::RuntimeBuilder
+//! [`RuntimeControl`]: crate::runtime::RuntimeControl
+//! [`Runtime`]: crate::runtime::Runtime
 
+mod error;
 mod hook_fn;
 mod local_hook;
 mod registry;
@@ -38,6 +38,7 @@ mod task_panic;
 mod task_spawn;
 mod worker_run;
 
+pub use error::Error;
 pub(crate) use hook_fn::ErasedHookFn;
 pub use hook_fn::HookFn;
 pub(crate) use local_hook::{LocalHook, LocalHookGuard, LocalHookStorage};

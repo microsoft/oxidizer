@@ -61,17 +61,16 @@ native while compact consumer cases retain every accelerated operation and
 important block, tail, and parser-state transition.
 
 The `http_headers_simd` library tests separate byte classification from lane
-placement under pull request Miri: all byte values run at representative
-first, final, and vector-boundary lanes, while every lane retains byte-class
-and scanner-state boundaries. Block lengths, overlapping tails, backend
-selection, and state transitions remain covered.
-The `scanner_boundaries` and `vector_lane_boundaries` integration tests use
-selected positions and byte values under pull request Miri. Scheduled Miri
-sets `cfg(anvil_miri_exhaustive)` for all four profiles and runs their
-exhaustive byte and lane products. Compiled tests and `cargo careful` also keep
-the exhaustive combinations. Test buffers are reused and assertion diagnostics
-are formatted only on failure to avoid interpreting allocation and formatting
-work unrelated to the scanner.
+placement under Miri: all byte values run at representative first, final, and
+vector-boundary lanes, while every lane retains byte-class and scanner-state
+boundaries. Block lengths, overlapping tails, backend selection, and state
+transitions remain covered.
+The large mutation-regression sweeps in `scanner_boundaries` and
+`vector_lane_boundaries` are ignored under Miri because the library tests
+retain the unsafe lane, tail, mask, and backend invariants; compiled tests and
+`cargo careful` keep the exhaustive combinations. Test buffers are reused and
+assertion diagnostics are formatted only on failure to avoid interpreting
+allocation and formatting work unrelated to the scanner.
 Range-grammar sweeps retain two-specification inputs under Miri without
 repeating every digit/whitespace combination; direct grammar tests and the
 short-input sweep retain those classes. Ordering probes retain equal,
@@ -142,7 +141,22 @@ The following package-level exclusions are intentional:
   ring capacity are reduced while still exercising selection, capture, and
   buffer lifecycle transitions. Interpreter-only lock timeouts are shortened;
   every timeout and recovery branch still runs, while native and `cargo
-  careful` retain the production two-second duration.
+  careful` retain the production two-second duration. Mocked monitor I/O
+  tests use larger chunk sizes under Miri and skip 64-KiB descriptor size
+  rejection checks that duplicate smaller framing tests.
+- `arty` and `arty_executor` retain full runtime, relocation, hook, panic,
+  and lifecycle coverage under Miri. High-cardinality spawn loops and
+  worker-bootstrap sweeps use smaller counts and timeouts under Miri while
+  keeping every state transition and cross-thread handoff active.
+- `bytesbuf` retains full unsafe buffer and view coverage under Miri; high-cardinality
+  multi-span hashing matrices use representative lengths and segment sizes.
+- `observed_destination_core` retains formatting and write-error propagation
+  coverage under Miri by sampling output truncation positions instead of
+  iterating every byte offset.
+- `process_health` retains aggregation and health-reporting coverage under
+  Miri with reduced iteration counts for repeated sampling tests.
+- `tick` retains controlled-clock and timer-advancement coverage under Miri
+  with reduced sequential-deadline counts.
 - `fetch_winhttp_impl` retains callback, raw-context, handle, operation-buffer,
   and foreign-thread lifecycle coverage. Native tests keep exhaustive TLS,
   protocol, and port-option matrices; Miri executes representative cases.
