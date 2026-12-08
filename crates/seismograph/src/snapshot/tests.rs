@@ -262,10 +262,10 @@ fn decompression_rejects_output_above_the_budget() {
 
 #[test]
 fn encoding_rejects_bodies_above_the_decode_budget() {
-    assert_eq!(
-        validate_expansion(17, 1, 16).unwrap_err().to_string(),
-        Error::snapshot_encoding_failed().to_string()
-    );
+    assert!(matches!(
+        validate_expansion(17, 1, 16).unwrap_err().kind,
+        crate::ErrorKind::SnapshotEncodingFailed
+    ));
     validate_expansion(16, 1, 16).unwrap();
 }
 
@@ -275,22 +275,37 @@ fn miniz_decompression_enforces_stream_and_output_boundaries() {
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
         assert_eq!(decompress_body_miniz(&compressed, body.len()).unwrap(), body);
         if !body.is_empty() {
-            decompress_body_miniz(&compressed, body.len() - 1).unwrap_err();
+            assert!(matches!(
+                decompress_body_miniz(&compressed, body.len() - 1).unwrap_err().kind,
+                crate::ErrorKind::InvalidFormat
+            ));
         }
         for length in 0..compressed.len() {
-            decompress_body_miniz(&compressed[..length], body.len()).unwrap_err();
+            assert!(matches!(
+                decompress_body_miniz(&compressed[..length], body.len()).unwrap_err().kind,
+                crate::ErrorKind::InvalidFormat
+            ));
         }
         let mut trailing = compressed.clone();
         trailing.push(0);
-        decompress_body_miniz(&trailing, body.len()).unwrap_err();
+        assert!(matches!(
+            decompress_body_miniz(&trailing, body.len()).unwrap_err().kind,
+            crate::ErrorKind::InvalidFormat
+        ));
 
         let mut concatenated = compressed.clone();
         concatenated.extend_from_slice(&compressed);
-        decompress_body_miniz(&concatenated, body.len()).unwrap_err();
+        assert!(matches!(
+            decompress_body_miniz(&concatenated, body.len()).unwrap_err().kind,
+            crate::ErrorKind::InvalidFormat
+        ));
 
         let mut corrupt = compressed;
         *corrupt.last_mut().unwrap() ^= 1;
-        decompress_body_miniz(&corrupt, body.len()).unwrap_err();
+        assert!(matches!(
+            decompress_body_miniz(&corrupt, body.len()).unwrap_err().kind,
+            crate::ErrorKind::InvalidFormat
+        ));
     }
 }
 
