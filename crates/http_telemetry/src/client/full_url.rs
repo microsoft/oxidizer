@@ -12,8 +12,7 @@ use templated_uri::Uri;
 pub(crate) struct FullUrl(Uri);
 
 impl FullUrl {
-    /// Returns `None` if `uri` has no base URI, as the URI `/books/1` or the URI `example.com:443` of a `CONNECT` request,
-    /// because `url.full` is an absolute URL.
+    /// Returns `None` if `uri` has no base URI, as the URI `/books/1`, because `url.full` is an absolute URL.
     pub(crate) fn new(uri: Uri) -> Option<Self> {
         let (base_uri, path_and_query) = uri.into_parts();
         Some(Self(Uri::from_parts(base_uri?, path_and_query)))
