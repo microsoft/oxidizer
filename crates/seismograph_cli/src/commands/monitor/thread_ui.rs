@@ -768,10 +768,7 @@ fn draw_selected_stacks(
 fn draw_stacks(frame: &mut ratatui::Frame<'_>, area: Rect, stacks: &InteractionStacks, object: u64, view: ThreadViewState) {
     // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "The repeated Fill weight applies equally to both panes, so every uniform weight produces the same 50/50 split.")]
     let [own_area, related_area] = Layout::vertical([Constraint::Fill(1); 2]).areas(area);
-    for (pane, label, stack) in [
-        (own_area, "Selected thread", &stacks.own),
-        (related_area, "Related thread", &stacks.related),
-    ] {
+    let draw_pane = |frame: &mut ratatui::Frame<'_>, pane: Rect, label: &str, stack: &Option<(u64, CallSite, StackDetail)>| {
         let count = stack.as_ref().map_or(0, |(count, _, _)| *count);
         let location = stack.as_ref().and_then(|(_, call_site, _)| call_site.location());
         let frames = stack.as_ref().map_or(&[][..], |(_, _, detail)| detail.frames(view.stack_filter));
@@ -784,7 +781,9 @@ fn draw_stacks(frame: &mut ratatui::Frame<'_>, area: Rect, stacks: &InteractionS
             "Backtraces were not captured.",
             view.stack_scroll,
         );
-    }
+    };
+    draw_pane(frame, own_area, "Selected thread", &stacks.own);
+    draw_pane(frame, related_area, "Related thread", &stacks.related);
 }
 
 #[cfg(test)]
