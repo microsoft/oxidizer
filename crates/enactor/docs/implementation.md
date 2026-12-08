@@ -21,8 +21,8 @@ control queue for stop and drain requests. These choices keep the promise:
 3. A request from a handle goes into the control queue before the handle
    closes the mailbox ([actor_ref.rs](../src/actor/actor_ref.rs)). So when the
    inbox finds the mailbox closed, it can still read the request that closed
-   it. `Inbox::poll_recv` and `Inbox::finish` use this order to report a
-   drain as `ActorExit::Drained`.
+   it. `Inbox::poll_recv` uses this order to report a drain as
+   `ActorExit::Drained`.
 
 `Context::stop` and `Context::drain` do not use the control queue. After
 `Actor::on_start` or a handler returns, the actor loop (`run` in
@@ -40,7 +40,7 @@ closes the mailbox before the inbox reads the mailbox again. A send on another
 thread that races with the drain then either puts its message in the mailbox
 before the close, or fails. During a drain, the inbox returns the mailbox
 messages without a wait until the mailbox is empty. Then `Inbox::recv`
-returns an error.
+returns `None`.
 
 ## The mailbox allocates as it fills
 
@@ -90,7 +90,7 @@ before `ActorEvent::Ended`, and that an actor that ends before it starts sends
 only `Ended`. These choices keep the promise:
 
 1. The actor task sends `Started` itself, with an awaited `tell`, after
-   `Actor::on_start` and before the actor loop (`run` and `run_with` in
+   `Actor::on_start` and before the actor loop (`run` in
    [system.rs](../src/system.rs)). So `Started` is in the supervisor mailbox
    before the task can end.
 2. `SpawnedActor::new` in [spawn.rs](../src/spawn.rs) starts a separate task
@@ -114,9 +114,9 @@ These choices carry no public guarantee:
 - The timers of an actor live in one map, ordered by deadline, and the inbox
   waits on one delay for the earliest deadline ([timer.rs](../src/timer.rs)).
 - `Inbox::recv` yields to the other tasks on the worker once every 64 calls
-  (`MESSAGES_PER_YIELD`). The `Inbox::recv` docs promise the yield, but not the
+  (`MESSAGES_PER_YIELD`). The crate docs promise the yield, but not the
   number.
 - One receive reads at most 64 stop and drain requests
   (`REQUESTS_PER_RECEIVE`), so handles on other workers cannot hold the worker
-  of the actor. You can change the number, but update the `Inbox::try_recv`
+  of the actor. You can change the number, but update the `ActorRef::stop`
   docs, which name it.

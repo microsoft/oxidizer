@@ -10,8 +10,8 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::time::Duration;
 
 use enactor::{
-    Actor, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, Inbox, NoStream, RecvError, Reply,
-    SpawnedActor, TellError, TimerHandle, TryTellError, WithStream,
+    Actor, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, NoStream, Reply, SpawnedActor, TellError,
+    TimerHandle, TryTellError, WithStream,
 };
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
@@ -130,7 +130,6 @@ assert_impl_all!(ActorSystem: Send, Sync);
 assert_impl_all!(TimerHandle: Send, Sync);
 assert_impl_all!(TellError: Send, Sync);
 assert_impl_all!(AskError: Send, Sync);
-assert_impl_all!(RecvError: Send, Sync);
 assert_impl_all!(CompletionTimeoutError: Send, Sync);
 assert_impl_all!(TryTellError<u32>: Send, Sync);
 assert_impl_all!(Reply<String>: Send);
@@ -146,12 +145,8 @@ assert_impl_all!(ActorId: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
 assert_impl_all!(ActorExit: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
 assert_impl_all!(NoStream: Send, Sync, Unpin, UnwindSafe, RefUnwindSafe);
 
-// An inbox keeps its state in a `Cell`, so only one thread can use it at a
-// time. It also polls the stream of the caller, which only has to be `Send`,
-// and a panic in that stream can leave it half changed. A builder with a
-// stream holds the same stream.
-assert_impl_all!(Inbox<u32>: Send);
-assert_not_impl_any!(Inbox<u32>: Sync, UnwindSafe, RefUnwindSafe);
+// A builder with a stream holds the stream of the caller, which only has to be
+// `Send`, and a panic in that stream can leave it half changed.
 assert_impl_all!(WithStream<u32>: Send);
 assert_not_impl_any!(WithStream<u32>: Sync, UnwindSafe, RefUnwindSafe);
 
@@ -192,16 +187,29 @@ async fn ask_takes_a_closure_that_captures_data(cx: arty::task::Context) {
 /// A message type with no `Debug` impl.
 struct Opaque;
 
+/// Sends the debug output of its context to the test when it starts.
+struct PrintContext {
+    printed: Option<oneshot::Sender<String>>,
+}
+
+impl Actor for PrintContext {
+    type Message = Opaque;
+
+    fn on_start(&mut self, ctx: &mut Context<Opaque>) {
+        if let Some(printed) = self.printed.take() {
+            let _ = printed.send(format!("{ctx:?}"));
+        }
+    }
+
+    async fn handle(&mut self, _message: Opaque, _ctx: &mut Context<Opaque>) {}
+}
+
 #[arty::test]
 async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
     let (printed_tx, printed) = oneshot::channel();
-    let spawned = ActorSystem::new(&cx)
-        .builder()
-        .spawn_with(async move |inbox: &mut Inbox<Opaque>, ctx: &Context<Opaque>| {
-            let _ = printed_tx.send((format!("{inbox:?}"), format!("{ctx:?}")));
-        });
+    let spawned = ActorSystem::new(&cx).builder().spawn(PrintContext { printed: Some(printed_tx) });
     let id = spawned.id();
-    let (inbox, ctx) = printed.await.unwrap();
+    let ctx = printed.await.unwrap();
 
     assert_eq!(format!("{:?}", spawned.actor()), format!("ActorRef {{ id: {id:?}, .. }}"));
     assert_eq!(
@@ -209,7 +217,6 @@ async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
         format!("SpawnedActor {{ id: {id:?}, thread: {:?}, .. }}", spawned.thread())
     );
     assert_eq!(ctx, format!("Context {{ id: {id:?}, .. }}"));
-    assert_eq!(inbox, "Inbox { state: Running, .. }");
     assert_eq!(format!("{:?}", Reply::<Opaque>::channel().0), "Reply { .. }");
 }
 

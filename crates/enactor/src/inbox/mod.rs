@@ -7,10 +7,10 @@
 //! An [`Inbox`] reads the control queue before the mailbox, so stop and drain
 //! requests take effect before more messages are delivered.
 
-pub(crate) use self::channel::{Receiver, SendError, Sender, TryRecvKind, TrySendError};
+pub(crate) use self::channel::{Receiver, SendError, Sender, TrySendError};
 pub(crate) use self::control::Signal;
 pub(crate) use self::delivery::MessageStream;
-pub use self::inbox::Inbox;
+pub(crate) use self::inbox::Inbox;
 
 pub(crate) mod channel;
 pub(crate) mod control;

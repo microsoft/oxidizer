@@ -28,17 +28,13 @@ use std::fmt;
 pub enum ActorExit {
     /// The actor stopped after [`ActorRef::stop`](crate::ActorRef::stop) or
     /// [`Context::stop`](crate::Context::stop).
-    ///
-    /// A receive-loop body that returns while no drain is in progress also
-    /// ends with this exit.
     Stopped,
     /// A drain finished. The actor handled every message in its mailbox, then
     /// stopped.
     Drained,
     /// The actor panicked: in a message handler, in
-    /// [`Actor::on_start`](crate::Actor::on_start), in the closure of
-    /// [`ActorSystem::spawn_from`](crate::ActorSystem::spawn_from), or in its
-    /// receive-loop body.
+    /// [`Actor::on_start`](crate::Actor::on_start), or in the closure of
+    /// [`ActorSystem::spawn_from`](crate::ActorSystem::spawn_from).
     ///
     /// The Arty `TaskPanic` policy decides whether the Arty runtime also shuts down.
     Panicked,
@@ -86,9 +82,8 @@ impl fmt::Display for ActorExit {
 pub enum ActorEvent {
     /// The actor started and gets its first message next.
     ///
-    /// An [`Actor`](crate::Actor) sends this event after
-    /// [`Actor::on_start`](crate::Actor::on_start) returns. A receive loop
-    /// sends it before its body runs.
+    /// The actor sends this event after
+    /// [`Actor::on_start`](crate::Actor::on_start) returns.
     Started,
     /// The actor ended. The value is the exit that
     /// [`SpawnedActor::exit`](crate::SpawnedActor::exit) reports.

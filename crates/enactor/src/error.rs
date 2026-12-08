@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::inbox::{SendError as ChannelSendError, TryRecvKind};
+use crate::inbox::SendError as ChannelSendError;
 
 /// An actor did not end before the deadline of a completion wait.
 ///
@@ -25,40 +25,6 @@ impl CompletionTimeoutError {
     #[must_use]
     pub const fn timeout(&self) -> Duration {
         self.timeout
-    }
-}
-
-/// An inbox has no message to give.
-///
-/// [`is_closed`](Self::is_closed) and [`is_empty`](Self::is_empty) tell why.
-/// The inbox is closed after a stop, or after a drain delivers the last
-/// message, even while handles still exist. [`Inbox::recv`](crate::Inbox::recv)
-/// returns this error only when the inbox is closed.
-/// [`Inbox::try_recv`](crate::Inbox::try_recv) also returns it when the inbox
-/// is open, but no message is ready.
-#[ohno::error]
-#[display("the inbox is {}", kind.as_str())]
-pub struct RecvError {
-    kind: TryRecvKind,
-}
-
-impl RecvError {
-    /// The error for an inbox that is closed.
-    #[track_caller]
-    pub(crate) fn closed() -> Self {
-        Self::new(TryRecvKind::Closed)
-    }
-
-    /// Returns `true` if the inbox is open, but no message is ready.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.kind == TryRecvKind::Empty
-    }
-
-    /// Returns `true` if the inbox is closed, and no message is left to receive.
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        self.kind == TryRecvKind::Closed
     }
 }
 

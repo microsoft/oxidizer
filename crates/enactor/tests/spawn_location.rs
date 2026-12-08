@@ -5,7 +5,7 @@
 
 use arty::runtime::hook::{HookFn, TaskSpawn};
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorRef, ActorSystem, Context, Inbox};
+use enactor::{Actor, ActorRef, ActorSystem, Context};
 use futures::stream::empty;
 use performables::sync::channel::{Receiver, unbounded};
 use thread_aware::unaware;
@@ -72,11 +72,6 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
     actor.stop().await.unwrap();
 
     let line = line!() + 1;
-    let actor = system.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
-    assert_location(&locations, line, 24);
-    actor.stop().await.unwrap();
-
-    let line = line!() + 1;
     let actor = system.spawn_from(|_cx| Idle);
     assert_location(&locations, line, 24);
     actor.stop().await.unwrap();
@@ -97,13 +92,6 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
 
         let builder = system.builder().thread(worker.clone());
         let line = line!() + 1;
-        let actor = builder.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
-        assert_location(&locations, line, 29);
-        actor.stop().await.unwrap();
-        actor.exit().await;
-
-        let builder = system.builder().thread(worker.clone());
-        let line = line!() + 1;
         let actor = builder.spawn_from(|_cx| Idle);
         assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
@@ -116,16 +104,9 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
         actor.stop().await.unwrap();
         actor.exit().await;
 
-        let builder = system.builder().thread(worker.clone()).stream(empty());
-        let line = line!() + 1;
-        let actor = builder.spawn_from(|_cx| Idle);
-        assert_location(&locations, line, 29);
-        actor.stop().await.unwrap();
-        actor.exit().await;
-
         let builder = system.builder().thread(worker).stream(empty());
         let line = line!() + 1;
-        let actor = builder.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
+        let actor = builder.spawn_from(|_cx| Idle);
         assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
@@ -171,13 +152,6 @@ async fn supervised_spawns_report_the_spawn_call_for_the_actor_and_its_end_task(
         actor.stop().await.unwrap();
         actor.exit().await;
 
-        let builder = system.builder().thread(worker.clone()).supervisor(supervisor.actor(), |_| ());
-        let line = line!() + 1;
-        let actor = builder.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
-        assert_locations(&locations, 2, line, 29);
-        actor.stop().await.unwrap();
-        actor.exit().await;
-
         let builder = system
             .builder()
             .thread(worker.clone())
@@ -191,22 +165,11 @@ async fn supervised_spawns_report_the_spawn_call_for_the_actor_and_its_end_task(
 
         let builder = system
             .builder()
-            .thread(worker.clone())
-            .supervisor(supervisor.actor(), |_| ())
-            .stream(empty());
-        let line = line!() + 1;
-        let actor = builder.spawn_from(|_cx| Idle);
-        assert_locations(&locations, 2, line, 29);
-        actor.stop().await.unwrap();
-        actor.exit().await;
-
-        let builder = system
-            .builder()
             .thread(worker)
             .supervisor(supervisor.actor(), |_| ())
             .stream(empty());
         let line = line!() + 1;
-        let actor = builder.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
+        let actor = builder.spawn_from(|_cx| Idle);
         assert_locations(&locations, 2, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;

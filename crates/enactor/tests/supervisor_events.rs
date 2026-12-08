@@ -6,7 +6,7 @@
 use std::num::NonZeroUsize;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorEvent, ActorExit, ActorSystem, Context, Inbox, SpawnedActor};
+use enactor::{Actor, ActorEvent, ActorExit, ActorSystem, Context, SpawnedActor};
 use performables::sync::channel;
 
 use crate::support::within_turns;
@@ -16,7 +16,7 @@ use crate::support::within_turns;
 enum Report {
     /// An event of the child.
     Child(ActorEvent),
-    /// A message from the test or from the body of the child.
+    /// A message from the test.
     Note,
 }
 
@@ -92,6 +92,44 @@ impl Actor for Child {
     }
 }
 
+/// A message to [`GatedReporter`].
+enum Gated {
+    /// Reports that the supervisor handles it, then waits until the test opens the gate.
+    Hold(oneshot::Sender<()>, oneshot::Receiver<()>),
+    Report(Report),
+}
+
+/// Sends each report that it gets to the test, like [`Reporter`].
+struct GatedReporter {
+    reports: channel::Sender<Report>,
+}
+
+impl Actor for GatedReporter {
+    type Message = Gated;
+
+    async fn handle(&mut self, message: Gated, _ctx: &mut Context<Gated>) {
+        match message {
+            Gated::Hold(held, open) => {
+                let _ = held.send(());
+                let _ = open.await;
+            }
+            Gated::Report(report) => self
+                .reports
+                .try_send(report)
+                .expect("each test keeps the report receiver until the supervisor ends"),
+        }
+    }
+}
+
+/// Handles every message without a reply.
+struct Idle;
+
+impl Actor for Idle {
+    type Message = Dropped;
+
+    async fn handle(&mut self, _message: Dropped, _ctx: &mut Context<Dropped>) {}
+}
+
 /// A supervisor message that sends its event to the test when it is dropped.
 struct Dropped {
     event: ActorEvent,
@@ -152,21 +190,6 @@ async fn handler_panic_sends_ended_panicked(cx: TaskContext) {
     assert_eq!(next(&reports, 2).await, [STARTED, ended(ActorExit::Panicked)]);
 }
 
-#[arty::test]
-async fn receive_loop_sends_started_before_its_body_and_ended_after_it(cx: TaskContext) {
-    let system = ActorSystem::new(&cx);
-    let (supervisor, reports) = spawn_reporter(&system);
-    let to_supervisor = supervisor.actor().clone();
-
-    let _child = system.builder().supervisor(supervisor.actor(), Report::Child).spawn_with(
-        async move |_inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
-            to_supervisor.tell(Report::Note).await.unwrap();
-        },
-    );
-
-    assert_eq!(next(&reports, 3).await, [STARTED, Report::Note, ended(ActorExit::Stopped)]);
-}
-
 #[arty::test(panic = ignore)]
 async fn panic_in_on_start_sends_only_ended(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
@@ -213,28 +236,28 @@ async fn panic_in_the_factory_sends_only_ended(cx: TaskContext) {
 #[arty::test]
 async fn started_waits_for_space_in_the_supervisor_mailbox(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let (open_tx, open) = oneshot::channel::<()>();
     let (reports_tx, reports) = channel::unbounded();
-    // The supervisor reads nothing until the test opens it.
-    let supervisor =
-        system
-            .builder()
-            .capacity(NonZeroUsize::MIN)
-            .spawn_with(async move |inbox: &mut Inbox<Report>, _ctx: &Context<Report>| {
-                let _ = open.await;
-                while let Ok(report) = inbox.recv().await {
-                    let _ = reports_tx.try_send(report);
-                }
-            });
+    let supervisor = system
+        .builder()
+        .capacity(NonZeroUsize::MIN)
+        .spawn(GatedReporter { reports: reports_tx });
+    // The supervisor reads nothing more until the test opens the gate.
+    let (held_tx, held) = oneshot::channel();
+    let (open_tx, open) = oneshot::channel::<()>();
+    supervisor.try_tell(Gated::Hold(held_tx, open)).unwrap();
+    held.await.unwrap();
     // This note fills the supervisor mailbox.
-    supervisor.try_tell(Report::Note).unwrap();
+    supervisor.try_tell(Gated::Report(Report::Note)).unwrap();
     let (started_tx, started) = oneshot::channel();
     let (handled_tx, handled) = channel::unbounded();
-    let child = system.builder().supervisor(supervisor.actor(), Report::Child).spawn(Child {
-        started: Some(started_tx),
-        handled: Some(handled_tx),
-        ..Child::default()
-    });
+    let child = system
+        .builder()
+        .supervisor(supervisor.actor(), |event| Gated::Report(Report::Child(event)))
+        .spawn(Child {
+            started: Some(started_tx),
+            handled: Some(handled_tx),
+            ..Child::default()
+        });
     child.try_tell(Job::Record(1)).unwrap();
 
     // The child ran `on_start` on this worker, then waited to send `Started`
@@ -251,10 +274,9 @@ async fn started_waits_for_space_in_the_supervisor_mailbox(cx: TaskContext) {
 #[arty::test]
 async fn closed_supervisor_drops_the_events_and_the_child_still_runs(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    // The body returns at once, so the supervisor mailbox closes.
-    let supervisor = system
-        .builder()
-        .spawn_with(async |_inbox: &mut Inbox<Dropped>, _ctx: &Context<Dropped>| {});
+    // The supervisor stops, so its mailbox closes.
+    let supervisor = system.builder().spawn(Idle);
+    supervisor.stop().await.unwrap();
     assert_eq!(supervisor.exit().await, ActorExit::Stopped);
     let (dropped_tx, dropped) = channel::unbounded();
     let (handled_tx, handled) = channel::unbounded();

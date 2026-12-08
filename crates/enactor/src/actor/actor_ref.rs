@@ -595,7 +595,8 @@ mod tests {
 
     use super::{ActorId, ActorRef, TryTellError};
     use crate::Reply;
-    use crate::inbox::{Signal, TryRecvKind, TrySendError, channel};
+    use crate::inbox::channel::TryRecvKind;
+    use crate::inbox::{Signal, TrySendError, channel};
 
     enum ControlOnlyMessage {}
 

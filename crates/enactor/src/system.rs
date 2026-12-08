@@ -15,16 +15,15 @@ use thread_aware::{Unaware, unaware};
 use tick::Clock;
 
 use crate::exit::LoopExit;
-use crate::inbox::{MessageStream, channel};
+use crate::inbox::{Inbox, MessageStream, channel};
 use crate::supervisor::Supervisor;
-use crate::{Actor, ActorBuilder, ActorEvent, ActorExit, ActorId, ActorRef, Context, Inbox, Message, SpawnedActor};
+use crate::{Actor, ActorBuilder, ActorEvent, ActorExit, ActorId, ActorRef, Context, Message, SpawnedActor};
 
 /// Values moved into the task that runs one actor.
 ///
 /// The task gets the actor system, the actor's inbox, its behavior, a handle
 /// to itself, and the supervisor that gets its start event, if there is one.
-/// The behavior is a closure that creates a boxed [`Actor`] on the worker, or
-/// a receive-loop body.
+/// The behavior is a closure that creates a boxed [`Actor`] on the worker.
 /// When the actor runs on another worker, Arty relocates the system there, so
 /// the actor's own spawns that set no thread stay on its worker.
 ///
@@ -270,21 +269,6 @@ impl ActorSystem {
         self.dispatch_from(None, self.capacity, make, None, None).0
     }
 
-    /// Spawns an actor written as a receive loop on the worker that this system
-    /// is bound to.
-    ///
-    /// [`ActorBuilder::spawn_with`] describes how the body runs and how it
-    /// ends. The [crate docs](crate#receive-loops) have an example.
-    /// Arty records the source location of this call for the actor task.
-    #[track_caller]
-    pub fn spawn_with<M, F>(&self, body: F) -> ActorRef<M>
-    where
-        M: Message,
-        F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
-    {
-        self.dispatch_with(None, self.capacity, body, None, None).0
-    }
-
     /// Starts an [`ActorBuilder`] to set spawn options.
     ///
     /// Use it to set the worker thread, the mailbox capacity, a message stream,
@@ -338,23 +322,6 @@ impl ActorSystem {
             move |cx: &TaskContext| Box::new(make(cx)),
             run::<A, _>,
         )
-    }
-
-    /// Spawns a receive-loop body with the same options as [`dispatch`](Self::dispatch).
-    #[track_caller]
-    pub(crate) fn dispatch_with<M, F>(
-        &self,
-        thread: Option<Thread>,
-        capacity: NonZeroUsize,
-        body: F,
-        stream: Option<MessageStream<M>>,
-        supervisor: Option<Supervisor>,
-    ) -> Dispatched<M>
-    where
-        M: Message,
-        F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
-    {
-        self.dispatch_task(thread, capacity, stream, supervisor, body, run_with::<M, F>)
     }
 
     // Actor submissions pass through here; monitors and end reports join at spawn_internal_task.
@@ -538,7 +505,7 @@ where
         supervisor.send(ActorEvent::Started).await;
     }
 
-    while let Ok(message) = inbox.recv().await {
+    while let Some(message) = inbox.recv().await {
         actor.handle(message, &mut ctx).await;
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "A stop from ctx.stop() then never reaches the inbox, so context_stop_reports_stopped waits forever for the exit of the actor.")]
         ctx.apply(&inbox);
@@ -548,25 +515,4 @@ where
     drop(inbox);
     actor.on_shutdown().await;
     unaware(exit)
-}
-
-/// Runs a receive-loop body until it returns.
-///
-/// The actor sends [`ActorEvent::Started`] to its supervisor before the body runs.
-async fn run_with<M, F>(data: TaskData<M, F>) -> Unaware<LoopExit>
-where
-    M: Message,
-    F: AsyncFnOnce(&mut Inbox<M>, &Context<M>),
-{
-    let (system, local) = data;
-    let (mut inbox, body, actor_ref, supervisor) = local.into_inner();
-    let timers = inbox.timer_starter(system.clock().clone());
-    let ctx = Context::new(actor_ref, system, timers);
-
-    if let Some(supervisor) = supervisor {
-        supervisor.send(ActorEvent::Started).await;
-    }
-    body(&mut inbox, &ctx).await;
-
-    unaware(inbox.finish())
 }

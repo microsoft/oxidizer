@@ -20,15 +20,14 @@ use crate::inbox::MessageStream;
 use crate::supervisor::Supervisor;
 use crate::system::Dispatched;
 use crate::{
-    Actor, ActorEvent, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, Inbox, Message, Reply,
-    TellError, TryTellError,
+    Actor, ActorEvent, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Message, Reply, TellError, TryTellError,
 };
 
 /// Sets spawn options for one actor.
 ///
 /// Get a builder from [`ActorSystem::builder`]. Set the options you need,
-/// then call `spawn` or `spawn_from` for an [`Actor`], or `spawn_with` for a
-/// receive loop. Each spawn returns a [`SpawnedActor`].
+/// then call `spawn` or `spawn_from` to spawn an [`Actor`]. Each spawn returns
+/// a [`SpawnedActor`].
 ///
 /// | Option | Default |
 /// | --- | --- |
@@ -199,88 +198,6 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
             .dispatch_from(self.thread, self.capacity, make, None, self.supervisor.clone());
         SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
-
-    /// Spawns an actor written as a receive loop.
-    ///
-    /// The actor runs `body` once. The body gets the [`Inbox`] and the
-    /// [`Context`] of the actor, calls [`Inbox::recv`] for each message, and
-    /// ends the actor when it returns. A stop or a drain from an [`ActorRef`]
-    /// still works: `recv` returns an error after a stop, and after a drain
-    /// delivers the last message in the mailbox.
-    ///
-    /// The body gets `&Context`, not `&mut Context`. [`Context::stop`] and
-    /// [`Context::drain`] take effect only between two calls of
-    /// [`Actor::handle`](crate::Actor::handle), and a receive loop has no such
-    /// point, so the body cannot call them. To end the actor, return from the
-    /// body.
-    ///
-    /// Arty creates the future of the body on the worker of the actor, so the
-    /// future need not be [`Send`]. It can keep an `Rc` or a `RefCell` across an
-    /// `.await`. The body itself, with everything it captures, must be `Send`.
-    ///
-    /// Arty records the source location of this call for the actor task,
-    /// not the location where the builder was created.
-    ///
-    /// When the body returns, the inbox drops the messages left in the mailbox,
-    /// so their asks fail with
-    /// [`AskError::is_canceled`](crate::AskError::is_canceled). The exit is
-    /// [`ActorExit::Drained`] if a drain was in progress and the body read
-    /// every message. Otherwise the exit is [`ActorExit::Stopped`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::rc::Rc;
-    ///
-    /// use enactor::{ActorSystem, Context, Inbox};
-    ///
-    /// enum Step {
-    ///     Open(String),
-    ///     Write(Vec<u8>),
-    ///     Close,
-    /// }
-    ///
-    /// #[arty::main]
-    /// async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    ///     let session = ActorSystem::new(&cx).builder().spawn_with(
-    ///         async |inbox: &mut Inbox<Step>, _ctx: &Context<Step>| {
-    ///             // The first message must open the session.
-    ///             let Ok(Step::Open(name)) = inbox.recv().await else {
-    ///                 return;
-    ///             };
-    ///             // An `Rc` can live across `.await` in a receive loop.
-    ///             let name = Rc::new(name);
-    ///             let mut written = 0;
-    ///             while let Ok(step) = inbox.recv().await {
-    ///                 match step {
-    ///                     Step::Write(bytes) => written += bytes.len(),
-    ///                     Step::Close | Step::Open(_) => break,
-    ///                 }
-    ///             }
-    ///             println!("{name}: {written} bytes");
-    ///         },
-    ///     );
-    ///
-    ///     session.tell(Step::Open("log".to_owned())).await?;
-    ///     session.tell(Step::Write(vec![1, 2, 3])).await?;
-    ///     session.tell(Step::Close).await?;
-    ///     // A tell returns when the mailbox takes the message, not when the loop
-    ///     // handles it. Wait for the loop to end before `main` stops the runtime.
-    ///     session.exit().await;
-    ///     Ok(())
-    /// }
-    /// ```
-    #[track_caller]
-    pub fn spawn_with<M, F>(self, body: F) -> SpawnedActor<M>
-    where
-        M: Message,
-        F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
-    {
-        let dispatched = self
-            .system
-            .dispatch_with(self.thread, self.capacity, body, None, self.supervisor.clone());
-        SpawnedActor::new(self.system, dispatched, self.supervisor)
-    }
 }
 
 impl<M: Message> ActorBuilder<'_, WithStream<M>> {
@@ -317,23 +234,6 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
         let dispatched = self
             .system
             .dispatch_from(self.thread, self.capacity, make, Some(self.stream.0), self.supervisor.clone());
-        SpawnedActor::new(self.system, dispatched, self.supervisor)
-    }
-
-    /// Spawns a receive loop with the options of this builder, including the stream.
-    ///
-    /// [`Inbox::recv`] returns stream items like mailbox messages. The body
-    /// runs as described in [`ActorBuilder::spawn_with`].
-    /// Arty records the source location of this call for the actor task,
-    /// not the location where the builder was created.
-    #[track_caller]
-    pub fn spawn_with<F>(self, body: F) -> SpawnedActor<M>
-    where
-        F: AsyncFnOnce(&mut Inbox<M>, &Context<M>) + Send + 'static,
-    {
-        let dispatched = self
-            .system
-            .dispatch_with(self.thread, self.capacity, body, Some(self.stream.0), self.supervisor.clone());
         SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 }
@@ -376,9 +276,8 @@ impl<S> ActorBuilder<'_, S> {
     ///
     /// The actor sends [`ActorEvent::Started`] after
     /// [`Actor::on_start`](crate::Actor::on_start) returns and before its first
-    /// message. A receive loop sends it before its body runs. The actor waits
-    /// for space in the supervisor mailbox, so a full supervisor mailbox
-    /// delays the first message.
+    /// message. The actor waits for space in the supervisor mailbox, so a full
+    /// supervisor mailbox delays the first message.
     ///
     /// After the actor ends, a task on the worker that the system is bound to
     /// sends [`ActorEvent::Ended`] with the [`ActorExit`] that

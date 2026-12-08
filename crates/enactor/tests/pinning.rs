@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use std::thread;
 
 use arty::task::Context as TaskContext;
-use enactor::{Actor, ActorBuilder, ActorRef, ActorSystem, Context, Inbox, NoStream, Reply, SpawnedActor, WithStream};
+use enactor::{Actor, ActorBuilder, ActorRef, ActorSystem, Context, NoStream, Reply, SpawnedActor, WithStream};
 use thread_aware::{Unaware, unaware};
 
 enum ThreadMessage {
@@ -35,6 +35,15 @@ impl Actor for ThreadActor {
             }
         }
     }
+}
+
+/// Handles every message without a reply.
+struct Idle;
+
+impl Actor for Idle {
+    type Message = ();
+
+    async fn handle(&mut self, (): (), _ctx: &mut Context<()>) {}
 }
 
 fn spawn_thread_actor(system: &ActorSystem) -> SpawnedActor<ThreadMessage> {
@@ -115,7 +124,7 @@ async fn builder_debug_output_shows_whether_a_stream_is_set(cx: TaskContext) {
 #[arty::test]
 async fn debug_output_shows_the_worker_and_whether_a_supervisor_is_set(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let supervisor: ActorRef<()> = system.spawn_with(async |inbox: &mut Inbox<()>, _ctx: &Context<()>| while inbox.recv().await.is_ok() {});
+    let supervisor: ActorRef<()> = system.spawn(Idle);
 
     let printed_system = format!("{system:?}");
     let plain = format!("{:?}", system.builder());
@@ -124,22 +133,6 @@ async fn debug_output_shows_the_worker_and_whether_a_supervisor_is_set(cx: TaskC
     assert!(printed_system.contains(&format!("{:?}", cx.thread())), "{printed_system}");
     assert!(!plain.contains("Supervisor"), "{plain}");
     assert!(supervised.contains("Supervisor"), "{supervised}");
-}
-
-#[arty::test(workers = 2)]
-async fn receive_loop_runs_on_the_thread_that_the_spawn_sets(cx: TaskContext) {
-    let system = ActorSystem::new(&cx);
-    let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let (thread_tx, thread_rx) = oneshot::channel();
-
-    let _actor = system
-        .builder()
-        .thread(other.clone())
-        .spawn_with(async move |_inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
-            let _ = thread_tx.send(thread::current().id());
-        });
-
-    assert_eq!(thread_rx.await.unwrap(), other.id());
 }
 
 #[arty::test(workers = 2)]

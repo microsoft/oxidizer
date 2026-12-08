@@ -84,8 +84,6 @@
 //!   system for child actors, timers, and stop and drain requests.
 //! - [`TimerHandle`] cancels a timer.
 //! - [`Reply`] sends one answer back to an ask.
-//! - [`Inbox`] is the receive interface of a receive-loop actor. It reads the
-//!   mailbox, the timers, and the stream of the actor.
 //! - [`ActorExit`] tells how an actor ended.
 //! - [`ActorEvent`] is a start or end event that an actor sends to its
 //!   supervisor.
@@ -97,7 +95,6 @@
 //!   closed. It gives the message back.
 //! - [`AskError`]: an ask failed. Its methods tell you why.
 //! - [`CompletionTimeoutError`]: the actor did not end before a deadline.
-//! - [`RecvError`]: an [`Inbox`] has no message to give.
 //!
 //! # Messages
 //!
@@ -132,6 +129,10 @@
 //! messages only as they queue up, and it keeps that room after it empties.
 //! [`ActorSystem::with_capacity`] sets the capacity for every later spawn
 //! from that system. [`ActorBuilder::capacity`] sets it for one spawn.
+//!
+//! A busy actor does not keep its worker to itself. Between two messages, it
+//! lets the other tasks on its worker run from time to time, even when its
+//! next message is ready.
 //!
 //! The mailbox and the control queue are channels from `performables`. To
 //! record their activity as Seismograph telemetry, turn on the `seismograph`
@@ -169,9 +170,8 @@
 //! In a handler, call `ctx.system().spawn(child)` to run a child actor on the
 //! same worker as its parent. See [`Context::system`].
 //!
-//! Arty records the source location of each `spawn`, `spawn_from`, or
-//! `spawn_with` call for the actor task, including calls through a builder or
-//! to another worker.
+//! Arty records the source location of each `spawn` or `spawn_from` call for
+//! the actor task, including calls through a builder or to another worker.
 //! The debug output of [`TaskSpawn`](arty::runtime::hook::TaskSpawn) shows the
 //! spawn call site, not an internal Enactor line.
 //! Wrappers around these methods must use `#[track_caller]` to preserve their caller's location.
@@ -275,43 +275,6 @@
 //! [`Context::start_timer`], which needs no mailbox space. Between two actors
 //! that send to each other, let at least one of them use `try_tell`.
 //!
-//! # Receive loops
-//!
-//! An actor can also be an async closure that reads its own [`Inbox`]. Spawn
-//! it with [`ActorSystem::spawn_with`] or [`ActorBuilder::spawn_with`]. A
-//! protocol with several steps then reads as straight-line code. The closure
-//! can keep worker-local state, such as an `Rc`, across an `.await`. The actor
-//! ends when the closure returns.
-//!
-//! ```
-//! use enactor::{ActorRef, ActorSystem, Context, Inbox};
-//!
-//! #[arty::main]
-//! async fn main(cx: arty::task::Context) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//!     let system = ActorSystem::new(&cx);
-//!     let (sum_tx, sum_rx) = oneshot::channel();
-//!
-//!     // This actor adds the first three numbers it gets, then ends.
-//!     let adder: ActorRef<u32> =
-//!         system.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
-//!             let mut sum = 0;
-//!             for _ in 0..3 {
-//!                 let Ok(value) = inbox.recv().await else {
-//!                     return;
-//!                 };
-//!                 sum += value;
-//!             }
-//!             let _ = sum_tx.send(sum);
-//!         });
-//!
-//!     for value in [1, 2, 3] {
-//!         adder.tell(value).await?;
-//!     }
-//!     assert_eq!(sum_rx.await?, 6);
-//!     Ok(())
-//! }
-//! ```
-//!
 //! # Testing
 //!
 //! Run actor tests with `#[arty::test]`, which gives the test an Arty task
@@ -334,8 +297,6 @@
 //!   uses a router actor that sends each request to the next of two worker actors.
 //! - [`enactor_supervisor`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_supervisor.rs)
 //!   starts a new worker actor after the old one panics.
-//! - [`enactor_handshake`](https://github.com/microsoft/oxidizer/blob/main/crates/enactor/examples/enactor_handshake.rs)
-//!   runs a protocol with two steps as a receive loop.
 
 extern crate self as enactor;
 
@@ -353,9 +314,8 @@ mod timer;
 
 #[doc(inline)]
 pub use actor::{Actor, ActorId, ActorRef, Context, TryTellError};
-pub use error::{AskError, CompletionTimeoutError, RecvError, TellError};
+pub use error::{AskError, CompletionTimeoutError, TellError};
 pub use exit::{ActorEvent, ActorExit};
-pub use inbox::Inbox;
 #[doc(inline)]
 pub use message::Message;
 #[doc(inline)]

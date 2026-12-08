@@ -7,9 +7,9 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::inbox::Signal;
+use crate::inbox::{Inbox, Signal};
 use crate::timer::TimerStarter;
-use crate::{ActorId, ActorRef, ActorSystem, Inbox, Message, TimerHandle};
+use crate::{ActorId, ActorRef, ActorSystem, Message, TimerHandle};
 
 /// The shortest delay of a timer. A shorter delay or period counts as this one.
 ///
@@ -170,10 +170,10 @@ impl<M: Message> Context<M> {
 
     /// Sends `message` to this actor once, after `delay`.
     ///
-    /// The delay starts when the actor next waits for a message. For an
-    /// [`Actor`](crate::Actor), that is when the current handler returns. The
-    /// clock of the Arty runtime measures the delay. A delay of less than 1
-    /// millisecond counts as 1 millisecond.
+    /// The delay starts when the actor next waits for a message, after the
+    /// current handler or [`Actor::on_start`](crate::Actor::on_start) returns.
+    /// The clock of the Arty runtime measures the delay. A delay of less than
+    /// 1 millisecond counts as 1 millisecond.
     ///
     /// A timer message does not use mailbox space. The actor gets it before
     /// any message in the mailbox, but after a stop or drain request. After a
@@ -305,7 +305,7 @@ impl<M: Message> Context<M> {
 
     /// Applies any pending lifecycle request to `inbox`.
     ///
-    /// After a stop, the next receive from `inbox` fails, so the actor loop ends.
+    /// After a stop, the next receive from `inbox` returns `None`, so the actor loop ends.
     pub(crate) fn apply(&mut self, inbox: &Inbox<M>) {
         if let Some(signal) = self.control.take() {
             inbox.request(signal);

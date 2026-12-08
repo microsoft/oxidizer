@@ -1,21 +1,20 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! The receive interface of one actor, which a receive-loop actor reads itself.
+//! The receive side of one actor, which the actor loop reads.
 
 use std::cell::Cell;
-use std::fmt;
 use std::future::poll_fn;
 use std::task::{Context as TaskContext, Poll, ready};
 
 use tick::Clock;
 
+use crate::Message;
 use crate::exit::LoopExit;
 use crate::inbox::delivery::{Delivery, MessageStream};
 use crate::inbox::state::State;
 use crate::inbox::{Receiver, Signal};
 use crate::timer::{TimerStarter, Timers};
-use crate::{Message, RecvError};
 
 /// Number of [`Inbox::recv`] calls between two cooperative yields.
 ///
@@ -58,7 +57,7 @@ async fn yield_now() {
     .await;
 }
 
-/// The receive interface of a receive-loop actor.
+/// The receive side of one actor.
 ///
 /// The mailbox is the queue with a fixed capacity that holds the messages
 /// that senders address to the actor. An inbox reads the mailbox, the timers
@@ -68,11 +67,9 @@ async fn yield_now() {
 /// Messages and stop or drain requests arrive on separate queues, so a stop or
 /// a drain takes effect before the next message. A message from a timer of
 /// the actor arrives before mailbox messages, but after a timer message, a
-/// mailbox message that waits goes first. An actor that implements
-/// [`Actor`](crate::Actor) never sees its inbox. A receive-loop actor gets
-/// `&mut Inbox` and calls [`recv`](Self::recv) itself. See
-/// [`ActorBuilder::spawn_with`](crate::ActorBuilder::spawn_with) for an example.
-pub struct Inbox<M: Message> {
+/// mailbox message that waits goes first. The actor loop calls
+/// [`recv`](Self::recv) for each message.
+pub(crate) struct Inbox<M: Message> {
     delivery: Delivery<M>,
     control_rx: Receiver<Signal>,
     /// The timers of the actor. The actor loop creates them with the clock of its worker.
@@ -83,13 +80,6 @@ pub struct Inbox<M: Message> {
     state: Cell<State>,
     /// `recv` calls left before the next cooperative yield.
     recv_budget: u8,
-}
-
-/// Prints the delivery state, so the message type needs no `Debug` impl.
-impl<M: Message> fmt::Debug for Inbox<M> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Inbox").field("state", &self.state()).finish_non_exhaustive()
-    }
 }
 
 impl<M: Message> Inbox<M> {
@@ -118,19 +108,16 @@ impl<M: Message> Inbox<M> {
     /// from the mailbox or the stream. After a timer message, it takes a
     /// mailbox message that waits first, so timers cannot keep the mailbox
     /// waiting. During a drain, it returns the messages left in the mailbox
-    /// without waiting, then returns an error. Timers and the stream give no
+    /// without waiting, then returns `None`. Timers and the stream give no
     /// messages after a stop or a drain request.
     ///
     /// Repeated calls to `recv` periodically yield to the other tasks on the
     /// worker, even when a message is ready. A busy actor then cannot keep its
     /// worker to itself.
     ///
-    /// # Errors
-    ///
-    /// Returns [`RecvError`] after a stop, or after a drain delivers the last
-    /// message in the mailbox. Its [`is_closed`](RecvError::is_closed) is then
-    /// `true`.
-    pub async fn recv(&mut self) -> Result<M, RecvError> {
+    /// Returns `None` after a stop, or after a drain delivers the last message
+    /// in the mailbox.
+    pub(crate) async fn recv(&mut self) -> Option<M> {
         if self.recv_budget == 0 {
             self.recv_budget = MESSAGES_PER_YIELD;
             yield_now().await;
@@ -146,7 +133,7 @@ impl<M: Message> Inbox<M> {
     ///
     /// Each source keeps its registration for a wake-up between polls. So when
     /// a message is ready, a poll creates no future and does not allocate.
-    fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<M, RecvError>> {
+    fn poll_recv(&mut self, cx: &mut TaskContext<'_>) -> Poll<Option<M>> {
         loop {
             let mut budget = REQUESTS_PER_RECEIVE;
             while budget > 0 {
@@ -161,7 +148,7 @@ impl<M: Message> Inbox<M> {
             match self.state() {
                 State::Running => {}
                 State::Draining => return Poll::Ready(self.recv_while_draining()),
-                State::Stopped => return Poll::Ready(Err(RecvError::closed())),
+                State::Stopped => return Poll::Ready(None),
             }
 
             if let Some(timers) = &mut self.timers {
@@ -171,22 +158,22 @@ impl<M: Message> Inbox<M> {
             }
             let timers_first = !self.after_timer;
             if timers_first && let Poll::Ready(message) = self.poll_timers(cx) {
-                return Poll::Ready(Ok(message));
+                return Poll::Ready(Some(message));
             }
             match self.delivery.poll_recv(cx) {
                 Poll::Ready(Some(message)) => {
                     self.after_timer = false;
-                    return Poll::Ready(Ok(message));
+                    return Poll::Ready(Some(message));
                 }
                 // A stop or drain request from a handle queues itself before
                 // it closes the mailbox, so read the request that closed it.
                 Poll::Ready(None) => match self.control_rx.try_recv() {
                     Ok(signal) => self.request(signal),
-                    Err(_) => return Poll::Ready(Err(RecvError::closed())),
+                    Err(_) => return Poll::Ready(None),
                 },
                 // #[gamma::skip(match_guard.always_false, tag = "equivalent", reason = "The timers were already polled in this receive, so a second poll finds nothing new.")]
                 Poll::Pending if timers_first => return Poll::Pending,
-                Poll::Pending => return self.poll_timers(cx).map(Ok),
+                Poll::Pending => return self.poll_timers(cx).map(Some),
             }
         }
     }
@@ -201,51 +188,10 @@ impl<M: Message> Inbox<M> {
         Poll::Ready(message)
     }
 
-    /// Returns the next message if one is ready, without waiting.
-    ///
-    /// Use it to handle a batch of waiting messages after one
-    /// [`recv`](Self::recv). It reads only the mailbox. Timer messages and
-    /// stream items come from `recv`. Each call applies at most 64 queued stop
-    /// and drain requests, and the rest apply on a later call.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`RecvError`] for which [`is_empty`](RecvError::is_empty)
-    /// is `true` if no message is ready. Its [`is_closed`](RecvError::is_closed)
-    /// is `true` after a stop, or after a drain delivers the last
-    /// message in the mailbox.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use enactor::Inbox;
-    /// // Wait for one message, then take up to 63 more that are ready. The cap
-    /// // stops busy senders from keeping the actor in one batch.
-    /// async fn next_batch(inbox: &mut Inbox<u32>, batch: &mut Vec<u32>) {
-    ///     batch.clear();
-    ///     let Ok(first) = inbox.recv().await else {
-    ///         return;
-    ///     };
-    ///     batch.push(first);
-    ///     while batch.len() < 64
-    ///         && let Ok(value) = inbox.try_recv()
-    ///     {
-    ///         batch.push(value);
-    ///     }
-    /// }
-    /// ```
-    pub fn try_recv(&self) -> Result<M, RecvError> {
-        match self.advance() {
-            State::Running => self.delivery.try_recv().map_err(RecvError::new),
-            State::Draining => self.recv_while_draining(),
-            State::Stopped => Err(RecvError::closed()),
-        }
-    }
-
     /// Returns how the actor loop ended, from the delivery state.
     ///
-    /// A loop that returns while the inbox still runs ended on its own, which
-    /// counts as a stop.
+    /// A loop that ends while the inbox still runs, because the mailbox closed
+    /// without a request, counts as a stop.
     pub(crate) const fn exit(&self) -> LoopExit {
         match self.state() {
             State::Running | State::Stopped => LoopExit::Stopped,
@@ -257,23 +203,9 @@ impl<M: Message> Inbox<M> {
         self.state.get()
     }
 
-    fn try_recv_control(&self) -> Option<Signal> {
-        self.control_rx.try_recv().ok()
-    }
-
-    /// Applies up to [`REQUESTS_PER_RECEIVE`] queued control requests and
-    /// returns the current delivery state.
-    fn advance(&self) -> State {
-        for signal in std::iter::from_fn(|| self.try_recv_control()).take(REQUESTS_PER_RECEIVE.into()) {
-            self.request(signal);
-        }
-
-        self.state()
-    }
-
-    fn recv_while_draining(&self) -> Result<M, RecvError> {
+    fn recv_while_draining(&self) -> Option<M> {
         // During a drain, an empty mailbox means that the drain is done.
-        self.delivery.try_recv().map_err(|_no_message| RecvError::closed())
+        self.delivery.try_recv().ok()
     }
 
     /// Closes the mailbox and applies `signal` at once.
@@ -286,27 +218,6 @@ impl<M: Message> Inbox<M> {
     pub(crate) fn request(&self, signal: Signal) {
         self.delivery.close();
         self.state.set(signal.apply(self.state()));
-    }
-
-    /// Ends delivery after a receive-loop body returns, and reports how the loop ended.
-    ///
-    /// A stop or drain request from a handle queues itself before it closes
-    /// the mailbox. So when [`try_recv`](Self::try_recv) finds the mailbox
-    /// closed after it read the requests, the request that closed it is still
-    /// queued. `finish` reads it first, so a loop that a drain ended counts as
-    /// drained.
-    ///
-    /// The mailbox closes next, so senders on other threads cannot keep it
-    /// full while the inbox drops what is left. A drain that left messages
-    /// unread did not finish, so it counts as a stop.
-    pub(crate) fn finish(&self) -> LoopExit {
-        self.advance();
-        self.delivery.close();
-        let unread = std::iter::from_fn(|| self.delivery.try_recv().ok()).count();
-        match (self.exit(), unread) {
-            (LoopExit::Drained, 0) => LoopExit::Drained,
-            _ => LoopExit::Stopped,
-        }
     }
 }
 
@@ -346,7 +257,7 @@ mod tests {
 
         let first = pin!(inbox.recv()).poll(&mut cx);
 
-        assert!(matches!(first, Poll::Ready(Ok(7))), "{first:?}");
+        assert!(matches!(first, Poll::Ready(Some(7))), "{first:?}");
         assert_eq!(wake_count.0.load(Ordering::Relaxed), 0);
     }
 
@@ -370,7 +281,7 @@ mod tests {
         assert!(
             matches!(
                 (&first, &second, inbox.exit()),
-                (Poll::Ready(Ok(7)), Poll::Ready(Err(_)), LoopExit::Stopped)
+                (Poll::Ready(Some(7)), Poll::Ready(None), LoopExit::Stopped)
             ),
             "{first:?} {second:?}"
         );
@@ -388,41 +299,7 @@ mod tests {
         control_tx.try_send(Signal::Stop).unwrap();
         let mut cx = TaskContext::from_waker(Waker::noop());
 
-        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
-    }
-
-    #[test]
-    fn try_recv_applies_at_most_64_requests_per_call() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
-        let (control_tx, control_rx) = channel::unbounded();
-        let inbox = Inbox::new(message_rx, control_rx, None);
-        message_tx.try_send(7).unwrap();
-        for _ in 0..64 {
-            control_tx.try_send(Signal::Drain).unwrap();
-        }
-        control_tx.try_send(Signal::Stop).unwrap();
-
-        // The stop is the 65th request, so the first call does not read it.
-        assert_eq!(inbox.try_recv().ok(), Some(7));
-        assert_eq!(
-            inbox.try_recv().map_err(|error| (error.is_empty(), error.is_closed())).err(),
-            Some((false, true))
-        );
-        assert!(matches!(inbox.exit(), LoopExit::Stopped));
-    }
-
-    #[test]
-    fn try_recv_reads_a_stop_that_is_the_64th_request() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
-        let (control_tx, control_rx) = channel::unbounded();
-        let inbox = Inbox::new(message_rx, control_rx, None);
-        message_tx.try_send(7).unwrap();
-        for _ in 0..63 {
-            control_tx.try_send(Signal::Drain).unwrap();
-        }
-        control_tx.try_send(Signal::Stop).unwrap();
-
-        assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(None)));
     }
 
     #[test]
@@ -441,7 +318,7 @@ mod tests {
             .try_send(Signal::Stop)
             .expect("stop control should queue while recv waits");
 
-        assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+        assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(None)));
     }
 
     #[test]
@@ -461,7 +338,7 @@ mod tests {
             .try_send(Signal::Stop)
             .expect("stop control should queue while recv waits");
 
-        assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+        assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(None)));
     }
 
     #[test]
@@ -472,7 +349,7 @@ mod tests {
         message_tx.try_send(7).unwrap();
         let mut cx = TaskContext::from_waker(Waker::noop());
 
-        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Ok(7))));
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Some(7))));
     }
 
     #[test]
@@ -486,29 +363,15 @@ mod tests {
         let mut cx = TaskContext::from_waker(Waker::noop());
 
         // The stop behind the drain wins, so the queued message is not delivered.
-        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(None)));
         assert!(matches!(inbox.exit(), LoopExit::Stopped));
-    }
-
-    #[test]
-    fn recv_uses_latest_pending_lifecycle() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
-        let (control_tx, control_rx) = channel::unbounded();
-        let inbox = Inbox::new(message_rx, control_rx, None);
-
-        message_tx.try_send(7).expect("message should queue before controls are observed");
-
-        control_tx.try_send(Signal::Drain).expect("drain should enqueue");
-        control_tx.try_send(Signal::Stop).expect("stop upgrade should enqueue");
-
-        assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
     }
 
     #[test]
     fn spammy_drain_requests_still_process_buffered_messages() {
         let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::new(2).unwrap());
         let (control_tx, control_rx) = channel::unbounded();
-        let inbox = Inbox::new(message_rx, control_rx, None);
+        let mut inbox = Inbox::new(message_rx, control_rx, None);
 
         message_tx.try_send(7).expect("first buffered message should queue");
         message_tx.try_send(8).expect("second buffered message should queue");
@@ -516,10 +379,12 @@ mod tests {
         for _ in 0..32 {
             control_tx.try_send(Signal::Drain).expect("drain requests should enqueue");
         }
+        let mut cx = TaskContext::from_waker(Waker::noop());
 
-        assert_eq!(inbox.try_recv().ok(), Some(7));
-        assert_eq!(inbox.try_recv().ok(), Some(8));
-        assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
+        assert_eq!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Some(7)));
+        assert_eq!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Some(8)));
+        assert_eq!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(None));
+        assert!(matches!(inbox.exit(), LoopExit::Drained));
     }
 
     #[test]
@@ -537,7 +402,7 @@ mod tests {
         let mut inbox = Inbox::new(message_rx, control_rx, Some(Box::pin(drain_from_another_thread)));
         let mut cx = TaskContext::from_waker(Waker::noop());
 
-        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(None)));
         assert!(matches!(inbox.exit(), LoopExit::Drained));
     }
 
@@ -545,38 +410,15 @@ mod tests {
     fn reading_a_drain_request_closes_the_mailbox() {
         let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::new(2).unwrap());
         let (control_tx, control_rx) = channel::unbounded();
-        let inbox = Inbox::new(message_rx, control_rx, None);
+        let mut inbox = Inbox::new(message_rx, control_rx, None);
         message_tx.try_send(7).unwrap();
         // The handle queued the request, but it has not closed the mailbox yet.
         control_tx.try_send(Signal::Drain).unwrap();
+        let mut cx = TaskContext::from_waker(Waker::noop());
 
-        assert_eq!(inbox.try_recv().ok(), Some(7));
+        assert_eq!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Some(7)));
         assert_eq!(message_tx.try_send(8), Err(TrySendError::Closed(8)));
-        assert!(inbox.try_recv().is_err_and(|error| error.is_closed()));
-    }
-
-    #[test]
-    fn finish_reads_the_drain_that_closed_the_mailbox_after_try_recv() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::MIN);
-        let (control_tx, control_rx) = channel::unbounded();
-        let inbox = Inbox::new(message_rx, control_rx, None);
-        // `try_recv` found no request. Then `ActorRef::drain` on another thread
-        // queued its request and closed the mailbox before `try_recv` read it.
-        control_tx.try_send(Signal::Drain).unwrap();
-        message_tx.close();
-
-        assert!(matches!(inbox.finish(), LoopExit::Drained));
-    }
-
-    #[test]
-    fn finish_closes_the_mailbox_before_it_drops_unread_messages() {
-        let (message_tx, message_rx) = channel::bounded::<u8>(NonZeroUsize::new(2).unwrap());
-        let (_control_tx, control_rx) = channel::unbounded();
-        let inbox = Inbox::new(message_rx, control_rx, None);
-        message_tx.try_send(7).unwrap();
-
-        assert!(matches!(inbox.finish(), LoopExit::Stopped));
-        assert_eq!(message_tx.try_send(8), Err(TrySendError::Closed(8)));
+        assert_eq!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(None));
     }
 
     #[test]
@@ -587,7 +429,7 @@ mod tests {
         message_tx.close();
         let mut cx = TaskContext::from_waker(Waker::noop());
 
-        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
+        assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(None)));
         assert!(matches!(inbox.exit(), LoopExit::Stopped));
     }
 
@@ -630,8 +472,6 @@ mod tests {
             Send,
             /// The actor polls a new `recv` future once.
             Recv,
-            /// The actor calls `try_recv`.
-            TryRecv,
             /// A handle queues `1 + count % 100` requests, so one step can
             /// pass the cap of 64 requests per receive. Then it closes the
             /// mailbox, like `ActorRef::stop` and `ActorRef::drain`. Without
@@ -704,10 +544,11 @@ mod tests {
                 self.requests.is_empty() && self.mailbox.is_empty() && !self.mailbox_closed
             }
 
-            /// A drain that left values in the mailbox did not finish.
-            fn finish(&mut self) -> LoopExit {
-                self.read_requests();
-                if self.draining && !self.stopped && self.mailbox.is_empty() {
+            /// How the actor loop ends after the requests that the inbox read
+            /// so far. A stop wins over a drain, and an inbox that read no
+            /// request counts as stopped.
+            const fn exit(&self) -> LoopExit {
+                if self.draining && !self.stopped {
                     LoopExit::Drained
                 } else {
                     LoopExit::Stopped
@@ -744,18 +585,10 @@ mod tests {
                         assert_eq!(message_tx.try_send(next_value), model.send(next_value), "step {index}");
                     }
                     Step::Recv => {
-                        // `recv` returns an error only when the inbox is closed.
-                        let received = pin!(inbox.recv()).poll(&mut cx).map(Result::ok);
+                        let received = pin!(inbox.recv()).poll(&mut cx);
                         assert_eq!(received, model.receive(), "step {index}");
+                        assert_eq!(inbox.exit(), model.exit(), "step {index}");
                         waiting_since = received.is_pending().then(wake_ups);
-                    }
-                    Step::TryRecv => {
-                        let received = match inbox.try_recv() {
-                            Ok(value) => Poll::Ready(Some(value)),
-                            Err(error) if error.is_empty() => Poll::Pending,
-                            Err(_closed) => Poll::Ready(None),
-                        };
-                        assert_eq!(received, model.receive(), "step {index}");
                     }
                     Step::Request { stop, count, close } => {
                         let signal = if stop { Signal::Stop } else { Signal::Drain };
@@ -781,8 +614,6 @@ mod tests {
                     waiting_since = None;
                 }
             }
-
-            assert_eq!(inbox.finish(), model.finish());
         }
 
         #[test]

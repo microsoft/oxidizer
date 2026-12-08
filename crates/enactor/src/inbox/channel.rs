@@ -41,15 +41,6 @@ pub(crate) enum TryRecvKind {
     Closed,
 }
 
-impl TryRecvKind {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Empty => "empty",
-            Self::Closed => "closed",
-        }
-    }
-}
-
 /// Sends values through a channel.
 #[derive(Debug)]
 pub(crate) struct Sender<T>(PerformablesSender<T>);
