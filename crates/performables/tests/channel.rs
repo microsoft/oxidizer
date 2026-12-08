@@ -518,13 +518,16 @@ fn poll_recv_with_a_new_waker_gets_a_value_that_another_thread_sends_meanwhile()
     // The send can come before, during, or after this poll replaces the waker.
     let polled = waiting.receiver.poll_recv(&mut Context::from_waker(&test_waker(&new_counter)));
     join_with_timeout(sending);
-    let woke = waiting.wakes() + new_counter.0.load(Ordering::Relaxed) > 0;
+    let wakes = (waiting.wakes(), new_counter.0.load(Ordering::Relaxed));
 
     match polled {
         Poll::Ready(value) => assert_eq!(value, Ok(7)),
         Poll::Pending => {
-            // Either waker may get the wake-up, but one of them must.
-            assert!(woke, "a poll that waits must leave a wake-up for the sent value");
+            // A send that took the old waker first also cleared the queued
+            // flag, so the poll would have retried and returned the value. A
+            // poll that waits therefore left the new waker in the queue, and
+            // only the new waker gets the wake-up.
+            assert_eq!(wakes, (0, 1), "(old waker wakes, new waker wakes)");
             assert_eq!(waiting.poll(), Poll::Ready(Ok(7)));
         }
     }
