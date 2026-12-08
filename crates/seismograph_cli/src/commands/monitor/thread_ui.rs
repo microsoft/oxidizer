@@ -6,10 +6,8 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Color, Style};
 use seismograph::recorder::thread::ThreadId;
 use seismograph_model::operations::{Family, Operation};
 use seismograph_model::threads::{self, Participant, Thread};
@@ -768,46 +766,25 @@ fn draw_selected_stacks(
 }
 
 fn draw_stacks(frame: &mut ratatui::Frame<'_>, area: Rect, stacks: &InteractionStacks, object: u64, view: ThreadViewState) {
-    let mut lines = Vec::new();
-    for (label, stack) in [
-        ("Selected thread operation", &stacks.own),
-        ("Related thread operation", &stacks.related),
+    // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "The repeated Fill weight applies equally to both panes, so every uniform weight produces the same 50/50 split.")]
+    let [own_area, related_area] = Layout::vertical([Constraint::Fill(1); 2]).areas(area);
+    for (pane, label, stack) in [
+        (own_area, "Selected thread", &stacks.own),
+        (related_area, "Related thread", &stacks.related),
     ] {
-        if !lines.is_empty() {
-            lines.push(Line::from(""));
-        }
         let count = stack.as_ref().map_or(0, |(count, _, _)| *count);
-        lines.push(Line::from(Span::styled(
-            format!("{label} · {} event(s)", format_count(count)),
-            Style::default().add_modifier(Modifier::BOLD),
-        )));
-        if let Some(location) = stack.as_ref().and_then(|(_, call_site, _)| call_site.location()) {
-            lines.push(Line::from(format!("  Location: {location}")));
-        }
+        let location = stack.as_ref().and_then(|(_, call_site, _)| call_site.location());
         let frames = stack.as_ref().map_or(&[][..], |(_, _, detail)| detail.frames(view.stack_filter));
-        if frames.is_empty() {
-            lines.push(Line::from("  Backtraces were not captured."));
-        } else {
-            lines.extend(
-                frames
-                    .iter()
-                    .enumerate()
-                    .map(|(index, frame)| Line::from(format!("  {index:>3}  {frame}"))),
-            );
-        }
+        primitive_ui::draw_stack_trace(
+            frame,
+            pane,
+            format!(" {label} · {} event(s) · 0x{object:x} ", format_count(count)),
+            location,
+            frames,
+            "Backtraces were not captured.",
+            view.stack_scroll,
+        );
     }
-    let block = Block::default()
-        .title(format!(" Stack Trace · object 0x{object:016x} "))
-        .borders(Borders::ALL);
-    let inner = block.inner(area);
-    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let line_count = paragraph.line_count(inner.width);
-    let visible = usize::from(inner.height);
-    let scroll = view.stack_scroll.min(line_count.saturating_sub(visible));
-    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "scroll is bounded by line_count, which fits in u16 for rendered thread stack panels.")]
-    let offset = u16::try_from(scroll).unwrap_or(u16::MAX);
-    // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Ratatui ignores the horizontal scroll offset when Paragraph wrapping is enabled.")]
-    frame.render_widget(paragraph.scroll((offset, 0)).block(block), area);
 }
 
 #[cfg(test)]
@@ -1478,41 +1455,15 @@ mod tests {
         let stacks = InteractionStacks {
             own: Some((
                 3,
-                CallSite::from_location(seismograph::Location::new(
-                    "crates/my_service/src/handlers/checkout/shared.rs",
-                    14,
-                    5,
-                )),
+                CallSite::from_location(seismograph::Location::new("src/shared.rs", 14, 5)),
                 detail,
             )),
             related: None,
         };
-        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
         terminal
-            .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 40, 8), &stacks, 7, view()))
+            .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 60, 10), &stacks, 7, view()))
             .unwrap();
-        let rendered = buffer_text(&terminal);
-        assert!(rendered.contains("  Location:"), "{rendered}");
-        assert!(rendered.contains("crates/my_service/src/handlers/checkou"), "{rendered}");
-        assert!(rendered.contains("t/shared.rs:14:5"), "{rendered}");
-        assert!(rendered.contains("Backtraces were not captured."), "{rendered}");
-
-        let mut short = Terminal::new(TestBackend::new(40, 5)).unwrap();
-        short
-            .draw(|frame| {
-                draw_stacks(
-                    frame,
-                    Rect::new(0, 0, 40, 5),
-                    &stacks,
-                    7,
-                    ThreadViewState {
-                        stack_scroll: usize::MAX,
-                        ..view()
-                    },
-                );
-            })
-            .unwrap();
-        let scrolled = buffer_text(&short);
-        assert!(scrolled.contains("Related thread operation · 0 event(s)"), "{scrolled}");
+        insta::assert_snapshot!("thread_stacks_recorded_location", buffer_text(&terminal));
     }
 }

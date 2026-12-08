@@ -8,8 +8,8 @@ expression: render(&app)
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 Runtime: runtime #1 (#1) | Async workers | Blocking workers                                                 ┌ Async Worker Activity ───────────────────────────────────────────────┐
 ┌ Async Workers · 1-1 of 1 · 0 live tasks ─────────────────────────────────────────────────────────────────┐│Thread       : -                                                      │
-│Thread▲            State    ypes Tasks  Polls   Max poll  Avg delay  Max delay                            ││Current task : -                                                      │
-│#1                 Unknown     1     1      0          -      100ns      100ns                            ││Park events  : 0                                                      │
+│Thread▲            State    Tasks  Polls   Max poll  Avg delay  Max delay                                 ││Current task : -                                                      │
+│#1                 Unknown      1      0          -      100ns      100ns                                 ││Park events  : 0                                                      │
 │                                                                                                          ││Unpark events: 0                                                      │
 │                                                                                                          │└──────────────────────────────────────────────────────────────────────┘
 │                                                                                                          │┌ Poll duration ───────────────────┐┌ Poll delay ──────────────────────┐

@@ -566,6 +566,36 @@ fn draw_dependents(frame: &mut ratatui::Frame<'_>, areas: &[Rect], message: &str
     }
 }
 
+pub(super) fn draw_stack_trace(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    title: String,
+    location: Option<&seismograph::Location>,
+    frames: &[String],
+    empty_message: &str,
+    scroll: usize,
+) {
+    let mut all_lines = vec![Line::from(format!("Location: {}", format_location(location)))];
+    if frames.is_empty() {
+        all_lines.push(Line::from(empty_message));
+    } else {
+        all_lines.extend(
+            frames
+                .iter()
+                .enumerate()
+                .map(|(index, frame)| Line::from(format!("{index:>3}  {frame}"))),
+        );
+    }
+    // #[gamma::skip(literal.int_decrement, tag = "equivalent", reason = "The bordered paragraph clips any extra selected row to the same inner height.")]
+    let visible = usize::from(area.height.saturating_sub(2));
+    let scroll = scroll.min(all_lines.len().saturating_sub(visible));
+    let lines: Vec<_> = all_lines.into_iter().skip(scroll).take(visible).collect();
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::default().title(title).borders(Borders::ALL)),
+        area,
+    );
+}
+
 fn draw_stack(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -588,35 +618,22 @@ fn draw_stack(
         .expect("a selected stack initializes its detail cache")
         .1
         .frames(view.stack_filter);
-    let mut all_lines = vec![Line::from(format!("Location: {}", format_location(hotspot.call_site.location())))];
-    if stack.is_empty() {
-        all_lines.push(Line::from("Backtraces were not captured for this hotspot."));
-    } else {
-        all_lines.extend(
-            stack
-                .iter()
-                .enumerate()
-                .map(|(index, frame)| Line::from(format!("{index:>3}  {frame}"))),
-        );
-    }
-    let visible = usize::from(area.height.saturating_sub(2));
-    let scroll = view.stack_scroll.min(all_lines.len().saturating_sub(visible));
-    let lines: Vec<_> = all_lines.into_iter().skip(scroll).take(visible).collect();
-    frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .title(format!(
-                    " Stack Trace · {} · {} ",
-                    if view.stack_filter == AllocationStackFilter::Application {
-                        "application frames"
-                    } else {
-                        "all frames"
-                    },
-                    hotspot.location
-                ))
-                .borders(Borders::ALL),
-        ),
+    draw_stack_trace(
+        frame,
         area,
+        format!(
+            " Stack Trace · {} · {} ",
+            if view.stack_filter == AllocationStackFilter::Application {
+                "application frames"
+            } else {
+                "all frames"
+            },
+            hotspot.location
+        ),
+        hotspot.call_site.location(),
+        stack,
+        "Backtraces were not captured for this hotspot.",
+        view.stack_scroll,
     );
     Ok(())
 }
@@ -1361,15 +1378,11 @@ mod tests {
                 ..view()
             },
         );
-        assert!(rendered.contains("src/lock_a.rs:10:5"));
-        assert!(rendered.contains("src/lock_b.rs:20:9"));
-        assert!(rendered.contains("Location: src/lock_a.rs:10:5"));
+        insta::assert_snapshot!("primitive_hotspots_recorded_locations", rendered);
     }
 
     #[test]
     fn primitive_hotspots_preserve_tail_for_long_shared_prefix_locations() {
-        let first = "crates/my_service/src/handlers/orders/checkout.rs:42:9";
-        let second = "crates/my_service/src/handlers/orders/checkout.rs:108:15";
         let long_stack_symbol = "very_long_crate::deeply::nested::module::handler_name (handler.rs:77)";
         let mut decoded = DecodedSnapshot::new();
         decoded.events = Events::new().total_events(4).events(vec![
@@ -1407,13 +1420,7 @@ mod tests {
                 ..view()
             },
         );
-        assert!(rendered.contains("…dl"));
-        assert!(rendered.contains("checkout.rs:42:9"));
-        assert!(rendered.contains("checkout.rs:108:15"));
-        assert!(rendered.contains("very_long_crate::"));
-        assert!(!rendered.contains("…(handler.rs:77)"));
-        assert!(rendered.contains(&format!("Location: {first}")));
-        assert!(!rendered.contains(&format!("Location: {second}")));
+        insta::assert_snapshot!("primitive_hotspots_long_locations", rendered);
     }
 
     #[test]
@@ -1435,7 +1442,6 @@ mod tests {
             Rect::new(0, 10, 80, 5),
             Rect::new(0, 15, 80, 5),
         ];
-        let rendered = render(areas, Some(&snapshot), None, view());
-        assert!(rendered.contains("rallocator::internal (alloc.rs:9)"), "{rendered}");
+        insta::assert_snapshot!("primitive_hotspots_allocator_frame", render(areas, Some(&snapshot), None, view()));
     }
 }

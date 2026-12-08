@@ -68,7 +68,6 @@ pub(super) struct RuntimeWorkerSummary {
     pub(super) park_events: u64,
     pub(super) unpark_events: u64,
     pub(super) observed_tasks: usize,
-    pub(super) task_types: usize,
     pub(super) metrics: ExecutionMetrics,
     pub(super) blocking: BlockingWorkerSummary,
     pub(super) poll_delay: DurationSummary,

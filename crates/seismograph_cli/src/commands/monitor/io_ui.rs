@@ -893,24 +893,23 @@ mod tests {
             make_event(2, 20, EventKind::IoWriteFinished, IoOutcome::Success, 4_096),
         ]);
         let snapshot = super::super::snapshot::prepare(decoded).unwrap();
-        let rendered = render(
-            [Rect::new(0, 0, 100, 5), Rect::new(0, 5, 100, 6)],
-            Some(&snapshot),
-            None,
-            view(IoResourceSort::Resource, IoOperationSort::Operation),
+        insta::assert_snapshot!(
+            "io_long_location",
+            render(
+                [Rect::new(0, 0, 100, 5), Rect::new(0, 5, 100, 6)],
+                Some(&snapshot),
+                None,
+                view(IoResourceSort::Resource, IoOperationSort::Operation),
+            )
         );
-        assert!(rendered.contains("…/wal/segment_writer.rs:215:13"), "{rendered}");
-        assert!(
-            rendered.contains("buffer #7 · 4.00 KiB across 2 span(s) · resource File"),
-            "{rendered}"
+        insta::assert_snapshot!(
+            "io_long_location_narrow",
+            render(
+                [Rect::new(0, 0, 50, 5), Rect::new(0, 5, 50, 6)],
+                Some(&snapshot),
+                None,
+                view(IoResourceSort::Resource, IoOperationSort::Operation),
+            )
         );
-
-        let narrow = render(
-            [Rect::new(0, 0, 50, 5), Rect::new(0, 5, 50, 6)],
-            Some(&snapshot),
-            None,
-            view(IoResourceSort::Resource, IoOperationSort::Operation),
-        );
-        assert!(narrow.contains("Location: … · buffer #7"), "{narrow}");
     }
 }

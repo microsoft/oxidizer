@@ -1054,15 +1054,11 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
         let mouse = MouseRows::default();
         draw_task(&mut terminal, &mouse, &snapshot, &task, view);
-        let first = buffer_text(&terminal);
-        assert!(first.contains("src/worker.rs:88:13"));
-        assert!(first.contains("Location: src/worker.rs:88:13"));
-        assert!(first.contains("not captured"));
+        insta::assert_snapshot!("poll_operations_recorded_location", buffer_text(&terminal));
 
         view.events.event_selected = 1;
         draw_task(&mut terminal, &mouse, &snapshot, &task, view);
-        let second = buffer_text(&terminal);
-        assert!(second.contains("Location: not captured"));
+        insta::assert_snapshot!("poll_operations_unlocated_selected", buffer_text(&terminal));
 
         let long_path = "crates/my_service/src/handlers/checkout/lock_guard.rs";
         let mut long_decoded = DecodedSnapshot::new();
@@ -1088,7 +1084,6 @@ mod tests {
         view.events.event_selected = 0;
         let mut narrow = Terminal::new(TestBackend::new(82, 12)).unwrap();
         draw_task(&mut narrow, &mouse, &long_snapshot, &long_task, view);
-        let rendered = buffer_text(&narrow);
-        assert!(rendered.contains("…/lock_guard.rs:77:5"), "{rendered}");
+        insta::assert_snapshot!("poll_operations_long_location", buffer_text(&narrow));
     }
 }

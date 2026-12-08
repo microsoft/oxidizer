@@ -1,0 +1,25 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/allocation_ui.rs
+expression: "render(Some(&snapshot), None, AREAS, view(true))"
+---
+110x20
+┌ Retained allocation/resize/free records · e hotspots · 1-1 of 1 · source 1 accepted / 0 overwritten ───────┐
+│Record                                                                                                      │
+│alloc · - #22 · 64 B @ 0x1000 · selection #1 · unmatched allocation evidence (NOT proven live)              │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+└ Selection IDs correlate retained evidence only; orphan frees/resizes remain explicit ──────────────────────┘
+┌ Operation detail / stack ──────────────────────────────────────────────────────────────────────────────────┐
+│Location: src/alloc.rs:30:7                                                                                 │
+│Operation: alloc · actor recorder thread 22 (-) · sequence 1                                                │
+│Selection lifetime #1 · origin recorder log 11 · unmatched allocation evidence (NOT proven live)            │
+│Address 0x1000 · requested 64 B · alignment 16 B · recorded heap key 9                                      │
+│Addresses and source correlation keys may repeat. Pairing uses timestamp, recorder thread, then sequence    │
+│order, not global lifetime identity.                                                                        │
+│Captured operation stack:                                                                                   │
+│Backtraces were not captured for this operation.                                                            │
+│                                                                                                            │
+│                                                                                                            │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

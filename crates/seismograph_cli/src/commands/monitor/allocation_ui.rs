@@ -458,31 +458,22 @@ fn draw_hotspot_detail(
         return Ok(());
     };
     let frames = detail(snapshot, cached, row.call_site.stack_id().as_ref(), true)?.frames(view.stack_filter);
-    let mut all_lines = vec![format!("Location: {}", format_location(row.call_site.location()))];
-    if frames.is_empty() {
-        all_lines.push("Backtraces were not captured for this hotspot.".into());
-    } else {
-        all_lines.extend(frames.iter().enumerate().map(|(index, frame)| format!("{index:>3}  {frame}")));
-    }
-    // #[gamma::skip(literal.int_decrement, tag = "equivalent", reason = "The bordered paragraph clips any extra selected row to the same inner height.")]
-    let visible = usize::from(area.height.saturating_sub(2));
-    let scroll = view.stack_scroll.min(all_lines.len().saturating_sub(visible));
-    let lines: Vec<_> = all_lines.into_iter().skip(scroll).take(visible).collect();
-    frame.render_widget(
-        ratatui::widgets::Paragraph::new(lines.join("\n")).block(
-            Block::default()
-                .title(format!(
-                    " Stack Trace · {} · {} ",
-                    if view.stack_filter == AllocationStackFilter::Application {
-                        "application frames"
-                    } else {
-                        "all frames"
-                    },
-                    row.location
-                ))
-                .borders(Borders::ALL),
-        ),
+    primitive_ui::draw_stack_trace(
+        frame,
         area,
+        format!(
+            " Stack Trace · {} · {} ",
+            if view.stack_filter == AllocationStackFilter::Application {
+                "application frames"
+            } else {
+                "all frames"
+            },
+            row.location
+        ),
+        row.call_site.location(),
+        frames,
+        "Backtraces were not captured for this hotspot.",
+        view.stack_scroll,
     );
     Ok(())
 }
@@ -1038,12 +1029,14 @@ mod tests {
         record_event.call_stack.clear();
         let snapshot = prepared_snapshot(vec![record_event], Vec::new());
 
-        let hotspots = render(Some(&snapshot), None, AREAS, view(false));
-        assert!(hotspots.contains("src/alloc.rs:30:7"));
-        assert!(hotspots.contains("Location: src/alloc.rs:30:7"));
-
-        let records = render(Some(&snapshot), None, AREAS, view(true));
-        assert!(records.contains("Location: src/alloc.rs:30:7"));
+        insta::assert_snapshot!(
+            "allocation_hotspots_recorded_location",
+            render(Some(&snapshot), None, AREAS, view(false))
+        );
+        insta::assert_snapshot!(
+            "allocation_records_recorded_location",
+            render(Some(&snapshot), None, AREAS, view(true))
+        );
 
         let long_path = "crates/my_service/src/allocators/pools/slab_buffer.rs";
         let long_alloc = Event::new(
@@ -1086,13 +1079,14 @@ mod tests {
             vec![long_alloc, stack_only],
             vec![Symbol::new(Address::new(0x3000)).name("long_crate::module::allocate_block (block.rs:14)")],
         );
-        let narrow = render(
-            Some(&narrow_snapshot),
-            None,
-            [Rect::new(0, 0, 108, 6), Rect::new(0, 6, 108, 6)],
-            view(false),
+        insta::assert_snapshot!(
+            "allocation_hotspots_long_location",
+            render(
+                Some(&narrow_snapshot),
+                None,
+                [Rect::new(0, 0, 108, 6), Rect::new(0, 6, 108, 6)],
+                view(false),
+            )
         );
-        assert!(narrow.contains("…pools/slab_buffer.rs:91:5"), "{narrow}");
-        assert!(narrow.contains("long_crate::module::alloca"), "{narrow}");
     }
 }

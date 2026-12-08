@@ -55,7 +55,6 @@ struct WorkerRow {
     thread_id: Option<u64>,
     display_name: String,
     state: String,
-    task_types: u64,
     tasks: u64,
     polls: u64,
     parks: u64,
@@ -327,7 +326,6 @@ pub(super) fn draw(
                         park_events: worker.summary().parks,
                         unpark_events: worker.summary().unparks,
                         observed_tasks,
-                        task_types: worker.task_groups().len(),
                         metrics,
                         blocking,
                         poll_delay: duration_summary(worker.task_groups().iter().flat_map(TaskGroup::poll_delays).copied()),
@@ -616,7 +614,6 @@ fn worker_row(worker_index: usize, worker: &Worker) -> WorkerRow {
             .thread_id()
             .map_or_else(String::new, |thread| format!("#{}", thread.get())),
         state: worker.state().map_or_else(|| "Unknown".into(), |state| format!("{state:?}")),
-        task_types: summary.task_groups,
         tasks: summary.tasks,
         polls: summary.polls,
         parks: summary.parks,
@@ -697,7 +694,6 @@ fn compare_workers(left: &WorkerRow, right: &WorkerRow, sort: RuntimeWorkerSort,
     let ordering = match sort {
         RuntimeWorkerSort::ThreadId => compare_natural(&left.display_name, &right.display_name),
         RuntimeWorkerSort::State => left.state.cmp(&right.state),
-        RuntimeWorkerSort::Types => left.task_types.cmp(&right.task_types),
         RuntimeWorkerSort::Tasks => left.tasks.cmp(&right.tasks),
         RuntimeWorkerSort::Polls => left.polls.cmp(&right.polls),
         RuntimeWorkerSort::Parks => left.parks.cmp(&right.parks),
@@ -902,7 +898,6 @@ fn worker_columns(focus: RuntimeWorkersFocus, wide: bool, width: u16) -> Vec<Col
         (RuntimeWorkersFocus::Asynchronous, true, _) => vec![
             worker_column("Thread", 18, RuntimeWorkerSort::ThreadId, worker_display_name_row),
             worker_column("State", 9, RuntimeWorkerSort::State, worker_state),
-            worker_column("Types", 5, RuntimeWorkerSort::Types, worker_types),
             worker_column("Tasks", 6, RuntimeWorkerSort::Tasks, worker_tasks),
             worker_column("Polls", 8, RuntimeWorkerSort::Polls, worker_polls),
             worker_column("Parks", 7, RuntimeWorkerSort::Parks, worker_parks),
@@ -915,7 +910,6 @@ fn worker_columns(focus: RuntimeWorkersFocus, wide: bool, width: u16) -> Vec<Col
         (RuntimeWorkersFocus::Asynchronous, false, true) => vec![
             worker_column("Thread", 18, RuntimeWorkerSort::ThreadId, worker_display_name_row),
             worker_column("State", 8, RuntimeWorkerSort::State, worker_state),
-            worker_column("Types", 4, RuntimeWorkerSort::Types, worker_types),
             worker_column("Tasks", 5, RuntimeWorkerSort::Tasks, worker_tasks),
             worker_column("Polls", 6, RuntimeWorkerSort::Polls, worker_polls),
             worker_column("Max poll", 10, RuntimeWorkerSort::MaxPoll, worker_maximum_poll),
@@ -931,7 +925,6 @@ fn worker_columns(focus: RuntimeWorkersFocus, wide: bool, width: u16) -> Vec<Col
         (RuntimeWorkersFocus::Blocking, true, _) => vec![
             worker_column("Thread", 18, RuntimeWorkerSort::ThreadId, worker_display_name_row),
             worker_column("State", 9, RuntimeWorkerSort::State, worker_state),
-            worker_column("Types", 5, RuntimeWorkerSort::Types, worker_types),
             worker_column("Runs", 6, RuntimeWorkerSort::Runs, worker_runs),
             worker_column("Succeeded", 9, RuntimeWorkerSort::Succeeded, worker_succeeded),
             worker_column("Canceled", 8, RuntimeWorkerSort::Canceled, worker_canceled),
@@ -945,7 +938,6 @@ fn worker_columns(focus: RuntimeWorkersFocus, wide: bool, width: u16) -> Vec<Col
         ],
         (RuntimeWorkersFocus::Blocking, false, _) => vec![
             worker_column("Thread", 18, RuntimeWorkerSort::ThreadId, worker_display_name_row),
-            worker_column("Types", 7, RuntimeWorkerSort::Types, worker_types),
             worker_column("Runs", 8, RuntimeWorkerSort::Runs, worker_runs),
             worker_column("Succeeded", 10, RuntimeWorkerSort::Succeeded, worker_succeeded),
             worker_column("Max queue", 12, RuntimeWorkerSort::MaximumQueue, worker_maximum_queue),
@@ -1468,9 +1460,6 @@ fn worker_display_name_row(row: &WorkerRow) -> String {
 fn worker_state(row: &WorkerRow) -> String {
     row.state.clone()
 }
-fn worker_types(row: &WorkerRow) -> String {
-    number(row.task_types)
-}
 fn worker_tasks(row: &WorkerRow) -> String {
     number(row.tasks)
 }
@@ -1580,11 +1569,11 @@ fn worker_hotspot_columns(row: &WorkerRow, focus: RuntimeWorkersFocus, width: u1
         .maximum_execution
         .is_some_and(|value| config.is_long_blocking_execution(signed_duration(value)));
     match (focus, width >= 145, width >= 95) {
-        (RuntimeWorkersFocus::Asynchronous, true, _) => [(8, async_poll), (10, scheduling)],
-        (RuntimeWorkersFocus::Asynchronous, false, true) => [(5, async_poll), (7, scheduling)],
+        (RuntimeWorkersFocus::Asynchronous, true, _) => [(7, async_poll), (9, scheduling)],
+        (RuntimeWorkersFocus::Asynchronous, false, true) => [(4, async_poll), (6, scheduling)],
         (RuntimeWorkersFocus::Asynchronous, false, false) => [(3, scheduling), (usize::MAX, false)],
-        (RuntimeWorkersFocus::Blocking, true, _) => [(10, blocking_queue), (12, blocking_execution)],
-        (RuntimeWorkersFocus::Blocking, false, _) => [(4, blocking_queue), (5, blocking_execution)],
+        (RuntimeWorkersFocus::Blocking, true, _) => [(9, blocking_queue), (11, blocking_execution)],
+        (RuntimeWorkersFocus::Blocking, false, _) => [(3, blocking_queue), (4, blocking_execution)],
     }
 }
 
@@ -1728,23 +1717,22 @@ fn worker_sort_index(sort: RuntimeWorkerSort) -> usize {
     match sort {
         RuntimeWorkerSort::ThreadId => 0,
         RuntimeWorkerSort::State => 1,
-        RuntimeWorkerSort::Types => 2,
-        RuntimeWorkerSort::Tasks => 3,
-        RuntimeWorkerSort::Polls => 4,
-        RuntimeWorkerSort::Parks => 5,
-        RuntimeWorkerSort::Unparks => 6,
-        RuntimeWorkerSort::MedianPoll => 7,
-        RuntimeWorkerSort::MaxPoll => 8,
-        RuntimeWorkerSort::AveragePollDelay => 9,
-        RuntimeWorkerSort::MaximumPollDelay => 10,
-        RuntimeWorkerSort::Runs => 11,
-        RuntimeWorkerSort::Succeeded => 12,
-        RuntimeWorkerSort::Canceled => 13,
-        RuntimeWorkerSort::Panicked => 14,
-        RuntimeWorkerSort::AverageQueue => 15,
-        RuntimeWorkerSort::MaximumQueue => 16,
-        RuntimeWorkerSort::AverageExecution => 17,
-        RuntimeWorkerSort::MaximumExecution => 18,
+        RuntimeWorkerSort::Tasks => 2,
+        RuntimeWorkerSort::Polls => 3,
+        RuntimeWorkerSort::Parks => 4,
+        RuntimeWorkerSort::Unparks => 5,
+        RuntimeWorkerSort::MedianPoll => 6,
+        RuntimeWorkerSort::MaxPoll => 7,
+        RuntimeWorkerSort::AveragePollDelay => 8,
+        RuntimeWorkerSort::MaximumPollDelay => 9,
+        RuntimeWorkerSort::Runs => 10,
+        RuntimeWorkerSort::Succeeded => 11,
+        RuntimeWorkerSort::Canceled => 12,
+        RuntimeWorkerSort::Panicked => 13,
+        RuntimeWorkerSort::AverageQueue => 14,
+        RuntimeWorkerSort::MaximumQueue => 15,
+        RuntimeWorkerSort::AverageExecution => 16,
+        RuntimeWorkerSort::MaximumExecution => 17,
     }
 }
 
@@ -2252,7 +2240,7 @@ mod tests {
             workers_page.rows().iter().map(|row| row.thread_id).collect::<Vec<_>>(),
             [Some(1), Some(2)]
         );
-        view.asynchronous_worker_sort = RuntimeWorkerSort::Types;
+        view.asynchronous_worker_sort = RuntimeWorkerSort::Tasks;
         let workers_page = load_workers(&mut workers_grid, &snapshot, first, view);
         assert_eq!(
             workers_page.rows().iter().map(|row| row.thread_id).collect::<Vec<_>>(),
@@ -2477,7 +2465,6 @@ mod tests {
         let worker_sorts = [
             RuntimeWorkerSort::ThreadId,
             RuntimeWorkerSort::State,
-            RuntimeWorkerSort::Types,
             RuntimeWorkerSort::Tasks,
             RuntimeWorkerSort::Polls,
             RuntimeWorkerSort::Parks,
@@ -2521,7 +2508,7 @@ mod tests {
         worker_indices.sort_unstable();
         type_indices.sort_unstable();
         task_indices.sort_unstable();
-        assert!(worker_indices.into_iter().eq(0..19));
+        assert!(worker_indices.into_iter().eq(0..18));
         assert!(type_indices.into_iter().eq(0..9));
         assert!(task_indices.into_iter().eq(0..7));
     }
@@ -2651,7 +2638,6 @@ mod tests {
             thread_id: Some(7),
             display_name: "arty-async-7".into(),
             state: "Running".into(),
-            task_types: 2,
             tasks: 3,
             polls: 4,
             parks: 5,
@@ -2680,7 +2666,6 @@ mod tests {
             [
                 "arty-async-7",
                 "Running",
-                "2",
                 "3",
                 "4",
                 "5",
@@ -2700,7 +2685,6 @@ mod tests {
             [
                 "arty-async-7",
                 "Running",
-                "2",
                 "8",
                 "9",
                 "10",
@@ -2714,19 +2698,16 @@ mod tests {
             ]
         );
         assert_eq!(
-            worker_style(RuntimeWorkersFocus::Asynchronous, 145)(&worker, 8).fg,
+            worker_style(RuntimeWorkersFocus::Asynchronous, 145)(&worker, 7).fg,
             Some(Color::Yellow)
         );
         assert_eq!(
-            worker_style(RuntimeWorkersFocus::Asynchronous, 145)(&worker, 10).fg,
+            worker_style(RuntimeWorkersFocus::Asynchronous, 145)(&worker, 9).fg,
             Some(Color::Yellow)
         );
+        assert_eq!(worker_style(RuntimeWorkersFocus::Blocking, 145)(&worker, 9).fg, Some(Color::Yellow));
         assert_eq!(
-            worker_style(RuntimeWorkersFocus::Blocking, 145)(&worker, 10).fg,
-            Some(Color::Yellow)
-        );
-        assert_eq!(
-            worker_style(RuntimeWorkersFocus::Blocking, 145)(&worker, 12).fg,
+            worker_style(RuntimeWorkersFocus::Blocking, 145)(&worker, 11).fg,
             Some(Color::Yellow)
         );
         assert_eq!(worker_style(RuntimeWorkersFocus::Blocking, 145)(&worker, 0), Style::default());
@@ -2972,7 +2953,6 @@ mod tests {
         );
         assert_eq!(worker_summary.current_task, worker.current_task().map(TaskId::get));
         assert_eq!(worker_summary.observed_tasks, 1);
-        assert_eq!(worker_summary.task_types, 1);
         assert_eq!(worker_summary.blocking.executions, 1);
         assert_eq!(worker_summary.blocking.succeeded, 1);
         assert_eq!(worker_summary.window, Some(TimeWindow { start: 10, end: 20 }));
@@ -3097,7 +3077,6 @@ mod tests {
         assert_eq!(detail.park_events, 1);
         assert_eq!(detail.unpark_events, 1);
         assert_eq!(detail.observed_tasks, 1);
-        assert_eq!(detail.task_types, 1);
         assert_eq!(detail.metrics.poll_count, 0);
         assert_eq!(detail.blocking, BlockingWorkerSummary::default());
 
@@ -3341,7 +3320,6 @@ mod tests {
         let child = group.tasks().find(|task| task.key().task_id().get() == 2).unwrap();
         let worker_row = worker_row(0, worker);
         assert_eq!(worker_row.thread_id, Some(1));
-        assert_eq!(worker_row.task_types, 1);
         assert_eq!(worker_row.tasks, 2);
         assert_eq!(worker_row.polls, 2);
         assert_eq!(worker_row.maximum_poll, Some(3));
@@ -3590,7 +3568,7 @@ mod tests {
         );
         // Three waits cross the highlight threshold even though only two polls finished.
         assert_eq!(
-            worker_style(RuntimeWorkersFocus::Asynchronous, 145)(&worker_row(0, worker), 10).fg,
+            worker_style(RuntimeWorkersFocus::Asynchronous, 145)(&worker_row(0, worker), 9).fg,
             Some(Color::Yellow)
         );
         assert_eq!(group_style(false, true)(&group_row(0, group), 6).fg, Some(Color::Yellow));
@@ -3736,8 +3714,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
         draw_panel(&mut terminal, &MouseRows::default(), 0, &snapshot, view);
         insta::assert_snapshot!("runtime_workers_narrow_hidden_sort", buffer_text(&terminal));
-        // The medium-width table clips the first character of this heading.
-        assert_eq!(worker_columns(RuntimeWorkersFocus::Asynchronous, false, 100)[2].heading, "Types");
+        assert_eq!(worker_columns(RuntimeWorkersFocus::Asynchronous, false, 100)[2].heading, "Tasks");
     }
 
     #[test]
@@ -3931,11 +3908,11 @@ mod tests {
         );
         assert_eq!(
             worker_hotspot_columns(&asynchronous, RuntimeWorkersFocus::Asynchronous, 105),
-            [(5, false), (7, true)]
+            [(4, false), (6, true)]
         );
         assert_eq!(
             worker_hotspot_columns(&asynchronous, RuntimeWorkersFocus::Asynchronous, 150),
-            [(8, false), (10, true)]
+            [(7, false), (9, true)]
         );
         assert_eq!(
             worker_hotspot_columns(&asynchronous, RuntimeWorkersFocus::Asynchronous, 94),
@@ -3943,18 +3920,18 @@ mod tests {
         );
         assert_eq!(
             worker_hotspot_columns(&asynchronous, RuntimeWorkersFocus::Asynchronous, 95),
-            [(5, false), (7, true)]
+            [(4, false), (6, true)]
         );
         assert_eq!(
             worker_hotspot_columns(&asynchronous, RuntimeWorkersFocus::Asynchronous, 144),
-            [(5, false), (7, true)]
+            [(4, false), (6, true)]
         );
         assert_eq!(
             worker_hotspot_columns(&asynchronous, RuntimeWorkersFocus::Asynchronous, 145),
-            [(8, false), (10, true)]
+            [(7, false), (9, true)]
         );
         assert_eq!(
-            worker_hotspot_style(&asynchronous, 8, RuntimeWorkersFocus::Asynchronous, 145),
+            worker_hotspot_style(&asynchronous, 7, RuntimeWorkersFocus::Asynchronous, 145),
             Style::default()
         );
         assert_eq!(
@@ -3963,11 +3940,11 @@ mod tests {
         );
         assert_eq!(
             worker_hotspot_columns(&blocking, RuntimeWorkersFocus::Blocking, 80),
-            [(4, true), (5, false)]
+            [(3, true), (4, false)]
         );
         assert_eq!(
             worker_hotspot_columns(&blocking, RuntimeWorkersFocus::Blocking, 150),
-            [(10, true), (12, false)]
+            [(9, true), (11, false)]
         );
         assert_eq!(group_hotspot_columns(&blocking_group, true, false), [(5, true), (6, false)]);
         assert_eq!(group_hotspot_columns(&blocking_group, true, true), [(6, true), (8, false)]);
@@ -3998,7 +3975,7 @@ mod tests {
         };
         assert_eq!(
             worker_hotspot_columns(&below_async, RuntimeWorkersFocus::Asynchronous, 150),
-            [(8, false), (10, false)]
+            [(7, false), (9, false)]
         );
         let below_blocking = WorkerRow {
             maximum_queue: Some(49_999_999),
@@ -4008,7 +3985,7 @@ mod tests {
         };
         assert_eq!(
             worker_hotspot_columns(&below_blocking, RuntimeWorkersFocus::Blocking, 150),
-            [(10, false), (12, false)]
+            [(9, false), (11, false)]
         );
         let exact_blocking_execution = WorkerRow {
             maximum_execution: Some(250_000_000),
@@ -4016,7 +3993,7 @@ mod tests {
         };
         assert_eq!(
             worker_hotspot_columns(&exact_blocking_execution, RuntimeWorkersFocus::Blocking, 150),
-            [(10, false), (12, true)]
+            [(9, false), (11, true)]
         );
         let below_group = GroupRow {
             maximum_wait: Some(49_999_999),
@@ -4131,7 +4108,6 @@ mod tests {
         terminal
             .draw(|frame| draw(frame, &mouse, areas, Some(&long_snapshot), None, RuntimeViewState::new()))
             .unwrap();
-        let rendered = buffer_text(&terminal);
-        assert!(rendered.contains("…ime/schedulers/background_worker.rs:128:9"), "{rendered}");
+        insta::assert_snapshot!("runtime_long_task_location", buffer_text(&terminal));
     }
 }
