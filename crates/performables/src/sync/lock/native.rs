@@ -106,7 +106,7 @@ impl<T: ?Sized> RwLock<T, Sync> {
     fn release_panicking_native<'a>(&'a self, raw: &mut hal::WriteGuard<'a>) {
         let unlock = hal::WriteUnlock::new(&self.raw.inner, raw);
         if self.raw.inner.prepare_poison() {
-            self.record(EventKind::LockPoisoned);
+            self.record_without_location(EventKind::LockPoisoned);
         }
         drop(unlock);
     }
@@ -117,7 +117,7 @@ impl<T: ?Sized> RwLockReadGuard<'_, T, Sync> {
         // The sealed destructor releases once. Native markers need no active
         // flag; the portable adapter consumes its own owning std guard.
         self.lock.raw.inner.read_unlock(&mut self.raw.inner);
-        self.lock.record(EventKind::RwLockReadRelease);
+        self.lock.record_without_location(EventKind::RwLockReadRelease);
     }
 }
 
@@ -129,7 +129,7 @@ impl<T: ?Sized> RwLockWriteGuard<'_, T, Sync> {
         } else {
             lock.raw.inner.write_unlock(&mut self.raw.inner);
         }
-        lock.record(EventKind::RwLockWriteRelease);
+        lock.record_without_location(EventKind::RwLockWriteRelease);
     }
 }
 

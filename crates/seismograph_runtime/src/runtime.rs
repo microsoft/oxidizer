@@ -202,13 +202,13 @@ impl Runtime {
     /// Stops the runtime.
     #[track_caller]
     pub fn stop(&self) {
-        self.owner.handle.stopped();
+        self.owner.handle.stopped(Some(std::panic::Location::caller()));
     }
 }
 
 impl Drop for RuntimeOwner {
     fn drop(&mut self) {
-        self.handle.stopped();
+        self.handle.stopped(None);
     }
 }
 
@@ -228,7 +228,17 @@ impl RuntimeHandle {
 
     #[track_caller]
     fn thread_event(&self, kind: EventKind) {
-        record_with(&self.control, EventTimestamp::now, kind, 0, 0, 0, 0, BacktraceCapture::Never);
+        record_with(
+            &self.control,
+            EventTimestamp::now,
+            kind,
+            0,
+            0,
+            0,
+            0,
+            BacktraceCapture::Never,
+            Some(std::panic::Location::caller()),
+        );
     }
 
     #[track_caller]
@@ -243,12 +253,12 @@ impl RuntimeHandle {
                 0,
                 0,
                 BacktraceCapture::Configured,
+                Some(std::panic::Location::caller()),
             );
         }
     }
 
-    #[track_caller]
-    fn stopped(&self) {
+    fn stopped(&self, location: Option<&'static std::panic::Location<'static>>) {
         let at = EventTimestamp::now();
         if !self.retire_at(at) {
             return;
@@ -262,6 +272,7 @@ impl RuntimeHandle {
             0,
             0,
             BacktraceCapture::Configured,
+            location,
         );
         lock(&REGISTRY).retain(|runtime| !Arc::ptr_eq(runtime, &self.control));
     }
@@ -314,6 +325,7 @@ fn build_runtime(metadata: RuntimeBuilder) -> RuntimeHandle {
             0,
             0,
             BacktraceCapture::Configured,
+            Some(std::panic::Location::caller()),
         );
     }
     RuntimeHandle { control }
@@ -367,10 +379,9 @@ fn encode_source_with(
 }
 
 #[inline]
-#[track_caller]
 #[expect(
     clippy::too_many_arguments,
-    reason = "runtime events have a fixed identity, timestamp, and numeric payload"
+    reason = "runtime events have a fixed identity, timestamp, location, and numeric payload"
 )]
 fn record_with(
     control: &RuntimeControl,
@@ -381,25 +392,26 @@ fn record_with(
     value_0: u64,
     value_1: u64,
     backtrace: BacktraceCapture,
+    location: Option<&'static std::panic::Location<'static>>,
 ) {
     if !control.registered {
         return;
     }
-    let location = std::panic::Location::caller();
     seismograph::record(EventClass::RuntimeTask, || {
-        Some(
-            Record::runtime(
-                timestamp(),
-                kind,
-                RuntimeEvent::new(control.id)
-                    .subject_id(subject)
-                    .related_id(related)
-                    .value_0(value_0)
-                    .value_1(value_1),
-                backtrace,
-            )
-            .location(location),
-        )
+        let mut record = Record::runtime(
+            timestamp(),
+            kind,
+            RuntimeEvent::new(control.id)
+                .subject_id(subject)
+                .related_id(related)
+                .value_0(value_0)
+                .value_1(value_1),
+            backtrace,
+        );
+        if let Some(location) = location {
+            record = record.location(location);
+        }
+        Some(record)
     });
 }
 
@@ -494,6 +506,7 @@ mod tests {
             23,
             29,
             BacktraceCapture::Never,
+            None,
         );
         let event = seismograph::recorder::current_thread_events()
             .unwrap()
@@ -639,6 +652,7 @@ mod tests {
             7,
             11,
             BacktraceCapture::Never,
+            None,
         );
 
         assert_eq!(timestamp_calls.get(), 0);

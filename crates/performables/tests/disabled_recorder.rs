@@ -14,7 +14,7 @@ use seismograph::recorder::event::EventClass;
 #[path = "../src/telemetry.rs"]
 mod telemetry;
 
-use telemetry::{EventKind, record, record_arc_drop, record_at, record_channel_high_watermark_at};
+use telemetry::{EventKind, record, record_arc_drop, record_at, record_channel_high_watermark_at, record_without_location};
 
 #[test]
 fn disabled_drop_recording_does_not_resolve_objects() {
@@ -57,6 +57,7 @@ fn disabled_drop_recording_does_not_resolve_objects() {
     ] {
         record(kind, ptr::null());
         record_at(kind, ptr::null(), std::panic::Location::caller());
+        record_without_location(kind, ptr::null());
     }
     record_channel_high_watermark_at(ptr::null(), usize::MAX, std::panic::Location::caller());
 

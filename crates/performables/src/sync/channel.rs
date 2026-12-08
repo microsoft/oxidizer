@@ -162,6 +162,10 @@ impl<T> QueueShared<T> {
         telemetry::record_at(kind, std::ptr::from_ref(self).cast::<()>(), location);
     }
 
+    fn record_without_location(&self, kind: EventKind) {
+        telemetry::record_without_location(kind, std::ptr::from_ref(self).cast::<()>());
+    }
+
     fn try_send(&self, value: T, location: &'static std::panic::Location<'static>) -> Result<(), (ErrorKind, T)> {
         let mut state = self.state();
         if state.send_is_closed() {
@@ -398,7 +402,7 @@ impl<T> Drop for Sender<T> {
             state.senders == 0
         };
         if final_sender {
-            self.shared.record(EventKind::ChannelClose);
+            self.shared.record_without_location(EventKind::ChannelClose);
             self.shared.receive_waiters.wake_all();
         }
     }
@@ -672,7 +676,7 @@ impl<T> Drop for Receiver<T> {
             }
         };
         if final_receiver {
-            self.shared.record(EventKind::ChannelClose);
+            self.shared.record_without_location(EventKind::ChannelClose);
             self.shared.send_waiters.wake_all();
             drop(buffered);
         }
@@ -856,7 +860,7 @@ impl<T> Drop for OneshotSender<T> {
             return;
         }
         self.shared.state().sender_alive = false;
-        telemetry::record(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
+        telemetry::record_without_location(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
         self.shared.receiver_waiters.wake_all();
     }
 }
@@ -1055,7 +1059,7 @@ impl<T> Drop for OneshotReceiver<T> {
             state.receiver_alive = false;
             state.value.take()
         };
-        telemetry::record(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
+        telemetry::record_without_location(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
         drop(value);
     }
 }
@@ -1239,7 +1243,7 @@ impl<T> Drop for WatchSender<T> {
             // Version and closure share one snapshot, so closure cannot hide
             // the final unobserved value published by a preceding sender.
             self.shared.status.0.fetch_or(WATCH_CLOSED, Ordering::Release);
-            telemetry::record(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
+            telemetry::record_without_location(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>());
             self.shared.receiver_waiters.wake_all();
         }
     }
@@ -1480,7 +1484,7 @@ impl<T> Drop for WatchReceiver<T> {
         let remaining_receivers = self.shared.receivers.0.fetch_sub(1, Ordering::AcqRel) - 1;
         #[expect(clippy::single_match, reason = "only the transition to zero emits channel-close telemetry")]
         match remaining_receivers {
-            0 => telemetry::record(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>()),
+            0 => telemetry::record_without_location(EventKind::ChannelClose, std::ptr::from_ref(&*self.shared).cast::<()>()),
             _ => {}
         }
     }

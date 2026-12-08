@@ -753,4 +753,13 @@ fn runtime_lifecycle_events_attach_caller_locations() {
     assert_eq!(line_for(EventKind::RuntimeCreated), Some((file!(), build_line)));
     assert_eq!(line_for(EventKind::WorkerStarted), Some((file!(), start_line)));
     assert_eq!(line_for(EventKind::RuntimeStopped), Some((file!(), stop_line)));
+
+    enable_recording();
+    let dropped = Runtime::builder("dropped-without-stop").build();
+    let dropped_id = dropped.id();
+    drop(dropped);
+    let dropped_events = runtime_events(dropped_id);
+    seismograph::recorder(Configuration::default());
+    let stopped = dropped_events.iter().find(|event| event.kind == EventKind::RuntimeStopped).unwrap();
+    assert_eq!(stopped.location, None);
 }

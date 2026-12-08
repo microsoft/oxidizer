@@ -228,6 +228,10 @@ impl<T: ?Sized, M: Mode> RwLock<T, M> {
     fn record_at(&self, kind: EventKind, location: &'static std::panic::Location<'static>) {
         telemetry::record_at(kind, std::ptr::from_ref(self).cast::<()>(), location);
     }
+
+    fn record_without_location(&self, kind: EventKind) {
+        telemetry::record_without_location(kind, std::ptr::from_ref(self).cast::<()>());
+    }
 }
 
 impl<T, M: Mode> RwLock<T, M> {
@@ -479,7 +483,7 @@ impl<T: ?Sized> RwLock<T, Async> {
             .compare_exchange(false, true, Ordering::Release, Ordering::Relaxed)
             .is_ok()
         {
-            self.record(EventKind::LockPoisoned);
+            self.record_without_location(EventKind::LockPoisoned);
         }
     }
 
@@ -488,7 +492,7 @@ impl<T: ?Sized> RwLock<T, Async> {
         if previous & READERS == 1 && previous & WAITERS == WAITERS {
             self.wake_waiters();
         }
-        self.record(EventKind::RwLockReadRelease);
+        self.record_without_location(EventKind::RwLockReadRelease);
     }
 
     fn unlock_write(&self) {
@@ -496,7 +500,7 @@ impl<T: ?Sized> RwLock<T, Async> {
         if previous & WAITERS == WAITERS {
             self.wake_waiters();
         }
-        self.record(EventKind::RwLockWriteRelease);
+        self.record_without_location(EventKind::RwLockWriteRelease);
     }
 
     fn wake_waiters(&self) {

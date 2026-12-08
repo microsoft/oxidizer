@@ -100,6 +100,9 @@ fn mutex_sync_and_async_operations_record_caller_locations() {
     assert_eq!(accesses[1].location.as_ref().unwrap().file(), file!());
     assert_eq!(accesses[1].location.as_ref().unwrap().line(), try_ok_line);
     assert_event_line(slice, EventKind::MutexContention, try_contended_line);
+    let releases: Vec<_> = slice.iter().filter(|e| e.kind == EventKind::MutexRelease).collect();
+    assert_eq!(releases.len(), 2);
+    assert!(releases.iter().all(|e| e.location.is_none()));
 
     let async_mutex = Mutex::<_, Async>::new(2_u32);
     let held = async_mutex.lock();
@@ -119,6 +122,9 @@ fn mutex_sync_and_async_operations_record_caller_locations() {
     let slice = &events[before..];
     assert_event_line(slice, EventKind::MutexContention, lock_async_line);
     assert_event_line(slice, EventKind::MutexAccess, lock_async_line);
+    let async_releases: Vec<_> = slice.iter().filter(|e| e.kind == EventKind::MutexRelease).collect();
+    assert_eq!(async_releases.len(), 2);
+    assert!(async_releases.iter().all(|e| e.location.is_none()));
 }
 
 #[test]
@@ -160,6 +166,12 @@ fn rwlock_sync_and_async_operations_record_caller_locations() {
     assert_eq!(write_contentions[0].location.as_ref().unwrap().line(), try_write_contended_line);
     assert_eq!(write_contentions[1].location.as_ref().unwrap().line(), write_async_line);
     assert_event_line(slice, EventKind::RwLockWriteAccess, write_async_line);
+    assert!(
+        slice
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::RwLockReadRelease | EventKind::RwLockWriteRelease))
+            .all(|e| e.location.is_none())
+    );
 }
 
 #[test]
@@ -314,6 +326,24 @@ fn channels_record_caller_locations_for_sync_and_async_operations() {
     assert_eq!(watch_receives.len(), 2);
     assert_eq!(watch_receives[0].location.as_ref().unwrap().line(), changed_async_line);
     assert_eq!(watch_receives[1].location.as_ref().unwrap().line(), borrow_line);
+
+    let before_drop_close = current_events().len();
+    let (drop_wtx, drop_wrx) = watch(1_u32);
+    drop(drop_wtx);
+    drop(drop_wrx);
+    let (drop_tx, drop_rx) = bounded::<u32>(1);
+    drop(drop_tx);
+    drop(drop_rx);
+    let (os_tx, os_rx) = oneshot::<u32>();
+    drop(os_tx);
+    drop(os_rx);
+    let drop_events = current_events();
+    let drop_closes: Vec<_> = drop_events[before_drop_close..]
+        .iter()
+        .filter(|e| e.kind == EventKind::ChannelClose)
+        .collect();
+    assert_eq!(drop_closes.len(), 6);
+    assert!(drop_closes.iter().all(|e| e.location.is_none()));
 }
 
 #[test]
@@ -343,6 +373,9 @@ fn arc_operations_record_caller_locations() {
     assert_event_line(slice, EventKind::ArcClone, clone_line);
     assert_event_line(slice, EventKind::ArcDeref, deref_line);
     assert_event_line(slice, EventKind::ArcRelocate, relocate_line);
+    let drops: Vec<_> = slice.iter().filter(|e| e.kind == EventKind::ArcDrop).collect();
+    assert_eq!(drops.len(), 2);
+    assert!(drops.iter().all(|e| e.location.is_none()));
 
     let before_condvar = current_events().len();
     let mutex = Mutex::<_, Sync>::new(1_u32);

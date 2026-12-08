@@ -58,6 +58,17 @@ pub(crate) fn record_at(kind: EventKind, object: *const (), location: &'static s
     let _ = (kind, object, location);
 }
 
+#[inline]
+pub(crate) fn record_without_location(kind: EventKind, object: *const ()) {
+    #[cfg(any(test, feature = "seismograph"))]
+    seismograph::record(kind.class(), move || {
+        Some(Record::object(kind.seismograph_kind(), ObjectId::from_ptr(object)))
+    });
+
+    #[cfg(not(any(test, feature = "seismograph")))]
+    let _ = (kind, object);
+}
+
 #[cfg(any(test, feature = "seismograph"))]
 impl EventKind {
     const fn class(self) -> EventClass {
@@ -106,15 +117,12 @@ impl EventKind {
     }
 }
 
-#[track_caller]
 pub(crate) fn record_arc_drop(object: impl FnOnce() -> Option<*const ()>) {
     // A fixed event kind keeps conditional drop captures small enough to pass
     // by value, without preparing an aggregate on the disabled path.
     #[cfg(any(test, feature = "seismograph"))]
-    let location = std::panic::Location::caller();
-    #[cfg(any(test, feature = "seismograph"))]
     seismograph::record(EventClass::General, move || {
-        Some(Record::object(SeismographEventKind::ArcDrop, ObjectId::from_ptr(object()?)).location(location))
+        Some(Record::object(SeismographEventKind::ArcDrop, ObjectId::from_ptr(object()?)))
     });
 
     #[cfg(not(any(test, feature = "seismograph")))]

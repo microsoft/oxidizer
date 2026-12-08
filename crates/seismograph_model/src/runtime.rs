@@ -300,8 +300,6 @@ pub struct TaskSummary {
     pub poll_time: DurationSummary,
     /// Queue times and later poll delays across all workers.
     pub poll_delay: DurationSummary,
-    /// Legacy wake-latency samples that are not pure queue intervals.
-    pub wake_time: DurationSummary,
 }
 
 /// Time an asynchronous task spent in the queue before its first poll.
@@ -479,7 +477,6 @@ pub struct Task {
     polls: Box<[Poll]>,
     execution: Option<Execution>,
     events: EventCollection,
-    wake_durations: Box<[Duration]>,
 }
 
 /// One complete, unambiguous asynchronous poll.
@@ -872,12 +869,6 @@ impl Task {
     #[must_use]
     pub fn execution(&self) -> Option<&Execution> {
         self.execution.as_ref()
-    }
-
-    /// Returns legacy wake-latency samples that are not pure queue intervals.
-    #[must_use]
-    pub fn wake_durations(&self) -> &[Duration] {
-        &self.wake_durations
     }
 }
 
@@ -1643,13 +1634,11 @@ impl<'a> Finalizer<'a> {
                 execution: execution.is_some(),
                 poll_time: duration_summary(poll_durations),
                 poll_delay: duration_summary(poll_delays),
-                wake_time: DurationSummary::default(),
             },
             queue_time,
             polls: polls.into_boxed_slice(),
             execution,
             events,
-            wake_durations: Box::default(),
         }
     }
 

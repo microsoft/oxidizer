@@ -179,6 +179,10 @@ impl<T: ?Sized, M: Mode> Mutex<T, M> {
     fn record_at(&self, kind: EventKind, location: &'static std::panic::Location<'static>) {
         telemetry::record_at(kind, std::ptr::from_ref(self).cast::<()>(), location);
     }
+
+    fn record_without_location(&self, kind: EventKind) {
+        telemetry::record_without_location(kind, std::ptr::from_ref(self).cast::<()>());
+    }
 }
 
 impl<T, M: Mode> Mutex<T, M> {
@@ -334,7 +338,7 @@ impl<T: ?Sized> Mutex<T, Async> {
             .compare_exchange(false, true, Ordering::Release, Ordering::Relaxed)
             .is_ok()
         {
-            self.record(EventKind::LockPoisoned);
+            self.record_without_location(EventKind::LockPoisoned);
         }
     }
 
@@ -345,7 +349,7 @@ impl<T: ?Sized> Mutex<T, Async> {
                 self.raw.state.fetch_and(!WAITERS, Ordering::Release);
             });
         }
-        self.record(EventKind::MutexRelease);
+        self.record_without_location(EventKind::MutexRelease);
     }
 }
 

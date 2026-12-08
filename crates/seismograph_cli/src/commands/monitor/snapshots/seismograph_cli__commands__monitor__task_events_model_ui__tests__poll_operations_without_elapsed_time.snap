@@ -4,9 +4,9 @@ expression: buffer_text(&terminal)
 ---
 100x8
 ┌ Poll operations · 1-2 of 2 ──────────────────────────────────────────────────────────────────────┐
-│Operation                 Since previous         Object Location                                  │
-│Mutex contention                       -           0x11 not captured                              │
-│Arc clone                              -           0x22 not captured                              │
+│Operation                 Since previous             Object Location                              │
+│Mutex contention                       -               0x11 not captured                          │
+│Arc clone                              -               0x22 not captured                          │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │

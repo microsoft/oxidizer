@@ -72,7 +72,7 @@ impl<T: ?Sized> Mutex<T, Sync> {
     fn release_panicking_native<'a>(&'a self, raw: hal::Guard<'a>) {
         let unlock = hal::Unlock::new(&self.raw.inner, raw);
         if self.raw.inner.prepare_poison() {
-            self.record(EventKind::LockPoisoned);
+            self.record_without_location(EventKind::LockPoisoned);
         }
         drop(unlock);
     }
@@ -105,7 +105,7 @@ impl<'a, T: ?Sized> MutexGuard<'a, T, Sync> {
         } else {
             mutex.raw.inner.unlock(raw);
         }
-        mutex.record(EventKind::MutexRelease);
+        mutex.record_without_location(EventKind::MutexRelease);
     }
 }
 

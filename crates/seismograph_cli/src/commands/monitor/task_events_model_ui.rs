@@ -185,7 +185,7 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
         },
         Column {
             heading: "Object",
-            width: 14,
+            width: 18,
             alignment: Alignment::Right,
             sortable: false,
             format: |row: &OccurrenceRow| format!("0x{:x}", row.object),
@@ -194,7 +194,7 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
         Column {
             heading: "Location",
             // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, tag = "non-contractual", reason = "Minimum column width floor when the poll-operations panel is narrower than the preceding fixed columns; Ratatui clamps column constraints to the panel inner width.")]
-            width: area.width.saturating_sub(58).max(12),
+            width: area.width.saturating_sub(62).max(12),
             alignment: Alignment::Left,
             // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "Every poll-operation column is deliberately nonsortable and sort is fixed at column 0, so column 3 never displays a sort indicator.")]
             sortable: false,
@@ -1089,6 +1089,6 @@ mod tests {
         let mut narrow = Terminal::new(TestBackend::new(82, 12)).unwrap();
         draw_task(&mut narrow, &mouse, &long_snapshot, &long_task, view);
         let rendered = buffer_text(&narrow);
-        assert!(rendered.contains("…kout/lock_guard.rs:77:5"), "{rendered}");
+        assert!(rendered.contains("…/lock_guard.rs:77:5"), "{rendered}");
     }
 }

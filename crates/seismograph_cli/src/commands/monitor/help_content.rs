@@ -286,10 +286,10 @@ const HOTSPOTS: &Section = section!("ACTIONABLE HOTSPOTS";
 );
 
 const ALLOCATIONS: &Section = section!("ALLOCATION HOTSPOTS";
-    "Allocations" => "Retained allocation-event count for this captured stack.",
+    "Allocations" => "Retained allocation-event count for this call site (captured stack or recorded source location).",
     "Allocated" => "Sum of requested allocation bytes.",
     "Average" => "Allocated / Allocations in integer bytes; zero when the count is zero.",
-    "Maximum" => "Largest retained requested allocation size for this captured stack.",
+    "Maximum" => "Largest retained requested allocation size for this call site.",
     "Unmatched" => "Retained allocation count without a matched retained free.",
     "Unmatched B" => "Corresponding unmatched bytes. Neither unmatched metric proves process-live allocations or leaks, even with zero overwrites.",
     "Location" => "Recorded source location, first displayed stack frame, or 'not captured'. Stack Trace shows the recorded location and captured call stack.",
@@ -331,7 +331,7 @@ const PRIMITIVE_OPERATIONS: &Section = section!("PRIMITIVE OPERATIONS";
     "Events" => "Retained event count for this operation.",
     "Objects" => "Distinct associated object identities.",
     "Threads" => "Distinct emitting recorder threads.",
-    "Hotspots" => "Captured stack-group count.",
+    "Hotspots" => "Call-site group count (grouped by captured stack or recorded source location).",
     "Highlighted contention" => "A recorded contention kind, not a latency or CPU measurement. Receive wait (empty) is normal channel waiting.",
     "Up/Down / Enter / Backspace" => "Select operation / enter Hotspots / go up.",
     "Column headers / [ / ] / r" => "Click Events, Objects, Threads or Hotspots, or use the keys, to change sorting.",
@@ -339,7 +339,7 @@ const PRIMITIVE_OPERATIONS: &Section = section!("PRIMITIVE OPERATIONS";
 );
 
 const PRIMITIVE_HOTSPOTS: &Section = section!("PRIMITIVE HOTSPOTS";
-    "Events" => "Retained records sharing this stack for the selected type and operation.",
+    "Events" => "Retained records sharing this call site (captured stack or recorded source location) for the selected type and operation.",
     "Location" => "Recorded source location, first displayed stack frame, or 'not captured' for the selected hotspot.",
     "Column headers / [ / ] / r" => "Click a heading or use the keys to change the sort column and direction.",
     "Stack Trace" => "Selected hotspot's stack, not every object of the primitive.",

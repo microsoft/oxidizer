@@ -383,7 +383,6 @@ fn queue_time_counts_once_on_the_first_poll_worker_and_is_optional_when_events_a
 
     let migrating = task(&model, 7);
     assert_eq!(migrating.body_size(), None);
-    assert!(migrating.wake_durations().is_empty());
     let queue_time = migrating.queue_time().unwrap();
     assert_eq!(queue_time.worker, ThreadId::new(2));
     assert_eq!(queue_time.started_at, EventTimestamp::from_ticks(80_000_000));
