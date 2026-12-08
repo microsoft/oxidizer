@@ -14,8 +14,8 @@ use std::sync::{Arc, mpsc};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::time::Duration;
 
-use arty::runtime::thread::Registry;
 use arty::core::{Thread, ThreadAware};
+use arty::runtime::thread::Registry;
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Context;
 use arty_tokio::TokioCompatExt as _;
