@@ -19,6 +19,7 @@ use crate::handle::JoinHandleInner;
 ///
 /// Enable `arty` or `tokio` to construct a spawner for that runtime.
 /// Without either feature, this type remains available but cannot be constructed.
+/// Spawn methods preserve the caller's source location for runtime diagnostics.
 ///
 /// # Examples
 ///
@@ -267,6 +268,7 @@ impl Spawner {
     /// # #[cfg(not(feature = "tokio"))]
     /// # fn main() {}
     /// ```
+    #[track_caller]
     pub fn spawn<T: Send + 'static>(&self, work: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
         #[cfg(any(test, feature = "observed"))]
         if let Some(sink) = &self.sink {
@@ -275,6 +277,7 @@ impl Spawner {
         self.spawn_inner(work)
     }
 
+    #[track_caller]
     fn spawn_inner<T: Send + 'static>(&self, work: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
         #[cfg(not(any(test, feature = "arty", feature = "tokio")))]
         let _ = work;
@@ -326,6 +329,7 @@ impl Spawner {
     /// # #[cfg(not(feature = "tokio"))]
     /// # fn main() {}
     /// ```
+    #[track_caller]
     pub fn spawn_anywhere<T, D, F>(&self, data: D, f: fn(D) -> F) -> JoinHandle<T>
     where
         T: ThreadAware + 'static,
@@ -345,6 +349,7 @@ impl Spawner {
         self.spawn_anywhere_inner(data, f)
     }
 
+    #[track_caller]
     fn spawn_anywhere_inner<T, D, F>(&self, data: D, f: fn(D) -> F) -> JoinHandle<T>
     where
         T: ThreadAware + 'static,
@@ -407,6 +412,7 @@ impl Spawner {
     /// # #[cfg(not(feature = "tokio"))]
     /// # fn main() {}
     /// ```
+    #[track_caller]
     pub fn spawn_blocking<T, F>(&self, f: F) -> JoinHandle<T>
     where
         T: Send + 'static,
@@ -423,6 +429,7 @@ impl Spawner {
         self.spawn_blocking_inner(f)
     }
 
+    #[track_caller]
     fn spawn_blocking_inner<T, F>(&self, f: F) -> JoinHandle<T>
     where
         T: Send + 'static,
