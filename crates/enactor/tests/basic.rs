@@ -16,6 +16,8 @@ use enactor::{
 use performables::sync::channel;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
+use crate::support::within_turns;
+
 struct Reset {
     ack: channel::OneshotSender<()>,
 }
@@ -231,7 +233,7 @@ async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
     let (printed_tx, printed) = channel::oneshot();
     let spawned = ActorSystem::new(&cx).builder().spawn(PrintContext { printed: Some(printed_tx) });
     let id = spawned.id();
-    let ctx = printed.await.unwrap();
+    let ctx = within_turns(printed).await.unwrap();
 
     assert_eq!(format!("{:?}", spawned.actor()), format!("ActorRef {{ id: {id:?}, .. }}"));
     assert_eq!(

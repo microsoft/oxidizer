@@ -12,6 +12,8 @@ use enactor::{Actor, ActorEvent, ActorExit, ActorRef, ActorSystem, Context, Repl
 use performables::sync::channel;
 use thread_aware::{Unaware, unaware};
 
+use crate::support::within_turns;
+
 /// The source and the destination worker of each relocation of a [`Probe`].
 type Relocations = Vec<(Option<ThreadId>, ThreadId)>;
 
@@ -185,7 +187,13 @@ async fn supervisor_on_the_spawning_worker_gets_started_then_ended_from_a_reloca
     child.stop().await.unwrap();
 
     assert_eq!(child.exit().await, ActorExit::Stopped);
+    // `Started` was queued before the child handled anything, and `Ended`
+    // comes from a task on this worker once the child ended. So both arrive
+    // through work on this worker, and a missing event fails the test.
     let here = cx.thread().id();
-    assert_eq!(events.recv_async().await.unwrap(), (ActorEvent::Started, here));
-    assert_eq!(events.recv_async().await.unwrap(), (ActorEvent::Ended(ActorExit::Stopped), here));
+    assert_eq!(within_turns(events.recv_async()).await.unwrap(), (ActorEvent::Started, here));
+    assert_eq!(
+        within_turns(events.recv_async()).await.unwrap(),
+        (ActorEvent::Ended(ActorExit::Stopped), here)
+    );
 }

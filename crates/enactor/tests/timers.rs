@@ -10,7 +10,7 @@ use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Reply, TimerHand
 use performables::sync::channel;
 use tick::ClockControl;
 
-use crate::support::within_turns;
+use crate::support::{within_turns, yield_now};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Event {
@@ -221,6 +221,24 @@ async fn timer_started_before_a_mailbox_message_starts_at_that_receive(cx: TaskC
     release_tx.send(()).unwrap();
 
     assert_eq!(within_turns(events.recv_async()).await.unwrap(), Event::Tick(2));
+}
+
+#[arty::test]
+async fn timer_due_before_the_first_message_comes_before_a_waiting_mailbox_message(cx: TaskContext, control: ClockControl) {
+    let (events_tx, events) = channel::unbounded();
+    let actor = ActorSystem::new(&cx).spawn(TurnActor { events: events_tx });
+    // The actor runs `on_start` and waits for its first message, so the delay of its timer has started.
+    yield_now().await;
+
+    // The timer is due, and a mailbox message waits, before the actor got any message.
+    control.advance(Duration::from_secs(1));
+    let (release_tx, release) = channel::oneshot::<()>();
+    actor.tell(Turn::Hold(100, release)).await.unwrap();
+    let first = within_turns(events.recv_async()).await.unwrap();
+    let second = within_turns(events.recv_async()).await.unwrap();
+    release_tx.send(()).unwrap();
+
+    assert_eq!((first, second), (Event::Tick(1), Event::Mailbox(100)));
 }
 
 #[arty::test]

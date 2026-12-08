@@ -262,7 +262,7 @@ async fn started_waits_for_space_in_the_supervisor_mailbox(cx: TaskContext) {
 
     // The child ran `on_start` on this worker, then waited to send `Started`
     // before the test could run again.
-    started.await.unwrap();
+    within_turns(started).await.unwrap();
     assert_eq!(handled.try_recv().ok(), None);
 
     open_tx.send(()).unwrap();
