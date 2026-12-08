@@ -35,6 +35,10 @@ pub(in crate::commands::monitor) fn draw_event_stack(
     let frames = event.stack(view.stack_filter);
     let mut lines = vec![
         Line::from(format!("{:?} | {}", event.kind, event.detail)),
+        Line::from(format!(
+            "Location: {}",
+            super::super::formatting::format_location(event.location.as_deref())
+        )),
         Line::from(event.identity_note),
         Line::from(mode),
     ];

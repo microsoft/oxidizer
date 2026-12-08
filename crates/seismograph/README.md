@@ -28,6 +28,11 @@ The file stores available function names and source locations for offline use.
 This does not require an allocator or runtime source. Missing debug information
 remains unknown, and events recorded without backtraces cannot gain them later.
 
+Producers can attach a source location to an event through
+[`recorder::event::Record::location`][__link0]. Location attachment does not require
+backtraces or a separate policy flag. Events store attached locations during
+recording and encode each unique location once in a snapshot.
+
 ## Usage
 
 Enable the event categories you need, run your workload, then capture a
@@ -49,7 +54,7 @@ let snapshot = seismograph::snapshot(Default::default())?;
 ```
 
 Inspect saved snapshots with `seismograph view` from the
-[Seismograph CLI][__link0].
+[Seismograph CLI][__link1].
 
 ## Live monitoring
 
@@ -93,4 +98,6 @@ for general events:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph">source code</a>.
 </sub>
 
- [__link0]: https://crates.io/crates/seismograph_cli
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbagt9KRaMR_cbz-x-KjdMBckbpw3OluOi7sAbLHmYKMp6h9FhZIGCa3NlaXNtb2dyYXBoZTAuNi4w
+ [__link0]: https://docs.rs/seismograph/0.6.0/seismograph/?search=recorder::event::Record::location
+ [__link1]: https://crates.io/crates/seismograph_cli

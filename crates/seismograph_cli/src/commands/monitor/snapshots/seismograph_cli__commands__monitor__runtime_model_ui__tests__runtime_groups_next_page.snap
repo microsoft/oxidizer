@@ -5,9 +5,9 @@ expression: buffer_text(&terminal)
 180x8
 ┌ Async Task Types · #1 · 26-30 of 30 · 30 spawned ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │Location                                     Future B    Total     Live     Polls▼    Avg delay    Max delay     Avg poll     Max poll                                            │
-│#126                                                -        1        1          1          1ns          1ns          1ns          1ns                                            │
-│#127                                                -        1        1          1          1ns          1ns          1ns          1ns                                            │
-│#128                                                -        1        1          1          1ns          1ns          1ns          1ns                                            │
-│#129                                                -        1        1          1          1ns          1ns          1ns          1ns                                            │
-│#130                                                -        1        1          1          1ns          1ns          1ns          1ns                                            │
+│src/task_126.rs:126:1                               -        1        1          1          1ns          1ns          1ns          1ns                                            │
+│src/task_127.rs:127:1                               -        1        1          1          1ns          1ns          1ns          1ns                                            │
+│src/task_128.rs:128:1                               -        1        1          1          1ns          1ns          1ns          1ns                                            │
+│src/task_129.rs:129:1                               -        1        1          1          1ns          1ns          1ns          1ns                                            │
+│src/task_130.rs:130:1                               -        1        1          1          1ns          1ns          1ns          1ns                                            │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

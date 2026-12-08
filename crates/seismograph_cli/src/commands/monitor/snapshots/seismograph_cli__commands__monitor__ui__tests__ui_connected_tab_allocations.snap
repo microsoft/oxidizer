@@ -8,7 +8,7 @@ expression: buffer_text(&terminal)
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Hotspots · 1-2 of 2 · source 10 accepted / 1 overwritten ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ Allocations▼    Allocated      Average      Maximum     Unmatched  Unmatched B Location                                                                                          │
-│            1          0 B          0 B          0 B             0          0 B Backtraces disabled                                                                               │
+│            1          0 B          0 B          0 B             0          0 B not captured                                                                                      │
 │            1          0 B          0 B          0 B             0          0 B app::allocate (app.rs:10)                                                                         │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
@@ -38,9 +38,9 @@ expression: buffer_text(&terminal)
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 └ Unmatched retained allocations are not proven live allocations or leaks, even with zero overwrites ──────────────────────────────────────────────────────────────────────────────┘
-┌ Stack Trace · application frames · Backtraces disabled ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+┌ Stack Trace · application frames · not captured ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Location: not captured                                                                                                                                                            │
 │Backtraces were not captured for this hotspot.                                                                                                                                    │
-│                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │

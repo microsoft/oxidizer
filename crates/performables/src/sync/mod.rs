@@ -162,11 +162,13 @@ mod sealed {
         fn notify_state(state: &<Self as Mode>::NotifyState) -> &notify::State
         where
             Self: Mode;
+        #[track_caller]
         fn mutex_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<mutex::MutexGuard<'_, T, Self>, Error<mutex::MutexGuard<'_, T, Self>>>
         where
             Self: Mode;
+        #[track_caller]
         fn mutex_try_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<Option<mutex::MutexGuard<'_, T, Self>>, Error<mutex::MutexGuard<'_, T, Self>>>
@@ -175,6 +177,7 @@ mod sealed {
         fn mutex_is_poisoned<T: ?Sized>(mutex: &mutex::Mutex<T, Self>) -> bool
         where
             Self: Mode;
+        #[track_caller]
         fn mutex_clear_poison<T: ?Sized>(mutex: &mutex::Mutex<T, Self>)
         where
             Self: Mode;
@@ -182,21 +185,25 @@ mod sealed {
         where
             Self: Mode;
 
+        #[track_caller]
         fn rwlock_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockReadGuard<'_, T, Self>, Error<lock::RwLockReadGuard<'_, T, Self>>>
         where
             Self: Mode;
+        #[track_caller]
         fn rwlock_try_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockReadGuard<'_, T, Self>>, Error<lock::RwLockReadGuard<'_, T, Self>>>
         where
             Self: Mode;
+        #[track_caller]
         fn rwlock_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockWriteGuard<'_, T, Self>, Error<lock::RwLockWriteGuard<'_, T, Self>>>
         where
             Self: Mode;
+        #[track_caller]
         fn rwlock_try_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockWriteGuard<'_, T, Self>>, Error<lock::RwLockWriteGuard<'_, T, Self>>>
@@ -205,6 +212,7 @@ mod sealed {
         fn rwlock_is_poisoned<T: ?Sized>(lock: &lock::RwLock<T, Self>) -> bool
         where
             Self: Mode;
+        #[track_caller]
         fn rwlock_clear_poison<T: ?Sized>(lock: &lock::RwLock<T, Self>)
         where
             Self: Mode;
@@ -224,12 +232,14 @@ mod sealed {
         fn notify_state(state: &<Self as Mode>::NotifyState) -> &notify::State {
             state
         }
+        #[track_caller]
         fn mutex_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<mutex::MutexGuard<'_, T, Self>, Error<mutex::MutexGuard<'_, T, Self>>> {
             mutex.lock_result_native()
         }
 
+        #[track_caller]
         fn mutex_try_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<Option<mutex::MutexGuard<'_, T, Self>>, Error<mutex::MutexGuard<'_, T, Self>>> {
@@ -240,6 +250,7 @@ mod sealed {
             mutex.is_poisoned_native()
         }
 
+        #[track_caller]
         fn mutex_clear_poison<T: ?Sized>(mutex: &mutex::Mutex<T, Self>) {
             mutex.clear_poison_native();
         }
@@ -248,24 +259,28 @@ mod sealed {
             guard.release_native();
         }
 
+        #[track_caller]
         fn rwlock_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockReadGuard<'_, T, Self>, Error<lock::RwLockReadGuard<'_, T, Self>>> {
             lock.read_result_native()
         }
 
+        #[track_caller]
         fn rwlock_try_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockReadGuard<'_, T, Self>>, Error<lock::RwLockReadGuard<'_, T, Self>>> {
             lock.try_read_result_native()
         }
 
+        #[track_caller]
         fn rwlock_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockWriteGuard<'_, T, Self>, Error<lock::RwLockWriteGuard<'_, T, Self>>> {
             lock.write_result_native()
         }
 
+        #[track_caller]
         fn rwlock_try_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockWriteGuard<'_, T, Self>>, Error<lock::RwLockWriteGuard<'_, T, Self>>> {
@@ -276,6 +291,7 @@ mod sealed {
             lock.is_poisoned_native()
         }
 
+        #[track_caller]
         fn rwlock_clear_poison<T: ?Sized>(lock: &lock::RwLock<T, Self>) {
             lock.clear_poison_native();
         }
@@ -301,12 +317,14 @@ mod sealed {
         fn notify_state(state: &<Self as Mode>::NotifyState) -> &notify::State {
             state
         }
+        #[track_caller]
         fn mutex_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<mutex::MutexGuard<'_, T, Self>, Error<mutex::MutexGuard<'_, T, Self>>> {
             mutex.lock_result_inner()
         }
 
+        #[track_caller]
         fn mutex_try_lock<T: ?Sized>(
             mutex: &mutex::Mutex<T, Self>,
         ) -> Result<Option<mutex::MutexGuard<'_, T, Self>>, Error<mutex::MutexGuard<'_, T, Self>>> {
@@ -317,6 +335,7 @@ mod sealed {
             mutex.is_poisoned_inner()
         }
 
+        #[track_caller]
         fn mutex_clear_poison<T: ?Sized>(mutex: &mutex::Mutex<T, Self>) {
             mutex.clear_poison_inner();
         }
@@ -325,24 +344,28 @@ mod sealed {
             guard.release_inner();
         }
 
+        #[track_caller]
         fn rwlock_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockReadGuard<'_, T, Self>, Error<lock::RwLockReadGuard<'_, T, Self>>> {
             lock.read_result_inner()
         }
 
+        #[track_caller]
         fn rwlock_try_read<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockReadGuard<'_, T, Self>>, Error<lock::RwLockReadGuard<'_, T, Self>>> {
             lock.try_read_result_inner()
         }
 
+        #[track_caller]
         fn rwlock_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<lock::RwLockWriteGuard<'_, T, Self>, Error<lock::RwLockWriteGuard<'_, T, Self>>> {
             lock.write_result_inner()
         }
 
+        #[track_caller]
         fn rwlock_try_write<T: ?Sized>(
             lock: &lock::RwLock<T, Self>,
         ) -> Result<Option<lock::RwLockWriteGuard<'_, T, Self>>, Error<lock::RwLockWriteGuard<'_, T, Self>>> {
@@ -353,6 +376,7 @@ mod sealed {
             lock.is_poisoned_inner()
         }
 
+        #[track_caller]
         fn rwlock_clear_poison<T: ?Sized>(lock: &lock::RwLock<T, Self>) {
             lock.clear_poison_inner();
         }

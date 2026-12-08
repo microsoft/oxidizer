@@ -7,11 +7,12 @@
 
 mod snapshots;
 
+use seismograph::Location;
 use seismograph::recorder::Policies;
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
 use seismograph_model::Model;
@@ -1311,38 +1312,26 @@ fn runtime_event(
     values: [u64; 2],
 ) -> Event {
     let [value_0, value_1] = values;
-    Event::new(
+    let event = Event::new(
         ThreadId::new(worker.unwrap_or(1)),
         EventSequence::new(sequence),
         kind,
-        EventPayload::Runtime({
-            let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
-            value.type_id = TypeDescriptorId::from_raw(descriptor);
-            value.subject_id = task;
-            value.related_id = 0;
-            value.value_0 = value_0;
-            value.value_1 = value_1;
-            value
-        }),
+        RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+            .subject_id(task)
+            .value_0(value_0)
+            .value_1(value_1),
     )
     .timestamp(EventTimestamp::from_ticks(timestamp))
-    .call_stack(vec![Address::new(100)])
+    .call_stack(vec![Address::new(100)]);
+    if descriptor != 0 {
+        event.location(Location::new(format!("src/task{descriptor}.rs"), 7, 3))
+    } else {
+        event
+    }
 }
 
-fn runtime_source(descriptors: &[u64]) -> SourceSnapshot {
-    let mut data = b"SEISRUNT".to_vec();
-    data.extend(1_u16.to_le_bytes());
-    data.extend(seismograph_runtime::snapshot::source::SCHEMA_VERSION.to_le_bytes());
-    data.extend(0_u32.to_le_bytes());
-    data.extend(u32::try_from(descriptors.len()).unwrap().to_le_bytes());
-    for &descriptor in descriptors {
-        let file = format!("src/task{descriptor}.rs");
-        data.extend(TypeDescriptorId::from_raw(descriptor).unwrap().get().to_le_bytes());
-        data.extend(u32::try_from(file.len()).unwrap().to_le_bytes());
-        data.extend(7_u32.to_le_bytes());
-        data.extend(3_u32.to_le_bytes());
-        data.extend(file.as_bytes());
-    }
+fn runtime_source(_descriptors: &[u64]) -> SourceSnapshot {
+    let data = seismograph_runtime::snapshot::encode(&seismograph_runtime::snapshot::Snapshot::new()).unwrap();
     SourceSnapshot::new(
         seismograph_runtime::snapshot::source::ID,
         "runtime",
@@ -1667,6 +1656,289 @@ fn slow_poll_classification_is_strict_at_the_duration_boundary() {
             .iter()
             .any(|finding| finding.kind == FindingKind::SlowTaskPoll)
     );
+}
+
+#[test]
+fn recorded_locations_attribute_contention_and_allocation_findings_without_backtraces() {
+    let quieter_site = Location::new("src/alpha.rs", 1, 1);
+    let lock_site = Location::new("src/worker.rs", 42, 9);
+    let alloc_site = Location::new("src/buffer.rs", 18, 5);
+    let contention_count = Config::default().contention_events;
+    let mut events = vec![
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(1),
+            EventKind::MutexContention,
+            ObjectId::new(7),
+        )
+        .timestamp(EventTimestamp::from_ticks(1))
+        .location(quieter_site),
+    ];
+    events.extend((2..=contention_count + 1).map(|sequence| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(sequence),
+            EventKind::MutexContention,
+            ObjectId::new(7),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
+        .location(lock_site.clone())
+    }));
+    let alloc_seq = contention_count + 2;
+    events.push(
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(alloc_seq),
+            EventKind::Allocation,
+            Allocation::new(
+                AllocationId::new(1),
+                EventThreadId::new(1),
+                HeapId::new(1),
+                HeapKind::General,
+                Address::new(0x1000),
+            )
+            .size(8 * 1024 * 1024)
+            .alignment(8),
+        )
+        .timestamp(EventTimestamp::from_ticks(alloc_seq))
+        .location(alloc_site.clone()),
+    );
+    let model = Model::from_snapshot(
+        DecodedSnapshot::new().events(
+            Events::new()
+                .clock(seismograph::recorder::event::EventClock::CURRENT)
+                .total_events(u64::try_from(events.len()).unwrap())
+                .events(events),
+        ),
+    )
+    .unwrap();
+
+    let mutex_hotspots = model
+        .primitives()
+        .family(seismograph_model::operations::Family::Mutex)
+        .unwrap()
+        .operations()[0]
+        .hotspots();
+    assert_eq!(mutex_hotspots.len(), 2);
+    assert!(
+        mutex_hotspots
+            .iter()
+            .any(|hotspot| hotspot.call_site().location() == Some(&lock_site))
+    );
+    assert_eq!(
+        model.allocations().records().next().unwrap().call_site().location(),
+        Some(&alloc_site)
+    );
+    assert_eq!(model.allocations().hotspots()[0].call_site().location(), Some(&alloc_site));
+    assert_eq!(
+        model.capture().events().iter().nth(1).unwrap().call_site().location(),
+        Some(&lock_site)
+    );
+
+    let report = Analyzer::default().analyze(&model);
+    let contention = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::Contention)
+        .unwrap();
+    assert_eq!(contention.location, "src/worker.rs:42:9");
+    assert_eq!(contention.source, None);
+    assert!(
+        contention
+            .evidence
+            .contains(&format!("busiest recorded location: {contention_count}"))
+    );
+
+    let allocation = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::Allocation)
+        .unwrap();
+    assert_eq!(allocation.location, "src/buffer.rs:18:5");
+}
+
+#[test]
+fn unified_call_site_prefers_stack_merges_location_and_keeps_contention_source_paired() {
+    let lock_site = Location::new("src/lock.rs", 21, 5);
+    let alloc_site = Location::new("src/alloc.rs", 34, 9);
+    let contention = |thread, seq, ticks| {
+        Event::new(
+            ThreadId::new(thread),
+            EventSequence::new(seq),
+            EventKind::MutexContention,
+            ObjectId::new(9),
+        )
+        .timestamp(EventTimestamp::from_ticks(ticks))
+        .call_stack(vec![Address::new(0x10)])
+    };
+    let alloc = |id, seq, addr| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(seq),
+            EventKind::Allocation,
+            Allocation::new(
+                AllocationId::new(id),
+                EventThreadId::new(1),
+                HeapId::new(1),
+                HeapKind::General,
+                Address::new(addr),
+            )
+            .size(64)
+            .alignment(8),
+        )
+        .timestamp(EventTimestamp::from_ticks(seq))
+        .call_stack(vec![Address::new(0x20)])
+    };
+    let model = Model::from_snapshot(DecodedSnapshot::new().events(Events::new().events(vec![
+        contention(1, 1, 1),
+        contention(1, 2, 2).location(lock_site.clone()),
+        contention(2, 1, 3),
+        alloc(1, 3, 0x1000),
+        alloc(2, 4, 0x2000).location(alloc_site.clone()),
+    ])))
+    .unwrap();
+
+    let primitive_hotspots = model
+        .primitives()
+        .family(seismograph_model::operations::Family::Mutex)
+        .unwrap()
+        .operations()[0]
+        .hotspots();
+    assert_eq!(primitive_hotspots.len(), 1);
+    assert_eq!(primitive_hotspots[0].events(), 3);
+    assert_eq!(primitive_hotspots[0].call_site().kind(), seismograph_model::CallSiteKind::Stack);
+    assert_eq!(primitive_hotspots[0].call_site().location(), Some(&lock_site));
+
+    let alloc_hotspots = model.allocations().hotspots();
+    assert_eq!(alloc_hotspots.len(), 1);
+    assert_eq!(alloc_hotspots[0].allocations(), 2);
+    assert_eq!(alloc_hotspots[0].call_site().location(), Some(&alloc_site));
+
+    let thread_stacks = model
+        .threads()
+        .get(ThreadId::new(1))
+        .unwrap()
+        .operations()
+        .iter()
+        .find(|operation| operation.operation() == seismograph_model::operations::Operation::MutexContention)
+        .unwrap()
+        .participants()
+        .iter()
+        .find(|participant| participant.thread_id() == ThreadId::new(2))
+        .unwrap()
+        .objects()[0]
+        .own_stacks();
+    assert_eq!(thread_stacks.len(), 1);
+    assert_eq!(thread_stacks[0].events(), 2);
+    assert_eq!(thread_stacks[0].call_site().location(), Some(&lock_site));
+
+    let report = Analyzer::new(Config {
+        contention_events: 1,
+        ..Config::default()
+    })
+    .analyze(&model);
+    let contention_finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::Contention)
+        .unwrap();
+    assert_eq!(contention_finding.location, "src/lock.rs:21:5");
+    assert_eq!(
+        contention_finding.source,
+        primitive_hotspots[0].call_site().stack_id().map(FindingSource::Stack)
+    );
+}
+
+#[test]
+fn io_cache_and_runtime_expose_unified_call_site() {
+    let io_site = Location::new("src/io.rs", 12, 3);
+    let cache_site = Location::new("src/cache.rs", 44, 7);
+    let task_site = Location::new("src/task.rs", 8, 1);
+    let model = Model::from_snapshot(
+        DecodedSnapshot::new().events(
+            Events::new()
+                .recording(Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled()))
+                .events(vec![
+                    io_event(EventKind::IoReadFinished, 1, IoOutcome::Success).location(io_site.clone()),
+                    Event::new(ThreadId::new(1), EventSequence::new(6), EventKind::CacheHit, ObjectId::new(3))
+                        .timestamp(EventTimestamp::from_ticks(6))
+                        .location(cache_site.clone()),
+                    Event::new(
+                        ThreadId::new(1),
+                        EventSequence::new(7),
+                        EventKind::TaskSpawned,
+                        RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(5),
+                    )
+                    .timestamp(EventTimestamp::from_ticks(7))
+                    .call_stack(vec![Address::new(0x30)])
+                    .location(task_site.clone()),
+                ]),
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        model
+            .io()
+            .operation(IoOperationId::from_raw(1).unwrap())
+            .unwrap()
+            .call_site()
+            .location(),
+        Some(&io_site)
+    );
+    let cache_op = &model.cache().tiers()[0].operations()[0];
+    assert_eq!(cache_op.call_site().location(), Some(&cache_site));
+    let runtime_task = model.runtime().runtimes()[0].tasks().next().unwrap();
+    assert_eq!(runtime_task.call_site().kind(), seismograph_model::CallSiteKind::Stack);
+    assert_eq!(runtime_task.call_site().location(), Some(&task_site));
+}
+
+#[test]
+fn runtime_findings_fall_back_to_runtime_and_task_id_without_recorded_location() {
+    let mut events = vec![runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0])];
+    let mut sequence = 2;
+    let mut timestamp = 1;
+    for _ in 0..3 {
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskPollStarted,
+            Some(1),
+            10,
+            0,
+            [0, 0],
+        ));
+        sequence += 1;
+        timestamp += 15_000_000;
+        events.push(runtime_event(
+            sequence,
+            timestamp,
+            EventKind::TaskPollFinished,
+            Some(1),
+            10,
+            0,
+            [15_000_000, 0],
+        ));
+        sequence += 1;
+        timestamp += 1;
+    }
+    let model = Model::from_snapshot(
+        DecodedSnapshot::new()
+            .events(
+                Events::new()
+                    .recording(Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled()))
+                    .events(events),
+            )
+            .sources(vec![runtime_source(&[])]),
+    )
+    .unwrap();
+    let report = Analyzer::default().analyze(&model);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == FindingKind::LongAsyncPoll)
+        .unwrap();
+    assert_eq!(finding.location, "runtime #1 task #10");
 }
 
 #[test]

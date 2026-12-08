@@ -2894,7 +2894,7 @@ mod tests {
                 .allocations()
                 .hotspots()
                 .iter()
-                .position(|hotspot| hotspot.stack_id().is_none())
+                .position(|hotspot| hotspot.call_site().stack_id().is_none())
                 .unwrap()
         };
         assert!(render(&app).contains("Backtraces were not captured"));

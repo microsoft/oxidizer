@@ -1199,7 +1199,7 @@ mod tests {
     #[test]
     fn stopped_runtime_recording_retains_session_policies_and_events() {
         use crate::recorder::event::{BacktraceCapture, EventClass, EventKind, EventTimestamp, Record};
-        use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
+        use crate::recorder::runtime::{RuntimeEvent, RuntimeId};
 
         let _test = crate::recorder::TEST_LOCK.lock().unwrap();
         let mut default_configuration = RecordingConfiguration::default();
@@ -1218,14 +1218,7 @@ mod tests {
             Some(Record::runtime(
                 EventTimestamp::now(),
                 EventKind::TaskPollStarted,
-                RuntimeEvent {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    type_id: TypeDescriptorId::from_raw(1),
-                    subject_id: 1,
-                    related_id: 0,
-                    value_0: 0,
-                    value_1: 0,
-                },
+                RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(1),
                 BacktraceCapture::Never,
             ))
         });
@@ -2032,11 +2025,9 @@ mod tests {
 
     #[test]
     fn conversion_helpers_preserve_policies_and_errors() {
-        let policy = crate::recorder::Policy {
-            enabled: true,
-            capture_backtraces: true,
-            event_sampling: crate::recorder::EventSampling::one_in(7).unwrap(),
-        };
+        let policy = crate::recorder::Policy::enabled()
+            .capture_backtraces(true)
+            .event_sampling(crate::recorder::EventSampling::one_in(7).unwrap());
         let configuration = protocol_recording_configuration(policy, policy, policy, policy, policy, policy, usize::MAX);
         assert_eq!(configuration.event_capacity_per_thread, u32::MAX);
         assert_eq!(configuration.allocations.sampling_one_in, 7);

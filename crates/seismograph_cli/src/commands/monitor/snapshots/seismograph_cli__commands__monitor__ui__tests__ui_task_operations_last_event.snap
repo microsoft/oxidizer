@@ -7,10 +7,10 @@ expression: render(&app)
 │  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Task Details · #1 ─────────────────────────────────────────────────────────────────────┐┌ Stack Trace ───────────────────────────────────────────────────────────────────────────┐
-│Spawn hierarchy                                                                         ││Backtrace unavailable for this task.                                                    │
-│  0  #1  location not retained  [selected]                                              ││                                                                                        │
-│                                                                                        ││                                                                                        │
-│                                                                                        ││                                                                                        │
+│Location                                                                                ││Backtrace unavailable for this task.                                                    │
+│  not captured                                                                          ││                                                                                        │
+│Spawn hierarchy                                                                         ││                                                                                        │
+│  0  #1  not captured  [selected]                                                       ││                                                                                        │
 │                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │
@@ -35,11 +35,11 @@ expression: render(&app)
 └────────────────────────────────────────┘└ n=2 · min 10ns · mean 35ns · max 60ns ────────────────────────────┘└ n=0 · min - · mean - · max - ─────────────────────────────────────┘
 Task #1 | poll 1 | capture: 0 unassigned, 0 ambiguous | Shift+Up/Down: scroll stack | F1: details
 ┌ Poll operations · 26-26 of 26 ─────────────────────────────────────────────────────────┐┌ Event stack ───────────────────────────────────────────────────────────────────────────┐
-│Operation                  Since previous             Object                            ││ArcDeref | address observation (lifetime not recorded)                                  │
-│Arc deref                             1ns               0x44                            ││Arc address observations split at retained create/drop boundaries; missing lifetimes can│
+│Operation                 Since previous             Object Location                    ││ArcDeref | address observation (lifetime not recorded)                                  │
+│Arc deref                            1ns               0x44 not captured                ││Location: not captured                                                                  │
+│                                                                                        ││Arc address observations split at retained create/drop boundaries; missing lifetimes can│
 │                                                                                        ││Application stack; task boundary unknown (untrimmed)                                    │
 │                                                                                        ││  0  0x44                                                                               │
-│                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │
 │                                                                                        ││                                                                                        │

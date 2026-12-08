@@ -33,7 +33,7 @@ use crate::recorder::{self, SuppressionGuard};
 use crate::system::SystemSlice;
 
 const MAGIC: [u8; 8] = *b"SEISMOG\0";
-const FORMAT_VERSION: u16 = 13;
+const FORMAT_VERSION: u16 = 14;
 const HEADER_LEN: usize = 12;
 const MAX_DECOMPRESSION_RATIO: usize = 1_024;
 

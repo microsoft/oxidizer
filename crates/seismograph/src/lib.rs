@@ -19,6 +19,11 @@
 //! This does not require an allocator or runtime source. Missing debug information
 //! remains unknown, and events recorded without backtraces cannot gain them later.
 //!
+//! Producers can attach a source location to an event through
+//! [`recorder::event::Record::location`]. Location attachment does not require
+//! backtraces or a separate policy flag. Events store attached locations during
+//! recording and encode each unique location once in a snapshot.
+//!
 //! # Usage
 //!
 //! Enable the event categories you need, run your workload, then capture a
@@ -83,6 +88,9 @@
 
 use std::fmt;
 use std::path::PathBuf;
+
+mod location;
+pub use location::Location;
 
 /// OS-authorized local monitor server.
 #[cfg(any(test, feature = "monitor"))]
@@ -221,6 +229,8 @@ pub fn recorder(configuration: recorder::Configuration) {
 /// `build` runs only when `class` is enabled and this thread is not suppressed.
 /// Return `None` from `build` to skip the event. The recorder applies sampling
 /// and captures a backtrace according to the category and event policies.
+/// Any source location attached through [`recorder::event::Record::location`]
+/// is kept on the recorded event.
 /// Events from a different category or a concurrent configuration change are dropped.
 ///
 /// # Panics
