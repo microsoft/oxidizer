@@ -51,11 +51,9 @@ impl OwnedLocationArc {
 
 impl Drop for OwnedLocationArc {
     fn drop(&mut self) {
-        // #[gamma::skip(stmt.delete_call, call.replace_with_default, call_result.default, reason = "Dropping the owned Arc under recorder suppression prevents allocator telemetry reentrancy when a global allocator is instrumented.")]
-        if let Some(owned) = self.0.take() {
-            let _suppression = crate::recorder::SuppressionGuard::enter();
-            drop(owned);
-        }
+        let _suppression = crate::recorder::SuppressionGuard::enter();
+        // Dropped in reverse declaration order so the Arc frees while suppression is active.
+        let _owned = self.0.take();
     }
 }
 
@@ -69,9 +67,11 @@ impl Location {
     /// Creates an owned source location from file, line, and column coordinates.
     #[must_use]
     pub fn new(file: impl AsRef<str>, line: u32, column: u32) -> Self {
+        let file = file.as_ref();
+        let _suppression = crate::recorder::SuppressionGuard::enter();
         Self {
             inner: LocationKind::Owned(OwnedLocationArc::new(OwnedLocation {
-                file: Box::from(file.as_ref()),
+                file: Box::from(file),
                 line,
                 column,
             })),
