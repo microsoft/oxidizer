@@ -14,7 +14,7 @@ use seismograph_model::filter::{Filter, Match, RuntimeStackMode, StackProvenance
 use seismograph_model::operations::Operation;
 use seismograph_model::runtime::TaskKey;
 use seismograph_model::task_history::HistoryId;
-use seismograph_model::{EventCollection, EventId, EventRef, ObjectIdentity};
+use seismograph_model::{CallSite, EventCollection, EventId, EventRef, ObjectIdentity};
 
 use super::app::{RuntimeDetailMode, RuntimeViewState, TaskEventsViewState};
 use super::data::CapturedSnapshot;
@@ -39,7 +39,7 @@ struct OccurrenceRow {
     operation: Operation,
     object: u64,
     elapsed_ns: Option<u64>,
-    location: Option<String>,
+    call_site: CallSite,
 }
 
 fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentity, start: u64) -> Vec<OccurrenceRow> {
@@ -62,7 +62,7 @@ fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentit
                 Some((
                     event.timestamp().ticks(),
                     event.sequence(),
-                    event.location().map(ToString::to_string),
+                    event.call_site().clone(),
                     occurrence,
                     group.operation(),
                 ))
@@ -73,7 +73,7 @@ fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentit
     let mut previous = start;
     occurrences
         .into_iter()
-        .map(|(time, _, location, occurrence, operation)| {
+        .map(|(time, _, call_site, occurrence, operation)| {
             let elapsed_ns = time
                 .checked_sub(previous)
                 .filter(|_| capture.clock() == EventClock::ProcessMonotonic);
@@ -87,7 +87,7 @@ fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentit
                     ObjectIdentity::Address(id) => id.get(),
                 },
                 elapsed_ns,
-                location,
+                call_site,
             }
         })
         .collect()
@@ -198,7 +198,7 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
             alignment: Alignment::Left,
             // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "Every poll-operation column is deliberately nonsortable and sort is fixed at column 0, so column 3 never displays a sort indicator.")]
             sortable: false,
-            format: |row: &OccurrenceRow| format_location(row.location.as_deref()),
+            format: |row: &OccurrenceRow| format_location(row.call_site.location()),
             target: ListTarget::TaskOperations,
         },
     ];
@@ -230,7 +230,7 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
         },
         |row, index, width| {
             if index == 3 {
-                format_location_tail(&format_location(row.location.as_deref()), usize::from(width))
+                format_location_tail(&format_location(row.call_site.location()), usize::from(width))
             } else {
                 (columns[index].format)(row)
             }

@@ -17,7 +17,8 @@ impl Analysis for AllocationAnalysis {
             .hotspots()
             .iter()
             .filter_map(|hotspot| {
-                let stack_id = hotspot.stack_id();
+                let call_site = hotspot.call_site();
+                let stack_id = call_site.stack_id();
                 let large = hotspot.maximum_bytes() >= config.large_allocation_bytes;
                 let churn =
                     hotspot.allocations() >= config.high_allocation_count && hotspot.allocated_bytes() >= config.high_allocated_bytes;
@@ -25,7 +26,7 @@ impl Analysis for AllocationAnalysis {
                     return None;
                 }
                 let stack = stack_id.as_ref().and_then(|id| model.capture().stack(id));
-                let location = hotspot
+                let location = call_site
                     .location()
                     .map(ToString::to_string)
                     .or_else(|| stack.and_then(|stack| frames.application(stack, StackKind::Allocation)));

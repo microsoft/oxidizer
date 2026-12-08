@@ -14,7 +14,7 @@ use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
 use crate::operations::Operation;
-use crate::{EventId, StackId};
+use crate::{CallSite, EventId, StackId};
 
 type CorrelationKey = (AllocationId, Address);
 
@@ -115,8 +115,7 @@ pub struct Record {
     final_size: u64,
     allocation_recorded: bool,
     deallocated: bool,
-    stack_id: Option<StackId>,
-    location: Option<Location>,
+    call_site: CallSite,
     heap_id: HeapId,
     heap_kind: HeapKind,
     freed_after_heap_release: bool,
@@ -133,10 +132,9 @@ pub struct Lifetime {
     records: Box<[Arc<Record>]>,
 }
 
-/// Allocation-origin records grouped by one exact raw stack and source location.
+/// Allocation-origin records grouped by call-site identity.
 pub struct Hotspot {
-    stack_id: Option<StackId>,
-    location: Option<Location>,
+    call_site: CallSite,
     allocations: u64,
     allocated_bytes: u64,
     maximum_bytes: u64,
@@ -179,8 +177,7 @@ struct ProjectedRecord {
     size: u64,
     alignment: u64,
     previous_size: Option<u64>,
-    stack_id: Option<StackId>,
-    location: Option<Location>,
+    call_site: CallSite,
     heap_id: HeapId,
     heap_kind: HeapKind,
     freed_after_heap_release: bool,
@@ -287,8 +284,7 @@ impl Builder {
                 size: input.allocation.size,
                 alignment: input.allocation.alignment,
                 previous_size: input.resize.map(|resize| resize.old_size),
-                stack_id: event.stack.clone(),
-                location: event.location.clone(),
+                call_site: event.call_site.clone(),
                 heap_id: input.allocation.heap_id,
                 heap_kind: input.allocation.heap_kind,
                 freed_after_heap_release: input.allocation.freed_after_heap_release,
@@ -460,19 +456,17 @@ fn summary(records: &[Arc<Record>], lifetimes: &[Lifetime]) -> Summary {
 }
 
 fn hotspots(records: &[Arc<Record>]) -> Box<[Hotspot]> {
-    let mut groups = BTreeMap::<(Option<StackId>, Option<Location>), Hotspot>::new();
+    let mut groups = BTreeMap::<CallSite, Hotspot>::new();
     for record in records.iter().filter(|record| record.operation == Operation::Allocation) {
-        let group = groups
-            .entry((record.stack_id.clone(), record.location.clone()))
-            .or_insert_with(|| Hotspot {
-                stack_id: record.stack_id.clone(),
-                location: record.location.clone(),
-                allocations: 0,
-                allocated_bytes: 0,
-                maximum_bytes: 0,
-                live_allocations: 0,
-                live_bytes: 0,
-            });
+        let group = groups.entry(record.call_site.clone()).or_insert_with(|| Hotspot {
+            call_site: record.call_site.clone(),
+            allocations: 0,
+            allocated_bytes: 0,
+            maximum_bytes: 0,
+            live_allocations: 0,
+            live_bytes: 0,
+        });
+        group.call_site.merge_location(record.call_site.location());
         group.allocations = group.allocations.saturating_add(1);
         group.allocated_bytes = group.allocated_bytes.saturating_add(record.size);
         group.maximum_bytes = group.maximum_bytes.max(record.size);
@@ -550,8 +544,7 @@ impl Model {
                 final_size: lifetime.resized_size.unwrap_or(lifetime.origin_size),
                 allocation_recorded: lifetime.allocation_recorded,
                 deallocated: lifetime.deallocated,
-                stack_id: projected.stack_id,
-                location: projected.location,
+                call_site: projected.call_site,
                 heap_id: projected.heap_id,
                 heap_kind: projected.heap_kind,
                 freed_after_heap_release: projected.freed_after_heap_release,
@@ -727,16 +720,22 @@ impl Record {
         self.deallocated
     }
 
+    /// Returns the unified call-site identity for this record.
+    #[must_use]
+    pub const fn call_site(&self) -> &CallSite {
+        &self.call_site
+    }
+
     /// Returns the exact raw stack identity, when present.
     #[must_use]
     pub fn stack_id(&self) -> Option<StackId> {
-        self.stack_id.clone()
+        self.call_site.stack_id()
     }
 
     /// Returns the recorded source location, when captured.
     #[must_use]
     pub fn location(&self) -> Option<&Location> {
-        self.location.as_ref()
+        self.call_site.location()
     }
 
     /// Returns the allocator heap identity.
@@ -803,16 +802,22 @@ impl Lifetime {
 }
 
 impl Hotspot {
+    /// Returns the unified call-site identity for this group.
+    #[must_use]
+    pub const fn call_site(&self) -> &CallSite {
+        &self.call_site
+    }
+
     /// Returns the exact raw stack identity, including the no-stack group.
     #[must_use]
     pub fn stack_id(&self) -> Option<StackId> {
-        self.stack_id.clone()
+        self.call_site.stack_id()
     }
 
     /// Returns the recorded source location for this group, when captured.
     #[must_use]
     pub fn location(&self) -> Option<&Location> {
-        self.location.as_ref()
+        self.call_site.location()
     }
 
     /// Returns allocation origins in this group.
@@ -895,7 +900,7 @@ impl std::fmt::Debug for Lifetime {
 impl std::fmt::Debug for Hotspot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Hotspot")
-            .field("stack_id", &self.stack_id)
+            .field("call_site", &self.call_site)
             .field("allocations", &self.allocations)
             .finish_non_exhaustive()
     }
@@ -918,7 +923,7 @@ mod tests {
 
     use super::{Lifetime, LifetimeBuilder, LifetimeId, Record, hotspots, owners, remove_keys, size_bucket};
     use crate::operations::Operation;
-    use crate::{EventId, StackId};
+    use crate::{CallSite, EventId, StackId};
 
     fn record(index: usize, operation: Operation, size: u64, final_size: u64, deallocated: bool) -> Arc<Record> {
         Arc::new(Record {
@@ -937,8 +942,7 @@ mod tests {
             final_size,
             allocation_recorded: operation == Operation::Allocation,
             deallocated,
-            stack_id: None,
-            location: None,
+            call_site: CallSite::unknown(),
             heap_id: HeapId::new(1),
             heap_kind: HeapKind::General,
             freed_after_heap_release: false,
@@ -976,7 +980,7 @@ mod tests {
         let first = record(0, Operation::Allocation, 8, 8, false);
         let second = record(1, Operation::Allocation, 16, 16, true);
         let mut zero = record(2, Operation::Allocation, 0, 0, false);
-        Arc::get_mut(&mut zero).unwrap().stack_id = Some(StackId::from_index(0).unwrap());
+        Arc::get_mut(&mut zero).unwrap().call_site = CallSite::from_stack(StackId::from_index(0).unwrap());
         let groups = hotspots(&[Arc::clone(&first), Arc::clone(&second), zero]);
         assert_eq!(groups.len(), 2);
         let populated = groups.iter().find(|group| group.stack_id().is_none()).unwrap();

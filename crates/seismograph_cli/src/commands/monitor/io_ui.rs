@@ -10,8 +10,8 @@ use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 use seismograph::recorder::io::{IoOutcome, IoResourceId};
-use seismograph_model::Label;
 use seismograph_model::io::Resource;
+use seismograph_model::{CallSite, Label};
 
 use super::app::{IoFocus, IoOperationSort, IoResourceSort, IoViewState};
 use super::data::CapturedSnapshot;
@@ -52,7 +52,7 @@ struct OperationRow {
     buffer_len: u64,
     buffer_spans: u32,
     resource_kind_label: &'static str,
-    location: Option<String>,
+    call_site: CallSite,
 }
 
 fn label(value: &impl Label) -> &'static str {
@@ -392,7 +392,7 @@ fn draw_operations(
                     buffer_len: operation.buffer_len(),
                     buffer_spans: operation.buffer_span_count(),
                     resource_kind_label: label(&operation.resource_kind()),
-                    location: operation.location().map(ToString::to_string),
+                    call_site: operation.call_site().clone(),
                 })
                 .collect()
         },
@@ -409,7 +409,7 @@ fn draw_operations(
                 format_count(u64::from(row.buffer_spans)),
                 row.resource_kind_label
             );
-            let location = format_location(row.location.as_deref());
+            let location = format_location(row.call_site.location());
             let available = usize::from(area.width.saturating_sub(4));
             let fixed_width = Line::from("Location: ").width() + Line::from(suffix.as_str()).width();
             let max_width = available.saturating_sub(fixed_width).max(1);
@@ -501,7 +501,7 @@ mod tests {
             buffer_len: id * 20,
             buffer_spans: u32::try_from(id).unwrap(),
             resource_kind_label: if id == 1 { "File" } else { "TcpStream" },
-            location: None,
+            call_site: CallSite::unknown(),
         }
     }
 

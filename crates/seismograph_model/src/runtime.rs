@@ -23,7 +23,7 @@ use seismograph_runtime::snapshot::{RuntimeState, Snapshot};
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::{CompactEvent, Storage};
-use crate::{EventCollection, EventId, EventSummary, StackId};
+use crate::{CallSite, EventCollection, EventId, EventSummary, StackId};
 
 pub(crate) fn task_key(kind: EventKind, payload: EventPayload) -> Option<TaskKey> {
     let EventPayload::Runtime(payload) = payload else {
@@ -468,13 +468,12 @@ pub struct TaskGroup {
 pub struct Task {
     key: TaskKey,
     parent: Option<TaskId>,
-    location: Option<Location>,
+    call_site: CallSite,
     body_size: Option<u64>,
     workers: Box<[ThreadId]>,
     state: TaskState,
     kind: TaskKind,
     spawn_event: Option<EventId>,
-    spawn_stack: Option<StackId>,
     summary: TaskSummary,
     queue_time: Option<QueueTime>,
     polls: Box<[Poll]>,
@@ -801,10 +800,16 @@ impl Task {
         self.parent
     }
 
+    /// Returns the unified spawn call-site identity for this task.
+    #[must_use]
+    pub const fn call_site(&self) -> &CallSite {
+        &self.call_site
+    }
+
     /// Returns the source location associated with this task, when retained.
     #[must_use]
     pub fn location(&self) -> Option<&Location> {
-        self.location.as_ref()
+        self.call_site.location()
     }
 
     /// Returns the concrete body size, including known zero.
@@ -840,7 +845,7 @@ impl Task {
     /// Returns the interned spawn stack, when retained.
     #[must_use]
     pub fn spawn_stack(&self) -> Option<StackId> {
-        self.spawn_stack.clone()
+        self.call_site.stack_id()
     }
 
     /// Returns task-wide statistics.
@@ -1532,7 +1537,7 @@ impl<'a> Finalizer<'a> {
                 grouped
                     .entry(worker_thread)
                     .or_default()
-                    .entry((TaskKindKey::from(&task.kind), task.location.clone()))
+                    .entry((TaskKindKey::from(&task.kind), task.location().cloned()))
                     .or_default()
                     .push(Arc::clone(task));
             }
@@ -1632,17 +1637,18 @@ impl<'a> Finalizer<'a> {
             .chain(polls.iter().filter_map(|poll| poll.delay))
             .collect();
         let spawn_event = builder.spawn_event_index.and_then(|index| EventId::from_index(index).ok());
-        let spawn_stack = builder.spawn_event_index.and_then(|index| self.storage.events[index].stack.clone());
+        let spawn_stack = builder
+            .spawn_event_index
+            .and_then(|index| self.storage.events[index].call_site.stack_id());
         Task {
             key: builder.key,
             parent: builder.parent,
-            location: builder.location,
+            call_site: CallSite::new(spawn_stack, builder.location),
             body_size: builder.body_size,
             workers: builder.workers.into_iter().collect::<Vec<_>>().into_boxed_slice(),
             state: builder.state,
             kind: builder.kind,
             spawn_event,
-            spawn_stack,
             summary: TaskSummary {
                 events: count(events.len()),
                 polls: count(polls.len()),
@@ -1796,7 +1802,7 @@ impl TaskBuilder {
             self.kind = TaskKind::Asynchronous;
         }
         if self.location.is_none()
-            && let Some(location) = event.location.as_ref()
+            && let Some(location) = event.call_site.location()
         {
             self.location = Some(location.clone());
         }

@@ -5,14 +5,13 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
-use seismograph::Location;
 use seismograph::recorder::event::EventPayload;
 use seismograph::recorder::thread::ThreadId;
 
 use super::frames::{Frames, StackKind};
 use super::{Analysis, Config, Finding, FindingKind, FindingSource, Severity, format_count};
 use crate::operations::Operation;
-use crate::{Label, Model, StackId};
+use crate::{CallSite, Label, Model};
 
 #[derive(Debug)]
 pub(super) struct ContentionAnalysis;
@@ -45,14 +44,13 @@ impl Analysis for ContentionAnalysis {
                 }
                 _ => {}
             }
-            if let Some(id) = event.stack_id() {
-                *group.stacks.entry(id).or_default() += 1;
-            } else {
+            let call_site = event.call_site();
+            if call_site.stack_id().is_none() {
                 group.missing += 1;
             }
-            if let Some(location) = event.location() {
-                *group.locations.entry(location.clone()).or_default() += 1;
-            }
+            let entry = group.sites.entry(call_site.clone()).or_insert_with(|| (call_site.clone(), 0));
+            entry.0.merge_location(call_site.location());
+            entry.1 += 1;
         }
         let frames = Frames::new(model.capture().symbols());
         groups
@@ -68,23 +66,24 @@ struct ContentionGroup {
     events: u64,
     objects: HashSet<u64>,
     threads: HashSet<ThreadId>,
-    stacks: BTreeMap<StackId, u64>,
-    locations: BTreeMap<Location, u64>,
+    sites: BTreeMap<CallSite, (CallSite, u64)>,
     missing: u64,
 }
 
 impl ContentionGroup {
     fn finding(self, model: &Model, frames: &Frames<'_>, operation: Operation, config: &Config) -> Finding {
-        let mut stacks = self.stacks.into_iter().collect::<Vec<_>>();
-        stacks.sort_by_key(|(_, count)| Reverse(*count));
-        let site = stacks.iter().find_map(|(id, count)| {
+        let mut sites = self.sites.into_values().collect::<Vec<_>>();
+        sites.sort_by_key(|(_, count)| Reverse(*count));
+        let symbol_site = sites.iter().find_map(|(site, count)| {
+            let id = site.stack_id()?;
             // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "Every StackId in the group was cloned from a retained event in this model, so capture.stack must resolve it.")]
-            let location = frames.application(model.capture().stack(id)?, StackKind::Contention)?;
-            Some((location, id.clone(), count))
+            let location = frames.application(model.capture().stack(&id)?, StackKind::Contention)?;
+            Some((location, id, *count))
         });
-        let mut locations = self.locations.into_iter().collect::<Vec<_>>();
-        locations.sort_by_key(|(_, count)| Reverse(*count));
-        let recorded_site = locations.into_iter().next();
+        let recorded_site = sites
+            .iter()
+            .find_map(|(site, count)| site.location().map(|location| (location.to_string(), site.stack_id(), *count)));
+        let fallback_stack = sites.iter().find_map(|(site, _)| site.stack_id());
         let mut evidence = format!(
             "Contention events: {}; distinct recorded objects: {}; threads: {}; events without stacks: {}.",
             format_count(self.events),
@@ -103,26 +102,22 @@ impl ContentionGroup {
                 "Measure how long callers wait for this lock. Move unrelated work outside the locked section and compare wait time under the same load."
             }
         };
-        let (location, source, next_step) = if let Some((location, id, count)) = site {
+        let (location, source, next_step) = if let Some((location, id, count)) = symbol_site {
             write!(
                 evidence,
                 " Events on the busiest stack with an application symbol: {}.",
-                format_count(*count)
+                format_count(count)
             )
             .expect("formatting into a String cannot fail");
             (location, Some(FindingSource::Stack(id)), operation_advice)
-        } else if let Some((location, count)) = recorded_site {
+        } else if let Some((location, stack_id, count)) = recorded_site {
             write!(evidence, " Events at the busiest recorded location: {}.", format_count(count))
                 .expect("formatting into a String cannot fail");
-            (
-                location.to_string(),
-                stacks.into_iter().next().map(|(id, _)| FindingSource::Stack(id)),
-                operation_advice,
-            )
+            (location, stack_id.map(FindingSource::Stack), operation_advice)
         } else {
             (
                 "No application frame identified".into(),
-                stacks.into_iter().next().map(|(id, _)| FindingSource::Stack(id)),
+                fallback_stack.map(FindingSource::Stack),
                 "Capture contention stacks with your application's symbols. Use the resulting call site to measure wait time before changing your code.",
             )
         };

@@ -9,7 +9,7 @@ use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph};
-use seismograph_model::{StackId, primitives};
+use seismograph_model::{CallSite, StackId, primitives};
 
 use super::app::{PrimitiveFocus, PrimitiveHotspotSort, PrimitiveTypeSort, PrimitiveViewState};
 use super::data::{AllocationStackFilter, CapturedSnapshot, PrimitiveSort};
@@ -61,8 +61,7 @@ struct OperationRow {
 }
 
 struct HotspotRow {
-    stack_id: Option<StackId>,
-    recorded_location: Option<String>,
+    call_site: CallSite,
     events: u64,
     location: String,
 }
@@ -87,19 +86,22 @@ pub(super) fn selected_frames(snapshot: &CapturedSnapshot, selected: Option<&Sta
     })
 }
 
-fn first_location(
+pub(super) fn first_call_site_location(
     snapshot: &CapturedSnapshot,
-    recorded_location: Option<&str>,
-    stack_id: Option<&StackId>,
+    call_site: &CallSite,
     filter: AllocationStackFilter,
+    allocation: bool,
 ) -> String {
-    if let Some(location) = recorded_location {
-        return location.to_owned();
+    if let Some(location) = call_site.location() {
+        return location.to_string();
     }
-    if stack_id.is_none() {
+    let Some(stack_id) = call_site.stack_id() else {
+        return LOCATION_UNAVAILABLE.to_owned();
+    };
+    if snapshot.model().capture().stack(&stack_id).is_none() {
         return LOCATION_UNAVAILABLE.to_owned();
     }
-    selected_frames(snapshot, stack_id, false)
+    selected_frames(snapshot, Some(&stack_id), allocation)
         .ok()
         .and_then(|detail| detail.frames(filter).first().cloned())
         .unwrap_or_else(|| "No application frames after filtering".into())
@@ -163,7 +165,7 @@ fn compare_hotspots(left: &HotspotRow, right: &HotspotRow, view: PrimitiveViewSt
     };
     table_ui::directed(primary, view.hotspot_descending)
         .then_with(|| left.location.cmp(&right.location))
-        .then_with(|| left.stack_id.cmp(&right.stack_id))
+        .then_with(|| left.call_site.cmp(&right.call_site))
 }
 
 const TYPE_COLUMNS: &[Column<TypeRow>] = &[
@@ -509,16 +511,10 @@ fn draw_capture(
                 .hotspots()
                 .iter()
                 .map(|hotspot| {
-                    let recorded_location = hotspot.location().map(ToString::to_string);
-                    let location = first_location(
-                        snapshot,
-                        recorded_location.as_deref(),
-                        hotspot.stack_id().as_ref(),
-                        view.stack_filter,
-                    );
+                    let call_site = hotspot.call_site().clone();
+                    let location = first_call_site_location(snapshot, &call_site, view.stack_filter, false);
                     HotspotRow {
-                        stack_id: hotspot.stack_id(),
-                        recorded_location,
+                        call_site,
                         events: hotspot.events(),
                         location,
                     }
@@ -550,7 +546,7 @@ fn draw_capture(
         },
         |row, index, width| {
             // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "Column 0 formats event counts that never exceed its 12-cell width, so tail-truncating column 0 returns the same string.")]
-            if index == 1 && row.recorded_location.is_some() {
+            if index == 1 && row.call_site.location().is_some() {
                 format_location_tail(&row.location, usize::from(width))
             } else {
                 (columns[index].format)(row)
@@ -582,22 +578,17 @@ fn draw_stack(
         grid::draw_message(frame, area, " Stack Trace ".into(), "Select a hotspot to inspect its stack.", false);
         return Ok(());
     };
+    let stack_id = hotspot.call_site.stack_id();
     // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Reformatting the same immutable selected stack only replaces the cache with identical detail.")]
-    if cached.as_ref().is_none_or(|(key, _)| key != &hotspot.stack_id) {
-        *cached = Some((
-            hotspot.stack_id.clone(),
-            selected_frames(snapshot, hotspot.stack_id.as_ref(), false)?,
-        ));
+    if cached.as_ref().is_none_or(|(key, _)| key != &stack_id) {
+        *cached = Some((stack_id.clone(), selected_frames(snapshot, stack_id.as_ref(), false)?));
     }
     let stack = cached
         .as_ref()
         .expect("a selected stack initializes its detail cache")
         .1
         .frames(view.stack_filter);
-    let mut all_lines = vec![Line::from(format!(
-        "Location: {}",
-        format_location(hotspot.recorded_location.as_deref())
-    ))];
+    let mut all_lines = vec![Line::from(format!("Location: {}", format_location(hotspot.call_site.location())))];
     if stack.is_empty() {
         all_lines.push(Line::from("Backtraces were not captured for this hotspot."));
     } else {
@@ -955,14 +946,12 @@ mod tests {
         }
 
         let first = HotspotRow {
-            stack_id: None,
-            recorded_location: None,
+            call_site: CallSite::unknown(),
             events: 1,
             location: "a.rs".into(),
         };
         let second = HotspotRow {
-            stack_id: None,
-            recorded_location: None,
+            call_site: CallSite::unknown(),
             events: 2,
             location: "b.rs".into(),
         };
@@ -1109,20 +1098,26 @@ mod tests {
         let allocation = selected_frames(&snapshot, Some(&stack_id), true).unwrap();
         assert_eq!(allocation.application[0], "performables::instrument (instrument.rs:1)");
         assert_eq!(allocation.application.len(), 5);
+        let stack_site = CallSite::from_stack(stack_id.clone());
         assert_eq!(
-            first_location(&snapshot, None, Some(&stack_id), AllocationStackFilter::Application),
+            first_call_site_location(&snapshot, &stack_site, AllocationStackFilter::Application, false),
             "app::first (alpha.rs:10)"
         );
         assert_eq!(
-            first_location(&snapshot, None, Some(&stack_id), AllocationStackFilter::All),
+            first_call_site_location(&snapshot, &stack_site, AllocationStackFilter::All, false),
             "performables::instrument (instrument.rs:1)"
         );
         assert_eq!(
-            first_location(&snapshot, Some("src/call.rs:5:1"), None, AllocationStackFilter::Application),
+            first_call_site_location(
+                &snapshot,
+                &CallSite::from_location(seismograph::Location::new("src/call.rs", 5, 1)),
+                AllocationStackFilter::Application,
+                false,
+            ),
             "src/call.rs:5:1"
         );
         assert_eq!(
-            first_location(&snapshot, None, None, AllocationStackFilter::Application),
+            first_call_site_location(&snapshot, &CallSite::unknown(), AllocationStackFilter::Application, false),
             "not captured"
         );
 
@@ -1132,7 +1127,7 @@ mod tests {
         };
         assert_eq!(error, "This snapshot has no capture model.");
         assert_eq!(
-            first_location(&snapshot, None, Some(&stack_id), AllocationStackFilter::Application),
+            first_call_site_location(&snapshot, &stack_site, AllocationStackFilter::Application, false),
             "No application frames after filtering"
         );
     }
@@ -1251,16 +1246,10 @@ mod tests {
             .hotspots()
             .iter()
             .map(|hotspot| {
-                let recorded_location = hotspot.location().map(ToString::to_string);
-                let location = first_location(
-                    &snapshot,
-                    recorded_location.as_deref(),
-                    hotspot.stack_id().as_ref(),
-                    AllocationStackFilter::Application,
-                );
+                let call_site = hotspot.call_site().clone();
+                let location = first_call_site_location(&snapshot, &call_site, AllocationStackFilter::Application, false);
                 HotspotRow {
-                    stack_id: hotspot.stack_id(),
-                    recorded_location,
+                    call_site,
                     events: hotspot.events(),
                     location,
                 }
@@ -1321,8 +1310,7 @@ mod tests {
             .iter()
             .find_map(|hotspot| {
                 hotspot.stack_id().map(|stack_id| HotspotRow {
-                    stack_id: Some(stack_id),
-                    recorded_location: None,
+                    call_site: CallSite::from_stack(stack_id),
                     events: hotspot.events(),
                     location: String::new(),
                 })
