@@ -1124,7 +1124,8 @@ pub(super) fn detail_task_visible(
                     snapshot,
                     parent_task,
                     None,
-                    bool::default(),
+                    // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "With worker set to None, task_metrics filters every queue_time and poll against Some(_) == None and always returns ExecutionMetrics::default().")]
+                    false,
                     parent_task.call_site().location().is_none(),
                 );
                 parent = summary.parent_id;
