@@ -12,8 +12,13 @@ use crate::{BasePath, Origin, UriError};
 
 /// URI prefix consisting of a scheme, an authority, and an optional path prefix.
 ///
-/// `BaseUri` represents a target location to which paths can be appended. Query and
-/// fragment components are intentionally not part of a base URI.
+/// `BaseUri` represents a target location to which paths can be appended. Query,
+/// fragment, and userinfo (`@`) components are not part of a base URI.
+/// Constructors discard queries and fragments, and reject userinfo (`@`),
+/// invalid schemes, malformed hosts, and out-of-range ports through [`Origin`]
+/// ([RFC 3986, section 3.2.1](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.1),
+/// [RFC 6454, section 4](https://www.rfc-editor.org/rfc/rfc6454.html#section-4),
+/// and [RFC 9110, section 4.2.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.4)).
 ///
 /// Use [`BaseUri`] when you need to:
 ///

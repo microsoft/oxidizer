@@ -15,9 +15,13 @@ use crate::{BasePath, BaseUri, Origin, PathAndQuery};
 
 /// Target URI for HTTP requests, with optional [`BaseUri`] and [`PathAndQuery`] components.
 ///
-/// A [`Uri`] can be constructed with or without a [`BaseUri`], and may wrap a
+/// A [`Uri`] can be constructed with or without a [`BaseUri`], and can wrap a
 /// templated path produced by a [`PathAndQueryTemplate`](crate::PathAndQueryTemplate) for dynamic
-/// URI generation.
+/// URI generation. When a [`Uri`] includes an authority, it must also include a
+/// valid scheme ([RFC 3986, section 3](https://www.rfc-editor.org/rfc/rfc3986.html#section-3)
+/// and [RFC 9112, section 3.2.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3)),
+/// and the authority must not contain userinfo (`@`) or an invalid port
+/// (see [`Origin::try_from_parts`]).
 ///
 /// ```
 /// use templated_uri::{BaseUri, PathAndQuery, Uri};
@@ -73,8 +77,10 @@ impl Uri {
     ///
     /// # Panics
     ///
-    /// Panics if the string is not a valid URI. Intended for use with string
-    /// literals known at compile time; use [`Uri::from_str`] for fallible parsing.
+    /// Panics if the string is not a valid URI, includes a scheme-less
+    /// authority, or has an invalid scheme or authority such as userinfo (`@`)
+    /// or an out-of-range port. Use this constructor with compile-time
+    /// constants. Use [`Uri::from_str`] for fallible parsing.
     ///
     /// ```
     /// use templated_uri::Uri;
@@ -297,7 +303,10 @@ impl FromStr for Uri {
     ///
     /// # Errors
     ///
-    /// Returns a [`UriError`] if the string is not a valid URI.
+    /// Returns a [`UriError`] if the string is not a valid URI, includes an
+    /// authority without a scheme, or has a scheme or authority that is invalid
+    /// for an [`Origin`] (such as userinfo `@` or an out-of-range port). See
+    /// [`Origin::try_from_parts`] for the full authority rules.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let uri: http::Uri = http::Uri::from_str(s)?;
         uri.try_into()

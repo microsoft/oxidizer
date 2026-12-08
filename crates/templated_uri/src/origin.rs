@@ -101,8 +101,8 @@ impl Origin {
         let scheme = scheme.try_into().map_err(|e| UriError::from(e.into()))?;
         let authority = authority.try_into().map_err(|e| UriError::from(e.into()))?;
         validate_scheme(&scheme)?;
+        let authority = remove_empty_port(authority)?;
         validate_authority(&authority)?;
-        let authority = remove_empty_port(authority);
         Ok(Self { scheme, authority })
     }
 
@@ -279,7 +279,7 @@ fn validate_authority(authority: &Authority) -> Result<(), UriError> {
     // RFC 3986, section 3.2 terminates an authority at `/`, `?`, or `#`.
     // `Authority::from_static` in `http` stops scanning at those delimiters
     // without rejecting trailing bytes, so reject them explicitly.
-    if raw.contains(['/', '?', '#']) {
+    if raw.bytes().any(|b| matches!(b, b'/' | b'?' | b'#')) {
         return Err(UriError::invalid_uri("URI authority is malformed"));
     }
 
@@ -305,11 +305,6 @@ fn validate_authority(authority: &Authority) -> Result<(), UriError> {
     let Some(port_str) = suffix.strip_prefix(':') else {
         return Err(UriError::invalid_uri("URI authority is malformed"));
     };
-    // RFC 3986, section 3.2.3 (`port = *DIGIT`) and RFC 9110, section 4.2.3
-    // allow an empty port; `remove_empty_port` strips the trailing colon.
-    if port_str.is_empty() {
-        return Ok(());
-    }
     // RFC 3986, section 3.2.3: `port = *DIGIT` permits ASCII digits only
     // (rejects signs such as `+443` that Rust `u16::from_str` accepts).
     if !port_str.bytes().all(|b| b.is_ascii_digit()) {
@@ -327,18 +322,10 @@ fn validate_authority(authority: &Authority) -> Result<(), UriError> {
 /// Removes a trailing colon left by an empty port
 /// ([RFC 3986, section 6.2.3](https://www.rfc-editor.org/rfc/rfc3986.html#section-6.2.3)
 /// and [RFC 9110, section 4.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.3)).
-///
-/// The input must already satisfy [`validate_authority`].
-#[expect(
-    clippy::expect_used,
-    reason = "host comes from a validated Authority without userinfo, URI delimiters, or stray brackets, so parsing it back into Authority never fails"
-)]
-fn remove_empty_port(authority: Authority) -> Authority {
+fn remove_empty_port(authority: Authority) -> Result<Authority, UriError> {
     match authority.as_str().strip_suffix(':') {
-        Some(host) => host
-            .parse::<Authority>()
-            .expect("validated non-empty host without trailing colon is always a valid Authority"),
-        None => authority,
+        Some(host) => Ok(host.parse::<Authority>()?),
+        None => Ok(authority),
     }
 }
 
@@ -654,6 +641,7 @@ mod tests {
 
         for authority in [
             "user:secret@example.com",
+            "user:secret@example.com:",
             "user@example.com",
             "@example.com",
             "user:secret@[::1]:8443",
@@ -673,13 +661,13 @@ mod tests {
 
     #[test]
     fn try_from_parts_rejects_malformed_hosts() {
-        use ohno::ErrorExt;
+        use ohno::{ErrorExt, Labeled};
 
         for (authority, expected_message) in [
             (":8080", "URI authority must contain a host"),
-            (":", "URI authority must contain a host"),
             ("[]", "URI authority must contain a host"),
             ("[]:8080", "URI authority must contain a host"),
+            ("[]:", "URI authority must contain a host"),
             ("foo[bar]", "URI authority contains malformed brackets"),
             ("foo[::1]", "URI authority contains malformed brackets"),
             ("[::1]junk", "URI authority is malformed"),
@@ -687,25 +675,34 @@ mod tests {
             let err = Origin::try_from_parts("https", authority).unwrap_err();
             assert_eq!(err.message(), expected_message, "unexpected error for {authority}");
         }
+
+        let err = Origin::try_from_parts("https", ":").unwrap_err();
+        assert_eq!(err.label(), "uri_invalid");
     }
 
     #[test]
     fn try_from_parts_rejects_authority_delimiters() {
-        use ohno::ErrorExt;
+        use ohno::{ErrorExt, Labeled};
 
         for authority in [
             Authority::from_static("example.com/"),
-            Authority::from_static("example.com/:"),
             Authority::from_static("example.com/path"),
             Authority::from_static("example.com/evil\r\nHeader"),
             Authority::from_static("example.com?q=1"),
-            Authority::from_static("example.com?:"),
             Authority::from_static("example.com#frag"),
-            Authority::from_static("example.com#:"),
             Authority::from_static("/"),
         ] {
             let err = Origin::try_from_parts(Scheme::HTTPS, authority.clone()).unwrap_err();
             assert_eq!(err.message(), "URI authority is malformed", "unexpected error for {authority}");
+        }
+
+        for authority in [
+            Authority::from_static("example.com/:"),
+            Authority::from_static("example.com?:"),
+            Authority::from_static("example.com#:"),
+        ] {
+            let err = Origin::try_from_parts(Scheme::HTTPS, authority.clone()).unwrap_err();
+            assert_eq!(err.label(), "uri_invalid", "unexpected error for {authority}");
         }
     }
 
