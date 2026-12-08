@@ -535,8 +535,22 @@ fn required_metadata_responses_reject_eof_truncation_and_io_failures() {
         assert_eq!(read_request(&peer).unwrap(), (1, Request::Hello));
         write_response(&mut peer, 1, &hello(&descriptor)).unwrap();
         assert_eq!(read_request(&peer).unwrap(), (2, Request::ReadServerVersion));
+        let waits = || {
+            control
+                .operations()
+                .iter()
+                .filter(|operation| **operation == IoOperation::Wait)
+                .count()
+        };
+        let before = waits();
+        control.advance_time(Duration::ZERO);
+        let watchdog = Instant::now() + Duration::from_secs(5);
+        while waits() <= before {
+            assert!(Instant::now() < watchdog, "client did not block on its response read");
+            thread::yield_now();
+        }
         control.fail_next(IoOperation::Read, io::ErrorKind::TimedOut.into());
-        // Write a single byte so even a client already blocked inside read() issues a follow-up read() and hits the injected error.
+        // Write one byte while the client is blocked inside read() so its follow-up read() hits the injected error.
         let mut frame = Vec::new();
         write_response(&mut frame, 2, &Response::ServerVersion("current".into())).unwrap();
         peer.write_all(&frame[..1]).unwrap();

@@ -66,6 +66,10 @@ fn target(client: &MonitorIo, process_id: u32) -> Result<MonitorDescriptor, Erro
 }
 
 fn start_recording(client: &MonitorIo, process: &MonitorDescriptor, configuration: Configuration) -> Result<(), Error> {
+    set_recording(client, process, protocol_configuration(configuration)).map_err(|error| Error::stage("start recording", error))
+}
+
+fn start_timed_recording(client: &MonitorIo, process: &MonitorDescriptor, configuration: Configuration) -> Result<(), Error> {
     set_recording(client, process, protocol_configuration(configuration)).map_err(|error| {
         let start = Error::stage("start recording", &error);
         if matches!(error, control::Error::RecordingUnconfirmed(_))

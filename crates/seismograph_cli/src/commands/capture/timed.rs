@@ -9,8 +9,8 @@ use clap::Args;
 use jiff::fmt::friendly::SpanParser;
 use seismograph_protocol::io::MonitorIo;
 
-use super::snapshot::{capture_to, finish, parse_output_path, prepare_snapshot_path_with};
-use super::{Error, ProfileArgs, profile, start_recording, stop_recording, target};
+use super::snapshot::{capture_to, finish, output_path_parser, prepare_snapshot_path_with};
+use super::{Error, ProfileArgs, profile, start_timed_recording, stop_recording, target};
 
 #[derive(Args, Debug)]
 pub(crate) struct TimedArgs {
@@ -21,7 +21,7 @@ pub(crate) struct TimedArgs {
     #[arg(long, value_name = "DURATION")]
     pub(crate) duration: WaitDuration,
     /// Snapshot output path. The command adds .seismograph when needed.
-    #[arg(short, long, value_name = "SNAPSHOT", value_parser = parse_output_path)]
+    #[arg(short, long, value_name = "SNAPSHOT", value_parser = output_path_parser())]
     pub(crate) output: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) profile: ProfileArgs,
@@ -55,7 +55,7 @@ fn run_with(
     let process = target(client, args.process_id)?;
     let path = prepare_snapshot_path_with(client, &process, args.output.as_deref(), create_dir_all)?;
     stop_recording(client, &process).map_err(|error| Error::stage("reset recording", error))?;
-    start_recording(client, &process, configuration)?;
+    start_timed_recording(client, &process, configuration)?;
     sleep(args.duration.0);
     let capture = capture_to(client, &process, path);
     finish(capture, stop_recording(client, &process))
@@ -250,7 +250,7 @@ mod tests {
             |_| panic!("unconfirmed starts must be cleaned up before sleeping"),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("applied but could not be confirmed"));
+        assert!(error.to_string().contains("recording state could not be confirmed"));
         let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(
             observed
@@ -266,6 +266,37 @@ mod tests {
                 RecordingConfiguration::default()
             ],
         );
+        worker.join().unwrap();
+
+        let (client, descriptor, listener) = fixture();
+        let disabled = hello(&descriptor, RecordingConfiguration::default());
+        let (requests, worker) = serve(
+            listener,
+            vec![
+                vec![(1, disabled.clone())],
+                vec![(1, disabled.clone()), (2, Response::Acknowledged)],
+                vec![(1, disabled.clone())],
+                vec![(1, disabled.clone()), (2, Response::Acknowledged)],
+                vec![(1, disabled.clone())],
+                vec![(1, disabled), (2, Response::Error("cleanup stop denied".into()))],
+            ],
+        );
+        let error = run_with(
+            &TimedArgs {
+                process_id: 42,
+                duration: WaitDuration(Duration::from_secs(1)),
+                output: Some("timed-unconfirmed-stop-fail.seismograph".into()),
+                profile: ProfileArgs::default(),
+            },
+            &client,
+            |_| Ok(()),
+            |_| panic!("unconfirmed starts must be cleaned up before sleeping"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("recording state could not be confirmed"));
+        assert!(error.contains("Also failed to stop recording: monitor rejected the request: cleanup stop denied"));
+        requests.recv_timeout(Duration::from_secs(2)).unwrap();
         worker.join().unwrap();
     }
 

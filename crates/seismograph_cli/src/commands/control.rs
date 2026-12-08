@@ -334,7 +334,7 @@ impl fmt::Display for Error {
             Self::UnexpectedResponse => formatter.write_str("monitor returned an unexpected response"),
             Self::ConfigurationMismatch => formatter.write_str("monitor did not retain the requested recording configuration"),
             Self::RecordingUnconfirmed(error) => {
-                write!(formatter, "recording configuration was applied but could not be confirmed: {error}")
+                write!(formatter, "recording state could not be confirmed: {error}")
             }
             Self::ProcessNotFound { process_id, warnings } => {
                 write!(formatter, "no live Seismograph monitor found for process {process_id}")?;

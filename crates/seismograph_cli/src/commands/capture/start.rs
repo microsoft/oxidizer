@@ -114,4 +114,32 @@ mod tests {
         requests.recv_timeout(Duration::from_secs(2)).unwrap();
         worker.join().unwrap();
     }
+
+    #[test]
+    fn unconfirmed_start_reports_unknown_state_without_stopping_recording() {
+        let (client, descriptor, listener) = fixture();
+        let active = hello(&descriptor, full_configuration());
+        let (requests, worker) = serve(
+            listener,
+            vec![vec![(1, active.clone())], vec![(1, active), (3, Response::Acknowledged)]],
+        );
+        let error = run(
+            &StartArgs {
+                process_id: 42,
+                profile: ProfileArgs::default(),
+            },
+            &client,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("recording state could not be confirmed"));
+        let observed = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            observed
+                .into_iter()
+                .filter(|(_, request)| matches!(request, seismograph_protocol::message::Request::SetRecording(_)))
+                .count(),
+            1
+        );
+        worker.join().unwrap();
+    }
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use clap::Args;
+use clap::builder::{OsStringValueParser, TypedValueParser as _, ValueParser};
 use seismograph_protocol::io::MonitorIo;
 use seismograph_protocol::message::SnapshotOptions;
 use seismograph_protocol::monitor::MonitorDescriptor;
@@ -18,7 +19,7 @@ pub(crate) struct SnapshotArgs {
     #[arg(value_name = "PROCESS-ID")]
     pub(crate) process_id: u32,
     /// Snapshot output path. The command adds .seismograph when needed.
-    #[arg(short, long, value_name = "SNAPSHOT", value_parser = parse_output_path)]
+    #[arg(short, long, value_name = "SNAPSHOT", value_parser = output_path_parser())]
     pub(crate) output: Option<PathBuf>,
     /// Stops recording after the snapshot write attempt.
     #[arg(long)]
@@ -80,9 +81,17 @@ pub(super) fn finish(capture: Result<PathBuf, Error>, stop: Result<(), control::
     }
 }
 
-pub(super) fn parse_output_path(value: &str) -> Result<PathBuf, String> {
+pub(super) fn output_path_parser() -> ValueParser {
+    ValueParser::new(OsStringValueParser::new().try_map(|value| parse_output_path(&value)))
+}
+
+fn parse_output_path(value: &OsStr) -> Result<PathBuf, String> {
     let mut path = PathBuf::from(value);
-    let Some(file_name) = path.file_name() else {
+    let ends_with_separator = value
+        .as_encoded_bytes()
+        .last()
+        .is_some_and(|byte| std::path::is_separator(char::from(*byte)));
+    let Some(file_name) = (!ends_with_separator).then(|| path.file_name()).flatten() else {
         return Err("snapshot output must include a file name".into());
     };
     if path.extension() != Some(OsStr::new("seismograph")) {
@@ -122,24 +131,41 @@ mod tests {
     #[test]
     fn output_paths_receive_one_seismograph_extension() {
         assert_eq!(
-            parse_output_path("captures/investigation").unwrap(),
+            parse_output_path(OsStr::new("captures/investigation")).unwrap(),
             Path::new("captures/investigation.seismograph")
         );
         assert_eq!(
-            parse_output_path("investigation.seismograph").unwrap(),
+            parse_output_path(OsStr::new("investigation.seismograph")).unwrap(),
             Path::new("investigation.seismograph")
         );
         assert_eq!(
-            parse_output_path("investigation.bin").unwrap(),
+            parse_output_path(OsStr::new("investigation.bin")).unwrap(),
             Path::new("investigation.bin.seismograph")
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+
+            let raw = OsStr::from_bytes(b"captures/report-\xff");
+            assert_eq!(
+                parse_output_path(raw).unwrap(),
+                PathBuf::from(OsStr::from_bytes(b"captures/report-\xff.seismograph"))
+            );
+        }
     }
 
     #[test]
     fn output_path_requires_a_file_name() {
-        assert_eq!(parse_output_path("").unwrap_err(), "snapshot output must include a file name");
+        for invalid in ["", std::path::MAIN_SEPARATOR_STR, "captures/", "."] {
+            assert_eq!(
+                parse_output_path(OsStr::new(invalid)).unwrap_err(),
+                "snapshot output must include a file name",
+                "{invalid:?}"
+            );
+        }
+        #[cfg(windows)]
         assert_eq!(
-            parse_output_path(std::path::MAIN_SEPARATOR_STR).unwrap_err(),
+            parse_output_path(OsStr::new(r"captures\")).unwrap_err(),
             "snapshot output must include a file name"
         );
     }

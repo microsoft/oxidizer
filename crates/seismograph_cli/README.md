@@ -42,7 +42,8 @@ The command adds `.seismograph` to `--output` when needed.
 Without `--output`, the generated file name is
 `<application>-<process-id>-<instance-id>-<timestamp>.seismograph`.
 A profile file is a JSON object. Its fields match
-[`seismograph::recorder::Configuration`][__link1]. Omitted fields use their defaults:
+[`seismograph::recorder::Configuration`][__link1]. Omitted fields use their defaults,
+and unknown fields are ignored for forward compatibility:
 
 ```json
 {
@@ -93,6 +94,6 @@ Unknown fields and invalid values produce an error. For example:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_cli">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbJeXTURnd0p0b_5sls-S9v8obsd517f48N-kbwl3Xx-LtAcBhZIKCa3NlaXNtb2dyYXBoZTAuNi4wgm9zZWlzbW9ncmFwaF9jbGllMC42LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbx6HdxwkBlAQb0EWVCX4KaWYbp4KbxgJsJwUboikOEUZk8vxhZIKCa3NlaXNtb2dyYXBoZTAuNi4wgm9zZWlzbW9ncmFwaF9jbGllMC42LjA
  [__link0]: https://docs.rs/seismograph_cli/0.6.0/seismograph_cli/fn.execute.html
  [__link1]: https://docs.rs/seismograph/0.6.0/seismograph/?search=recorder::Configuration

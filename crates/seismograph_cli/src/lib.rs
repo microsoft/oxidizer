@@ -38,7 +38,8 @@
 //! Without `--output`, the generated file name is
 //! `<application>-<process-id>-<instance-id>-<timestamp>.seismograph`.
 //! A profile file is a JSON object. Its fields match
-//! [`seismograph::recorder::Configuration`]. Omitted fields use their defaults:
+//! [`seismograph::recorder::Configuration`]. Omitted fields use their defaults,
+//! and unknown fields are ignored for forward compatibility:
 //!
 //! ```json
 //! {
@@ -267,6 +268,50 @@ mod tests {
         ])
         .err()
         .unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt as _;
+
+            let raw = OsStr::from_bytes(b"captures/raw-\xff");
+            let expected = std::path::PathBuf::from(OsStr::from_bytes(b"captures/raw-\xff.seismograph"));
+            let snapshot_cli = Cli::try_parse_from([
+                OsStr::new("seismograph"),
+                OsStr::new("capture"),
+                OsStr::new("snapshot"),
+                OsStr::new("42"),
+                OsStr::new("--output"),
+                raw,
+            ])
+            .unwrap();
+            let super::Command::Capture(args) = snapshot_cli.command else {
+                panic!("expected capture command");
+            };
+            let crate::commands::capture::Command::Snapshot(args) = args.command else {
+                panic!("expected snapshot capture command");
+            };
+            assert_eq!(args.output.as_deref(), Some(expected.as_path()));
+
+            let timed_cli = Cli::try_parse_from([
+                OsStr::new("seismograph"),
+                OsStr::new("capture"),
+                OsStr::new("timed"),
+                OsStr::new("42"),
+                OsStr::new("--duration"),
+                OsStr::new("10s"),
+                OsStr::new("--output"),
+                raw,
+            ])
+            .unwrap();
+            let super::Command::Capture(args) = timed_cli.command else {
+                panic!("expected capture command");
+            };
+            let crate::commands::capture::Command::Timed(args) = args.command else {
+                panic!("expected timed capture command");
+            };
+            assert_eq!(args.output.as_deref(), Some(expected.as_path()));
+        }
     }
 
     #[test]
