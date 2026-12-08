@@ -33,8 +33,8 @@ pub enum ActorExit {
     /// stopped.
     Drained,
     /// The actor panicked: in a message handler, in
-    /// [`Actor::on_start`](crate::Actor::on_start), or in the closure of
-    /// [`ActorSystem::spawn_from`](crate::ActorSystem::spawn_from).
+    /// [`Actor::on_start`](crate::Actor::on_start), or in the `make` function
+    /// of [`ActorSystem::spawn_with`](crate::ActorSystem::spawn_with).
     ///
     /// The Arty `TaskPanic` policy decides whether the Arty runtime also shuts down.
     Panicked,

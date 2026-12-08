@@ -170,19 +170,29 @@
 //! In a handler, call `ctx.system().spawn(child)` to run a child actor on the
 //! same worker as its parent. See [`Context::system`].
 //!
-//! Arty records the source location of each `spawn` or `spawn_from` call for
+//! Arty records the source location of each `spawn` or `spawn_with` call for
 //! the actor task, including calls through a builder or to another worker.
 //! The debug output of [`TaskSpawn`](arty::runtime::hook::TaskSpawn) shows the
 //! spawn call site, not an internal Enactor line.
 //! Wrappers around these methods must use `#[track_caller]` to preserve their caller's location.
 //!
 //! [`ActorSystem::spawn`] moves the actor value to its worker as it is, so the
-//! actor must be `Send`. Enactor relocates only its own context. To create
-//! the actor on its worker, use [`ActorSystem::spawn_from`] or
-//! [`ActorBuilder::spawn_from`]. They run a closure on that worker, inside the
-//! actor task, and pass it the Arty task context of that worker. The actor
-//! need not be `Send`. Use them for state that cannot move between threads,
-//! such as an `Rc`, or for state that belongs to one worker, such as Arty I/O:
+//! actor must be `Send`. Arty does not relocate the actor. Enactor relocates
+//! only its own context. To create the actor on its worker, use
+//! [`ActorSystem::spawn_with`] or [`ActorBuilder::spawn_with`]. They take data
+//! and a plain function, `make`. Inside the actor task, on the worker of the
+//! actor, `make` creates the actor from the data. The actor need not be
+//! `Send`. Use them for state that cannot move between threads, such as an
+//! `Rc`, or for state that belongs to one worker, such as Arty I/O.
+//!
+//! When the actor goes to another worker, Arty relocates the data to that
+//! worker before `make` runs. Arty does the same with the data of
+//! [`Scheduler::spawn_at`](arty::task::Scheduler::spawn_at). `make` is a
+//! function, not a closure, so it cannot capture state. A closure could
+//! capture state that Arty does not relocate. With data and a function,
+//! everything that reaches the other worker is in the data, and Arty
+//! relocates it. To reach the state of the worker in `make`, put a clone of
+//! the Arty task context or of an [`ActorSystem`] in the data:
 //!
 //! ```
 //! use arty::task::Context as TaskContext;
@@ -212,11 +222,11 @@
 //!         .workers()
 //!         .last()
 //!         .expect("an Arty runtime has at least one worker");
-//!     // The closure runs on `worker` and gets the task context of that worker.
+//!     // Arty relocates the task context to `worker`, and `make` runs there.
 //!     let client = ActorSystem::new(&cx)
 //!         .builder()
 //!         .thread(worker)
-//!         .spawn_from(|cx| Client(Socket::open(cx)));
+//!         .spawn_with(cx.clone(), |cx| Client(Socket::open(&cx)));
 //!     client.tell(1).await?;
 //!     Ok(())
 //! }
@@ -234,8 +244,8 @@
 //!   message. Messages still in the mailbox are dropped.
 //! - [`ActorRef::drain`] or [`Context::drain`] closes the mailbox, lets the
 //!   actor handle every message already in it, then ends it.
-//! - The actor panics: in a handler, in `on_start`, or in the closure of
-//!   `spawn_from`.
+//! - The actor panics: in a handler, in `on_start`, or in the `make` function
+//!   of `spawn_with`.
 //! - The Arty runtime shuts down.
 //!
 //! After a stop or a drain, the actor runs [`Actor::on_shutdown`] to finish

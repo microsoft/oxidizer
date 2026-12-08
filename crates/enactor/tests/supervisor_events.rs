@@ -206,13 +206,13 @@ async fn panic_in_on_start_sends_only_ended(cx: TaskContext) {
 }
 
 #[arty::test]
-async fn factory_actor_sends_started_then_ended(cx: TaskContext) {
+async fn actor_from_spawn_with_sends_started_then_ended(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let (supervisor, reports) = spawn_reporter(&system);
     let child = system
         .builder()
         .supervisor(supervisor.actor(), Report::Child)
-        .spawn_from(|_cx| Child::default());
+        .spawn_with((), |()| Child::default());
 
     child.stop().await.unwrap();
 
@@ -220,14 +220,14 @@ async fn factory_actor_sends_started_then_ended(cx: TaskContext) {
 }
 
 #[arty::test(panic = ignore)]
-async fn panic_in_the_factory_sends_only_ended(cx: TaskContext) {
+async fn panic_in_make_sends_only_ended(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let (supervisor, reports) = spawn_reporter(&system);
 
     let child = system
         .builder()
         .supervisor(supervisor.actor(), Report::Child)
-        .spawn_from(|_cx| -> Child { panic!("child failure in the factory") });
+        .spawn_with((), |()| -> Child { panic!("child failure in make") });
 
     assert_eq!(child.exit().await, ActorExit::Panicked);
     assert_eq!(next(&reports, 1).await, [ended(ActorExit::Panicked)]);

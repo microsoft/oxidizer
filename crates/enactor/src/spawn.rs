@@ -8,8 +8,8 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use arty::core::Thread;
-use arty::task::{Context as TaskContext, JoinError, JoinHandle};
+use arty::core::{Thread, ThreadAware};
+use arty::task::{JoinError, JoinHandle};
 use futures::future::{Either, Map, Shared, select};
 use futures::{FutureExt, Stream};
 use thread_aware::Unaware;
@@ -26,7 +26,7 @@ use crate::{
 /// Sets spawn options for one actor.
 ///
 /// Get a builder from [`ActorSystem::builder`]. Set the options you need,
-/// then call `spawn` or `spawn_from` to spawn an [`Actor`]. Each spawn returns
+/// then call `spawn` or `spawn_with` to spawn an [`Actor`]. Each spawn returns
 /// a [`SpawnedActor`].
 ///
 /// | Option | Default |
@@ -156,7 +156,7 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     /// Spawns `actor` with the options of this builder.
     ///
     /// `actor` moves to its worker as it is, so it must be [`Send`]. To create
-    /// the actor on its worker, use [`spawn_from`](Self::spawn_from).
+    /// the actor on its worker, use [`spawn_with`](Self::spawn_with).
     ///
     /// Arty records the source location of this call for the actor task,
     /// not the location where the builder was created.
@@ -173,29 +173,43 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
         SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 
-    /// Spawns an actor that `make` creates on its worker, with the options of
-    /// this builder.
+    /// Spawns an actor that `make` creates from `data` on its worker, with the
+    /// options of this builder.
     ///
-    /// Only `make` moves to the worker, so the actor need not be [`Send`].
-    /// `make` runs inside the actor task, before the actor gets any message.
-    /// It gets the Arty task context of the worker of the actor, so state that
-    /// it creates belongs to that worker. If `make` panics, the actor ends with
-    /// [`ActorExit::Panicked`].
+    /// `make` runs inside the actor task, on the worker of the actor, before
+    /// [`Actor::on_start`] and before the actor gets any message. Only `data`
+    /// and `make` move to the worker, so the actor need not be [`Send`]. If
+    /// `make` panics, the actor ends with [`ActorExit::Panicked`].
+    ///
+    /// If [`thread`](Self::thread) puts the actor on another worker, Arty
+    /// relocates `data` to that worker before `make` runs. Arty does the same
+    /// with the data of
+    /// [`Scheduler::spawn_at`](arty::task::Scheduler::spawn_at). On the worker
+    /// that the system is bound to, Arty does not relocate `data`.
+    ///
+    /// `make` is a plain function, not a closure, so it cannot capture state.
+    /// A closure could capture state that Arty does not relocate, and that
+    /// state would then reach the other worker unchanged. With data and a
+    /// function, everything that reaches the other worker is in `data`, and
+    /// Arty relocates it. To create state that belongs to the worker, such as
+    /// Arty I/O, put a clone of the Arty task context or of an
+    /// [`ActorSystem`] in `data`. It arrives bound to the worker of the actor.
+    /// A closure that captures nothing converts to a function.
     ///
     /// Arty records the source location of this call for the actor task,
     /// not the location where the builder was created.
     ///
     /// [Worker threads](crate#worker-threads) has an example.
-    /// [`ActorSystem::spawn_from`] has an example of an actor that is not `Send`.
+    /// [`ActorSystem::spawn_with`] has an example of an actor that is not `Send`.
     #[track_caller]
-    pub fn spawn_from<A, F>(self, make: F) -> SpawnedActor<A::Message>
+    pub fn spawn_with<A, D>(self, data: D, make: fn(D) -> A) -> SpawnedActor<A::Message>
     where
         A: Actor,
-        F: FnOnce(&TaskContext) -> A + Send + 'static,
+        D: ThreadAware + 'static,
     {
         let dispatched = self
             .system
-            .dispatch_from(self.thread, self.capacity, make, None, self.supervisor.clone());
+            .dispatch_with(self.thread, self.capacity, data, make, None, self.supervisor.clone());
         SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 }
@@ -219,21 +233,22 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
         SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 
-    /// Spawns an actor that `make` creates on its worker, with the options of
-    /// this builder, including the stream.
+    /// Spawns an actor that `make` creates from `data` on its worker, with the
+    /// options of this builder, including the stream.
     ///
-    /// [`ActorBuilder::spawn_from`] describes how `make` runs.
+    /// [`ActorBuilder::spawn_with`] describes how `make` runs and when Arty
+    /// relocates `data`.
     /// Arty records the source location of this call for the actor task,
     /// not the location where the builder was created.
     #[track_caller]
-    pub fn spawn_from<A, F>(self, make: F) -> SpawnedActor<M>
+    pub fn spawn_with<A, D>(self, data: D, make: fn(D) -> A) -> SpawnedActor<M>
     where
         A: Actor<Message = M>,
-        F: FnOnce(&TaskContext) -> A + Send + 'static,
+        D: ThreadAware + 'static,
     {
         let dispatched = self
             .system
-            .dispatch_from(self.thread, self.capacity, make, Some(self.stream.0), self.supervisor.clone());
+            .dispatch_with(self.thread, self.capacity, data, make, Some(self.stream.0), self.supervisor.clone());
         SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
 }
@@ -258,10 +273,11 @@ impl<S> ActorBuilder<'_, S> {
     /// [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers).
     /// Otherwise Arty rejects the task, and messages to the actor fail.
     ///
-    /// With `spawn`, the actor value moves to that worker as it is. Enactor
-    /// relocates only its own context. For an actor with state that belongs to
-    /// a worker, such as Arty I/O, use `spawn_from`, which creates the actor on
-    /// that worker. See [Worker threads](crate#worker-threads).
+    /// With `spawn`, the actor value moves to that worker as it is, and Arty
+    /// does not relocate it. Enactor relocates only its own context. For an
+    /// actor with state that belongs to a worker, such as Arty I/O, use
+    /// `spawn_with`. Arty relocates its data to that worker, and the actor is
+    /// created there. See [Worker threads](crate#worker-threads).
     #[must_use]
     pub fn thread(mut self, thread: Thread) -> Self {
         self.thread = Some(thread);
@@ -286,7 +302,7 @@ impl<S> ActorBuilder<'_, S> {
     ///
     /// For one actor, `Started` always arrives before `Ended`. An actor that
     /// ends before it starts sends only `Ended`. For example, a panic in
-    /// `on_start` or in the closure of `spawn_from` has this result. If the
+    /// `on_start` or in the `make` function of `spawn_with` has this result. If the
     /// supervisor mailbox is closed, the events are dropped, and the actor runs
     /// as usual.
     ///

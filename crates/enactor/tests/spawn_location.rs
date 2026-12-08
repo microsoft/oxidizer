@@ -72,7 +72,7 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
     actor.stop().await.unwrap();
 
     let line = line!() + 1;
-    let actor = system.spawn_from(|_cx| Idle);
+    let actor = system.spawn_with((), |()| Idle);
     assert_location(&locations, line, 24);
     actor.stop().await.unwrap();
 
@@ -92,7 +92,7 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
 
         let builder = system.builder().thread(worker.clone());
         let line = line!() + 1;
-        let actor = builder.spawn_from(|_cx| Idle);
+        let actor = builder.spawn_with((), |()| Idle);
         assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
@@ -106,7 +106,7 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
 
         let builder = system.builder().thread(worker).stream(empty());
         let line = line!() + 1;
-        let actor = builder.spawn_from(|_cx| Idle);
+        let actor = builder.spawn_with((), |()| Idle);
         assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
@@ -147,7 +147,7 @@ async fn supervised_spawns_report_the_spawn_call_for_the_actor_and_its_end_task(
 
         let builder = system.builder().thread(worker.clone()).supervisor(supervisor.actor(), |_| ());
         let line = line!() + 1;
-        let actor = builder.spawn_from(|_cx| Idle);
+        let actor = builder.spawn_with((), |()| Idle);
         assert_locations(&locations, 2, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
@@ -169,7 +169,7 @@ async fn supervised_spawns_report_the_spawn_call_for_the_actor_and_its_end_task(
             .supervisor(supervisor.actor(), |_| ())
             .stream(empty());
         let line = line!() + 1;
-        let actor = builder.spawn_from(|_cx| Idle);
+        let actor = builder.spawn_with((), |()| Idle);
         assert_locations(&locations, 2, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;

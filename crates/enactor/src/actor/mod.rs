@@ -25,11 +25,11 @@ use crate::Message;
 /// futures of its handlers need not be [`Send`]. The spawn method decides what
 /// must be `Send`. [`ActorSystem::spawn`](crate::ActorSystem::spawn) moves a
 /// ready actor to its worker, so the actor must be `Send`.
-/// [`ActorSystem::spawn_from`](crate::ActorSystem::spawn_from) moves a closure
-/// to the worker, and the closure creates the actor there. Only the closure
-/// must be `Send`.
+/// [`ActorSystem::spawn_with`](crate::ActorSystem::spawn_with) moves data and
+/// a function to the worker, and the function creates the actor there from
+/// the data. Only the data must be `Send`.
 ///
-/// Use `spawn_from` for state that cannot move between threads, such as an
+/// Use `spawn_with` for state that cannot move between threads, such as an
 /// `Rc`, or for state that belongs to one worker, such as Arty I/O.
 ///
 /// # Examples

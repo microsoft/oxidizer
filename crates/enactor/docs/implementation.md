@@ -83,6 +83,27 @@ choices keep the promises:
 - The actor loop returns a `LoopExit`, which can only be stopped or drained.
   Panics and aborts come only from the join result.
 
+## The data of spawn_with moves to the worker of the actor
+
+The crate docs promise that `spawn_with` relocates its data when the actor
+goes to another worker, and that it does not relocate the data on the
+worker that the system is bound to. `Context::system` also promises a system
+that is bound to the worker of the actor.
+
+`TaskData` in [system.rs](../src/system.rs) has three slots: the
+`ActorSystem`, the data for `make`, and an `Unaware` slot for the inbox,
+`make`, the handle, and the supervisor. These choices keep the promises:
+
+1. `ActorSystem::spawn_internal_task` uses the Arty `spawn` for the worker
+   that the system is bound to. Arty does not relocate the task data there.
+2. For another worker, it uses the Arty `spawn_at`. Arty relocates the
+   system and the data to that worker before the task starts. It does not
+   relocate the `Unaware` slot, whose values work on any worker.
+3. `make` is a function pointer, not a closure, so it carries no state that
+   could skip the relocation.
+4. `ActorSystem::spawn` puts the ready actor in an `Unaware` in the data
+   slot, so Arty moves it as it is.
+
 ## A supervisor gets Started before Ended
 
 The `ActorBuilder::supervisor` docs promise that `ActorEvent::Started` arrives
@@ -96,8 +117,8 @@ only `Ended`. These choices keep the promise:
 2. `SpawnedActor::new` in [spawn.rs](../src/spawn.rs) starts a separate task
    that waits for the `Completion` of the actor, and only then sends `Ended`.
    A mailbox keeps the order of its messages, so `Ended` comes second.
-3. A panic in the closure of `spawn_from` or in `on_start` ends the task
-   before it reaches the send of `Started`.
+3. A panic in the `make` function of `spawn_with` or in `on_start` ends the
+   task before it reaches the send of `Started`.
 
 `Supervisor` in [supervisor.rs](../src/supervisor.rs) hides the message type
 of the supervisor behind a closure, so the actor task needs no type parameter
@@ -108,9 +129,10 @@ for it.
 These choices carry no public guarantee:
 
 - `ActorSystem::spawn` boxes an `Actor` before it spawns the task, so each
-  future layer does not store its own copy of the actor. `spawn_from` boxes
-  the actor that its closure creates, so the actor loop handles both in the
-  same way. See `TaskData` in [system.rs](../src/system.rs).
+  future layer does not store its own copy of the actor. `spawn_with` does
+  not box the actor, because `make` creates it inside the actor task. The
+  actor loop takes both through `BorrowMut`. See `TaskData` in
+  [system.rs](../src/system.rs).
 - The timers of an actor live in one map, ordered by deadline, and the inbox
   waits on one delay for the earliest deadline ([timer.rs](../src/timer.rs)).
 - `Inbox::recv` yields to the other tasks on the worker once every 64 calls

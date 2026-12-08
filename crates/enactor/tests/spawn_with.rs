@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Tests for actors that a closure creates on their worker.
+//! Tests for actors that a function creates from data on their worker.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -11,6 +11,7 @@ use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Reply};
 use performables::sync::channel;
 use static_assertions::assert_not_impl_any;
+use thread_aware::unaware;
 
 use crate::support::within_turns;
 
@@ -71,8 +72,8 @@ impl Actor for Summer {
 }
 
 #[arty::test]
-async fn spawn_from_runs_an_actor_that_is_not_send(cx: TaskContext) {
-    let log: ActorRef<LogMessage> = ActorSystem::new(&cx).spawn_from(|_cx| Log::new());
+async fn spawn_with_runs_an_actor_that_is_not_send(cx: TaskContext) {
+    let log: ActorRef<LogMessage> = ActorSystem::new(&cx).spawn_with((), |()| Log::new());
 
     log.tell(LogMessage::Push("first".to_owned())).await.unwrap();
     log.tell(LogMessage::Push("second".to_owned())).await.unwrap();
@@ -81,32 +82,35 @@ async fn spawn_from_runs_an_actor_that_is_not_send(cx: TaskContext) {
 }
 
 #[arty::test(workers = 2)]
-async fn factory_runs_on_the_worker_that_the_builder_sets(cx: TaskContext) {
+async fn make_runs_on_the_worker_that_the_builder_sets(cx: TaskContext) {
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
     let (seen_tx, seen) = oneshot::channel();
 
-    let spawned = ActorSystem::new(&cx).builder().thread(other.clone()).spawn_from(move |cx| {
-        let _ = seen_tx.send((cx.thread().clone(), thread::current().id()));
-        Log::new()
-    });
+    let spawned = ActorSystem::new(&cx)
+        .builder()
+        .thread(other.clone())
+        .spawn_with((cx.clone(), unaware(seen_tx)), |(cx, seen_tx)| {
+            let _ = seen_tx.into_inner().send((cx.thread().clone(), thread::current().id()));
+            Log::new()
+        });
 
-    let (factory_worker, factory_thread) = seen.await.unwrap();
-    assert_eq!(&factory_worker, spawned.thread());
-    assert_eq!(factory_thread, other.id());
+    let (make_worker, make_thread) = seen.await.unwrap();
+    assert_eq!(&make_worker, spawned.thread());
+    assert_eq!(make_thread, other.id());
     spawned.tell(LogMessage::Push("ready".to_owned())).await.unwrap();
     assert_eq!(spawned.ask(LogMessage::Lines).await.unwrap(), ["ready"]);
 }
 
 #[arty::test]
-async fn spawn_from_with_a_stream_gets_the_stream_items(cx: TaskContext) {
+async fn spawn_with_and_a_stream_gets_the_stream_items(cx: TaskContext) {
     let (totals_tx, totals) = channel::unbounded();
 
     let _summer = ActorSystem::new(&cx)
         .builder()
         .stream(futures::stream::iter([1_u32, 2, 3]))
-        .spawn_from(move |_cx| Summer {
+        .spawn_with(unaware(totals_tx), |totals| Summer {
             total: Rc::default(),
-            totals: totals_tx,
+            totals: totals.into_inner(),
         });
 
     let mut received = Vec::new();
@@ -117,10 +121,10 @@ async fn spawn_from_with_a_stream_gets_the_stream_items(cx: TaskContext) {
 }
 
 #[arty::test(panic = ignore)]
-async fn factory_panic_ends_the_actor_as_panicked(cx: TaskContext) {
+async fn panic_in_make_ends_the_actor_as_panicked(cx: TaskContext) {
     let spawned = ActorSystem::new(&cx)
         .builder()
-        .spawn_from(|_cx| -> Log { panic!("factory failure") });
+        .spawn_with((), |()| -> Log { panic!("make failure") });
 
     assert_eq!(spawned.exit().await, ActorExit::Panicked);
     spawned.ask(LogMessage::Lines).await.unwrap_err();
