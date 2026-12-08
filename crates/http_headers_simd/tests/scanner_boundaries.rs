@@ -68,6 +68,10 @@ fn case_equal_prefix_is_not_equal_to_longer_input() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive lane-by-byte mutation sweep; http_headers_simd unit tests cover all byte classes and vector lanes under Miri"
+)]
 fn byte_classes_and_search_lanes() {
     for length in [1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65] {
         for lane in lanes(length) {
@@ -108,6 +112,10 @@ fn byte_classes_and_search_lanes() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive 256x256 byte-pair mutation sweep; http_headers_simd unit tests cover case-folding boundaries under Miri"
+)]
 fn case_folding_matches_byte_oracle_and_tail_boundaries() {
     for left in 0..=u8::MAX {
         for right in case_partners(left) {
@@ -133,6 +141,10 @@ fn case_folding_matches_byte_oracle_and_tail_boundaries() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive lane-by-byte URI mutation sweep; http_headers_simd unit tests cover URI scanner lanes under Miri"
+)]
 fn uri_structure_and_lane_boundaries() {
     for length in [16, 17, 31, 32, 33, 47, 48, 49, 64, 65] {
         for lane in lanes(length).filter(|lane| *lane != 0) {
@@ -183,6 +195,10 @@ fn uri_structure_and_lane_boundaries() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive lane-by-policy token-list mutation sweep; http_headers_simd unit tests cover token-list transitions under Miri"
+)]
 fn token_list_transitions_across_windows() {
     for length in [15, 16, 17, 31, 32, 33, 47, 48, 49, 64, 65] {
         for lane in lanes(length) {

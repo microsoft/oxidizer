@@ -1037,8 +1037,18 @@ mod tests {
         let actual_sse2 = std::is_x86_feature_detected!("sse2");
         let actual_sse42 = std::is_x86_feature_detected!("sse4.2");
         let actual_ssse3 = std::is_x86_feature_detected!("ssse3");
-        for length in [16, 17, 24, 31, 32, 33, 47, 48, 64, 65] {
-            for byte in [b'a', b';', b'=', b'#', b',', b'\n', 0x80] {
+        let lengths: &[usize] = if cfg!(miri) {
+            &[16, 17, 32, 33, 64]
+        } else {
+            &[16, 17, 24, 31, 32, 33, 47, 48, 64, 65]
+        };
+        let sample_bytes: &[u8] = if cfg!(miri) {
+            &[b'a', b';', b',', 0x80]
+        } else {
+            &[b'a', b';', b'=', b'#', b',', b'\n', 0x80]
+        };
+        for &length in lengths {
+            for &byte in sample_bytes {
                 let mut bytes = std::vec![b'a'; length];
                 bytes[length / 2] = byte;
                 for sse2 in [false, actual_sse2] {

@@ -17,6 +17,10 @@ use self::common::TestMap;
 mod common;
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "parses 1024-comma list budget boundary; Accept-Ranges parsing runs under Miri on smaller inputs"
+)]
 fn accept_ranges_empty_slots_do_not_spend_the_budget() {
     let wire = format!("{}bytes", ",".repeat(1024));
     let source = source::<AcceptRanges>(&[&wire]);
@@ -28,6 +32,10 @@ fn accept_ranges_empty_slots_do_not_spend_the_budget() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "parses 1024-comma list budget boundaries; WebSocket protocol/version parsing runs under Miri on smaller inputs"
+)]
 fn websocket_protocol_and_version_empty_slots_do_not_spend_budget() {
     let protocols = format!("{}chat", ",".repeat(1024));
     let protocol_source = source::<SecWebSocketProtocol>(&[&protocols]);
@@ -293,6 +301,10 @@ fn borrowed_http_storage_preserves_both_sensitivity_states() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "parses 1024-delimiter list limits; delimiter and quote handling runs under Miri on smaller inputs"
+)]
 fn list_limits_count_only_unquoted_members_and_accept_exactly_the_budget() {
     let wire = format!("{}1", ",".repeat(1024));
     let length_source = source::<ContentLength>(&[&wire]);
@@ -497,6 +509,10 @@ fn host_parts_preserve_ipvfuture_version_and_address_offsets() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "constructs 65535-byte negotiation headers at the byte budget; builder formatting runs under Miri on smaller inputs"
+)]
 fn negotiation_builders_enforce_exact_separator_budget() {
     let first = "a".repeat(32_767);
     for (second_length, succeeds) in [(32_767, true), (32_768, false)] {
@@ -608,6 +624,10 @@ fn encoder_push_value_retains_nonempty_payload() {
 
 #[cfg(feature = "serde")]
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "deserializes a 65536-element JSON array at the serde budget; malformed serde inputs run under Miri in serde_malformed_keys_sequences_and_field_name_are_errors_not_panics"
+)]
 fn serde_budget_end_still_propagates_malformed_trailing_elements() {
     let field = r#"{"bytes":[97],"sensitivity":"NonSensitive"}"#;
     let line_overflow = format!("[{},tru]", vec![field; 128].join(","));
@@ -625,6 +645,10 @@ fn serde_budget_end_still_propagates_malformed_trailing_elements() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "parses 1024/1025-item CORS and WebSocket lists at the list budget; smaller list cases run under Miri"
+)]
 fn cors_and_websocket_list_budgets_ignore_only_comma_empty_members() {
     let invalid_and_excessive = format!("bad/name,{}", vec!["x"; 1024].join(","));
     let excessive_source = source::<AccessControlRequestHeaders>(&[&invalid_and_excessive]);
@@ -673,6 +697,10 @@ fn relaxed_content_range_rejects_leading_payload_ows() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "constructs a 65528-byte Accept extension at the byte budget; Accept extension formatting runs under Miri on smaller inputs"
+)]
 fn bare_accept_extension_counts_no_unwritten_equals_byte() {
     let name = "x".repeat(65_528);
     let extensions = [NegotiationParameter::new(NegotiationToken::new(&name).unwrap(), None)];
