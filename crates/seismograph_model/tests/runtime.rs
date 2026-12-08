@@ -1581,15 +1581,19 @@ fn poll_delay_ignores_first_poll_flag_and_blocking_kind_and_non_runtime_adjacent
         runtime_event(1, 2, 20, 1, EventKind::TaskPollFinished, Some(1), 7, 0, 10, 0),
         // Same-tick non-runtime event immediately following TaskPollFinished does not attach an outcome.
         operation_event(1, 3, 20, EventKind::MutexAccess, 5),
+        // Explicit cancelled outcome (value_1 == 2) on TaskPollFinished.
+        runtime_event(1, 4, 25, 1, EventKind::TaskPollStarted, Some(1), 7, 0, 0, 0),
+        runtime_event(1, 5, 30, 1, EventKind::TaskPollFinished, Some(1), 7, 0, 5, 2),
         // A blocking task that later receives a TaskCanceled event keeps TaskKind::Blocking.
         runtime_event(2, 1, 30, 1, EventKind::BlockingTaskSpawned, None, 8, 0, 16, 0),
         runtime_event(2, 2, 40, 1, EventKind::TaskCanceled, None, 8, 0, 0, 0),
     ]))
     .unwrap();
     let async_task = task(&model, 7);
-    assert_eq!(async_task.polls().len(), 1);
+    assert_eq!(async_task.polls().len(), 2);
     assert_eq!(async_task.polls()[0].poll_delay(), None);
     assert_eq!(async_task.polls()[0].outcome(), None);
+    assert_eq!(async_task.polls()[1].outcome(), Some(&TaskOutcome::Cancelled));
     assert_eq!(task(&model, 8).kind(), &TaskKind::Blocking);
 }
 

@@ -3,56 +3,66 @@
 
 //! Event location capture, Location representation, and snapshot wire encoding.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::collections::HashSet;
 use std::panic::Location as PanicLocation;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use seismograph::Location;
 use seismograph::recorder::event::{EventClass, EventKind, ObjectId, Record};
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use seismograph::snapshot::{self, SnapshotOptions};
 
-struct TrackingAllocator;
+// Wrapping `std::alloc::System` in a custom `#[global_allocator]` triggers a known
+// Windows Miri Stacked Borrows false positive in `std::sys::alloc::windows::dealloc`
+// for over-aligned allocations inside libtest. Keep native global-allocator tracking
+// out of Miri while still exercising the other location tests under Miri.
+#[cfg(not(miri))]
+mod tracking_allocator {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-thread_local! {
-    static TRACK_ALLOCATIONS: Cell<bool> = const { Cell::new(false) };
-}
+    use seismograph::recorder::event::EventClass;
 
-static OBSERVED_ALLOCS: AtomicUsize = AtomicUsize::new(0);
-static OBSERVED_DEALLOCS: AtomicUsize = AtomicUsize::new(0);
+    struct TrackingAllocator;
 
-#[global_allocator]
-static ALLOCATOR: TrackingAllocator = TrackingAllocator;
-
-// SAFETY: delegates directly to `std::alloc::System` and only reads a const-initialized
-// thread-local flag plus recorder atomics when tracking is enabled.
-unsafe impl GlobalAlloc for TrackingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: forwards caller's valid layout directly to the system allocator.
-        let ptr = unsafe { System.alloc(layout) };
-        if TRACK_ALLOCATIONS.try_with(Cell::get).unwrap_or(false) && seismograph::recorder::is_enabled(EventClass::Allocation) {
-            OBSERVED_ALLOCS.fetch_add(1, Ordering::Relaxed);
-        }
-        ptr
+    thread_local! {
+        pub(super) static TRACK_ALLOCATIONS: Cell<bool> = const { Cell::new(false) };
     }
 
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if TRACK_ALLOCATIONS.try_with(Cell::get).unwrap_or(false) && seismograph::recorder::is_enabled(EventClass::Allocation) {
-            OBSERVED_DEALLOCS.fetch_add(1, Ordering::Relaxed);
+    pub(super) static OBSERVED_ALLOCS: AtomicUsize = AtomicUsize::new(0);
+    pub(super) static OBSERVED_DEALLOCS: AtomicUsize = AtomicUsize::new(0);
+
+    #[global_allocator]
+    static ALLOCATOR: TrackingAllocator = TrackingAllocator;
+
+    // SAFETY: delegates directly to `std::alloc::System` and only reads a const-initialized
+    // thread-local flag plus recorder atomics when tracking is enabled.
+    unsafe impl GlobalAlloc for TrackingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: forwards caller's valid layout directly to the system allocator.
+            let ptr = unsafe { System.alloc(layout) };
+            if TRACK_ALLOCATIONS.try_with(Cell::get).unwrap_or(false) && seismograph::recorder::is_enabled(EventClass::Allocation) {
+                OBSERVED_ALLOCS.fetch_add(1, Ordering::Relaxed);
+            }
+            ptr
         }
-        // SAFETY: forwards caller's valid pointer and layout directly to the system allocator.
-        unsafe { System.dealloc(ptr, layout) };
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            if TRACK_ALLOCATIONS.try_with(Cell::get).unwrap_or(false) && seismograph::recorder::is_enabled(EventClass::Allocation) {
+                OBSERVED_DEALLOCS.fetch_add(1, Ordering::Relaxed);
+            }
+            // SAFETY: forwards caller's valid pointer and layout directly to the system allocator.
+            unsafe { System.dealloc(ptr, layout) };
+        }
     }
-}
 
-struct StopTracking;
+    pub(super) struct StopTracking;
 
-impl Drop for StopTracking {
-    fn drop(&mut self) {
-        TRACK_ALLOCATIONS.with(|flag| flag.set(false));
+    impl Drop for StopTracking {
+        fn drop(&mut self) {
+            TRACK_ALLOCATIONS.with(|flag| flag.set(false));
+        }
     }
 }
 
@@ -203,8 +213,13 @@ fn snapshot_codec_round_trips_mixed_static_and_owned_locations() {
     assert_eq!(decoded, model);
 }
 
+#[cfg(not(miri))]
 #[test]
 fn owned_location_creation_and_drop_are_suppressed_from_allocation_recording() {
+    use std::sync::atomic::Ordering;
+
+    use tracking_allocator::{OBSERVED_ALLOCS, OBSERVED_DEALLOCS, StopTracking, TRACK_ALLOCATIONS};
+
     let _snapshots = SNAPSHOTS.lock().unwrap();
     let _stop = StopRecording;
     seismograph::recorder(Configuration::new().allocations(Policy::enabled()));
