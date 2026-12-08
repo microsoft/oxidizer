@@ -280,7 +280,7 @@ impl Display for Origin {
 impl RedactedDisplay for Origin {
     fn fmt(&self, _redactor: &dyn Redactor, f: &mut Formatter<'_>) -> fmt::Result {
         // An origin is static configuration rather than request data, so it is
-        // rendered unredacted, consistently with how `Uri` formats its base components.
+        // rendered unredacted.
         Display::fmt(self, f)
     }
 }
@@ -308,7 +308,7 @@ mod tests {
             let origin = Origin::from_static("https://example.com");
 
             // An origin carries no request data, so redaction is a no-op and renders
-            // identically to `Display`, consistently with the `Uri` redaction impl.
+            // identically to `Display`.
             assert_eq!(origin.to_redacted_string(&engine), origin.to_string());
             assert_eq!(origin.to_redacted_string(&engine), "https://example.com");
         }
