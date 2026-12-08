@@ -1743,10 +1743,12 @@ fn recorded_locations_attribute_contention_and_allocation_findings_without_backt
         .unwrap();
     assert_eq!(contention.location, "src/worker.rs:42:9");
     assert_eq!(contention.source, None);
-    assert!(
-        contention
-            .evidence
-            .contains(&format!("Events at the busiest recorded location: {contention_count}."))
+    let total_contention_events = contention_count + 1;
+    assert_eq!(
+        contention.evidence,
+        format!(
+            "Contention events: {total_contention_events}; distinct recorded objects: 1; threads: 1; events without stacks: {total_contention_events}. Events at the busiest recorded location: {contention_count}."
+        )
     );
 
     let allocation = report
