@@ -1746,7 +1746,7 @@ fn recorded_locations_attribute_contention_and_allocation_findings_without_backt
     assert!(
         contention
             .evidence
-            .contains(&format!("busiest recorded location: {contention_count}"))
+            .contains(&format!("Events at the busiest recorded location: {contention_count}."))
     );
 
     let allocation = report
@@ -1843,6 +1843,10 @@ fn unified_call_site_prefers_stack_merges_location_and_keeps_contention_source_p
         .find(|finding| finding.kind == FindingKind::Contention)
         .unwrap();
     assert_eq!(contention_finding.location, "src/lock.rs:21:5");
+    assert_eq!(
+        contention_finding.evidence,
+        "Contention events: 3; distinct recorded objects: 1; threads: 2; events without stacks: 0. Events on the busiest stack with a recorded location: 3 (representative location: src/lock.rs:21:5)."
+    );
     assert_eq!(
         contention_finding.source,
         primitive_hotspots[0].call_site().stack_id().map(FindingSource::Stack)
