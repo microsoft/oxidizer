@@ -87,11 +87,14 @@ pub(super) fn output_path_parser() -> ValueParser {
 
 fn parse_output_path(value: &OsStr) -> Result<PathBuf, String> {
     let mut path = PathBuf::from(value);
-    let ends_with_separator = value
-        .as_encoded_bytes()
-        .last()
-        .is_some_and(|byte| std::path::is_separator(char::from(*byte)));
-    let Some(file_name) = (!ends_with_separator).then(|| path.file_name()).flatten() else {
+    let invalid_tail = matches!(
+        value
+            .as_encoded_bytes()
+            .rsplit(|byte| std::path::is_separator(char::from(*byte)))
+            .next(),
+        Some(b"" | b".")
+    );
+    let Some(file_name) = (!invalid_tail).then(|| path.file_name()).flatten() else {
         return Err("snapshot output must include a file name".into());
     };
     if path.extension() != Some(OsStr::new("seismograph")) {
@@ -142,6 +145,10 @@ mod tests {
             parse_output_path(OsStr::new("investigation.bin")).unwrap(),
             Path::new("investigation.bin.seismograph")
         );
+        assert_eq!(
+            parse_output_path(OsStr::new("captures/.hidden")).unwrap(),
+            Path::new("captures/.hidden.seismograph")
+        );
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt as _;
@@ -156,7 +163,15 @@ mod tests {
 
     #[test]
     fn output_path_requires_a_file_name() {
-        for invalid in ["", std::path::MAIN_SEPARATOR_STR, "captures/", "."] {
+        for invalid in [
+            "",
+            std::path::MAIN_SEPARATOR_STR,
+            "captures/",
+            ".",
+            "captures/.",
+            "..",
+            "captures/..",
+        ] {
             assert_eq!(
                 parse_output_path(OsStr::new(invalid)).unwrap_err(),
                 "snapshot output must include a file name",
@@ -164,10 +179,13 @@ mod tests {
             );
         }
         #[cfg(windows)]
-        assert_eq!(
-            parse_output_path(OsStr::new(r"captures\")).unwrap_err(),
-            "snapshot output must include a file name"
-        );
+        for invalid in [r"captures\", r"captures\.", r"captures\.."] {
+            assert_eq!(
+                parse_output_path(OsStr::new(invalid)).unwrap_err(),
+                "snapshot output must include a file name",
+                "{invalid:?}"
+            );
+        }
     }
 
     #[test]
