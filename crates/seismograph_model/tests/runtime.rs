@@ -202,7 +202,7 @@ fn spawned_task_keeps_parent_location_and_body_size() {
     let task = task(&model, 7);
 
     assert_eq!(task.parent(), TaskId::from_raw(5));
-    assert_eq!(task.location().unwrap().file(), "src/task_17.rs");
+    assert_eq!(task.call_site().location().unwrap().file(), "src/task_17.rs");
     assert_eq!(task.body_size(), Some(200));
     assert!(task.workers().is_empty());
     assert_eq!(task.state(), &TaskState::Queued);
@@ -262,7 +262,7 @@ fn first_location_wins_and_blocking_terminal_events_set_kind_and_state() {
     ]))
     .unwrap();
 
-    assert_eq!(task(&model, 7).location().unwrap().file(), "src/task_17.rs");
+    assert_eq!(task(&model, 7).call_site().location().unwrap().file(), "src/task_17.rs");
     for (id, state) in [(8, TaskState::Completed), (9, TaskState::Panicked), (10, TaskState::Cancelled)] {
         assert_eq!(task(&model, id).kind(), &TaskKind::Blocking);
         assert_eq!(task(&model, id).state(), &state);
@@ -394,7 +394,7 @@ fn queue_time_counts_once_on_the_first_poll_worker_and_is_optional_when_events_a
     assert_eq!(migrating.summary().poll_delay.total, Duration::from_millis(64));
     assert_eq!(task(&model, 8).summary().poll_delay.mean, Some(Duration::ZERO));
     assert_eq!(task(&model, 8).body_size(), Some(200));
-    assert_eq!(task(&model, 8).location().unwrap().file(), "src/task_17.rs");
+    assert_eq!(task(&model, 8).call_site().location().unwrap().file(), "src/task_17.rs");
     assert_eq!(task(&model, 9).queue_time(), None);
     assert_eq!(task(&model, 10).queue_time(), None);
     assert_eq!(task(&model, 10).polls()[0].poll_delay(), Some(Duration::from_millis(1)));
@@ -486,7 +486,7 @@ fn lifecycle_order_uses_recorder_sequence_ready_clamping_and_global_time() {
         runtime_event(1, 1, 10, 1, EventKind::TaskSpawned, None, 7, 0, 17, 1),
     ]))
     .unwrap();
-    assert_eq!(task(&sequence_order, 7).location().unwrap().file(), "src/task_17.rs");
+    assert_eq!(task(&sequence_order, 7).call_site().location().unwrap().file(), "src/task_17.rs");
 
     let clamped_ready = Model::from_snapshot(snapshot(vec![
         runtime_event(1, 1, 100, 1, EventKind::TaskPollStarted, Some(1), 8, 18, 0, 0),
@@ -676,7 +676,7 @@ fn typed_lifecycle_events_retain_task_kind_without_a_poll_or_execution() {
         assert!(task.polls().is_empty());
         assert!(task.execution().is_none());
     }
-    assert_eq!(task(&model, 9).location().unwrap().file(), "src/task_19.rs");
+    assert_eq!(task(&model, 9).call_site().location().unwrap().file(), "src/task_19.rs");
     let runtime = &model.runtime().runtimes()[0];
     assert_eq!(runtime.summary().unknown_tasks, 1);
     let outcomes = runtime
@@ -782,7 +782,7 @@ fn complete_polls_are_shared_with_full_tasks_and_exact_actor_events() {
     assert!(std::ptr::eq(first, second));
     assert_eq!(first.polls().len(), 2);
     assert_eq!(first.parent(), None);
-    assert_eq!(first.location().unwrap().file(), "src/task_17.rs");
+    assert_eq!(first.call_site().location().unwrap().file(), "src/task_17.rs");
     assert_eq!(first.workers(), [ThreadId::new(1), ThreadId::new(2)]);
     assert_eq!(first.state(), &TaskState::Completed);
     assert_eq!(first.summary().poll_time.total, Duration::from_nanos(20));
@@ -1206,14 +1206,17 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
     assert_eq!(selected_task.body_size(), None);
     assert!(selected_task.spawn_event().is_some());
     assert_eq!(selected_task.spawn_event().unwrap().get(), 2);
-    assert_eq!(selected_task.location().unwrap().file(), "src/task.rs");
-    assert_eq!(selected_task.location().unwrap().line(), 4);
-    assert_eq!(selected_task.location().unwrap().column(), 5);
-    assert_eq!(task_worker.task_groups()[0].location().unwrap(), selected_task.location().unwrap());
+    assert_eq!(selected_task.call_site().location().unwrap().file(), "src/task.rs");
+    assert_eq!(selected_task.call_site().location().unwrap().line(), 4);
+    assert_eq!(selected_task.call_site().location().unwrap().column(), 5);
+    assert_eq!(
+        task_worker.task_groups()[0].location().unwrap(),
+        selected_task.call_site().location().unwrap()
+    );
     assert_eq!(selected_task.polls().len(), 1);
     assert_eq!(task(&model, 13).kind(), &TaskKind::Asynchronous);
     assert_eq!(task(&model, 13).body_size(), None);
-    assert_eq!(task(&model, 13).location(), None);
+    assert_eq!(task(&model, 13).call_site().location(), None);
     assert_eq!(task(&model, 14).kind(), &TaskKind::Blocking);
     assert_eq!(task(&model, 14).body_size(), Some(200));
     assert_eq!(task(&model, 15).kind(), &TaskKind::Blocking);
@@ -1248,12 +1251,12 @@ fn runtime_specific_locations_do_not_leak_between_runtimes() {
     input.sources.push(encode_source(&source_snapshot));
     let model = Model::from_snapshot(input).unwrap();
 
-    assert_eq!(task(&model, 7).location().unwrap().file(), "one.rs");
+    assert_eq!(task(&model, 7).call_site().location().unwrap().file(), "one.rs");
     let second = model
         .runtime()
         .task(&TaskKey::new(RuntimeId::from_raw(2).unwrap(), TaskId::from_raw(8).unwrap()))
         .unwrap();
-    assert_eq!(second.location().unwrap().file(), "two.rs");
+    assert_eq!(second.call_site().location().unwrap().file(), "two.rs");
 }
 
 #[test]

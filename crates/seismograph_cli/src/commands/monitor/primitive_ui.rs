@@ -1081,7 +1081,7 @@ mod tests {
             .hotspots()
             .iter()
             .find(|hotspot| hotspot.events() == 2)
-            .and_then(seismograph_model::primitives::Hotspot::stack_id)
+            .and_then(|hotspot| hotspot.call_site().stack_id())
             .unwrap();
 
         let primitive = selected_frames(&snapshot, Some(&stack_id), false).unwrap();
@@ -1309,7 +1309,7 @@ mod tests {
             .hotspots()
             .iter()
             .find_map(|hotspot| {
-                hotspot.stack_id().map(|stack_id| HotspotRow {
+                hotspot.call_site().stack_id().map(|stack_id| HotspotRow {
                     call_site: CallSite::from_stack(stack_id),
                     events: hotspot.events(),
                     location: String::new(),
@@ -1414,5 +1414,28 @@ mod tests {
         assert!(!rendered.contains("…(handler.rs:77)"));
         assert!(rendered.contains(&format!("Location: {first}")));
         assert!(!rendered.contains(&format!("Location: {second}")));
+    }
+
+    #[test]
+    fn primitive_hotspots_keep_allocator_named_frames_in_primitive_filter_mode() {
+        let mut decoded = DecodedSnapshot::new();
+        decoded.events = Events::new()
+            .total_events(1)
+            .events(vec![event(1, 1, EventKind::MutexContention, 10, &[0x1000])]);
+        decoded.symbols = vec![
+            Symbol::new(Address::new(0x1000))
+                .name("rallocator::internal")
+                .filename("src/alloc.rs")
+                .line(9),
+        ];
+        let snapshot = super::super::snapshot::prepare(decoded).unwrap();
+        let areas = [
+            Rect::new(0, 0, 80, 5),
+            Rect::new(0, 5, 80, 5),
+            Rect::new(0, 10, 80, 5),
+            Rect::new(0, 15, 80, 5),
+        ];
+        let rendered = render(areas, Some(&snapshot), None, view());
+        assert!(rendered.contains("rallocator::internal (alloc.rs:9)"), "{rendered}");
     }
 }

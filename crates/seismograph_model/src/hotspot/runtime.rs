@@ -62,7 +62,7 @@ enum Site<'a> {
 
 impl<'a> Site<'a> {
     fn of(task: &'a Task) -> Self {
-        match task.location() {
+        match task.call_site().location() {
             Some(location) => Self::Location(location),
             None => Self::Task(task.key().runtime_id().get(), task.key().task_id().get()),
         }
@@ -91,7 +91,7 @@ impl Samples {
         // #[gamma::skip(literal.int_increment, logical.or_remove_left, tag = "equivalent", reason = "For the first sample, a positive value exceeds the zero default and a zero value satisfies the equal-value missing-stack arm, so count == 0 is redundant.")]
         if self.count == 0 || value > self.maximum || (value == self.maximum && self.stack.is_none()) {
             self.maximum = value;
-            self.stack = task.spawn_stack();
+            self.stack = task.call_site().stack_id();
         }
         self.count += 1;
         self.total_ns += value.as_nanos();

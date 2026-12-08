@@ -199,6 +199,7 @@ mod tests {
         let other_stack = CallSite::new(Some(stack_b), Some(loc_a.clone()));
 
         assert_eq!(stack_only.kind(), CallSiteKind::Stack);
+        assert_eq!(stack_with_loc_a.kind(), CallSiteKind::Stack);
         assert!(!stack_only.is_unknown());
         assert_eq!(stack_only.stack_id(), Some(stack_a));
         assert_eq!(stack_with_loc_a.location(), Some(&loc_a));

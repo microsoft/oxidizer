@@ -233,9 +233,8 @@ impl RuntimeHandle {
 
     #[track_caller]
     fn stopping(&self) {
-        let location = std::panic::Location::caller();
-        stopping_with(&self.control.state, || {
-            record_with_location(
+        if transition_to_stopping(&self.control.state) {
+            record_with(
                 &self.control,
                 EventTimestamp::now,
                 EventKind::RuntimeStopping,
@@ -244,9 +243,8 @@ impl RuntimeHandle {
                 0,
                 0,
                 BacktraceCapture::Configured,
-                location,
             );
-        });
+        }
     }
 
     #[track_caller]
@@ -384,38 +382,10 @@ fn record_with(
     value_1: u64,
     backtrace: BacktraceCapture,
 ) {
-    record_with_location(
-        control,
-        timestamp,
-        kind,
-        subject,
-        related,
-        value_0,
-        value_1,
-        backtrace,
-        std::panic::Location::caller(),
-    );
-}
-
-#[inline]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "runtime events have a fixed identity, timestamp, location, and numeric payload"
-)]
-fn record_with_location(
-    control: &RuntimeControl,
-    timestamp: impl FnOnce() -> EventTimestamp,
-    kind: EventKind,
-    subject: u64,
-    related: u64,
-    value_0: u64,
-    value_1: u64,
-    backtrace: BacktraceCapture,
-    location: &'static std::panic::Location<'static>,
-) {
     if !control.registered {
         return;
     }
+    let location = std::panic::Location::caller();
     seismograph::record(EventClass::RuntimeTask, || {
         Some(
             Record::runtime(
@@ -440,8 +410,8 @@ fn next_id(counter: &AtomicU64) -> NonZeroU64 {
     NonZeroU64::new(value).expect("identity counters start at one")
 }
 
-fn stopping_with(state: &AtomicU8, record: impl FnOnce()) {
-    if state
+fn transition_to_stopping(state: &AtomicU8) -> bool {
+    state
         .compare_exchange(
             RuntimeState::Running.wire_value(),
             RuntimeState::Stopping.wire_value(),
@@ -449,9 +419,6 @@ fn stopping_with(state: &AtomicU8, record: impl FnOnce()) {
             Ordering::Acquire,
         )
         .is_ok()
-    {
-        record();
-    }
 }
 
 pub(crate) fn duration_nanos(end: EventTimestamp, start: EventTimestamp) -> u64 {
@@ -483,15 +450,11 @@ mod tests {
     #[test]
     fn stopping_records_once() {
         let state = AtomicU8::new(RuntimeState::Running.wire_value());
-        let recorded = std::cell::Cell::new(0);
-        stopping_with(&state, || {
-            assert_eq!(state.load(Ordering::Acquire), RuntimeState::Stopping.wire_value());
-            recorded.set(recorded.get() + 1);
-        });
-        stopping_with(&state, || panic!("a repeated stopping request must not record"));
+        assert!(transition_to_stopping(&state));
+        assert_eq!(state.load(Ordering::Acquire), RuntimeState::Stopping.wire_value());
+        assert!(!transition_to_stopping(&state));
         state.store(RuntimeState::Stopped.wire_value(), Ordering::Release);
-        stopping_with(&state, || panic!("a stopped runtime must not restart"));
-        assert_eq!(recorded.get(), 1);
+        assert!(!transition_to_stopping(&state));
         assert_eq!(state.load(Ordering::Acquire), RuntimeState::Stopped.wire_value());
     }
 

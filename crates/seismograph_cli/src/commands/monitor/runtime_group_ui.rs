@@ -9,7 +9,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Bar, BarChart, BarGroup, Paragraph, Wrap};
 
 use super::super::app::GroupHistogram;
-use super::super::formatting::{format_count, format_histogram_durations, format_runtime_duration};
+use super::super::formatting::{format_count, format_histogram_durations, format_location, format_runtime_duration};
 use super::super::runtime::{AsynchronousTaskGroupSummary, BlockingTaskGroupSummary};
 use super::super::runtime_timeline::{median_nanos, populated_histogram};
 use super::super::table_ui;
@@ -32,7 +32,7 @@ pub(in crate::commands::monitor) fn draw_async_statistics(
     };
     let lines = vec![
         statistics_heading("Location"),
-        Line::from(format!("  {}", task_type_location(group.location.as_deref()))),
+        Line::from(format!("  {}", format_location(group.location.as_deref()))),
         statistics_heading("Outcomes"),
         Line::from(format!("Succeeded: {}", format_count(group.outcomes.completed))),
         Line::from(format!("Canceled: {}", format_count(group.outcomes.canceled))),
@@ -65,7 +65,7 @@ pub(in crate::commands::monitor) fn draw_blocking_statistics(
     };
     let mut lines = vec![
         statistics_heading("Location"),
-        Line::from(format!("  {}", task_type_location(group.location.as_deref()))),
+        Line::from(format!("  {}", format_location(group.location.as_deref()))),
         statistics_heading("Outcomes"),
         Line::from(format!("Succeeded: {}", format_count(group.outcomes.completed))),
         Line::from(format!("Canceled: {}", format_count(group.outcomes.canceled))),
@@ -78,10 +78,6 @@ pub(in crate::commands::monitor) fn draw_blocking_statistics(
     lines.extend(sample_details("Queue time", &group.queue_samples));
     let chart = draw_summary(frame, area, lines, " Task Type Details ".into(), focused, scroll);
     draw_histogram(frame, chart, label, samples);
-}
-
-fn task_type_location(location: Option<&str>) -> String {
-    super::super::formatting::format_location(location)
 }
 
 pub(super) fn statistics_heading(label: impl Into<String>) -> Line<'static> {

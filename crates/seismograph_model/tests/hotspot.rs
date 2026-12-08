@@ -1730,7 +1730,10 @@ fn recorded_locations_attribute_contention_and_allocation_findings_without_backt
         Some(&alloc_site)
     );
     assert_eq!(model.allocations().hotspots()[0].call_site().location(), Some(&alloc_site));
-    assert_eq!(model.capture().events().iter().nth(1).unwrap().location(), Some(&lock_site));
+    assert_eq!(
+        model.capture().events().iter().nth(1).unwrap().call_site().location(),
+        Some(&lock_site)
+    );
 
     let report = Analyzer::default().analyze(&model);
     let contention = report
@@ -1828,7 +1831,6 @@ fn unified_call_site_prefers_stack_merges_location_and_keeps_contention_source_p
     assert_eq!(thread_stacks.len(), 1);
     assert_eq!(thread_stacks[0].events(), 2);
     assert_eq!(thread_stacks[0].call_site().location(), Some(&lock_site));
-    assert_eq!(thread_stacks[0].location(), Some(&lock_site));
 
     let report = Analyzer::new(Config {
         contention_events: 1,
@@ -1886,7 +1888,6 @@ fn io_cache_and_runtime_expose_unified_call_site() {
     );
     let cache_op = &model.cache().tiers()[0].operations()[0];
     assert_eq!(cache_op.call_site().location(), Some(&cache_site));
-    assert_eq!(cache_op.location(), Some(&cache_site));
     let runtime_task = model.runtime().runtimes()[0].tasks().next().unwrap();
     assert_eq!(runtime_task.call_site().kind(), seismograph_model::CallSiteKind::Stack);
     assert_eq!(runtime_task.call_site().location(), Some(&task_site));

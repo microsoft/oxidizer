@@ -311,7 +311,7 @@ impl Index {
                 let task_index = task_index(task_keys.len())?;
                 task_keys.push(key.clone());
                 // #[gamma::skip(try.propagate_to_unwrap, reason = "A retained spawn stack index cannot exceed u32::MAX because the validated stack table uses compact stack identities.")]
-                spawn_provenance.insert(key, direct(task.spawn_stack().as_ref())?);
+                spawn_provenance.insert(key, direct(task.call_site().stack_id().as_ref())?);
                 for event in task.events().iter() {
                     let index = usize::try_from(event.id().get()).expect("validated event identities fit the platform index");
                     *actor_by_event

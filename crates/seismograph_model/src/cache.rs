@@ -9,13 +9,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use seismograph::Location;
 use seismograph::recorder::event::{EventKind, EventPayload, ObjectId};
 use seismograph::recorder::thread::ThreadId;
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
-use crate::{CallSite, Error, EventId, StackId};
+use crate::{CallSite, Error, EventId};
 
 /// Primary or fallback role of one cache tier.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -333,18 +332,6 @@ impl Operation {
     #[must_use]
     pub const fn call_site(&self) -> &CallSite {
         &self.call_site
-    }
-
-    /// Returns the retained stack identity.
-    #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.call_site.stack_id()
-    }
-
-    /// Returns the recorded source location, when captured.
-    #[must_use]
-    pub fn location(&self) -> Option<&Location> {
-        self.call_site.location()
     }
 }
 

@@ -6,15 +6,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use seismograph::Location;
 use seismograph::recorder::event::{EventPayload, ObjectId};
 use seismograph::recorder::thread::ThreadId;
 
+use crate::CallSite;
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
 pub use crate::operations::Family as FamilyKind;
 use crate::operations::Operation;
-use crate::{CallSite, StackId};
 
 /// Counts attached to one primitive aggregate.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -311,18 +310,6 @@ impl Hotspot {
         &self.call_site
     }
 
-    /// Returns the exact raw stack identity, including the no-stack group.
-    #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.call_site.stack_id()
-    }
-
-    /// Returns the recorded source location for this group, when captured.
-    #[must_use]
-    pub fn location(&self) -> Option<&Location> {
-        self.call_site.location()
-    }
-
     /// Returns retained event occurrences.
     #[must_use]
     pub const fn events(&self) -> u64 {
@@ -397,7 +384,7 @@ mod tests {
         assert_eq!(group.summary.events(), 2);
         assert_eq!(group.hotspots().len(), 1);
         assert_eq!(group.hotspots()[0].events(), 2);
-        assert_eq!(group.hotspots()[0].location(), Some(&location));
+        assert_eq!(group.hotspots()[0].call_site().location(), Some(&location));
 
         let summary = aggregate_summary(facts.iter());
         assert_eq!(

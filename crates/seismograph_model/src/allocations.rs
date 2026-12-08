@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use seismograph::Location;
 use seismograph::recorder::alloc::{Allocation, AllocationId, HeapId, HeapKind, Reallocation};
 use seismograph::recorder::event::{Address, EventKind, EventPayload, EventSequence};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
@@ -14,7 +13,7 @@ use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
 use crate::operations::Operation;
-use crate::{CallSite, EventId, StackId};
+use crate::{CallSite, EventId};
 
 type CorrelationKey = (AllocationId, Address);
 
@@ -726,18 +725,6 @@ impl Record {
         &self.call_site
     }
 
-    /// Returns the exact raw stack identity, when present.
-    #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.call_site.stack_id()
-    }
-
-    /// Returns the recorded source location, when captured.
-    #[must_use]
-    pub fn location(&self) -> Option<&Location> {
-        self.call_site.location()
-    }
-
     /// Returns the allocator heap identity.
     #[must_use]
     pub const fn heap_id(&self) -> HeapId {
@@ -806,18 +793,6 @@ impl Hotspot {
     #[must_use]
     pub const fn call_site(&self) -> &CallSite {
         &self.call_site
-    }
-
-    /// Returns the exact raw stack identity, including the no-stack group.
-    #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.call_site.stack_id()
-    }
-
-    /// Returns the recorded source location for this group, when captured.
-    #[must_use]
-    pub fn location(&self) -> Option<&Location> {
-        self.call_site.location()
     }
 
     /// Returns allocation origins in this group.
@@ -983,7 +958,7 @@ mod tests {
         Arc::get_mut(&mut zero).unwrap().call_site = CallSite::from_stack(StackId::from_index(0).unwrap());
         let groups = hotspots(&[Arc::clone(&first), Arc::clone(&second), zero]);
         assert_eq!(groups.len(), 2);
-        let populated = groups.iter().find(|group| group.stack_id().is_none()).unwrap();
+        let populated = groups.iter().find(|group| group.call_site().stack_id().is_none()).unwrap();
         assert_eq!(
             (
                 populated.allocations(),
@@ -994,7 +969,7 @@ mod tests {
             ),
             (2, 24, 16, 1, 8)
         );
-        let zero = groups.iter().find(|group| group.stack_id().is_some()).unwrap();
+        let zero = groups.iter().find(|group| group.call_site().stack_id().is_some()).unwrap();
         assert_eq!((zero.allocations(), zero.maximum_bytes()), (1, 0));
 
         let missing = record(3, Operation::Deallocation, 4, 4, true);

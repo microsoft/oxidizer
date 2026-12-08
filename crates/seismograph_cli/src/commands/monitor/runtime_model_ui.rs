@@ -1120,7 +1120,13 @@ pub(super) fn detail_task_visible(
                     // #[gamma::skip(loop.break_to_continue, reason = "The missing parent id remains unchanged, so bounded remaining iterations cannot change the ancestor list.")]
                     break;
                 };
-                let summary = task_summary(snapshot, parent_task, None, bool::default(), parent_task.location().is_none());
+                let summary = task_summary(
+                    snapshot,
+                    parent_task,
+                    None,
+                    bool::default(),
+                    parent_task.call_site().location().is_none(),
+                );
                 parent = summary.parent_id;
                 ancestors.push(summary);
             }
@@ -1198,7 +1204,7 @@ pub(super) fn find_task(snapshot: &CapturedSnapshot, mut view: RuntimeViewState,
     let group_position = groups
         .iter()
         // #[gamma::skip(logical.and_remove_right, reason = "sorted_groups already filters every candidate to the task kind selected by focus.")]
-        .position(|group| group.location() == task.location() && group.kind() == task.kind())
+        .position(|group| group.location() == task.call_site().location() && group.kind() == task.kind())
         .ok_or_else(|| format!("Task type for task #{task_id} is not retained."))?;
     match focus {
         RuntimeWorkersFocus::Asynchronous => view.asynchronous_task_selected = group_position,
@@ -1248,9 +1254,10 @@ fn task_summary(snapshot: &CapturedSnapshot, task: &Task, worker: Option<ThreadI
             queue_time: execution.and_then(seismograph_model::runtime::Execution::queue_time),
             execution_duration: execution.map(seismograph_model::runtime::Execution::duration),
         },
-        location: task.location().map(ToString::to_string),
+        location: task.call_site().location().map(ToString::to_string),
         spawn_stack: if hierarchy {
-            task.spawn_stack()
+            task.call_site()
+                .stack_id()
                 .map(|stack| format_stack(snapshot.model().capture(), &stack))
                 .unwrap_or_default()
         } else {

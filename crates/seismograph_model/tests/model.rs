@@ -114,7 +114,7 @@ fn final_model(model: &Model) -> FinalModel<'_> {
             .map(|(anchor, instant)| instant.duration_since(anchor).as_nanos()),
         kind: event.kind(),
         payload: event.payload(),
-        stack_id: event.stack_id().map(|id| id.get()),
+        stack_id: event.call_site().stack_id().map(|id| id.get()),
         stack: event.stack().map(|stack| stack.iter().map(|address| address.get()).collect()),
     };
     FinalModel {
@@ -277,8 +277,8 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
     assert_eq!(capture.symbols(), symbols);
     let captured = capture.events().iter().collect::<Vec<_>>();
     assert_eq!(captured.iter().map(|event| event.id().get()).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
-    assert_eq!(captured[0].stack_id(), captured[1].stack_id());
-    assert_ne!(captured[0].stack_id(), captured[2].stack_id());
+    assert_eq!(captured[0].call_site().stack_id(), captured[1].call_site().stack_id());
+    assert_ne!(captured[0].call_site().stack_id(), captured[2].call_site().stack_id());
     assert_eq!(
         captured[0].stack().unwrap().iter().map(|address| address.get()).collect::<Vec<_>>(),
         [11, 22, 11]
@@ -321,8 +321,8 @@ fn capture_retains_raw_data_once_and_threads_own_shared_event_memberships() {
         [0, 1, 2, 3]
     );
     assert_eq!(
-        worker.events().iter().next().unwrap().stack_id(),
-        capture.events().iter().next().unwrap().stack_id()
+        worker.events().iter().next().unwrap().call_site().stack_id(),
+        capture.events().iter().next().unwrap().call_site().stack_id()
     );
     let metadata_only = threads.get(ThreadId::new(8)).unwrap();
     assert_eq!(metadata_only.name(), Some("metadata only"));

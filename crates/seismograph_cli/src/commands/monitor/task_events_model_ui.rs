@@ -282,7 +282,7 @@ fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Opt
     Some(TaskEvent {
         kind: event.kind(),
         detail: detail(&event),
-        location: event.location().map(ToString::to_string),
+        location: event.call_site().location().map(ToString::to_string),
         relative_stack_known: application.len() != complete.len(),
         identity_note: identity_note(history.family()),
         application_frames: format_frames(snapshot.model().capture(), application),

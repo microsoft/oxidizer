@@ -23,7 +23,7 @@ use seismograph_runtime::snapshot::{RuntimeState, Snapshot};
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::{CompactEvent, Storage};
-use crate::{CallSite, EventCollection, EventId, EventSummary, StackId};
+use crate::{CallSite, EventCollection, EventId, EventSummary};
 
 pub(crate) fn task_key(kind: EventKind, payload: EventPayload) -> Option<TaskKey> {
     let EventPayload::Runtime(payload) = payload else {
@@ -806,12 +806,6 @@ impl Task {
         &self.call_site
     }
 
-    /// Returns the source location associated with this task, when retained.
-    #[must_use]
-    pub fn location(&self) -> Option<&Location> {
-        self.call_site.location()
-    }
-
     /// Returns the concrete body size, including known zero.
     #[must_use]
     pub fn body_size(&self) -> Option<u64> {
@@ -840,12 +834,6 @@ impl Task {
     #[must_use]
     pub fn spawn_event(&self) -> Option<EventId> {
         self.spawn_event.clone()
-    }
-
-    /// Returns the interned spawn stack, when retained.
-    #[must_use]
-    pub fn spawn_stack(&self) -> Option<StackId> {
-        self.call_site.stack_id()
     }
 
     /// Returns task-wide statistics.
@@ -1537,7 +1525,7 @@ impl<'a> Finalizer<'a> {
                 grouped
                     .entry(worker_thread)
                     .or_default()
-                    .entry((TaskKindKey::from(&task.kind), task.location().cloned()))
+                    .entry((TaskKindKey::from(&task.kind), task.call_site().location().cloned()))
                     .or_default()
                     .push(Arc::clone(task));
             }

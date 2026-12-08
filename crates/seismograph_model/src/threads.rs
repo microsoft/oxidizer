@@ -7,13 +7,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use foldhash::{HashMap, HashMapExt};
-use seismograph::Location;
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::Storage;
 use crate::operations::Operation;
-use crate::{CallSite, EventCollection, EventSummary, ObjectIdentity, StackId, allocations, primitives};
+use crate::{CallSite, EventCollection, EventSummary, ObjectIdentity, allocations, primitives};
 
 /// Summary of the complete thread model.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -625,18 +624,6 @@ impl StackGroup {
         &self.call_site
     }
 
-    /// Returns the exact raw stack identity, including the no-stack group.
-    #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.call_site.stack_id()
-    }
-
-    /// Returns the recorded source location for this group, when captured.
-    #[must_use]
-    pub fn location(&self) -> Option<&Location> {
-        self.call_site.location()
-    }
-
     /// Returns retained event occurrences.
     #[must_use]
     pub const fn events(&self) -> u64 {
@@ -726,7 +713,7 @@ mod tests {
             stacks
                 .as_slice()
                 .iter()
-                .map(|stack| (stack.stack_id().map(|id| id.get()), stack.events()))
+                .map(|stack| (stack.call_site().stack_id().map(|id| id.get()), stack.events()))
                 .collect::<Vec<_>>(),
             [(None, 2), (Some(0), 1), (Some(1), 1), (Some(2), 1)]
         );
@@ -768,11 +755,11 @@ mod tests {
         assert_eq!(
             many.as_slice()
                 .iter()
-                .map(|stack| (stack.stack_id().unwrap().get(), stack.events()))
+                .map(|stack| (stack.call_site().stack_id().unwrap().get(), stack.events()))
                 .collect::<Vec<_>>(),
             [(0, 5), (1, 2)]
         );
-        assert_eq!(many.as_slice()[0].location(), Some(&loc));
+        assert_eq!(many.as_slice()[0].call_site().location(), Some(&loc));
     }
 
     #[test]

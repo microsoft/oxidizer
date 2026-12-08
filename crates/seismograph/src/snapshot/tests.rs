@@ -170,6 +170,11 @@ fn locations_remain_deduplicated_in_the_postcard_dto() {
 
     assert_eq!(wire.location_count(), 2);
     assert_eq!(wire.event_location_ids(), [1, 1, 1, 0, 2]);
+
+    let decoded = decode(encode_snapshot(&snapshot).unwrap().as_bytes()).unwrap();
+    let reencoded = wire::from_snapshot(&decoded).unwrap();
+    assert_eq!(reencoded.location_count(), 2);
+    assert_eq!(reencoded.event_location_ids(), [1, 1, 1, 0, 2]);
 }
 
 #[test]

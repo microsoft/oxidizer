@@ -11,14 +11,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use seismograph::Location;
 use seismograph::recorder::event::{EventKind, EventPayload, EventSequence, EventTimestamp};
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::thread::ThreadId;
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::{CompactEvent, Storage};
-use crate::{CallSite, Error, EventCollection, EventId, EventSummary, StackId};
+use crate::{CallSite, Error, EventCollection, EventId, EventSummary};
 
 /// Logical I/O operation family.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -350,18 +349,6 @@ impl Operation {
     #[must_use]
     pub const fn call_site(&self) -> &CallSite {
         &self.call_site
-    }
-
-    /// Returns the stack from the last retained event.
-    #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.call_site.stack_id()
-    }
-
-    /// Returns the recorded source location from the last retained event, when captured.
-    #[must_use]
-    pub fn location(&self) -> Option<&Location> {
-        self.call_site.location()
     }
 }
 

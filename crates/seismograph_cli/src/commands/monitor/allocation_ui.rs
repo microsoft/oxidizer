@@ -988,7 +988,7 @@ mod tests {
             .allocations()
             .records()
             .take(2)
-            .map(|record| record.stack_id().unwrap())
+            .map(|record| record.call_site().stack_id().unwrap())
             .collect::<Vec<_>>();
         let mut cached = None;
 
