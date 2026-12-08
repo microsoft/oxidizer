@@ -13,13 +13,12 @@ use arty_executor::{CycleOutcome, Executor};
 use futures::executor::block_on;
 
 use super::*;
-use crate::runtime::policy::WorkersPolicy;
-use crate::runtime::{Runtime, Shutdown};
+use crate::runtime::{Runtime, Shutdown, ThreadPool};
 use crate::task::handle::JoinHandlePool;
 use crate::task::{Context, JoinHandle};
 
 fn test_context() -> (Runtime, Context) {
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
     let cx = runtime.scheduler().block_on(async |cx| cx).unwrap();
     (runtime, cx)
 }
@@ -91,7 +90,7 @@ impl Wake for PanicWake {
 fn blocking_task_delivers_its_result() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
     let (task, handle) = prepare_blocking(&result_pool, || 42, None);
-    task.run(false).unwrap();
+    task();
 
     assert_eq!(block_on(handle).unwrap(), 42);
     assert!(result_pool.shutdown().cause().is_none());
@@ -101,7 +100,7 @@ fn blocking_task_delivers_its_result() {
 fn blocking_panic_is_delivered_to_joiner() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
     let (task, handle) = prepare_blocking(&result_pool, || panic!("blocking task"), None);
-    task.run(false).unwrap();
+    task();
 
     assert!(block_on(handle).unwrap_err().is_panic());
     assert!(result_pool.shutdown().cause().is_none());
@@ -166,7 +165,7 @@ fn discarded_blocking_task_contains_body_destructor_panic() {
     let result_pool = JoinHandlePool::new(Shutdown::default());
     let (task, handle) = prepare_blocking(&result_pool, move || drop(capture), None);
     catch_unwind(AssertUnwindSafe(|| drop(task))).unwrap();
-    assert!(block_on(handle).unwrap_err().is_shutdown());
+    assert!(block_on(handle).unwrap_err().is_cancelled());
 }
 
 #[test]
@@ -180,7 +179,7 @@ fn discarded_blocking_task_contains_join_waker_panic() {
     catch_unwind(AssertUnwindSafe(|| drop(task))).unwrap();
 
     let Poll::Ready(Err(error)) = handle.as_mut().poll(&mut PollContext::from_waker(Waker::noop())) else {
-        panic!("discarded blocking work must report shutdown");
+        panic!("discarded blocking work must report cancellation");
     };
-    assert!(error.is_shutdown());
+    assert!(error.is_cancelled());
 }

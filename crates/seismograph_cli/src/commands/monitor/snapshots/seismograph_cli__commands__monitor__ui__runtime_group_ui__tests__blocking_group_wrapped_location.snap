@@ -1,0 +1,17 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/runtime_group_ui.rs
+expression: buffer_text(&terminal)
+---
+40x12
+┌ Task Type Details ───────────────────┐
+│Location                              │
+│  src/a/long/spawn/location/that/needs│
+│/several/lines/tasks.rs:42:5          │
+│Outcomes                              │
+│Succeeded         : 0                 │
+│Canceled          : 0                 │
+└ line 1/16 ───────────────────────────┘
+┌ Execution duration ──────────────────┐
+│██1██                                 │
+│ 0ns                                  │
+└ n=1 · min 0ns · mean 0ns · max 0ns ──┘

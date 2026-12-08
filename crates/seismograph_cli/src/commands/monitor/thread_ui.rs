@@ -6,14 +6,12 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Color, Style};
 use seismograph::recorder::thread::ThreadId;
 use seismograph_model::operations::{Family, Operation};
 use seismograph_model::threads::{self, Participant, Thread};
-use seismograph_model::{ObjectIdentity, StackId};
+use seismograph_model::{CallSite, ObjectIdentity};
 
 use super::app::{ThreadFocus, ThreadListSort, ThreadObjectSort, ThreadOperationSort, ThreadParticipantSort, ThreadViewState};
 use super::data::CapturedSnapshot;
@@ -41,8 +39,8 @@ struct DetailKey {
 }
 
 struct InteractionStacks {
-    own: Option<(u64, StackDetail)>,
-    related: Option<(u64, StackDetail)>,
+    own: Option<(u64, CallSite, StackDetail)>,
+    related: Option<(u64, CallSite, StackDetail)>,
 }
 
 struct ThreadRow {
@@ -720,13 +718,13 @@ fn draw_empty_dependents(frame: &mut ratatui::Frame<'_>, areas: &[Rect; 5], leve
     }
 }
 
-fn top_stack(groups: &[seismograph_model::threads::StackGroup]) -> Option<(u64, Option<StackId>)> {
+fn top_call_site(groups: &[seismograph_model::threads::StackGroup]) -> Option<(u64, CallSite)> {
     let maximum = groups.iter().map(seismograph_model::threads::StackGroup::events).max()?;
     groups
         .iter()
         .filter(|group| group.events() == maximum)
-        .min_by_key(|group| group.stack_id())
-        .map(|group| (group.events(), group.stack_id()))
+        .min_by_key(|group| group.call_site())
+        .map(|group| (group.events(), group.call_site().clone()))
 }
 
 fn draw_selected_stacks(
@@ -741,17 +739,20 @@ fn draw_selected_stacks(
     // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Reloading the same selected object's immutable stack details changes only cache work, not rendered content.")]
     if queries.detail.as_ref().is_none_or(|(cached, _)| cached != &key) {
         let allocation = matches!(key.object, ObjectIdentity::Allocation(_));
-        let load = |group: Option<(u64, Option<StackId>)>| {
+        let load = |group: Option<(u64, CallSite)>| {
             group
-                .map(|(events, stack)| primitive_ui::selected_frames(snapshot, stack.as_ref(), allocation).map(|detail| (events, detail)))
+                .map(|(events, call_site)| {
+                    primitive_ui::selected_frames(snapshot, call_site.stack_id().as_ref(), allocation)
+                        .map(|detail| (events, call_site, detail))
+                })
                 .transpose()
         };
         queries.detail = Some((
             key,
             InteractionStacks {
-                own: load(top_stack(object.own_stacks()))?,
+                own: load(top_call_site(object.own_stacks()))?,
                 // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "After the selected-thread stack loaded from this snapshot's filter index, loading the related stack from the same immutable index cannot newly fail.")]
-                related: load(top_stack(object.related_stacks()))?,
+                related: load(top_call_site(object.related_stacks()))?,
             },
         ));
     }
@@ -765,41 +766,24 @@ fn draw_selected_stacks(
 }
 
 fn draw_stacks(frame: &mut ratatui::Frame<'_>, area: Rect, stacks: &InteractionStacks, object: u64, view: ThreadViewState) {
-    let mut lines = Vec::new();
-    for (label, stack) in [
-        ("Selected thread operation", &stacks.own),
-        ("Related thread operation", &stacks.related),
-    ] {
-        if !lines.is_empty() {
-            lines.push(Line::from(""));
-        }
-        let count = stack.as_ref().map_or(0, |(count, _)| *count);
-        lines.push(Line::from(Span::styled(
-            format!("{label} · {} event(s)", format_count(count)),
-            Style::default().add_modifier(Modifier::BOLD),
-        )));
-        let frames = stack.as_ref().map_or(&[][..], |(_, detail)| detail.frames(view.stack_filter));
-        if frames.is_empty() {
-            lines.push(Line::from("  Backtraces were not captured."));
-        } else {
-            lines.extend(
-                frames
-                    .iter()
-                    .enumerate()
-                    .map(|(index, frame)| Line::from(format!("  {index:>3}  {frame}"))),
-            );
-        }
-    }
-    let visible = usize::from(area.height.saturating_sub(2));
-    let scroll = view.stack_scroll.min(lines.len().saturating_sub(visible));
-    frame.render_widget(
-        Paragraph::new(lines.into_iter().skip(scroll).take(visible).collect::<Vec<_>>()).block(
-            Block::default()
-                .title(format!(" Stack Trace · object 0x{object:016x} "))
-                .borders(Borders::ALL),
-        ),
-        area,
-    );
+    // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "The repeated Fill weight applies equally to both panes, so every uniform weight produces the same 50/50 split.")]
+    let [own_area, related_area] = Layout::vertical([Constraint::Fill(1); 2]).areas(area);
+    let draw_pane = |frame: &mut ratatui::Frame<'_>, pane: Rect, label: &str, stack: &Option<(u64, CallSite, StackDetail)>| {
+        let count = stack.as_ref().map_or(0, |(count, _, _)| *count);
+        let location = stack.as_ref().and_then(|(_, call_site, _)| call_site.location());
+        let frames = stack.as_ref().map_or(&[][..], |(_, _, detail)| detail.frames(view.stack_filter));
+        primitive_ui::draw_stack_trace(
+            frame,
+            pane,
+            format!(" {label} · {} event(s) · 0x{object:x} ", format_count(count)),
+            location,
+            frames,
+            "Backtraces were not captured.",
+            view.stack_scroll,
+        );
+    };
+    draw_pane(frame, own_area, "Selected thread", &stacks.own);
+    draw_pane(frame, related_area, "Related thread", &stacks.related);
 }
 
 #[cfg(test)]
@@ -812,6 +796,7 @@ mod tests {
     use seismograph::recorder::thread::ThreadLog;
     use seismograph::snapshot::{DecodedSnapshot, Symbol};
 
+    use super::super::test_ui::buffer_text;
     use super::*;
 
     fn view() -> ThreadViewState {
@@ -835,64 +820,53 @@ mod tests {
     }
 
     fn snapshot() -> Box<CapturedSnapshot> {
-        let event = |thread, sequence, kind, object, stack| Event {
-            thread_id: ThreadId::new(thread),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(object)),
-            call_stack: vec![Address::new(stack)],
+        let event = |thread, sequence, kind, object, stack| {
+            Event::new(
+                ThreadId::new(thread),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Object(ObjectId::new(object)),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
+            .call_stack(vec![Address::new(stack)])
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 5,
-                lost_events: 1,
-                threads: vec![
-                    ThreadLog {
-                        thread_id: ThreadId::new(1),
-                        total_events: 2,
-                        name: "producer".into(),
-                        ..ThreadLog::default()
-                    },
-                    ThreadLog {
-                        thread_id: ThreadId::new(2),
-                        total_events: 2,
-                        name: "consumer".into(),
-                        ..ThreadLog::default()
-                    },
-                    ThreadLog {
-                        thread_id: ThreadId::new(3),
-                        total_events: 1,
-                        name: "seismograph-monitor-reader".into(),
-                        ..ThreadLog::default()
-                    },
-                ],
-                events: vec![
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 5;
+                value.lost_events = 1;
+                value.threads = vec![
+                    ThreadLog::new(ThreadId::new(1)).total_events(2).name("producer"),
+                    ThreadLog::new(ThreadId::new(2)).total_events(2).name("consumer"),
+                    ThreadLog::new(ThreadId::new(3)).total_events(1).name("seismograph-monitor-reader"),
+                ];
+                value.events = vec![
                     event(1, 1, EventKind::ArcClone, 7, 0x1000),
                     event(2, 2, EventKind::ArcDeref, 7, 0x2000),
                     event(1, 3, EventKind::ArcDrop, 7, 0x1000),
                     event(2, 4, EventKind::ArcDrop, 7, 0x2000),
                     event(3, 5, EventKind::MutexAccess, 8, 0x3000),
-                ],
-                ..Events::default()
-            },
-            symbols: vec![
-                Symbol {
-                    address: Address::new(0x1000),
-                    name: Some("app::produce".into()),
-                    filename: Some("src/producer.rs".into()),
-                    line: Some(10),
-                    column: None,
+                ];
+                value
+            };
+            value.symbols = vec![
+                {
+                    let mut value = Symbol::new(Address::new(0x1000));
+                    value.name = Some("app::produce".into());
+                    value.filename = Some("src/producer.rs".into());
+                    value.line = Some(10);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x2000),
-                    name: Some("app::consume".into()),
-                    filename: Some("src/consumer.rs".into()),
-                    line: Some(20),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x2000));
+                    value.name = Some("app::consume".into());
+                    value.filename = Some("src/consumer.rs".into());
+                    value.line = Some(20);
+                    value
                 },
-            ],
-            ..DecodedSnapshot::default()
+            ];
+            value
         })
         .unwrap()
     }
@@ -902,74 +876,67 @@ mod tests {
     }
 
     fn stack_snapshot() -> Box<CapturedSnapshot> {
-        let event = |sequence, stack| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind: EventKind::ArcClone,
-            payload: EventPayload::Object(ObjectId::new(7)),
-            call_stack: vec![Address::new(stack)],
+        let event = |sequence, stack| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                EventKind::ArcClone,
+                EventPayload::Object(ObjectId::new(7)),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
+            .call_stack(vec![Address::new(stack)])
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 3,
-                threads: vec![ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 3,
-                    name: "worker".into(),
-                    ..ThreadLog::default()
-                }],
-                events: vec![event(1, 0x1000), event(2, 0x2000), event(3, 0x2000)],
-                ..Events::default()
-            },
-            symbols: vec![
-                Symbol {
-                    address: Address::new(0x1000),
-                    name: Some("app::less_frequent".into()),
-                    filename: Some("src/worker.rs".into()),
-                    line: Some(10),
-                    column: None,
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 3;
+                value.threads = vec![ThreadLog::new(ThreadId::new(1)).total_events(3).name("worker")];
+                value.events = vec![event(1, 0x1000), event(2, 0x2000), event(3, 0x2000)];
+                value
+            };
+            value.symbols = vec![
+                {
+                    let mut value = Symbol::new(Address::new(0x1000));
+                    value.name = Some("app::less_frequent".into());
+                    value.filename = Some("src/worker.rs".into());
+                    value.line = Some(10);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x2000),
-                    name: Some("app::most_frequent".into()),
-                    filename: Some("src/worker.rs".into()),
-                    line: Some(20),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x2000));
+                    value.name = Some("app::most_frequent".into());
+                    value.filename = Some("src/worker.rs".into());
+                    value.line = Some(20);
+                    value
                 },
-            ],
-            ..DecodedSnapshot::default()
+            ];
+            value
         })
         .unwrap()
     }
 
     fn navigation_snapshot() -> Box<CapturedSnapshot> {
-        let event = |thread, sequence, kind, object, stack| Event {
-            thread_id: ThreadId::new(thread),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(object)),
-            call_stack: vec![Address::new(stack)],
+        let event = |thread, sequence, kind, object, stack| {
+            Event::new(
+                ThreadId::new(thread),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Object(ObjectId::new(object)),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
+            .call_stack(vec![Address::new(stack)])
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 8,
-                threads: vec![
-                    ThreadLog {
-                        thread_id: ThreadId::new(1),
-                        total_events: 5,
-                        name: "zeta".into(),
-                        ..ThreadLog::default()
-                    },
-                    ThreadLog {
-                        thread_id: ThreadId::new(2),
-                        total_events: 3,
-                        name: "alpha".into(),
-                        ..ThreadLog::default()
-                    },
-                ],
-                events: vec![
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 8;
+                value.threads = vec![
+                    ThreadLog::new(ThreadId::new(1)).total_events(5).name("zeta"),
+                    ThreadLog::new(ThreadId::new(2)).total_events(3).name("alpha"),
+                ];
+                value.events = vec![
                     event(1, 1, EventKind::ArcClone, 7, 0x1000),
                     event(1, 2, EventKind::ArcClone, 7, 0x1000),
                     event(1, 3, EventKind::ArcClone, 8, 0x2000),
@@ -978,10 +945,10 @@ mod tests {
                     event(2, 6, EventKind::ArcDeref, 7, 0x3000),
                     event(2, 7, EventKind::ArcDeref, 8, 0x4000),
                     event(2, 8, EventKind::ArcDeref, 8, 0x4000),
-                ],
-                ..Events::default()
-            },
-            symbols: [
+                ];
+                value
+            };
+            value.symbols = [
                 (0x1000, "app::clone_seven"),
                 (0x2000, "app::clone_eight"),
                 (0x3000, "app::consume_seven"),
@@ -990,53 +957,42 @@ mod tests {
                 (0x6000, "app::drop_eight"),
             ]
             .into_iter()
-            .map(|(address, name)| Symbol {
-                address: Address::new(address),
-                name: Some(name.into()),
-                filename: Some("src/navigation.rs".into()),
-                line: Some(u32::try_from(address / 0x1000).unwrap()),
-                column: None,
+            .map(|(address, name)| {
+                let mut value = Symbol::new(Address::new(address));
+                value.name = Some(name.into());
+                value.filename = Some("src/navigation.rs".into());
+                value.line = Some(u32::try_from(address / 0x1000).unwrap());
+                value
             })
-            .collect(),
-            ..DecodedSnapshot::default()
+            .collect();
+            value
         })
         .unwrap()
     }
 
     fn contention_snapshot() -> Box<CapturedSnapshot> {
-        let event = |sequence, kind| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(9)),
-            call_stack: vec![Address::new(0x9000)],
+        let event = |sequence, kind| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Object(ObjectId::new(9)),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
+            .call_stack(vec![Address::new(0x9000)])
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 2,
-                threads: vec![ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 2,
-                    name: "locker".into(),
-                    ..ThreadLog::default()
-                }],
-                events: vec![event(1, EventKind::MutexAccess), event(2, EventKind::MutexContention)],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 2;
+                value.threads = vec![ThreadLog::new(ThreadId::new(1)).total_events(2).name("locker")];
+                value.events = vec![event(1, EventKind::MutexAccess), event(2, EventKind::MutexContention)];
+                value
+            };
+            value
         })
         .unwrap()
-    }
-
-    fn output(terminal: &Terminal<TestBackend>) -> String {
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
     }
 
     fn areas(width: u16) -> [Rect; 5] {
@@ -1049,10 +1005,23 @@ mod tests {
         ]
     }
 
-    fn fingerprint(text: &str) -> u64 {
-        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-        })
+    /// Draws into a terminal that exactly covers the visible panels.
+    fn draw_terminal(
+        areas: [Rect; 5],
+        snapshot: Option<&CapturedSnapshot>,
+        unavailable: Option<&str>,
+        state: ThreadViewState,
+    ) -> Terminal<TestBackend> {
+        let bounds = areas.iter().fold(Rect::ZERO, |bounds, area| bounds.union(*area));
+        let mut terminal = Terminal::new(TestBackend::new(bounds.width, bounds.height)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, snapshot, unavailable, state))
+            .unwrap();
+        terminal
+    }
+
+    fn render(areas: [Rect; 5], snapshot: Option<&CapturedSnapshot>, unavailable: Option<&str>, state: ThreadViewState) -> String {
+        buffer_text(&draw_terminal(areas, snapshot, unavailable, state))
     }
 
     fn thread_row(id: u64, name: &str, retained: u64, lost: u64) -> ThreadRow {
@@ -1096,41 +1065,51 @@ mod tests {
     }
 
     #[test]
-    fn sort_indices_cover_every_visible_column() {
-        let mut state = view();
-        let thread_sorts = [
-            ThreadListSort::Id,
-            ThreadListSort::Name,
-            ThreadListSort::Retained,
-            ThreadListSort::Overwritten,
-        ];
-        let operation_sorts = [
-            ThreadOperationSort::Operation,
-            ThreadOperationSort::Events,
-            ThreadOperationSort::Objects,
-            ThreadOperationSort::Threads,
-        ];
-        let participant_sorts = [
-            ThreadParticipantSort::Id,
-            ThreadParticipantSort::Name,
-            ThreadParticipantSort::Objects,
-            ThreadParticipantSort::Events,
-        ];
-        let object_sorts = [
-            ThreadObjectSort::Object,
-            ThreadObjectSort::Own,
-            ThreadObjectSort::Related,
-            ThreadObjectSort::Total,
-        ];
-        let mut observed = Vec::new();
-        for index in 0..4 {
-            state.thread_sort = thread_sorts[index];
-            state.operation_sort = operation_sorts[index];
-            state.participant_sort = participant_sorts[index];
-            state.object_sort = object_sorts[index];
-            observed.push(sort_indices(state));
+    fn sort_indices_mark_their_visible_columns() {
+        for (thread_sort, operation_sort, participant_sort, object_sort) in [
+            (
+                ThreadListSort::Id,
+                ThreadOperationSort::Operation,
+                ThreadParticipantSort::Id,
+                ThreadObjectSort::Object,
+            ),
+            (
+                ThreadListSort::Name,
+                ThreadOperationSort::Events,
+                ThreadParticipantSort::Name,
+                ThreadObjectSort::Own,
+            ),
+            (
+                ThreadListSort::Retained,
+                ThreadOperationSort::Objects,
+                ThreadParticipantSort::Objects,
+                ThreadObjectSort::Related,
+            ),
+            (
+                ThreadListSort::Overwritten,
+                ThreadOperationSort::Threads,
+                ThreadParticipantSort::Events,
+                ThreadObjectSort::Total,
+            ),
+        ] {
+            let [threads, operations, participants, objects] = sort_indices(ThreadViewState {
+                thread_sort,
+                operation_sort,
+                participant_sort,
+                object_sort,
+                ..view()
+            });
+            assert_eq!(thread_columns(100, 10)[threads].target, ListTarget::ThreadHeader(thread_sort));
+            assert_eq!(
+                OPERATION_COLUMNS[operations].target,
+                ListTarget::ThreadOperationHeader(operation_sort)
+            );
+            assert_eq!(
+                participant_columns(100, 10)[participants].target,
+                ListTarget::ThreadParticipantHeader(participant_sort)
+            );
+            assert_eq!(OBJECT_COLUMNS[objects].target, ListTarget::ThreadObjectHeader(object_sort));
         }
-        assert_eq!(observed, [[0, 0, 0, 0], [1, 1, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]]);
     }
 
     #[test]
@@ -1258,121 +1237,46 @@ mod tests {
     }
 
     #[test]
-    fn thread_and_participant_columns_preserve_labels_widths_targets_and_formatting() {
-        let thread = ThreadRow {
-            id: ThreadId::new(42),
-            name: String::new(),
-            retained: 12,
-            lost: 3,
-        };
+    fn thread_and_participant_columns_format_unnamed_rows_and_clamp_widths() {
+        let thread = thread_row(42, "", 12, 3);
         let columns = thread_columns(100, 10);
-        assert_eq!(
-            columns.iter().map(|column| column.heading).collect::<Vec<_>>(),
-            ["ID", "Name", "Retained", "Overwritten"]
-        );
-        assert_eq!(columns.iter().map(|column| column.width).collect::<Vec<_>>(), [10, 65, 9, 11]);
-        assert_eq!(thread_columns(0, 10)[1].width, 12);
         assert!(columns.iter().all(|column| column.sortable));
         assert_eq!(
             columns.iter().map(|column| (column.format)(&thread)).collect::<Vec<_>>(),
             ["#42", "-", "12", "3"]
         );
-        assert!(matches!(columns[0].target, ListTarget::ThreadHeader(ThreadListSort::Id)));
-        assert!(matches!(columns[1].target, ListTarget::ThreadHeader(ThreadListSort::Name)));
-        assert!(matches!(columns[2].target, ListTarget::ThreadHeader(ThreadListSort::Retained)));
-        assert!(matches!(columns[3].target, ListTarget::ThreadHeader(ThreadListSort::Overwritten)));
+        assert_eq!(thread_columns(0, 10)[1].width, 12);
 
         let participant = ParticipantRow {
-            id: ThreadId::new(7),
-            name: "worker".into(),
-            objects: 4,
-            events: 9,
             is_self: true,
+            ..participant_row(7, "worker", 4, 9)
         };
         let columns = participant_columns(100, 10);
-        assert_eq!(
-            columns.iter().map(|column| column.heading).collect::<Vec<_>>(),
-            ["ID", "Name", "Objects", "Events"]
-        );
-        assert_eq!(columns.iter().map(|column| column.width).collect::<Vec<_>>(), [10, 71, 7, 7]);
-        assert_eq!(participant_columns(0, 10)[1].width, 12);
         assert!(columns.iter().all(|column| column.sortable));
         assert_eq!(
             columns.iter().map(|column| (column.format)(&participant)).collect::<Vec<_>>(),
             ["#7", "worker (self)", "4", "9"]
         );
-        assert!(matches!(
-            columns[0].target,
-            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Id)
-        ));
-        assert!(matches!(
-            columns[1].target,
-            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Name)
-        ));
-        assert!(matches!(
-            columns[2].target,
-            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Objects)
-        ));
-        assert!(matches!(
-            columns[3].target,
-            ListTarget::ThreadParticipantHeader(ThreadParticipantSort::Events)
-        ));
-
-        let unnamed = ParticipantRow {
-            name: String::new(),
-            is_self: false,
-            ..participant
-        };
-        assert_eq!((columns[1].format)(&unnamed), "-");
+        assert_eq!((columns[1].format)(&participant_row(7, "", 4, 9)), "-");
+        assert_eq!(participant_columns(0, 10)[1].width, 12);
         assert_eq!(thread_id_width([ThreadId::new(1), ThreadId::new(u64::MAX)].into_iter()), 21);
     }
 
     #[test]
-    fn relationship_labels_cover_all_operation_families() {
-        assert!(relationship_label(Operation::Allocation).contains("resized or deallocated"));
-        assert!(relationship_label(Operation::Deallocation).contains("created or resized"));
-        for (operation, family) in [
-            (Operation::Reallocation, "allocation"),
-            (Operation::ArcClone, "Arc"),
-            (Operation::MutexAccess, "Mutex"),
-            (Operation::RwLockReadAccess, "RwLock"),
-            (Operation::BarrierAccess, "Barrier"),
-            (Operation::CondvarAccess, "Condvar"),
-            (Operation::NotifyAccess, "Notify"),
-            (Operation::OnceAccess, "once-initialized"),
-            (Operation::ChannelSend, "Channel"),
-            (Operation::LockPoisoned, "Mutex or RwLock"),
-        ] {
-            assert!(relationship_label(operation).contains(family), "{operation:?}");
-        }
+    fn relationship_labels_cover_all_operations() {
+        let labels = Operation::ALL
+            .iter()
+            .map(|operation| format!("{operation:?}: {}", relationship_label(*operation)))
+            .collect::<Vec<_>>();
+        insta::assert_snapshot!("thread_relationship_labels", labels.join("\n"));
     }
 
     #[test]
     fn thread_rendering_exposes_relationship_navigation_stacks_and_hidden_sources() {
         let snapshot = snapshot();
-        let areas = areas(110);
-        let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(fingerprint(&rendered), 2_647_561_211_225_053_012);
-        assert!(rendered.contains("Threads"));
-        assert!(rendered.contains("1 telemetry sources hidden"));
-        assert!(rendered.contains("producer"));
-        assert!(rendered.contains("Arc clone"));
-        assert!(rendered.contains("observed on the same Arc objects"));
-        assert!(rendered.contains("consumer"));
-        assert!(rendered.contains("0000000000000007"));
-        assert!(rendered.contains("Selected thread operation"));
-        assert!(rendered.contains("Related thread operation"));
-        assert!(rendered.contains("app::produce"));
+        insta::assert_snapshot!("thread_relationship_navigation", render(areas(110), Some(&snapshot), None, view()));
         assert_eq!(total(&snapshot, ThreadFocus::Threads), 2);
-        assert!(total(&snapshot, ThreadFocus::Operations) > 0);
-
-        let names = thread_names(&snapshot);
-        assert_eq!(names.get(&ThreadId::new(1)).map(String::as_str), Some("producer"));
-        assert!(!names.contains_key(&ThreadId::new(99)));
+        assert_eq!(total(&snapshot, ThreadFocus::Operations), 2);
     }
 
     #[test]
@@ -1386,44 +1290,16 @@ mod tests {
         ] {
             assert_eq!(total(&snapshot, focus), 0);
         }
-        let areas = areas(80);
-        let mut terminal = Terminal::new(TestBackend::new(80, 28)).unwrap();
-        terminal
-            .draw(|frame| {
-                assert_eq!(draw_capture(frame, &MouseRows::default(), areas, &snapshot, view()), Ok(()));
-            })
-            .unwrap();
-        let rendered = output(&terminal);
-        for message in [
-            "No retained thread activity.",
-            "No operations match this thread.",
-            "No related retained thread activity for these objects.",
-            "No shared retained objects.",
-            "Select retained activity to inspect its stack.",
-        ] {
-            assert!(rendered.contains(message), "{message}");
-        }
-
-        let mut terminal = Terminal::new(TestBackend::new(80, 4)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [
-                        Rect::new(0, 0, 80, 4),
-                        Rect::default(),
-                        Rect::default(),
-                        Rect::default(),
-                        Rect::default(),
-                    ],
-                    None,
-                    None,
-                    view(),
-                );
-            })
-            .unwrap();
-        assert!(output(&terminal).contains("Capture a snapshot to inspect thread activity."));
+        insta::assert_snapshot!("thread_empty_capture", render(areas(80), Some(&snapshot), None, view()));
+        insta::assert_snapshot!(
+            "thread_without_snapshot",
+            render(
+                [Rect::new(0, 0, 80, 4), Rect::ZERO, Rect::ZERO, Rect::ZERO, Rect::ZERO],
+                None,
+                None,
+                view()
+            )
+        );
     }
 
     #[test]
@@ -1431,212 +1307,58 @@ mod tests {
         let areas = [
             Rect::new(0, 0, 80, 4),
             Rect::new(0, 4, 80, 4),
-            Rect::default(),
+            Rect::ZERO,
             Rect::new(0, 8, 80, 4),
             Rect::new(0, 12, 80, 4),
         ];
         let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
         terminal.draw(|frame| messages(frame, &areas, 2, "dependent unavailable")).unwrap();
-        let rendered = output(&terminal);
-        assert!(!rendered.contains("Threads"));
-        assert!(!rendered.contains("Operations"));
-        assert!(!rendered.contains("Related Threads"));
-        assert!(rendered.contains("Objects"));
-        assert!(rendered.contains("Stack Trace"));
-        assert_eq!(rendered.matches("dependent unavailable").count(), 2);
-        assert_eq!(terminal.backend().buffer()[(0, 8)].style().fg, Some(Color::DarkGray));
-        assert_eq!(terminal.backend().buffer()[(0, 12)].style().fg, Some(Color::DarkGray));
+        insta::assert_snapshot!("thread_dependent_messages", buffer_text(&terminal));
+        for y in [8, 12] {
+            assert_eq!(terminal.backend().buffer()[(0, y)].style().fg, Some(Color::DarkGray));
+        }
 
         terminal.draw(|frame| draw_empty_dependents(frame, &areas, 2)).unwrap();
-        let rendered = output(&terminal);
-        assert!(!rendered.contains("No operations match this thread."));
-        assert!(!rendered.contains("No related retained thread activity"));
-        assert!(rendered.contains("No shared retained objects."));
-        assert!(rendered.contains("Select retained activity to inspect its stack."));
+        insta::assert_snapshot!("thread_empty_dependents", buffer_text(&terminal));
     }
 
     #[test]
-    fn cached_thread_and_operation_tables_refresh_when_sort_changes() {
+    fn navigation_sorts_and_selection_refresh_cached_tables() {
         let snapshot = navigation_snapshot();
-        let areas = areas(120);
-        let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
-
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("app::clone_seven"));
-        assert!(rendered.contains("ID▲"));
-        assert!(rendered.contains("Operation▲"));
-        assert!(rendered.contains("Object▲"));
-
-        let mut state = view();
-        state.thread_sort = ThreadListSort::Name;
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("Arc deref"));
-        assert!(rendered.contains("Name▲"));
-
-        let thread = snapshot.model().threads().get(ThreadId::new(1)).unwrap();
-        let mut operation_grid = Grid::default();
-        terminal
-            .draw(|frame| {
-                assert_eq!(
-                    draw_operations(
-                        frame,
-                        &MouseRows::default(),
-                        Rect::new(0, 0, 120, 8),
-                        &mut operation_grid,
-                        thread,
-                        view(),
-                    ),
-                    Some(Operation::ArcClone)
-                );
-            })
-            .unwrap();
-        state = view();
-        state.operation_sort = ThreadOperationSort::Events;
-        terminal
-            .draw(|frame| {
-                assert_eq!(
-                    draw_operations(
-                        frame,
-                        &MouseRows::default(),
-                        Rect::new(0, 0, 120, 8),
-                        &mut operation_grid,
-                        thread,
-                        state,
-                    ),
-                    Some(Operation::ArcDrop)
-                );
-            })
-            .unwrap();
-        assert!(output(&terminal).contains("Events▲"));
-
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
-            .unwrap();
-        assert!(output(&terminal).contains("app::drop_seven"));
-    }
-
-    #[test]
-    fn cached_participant_and_object_tables_refresh_when_sort_changes() {
-        let snapshot = navigation_snapshot();
-        let areas = areas(120);
-        let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
-
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
-            .unwrap();
-        let mut state = view();
-        state.participant_sort = ThreadParticipantSort::Name;
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("Name▲"));
-        let participant_row = buffer
-            .content()
-            .chunks(usize::from(buffer.area.width))
-            .nth(12)
-            .unwrap()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(participant_row.contains("#2"));
-        assert!(participant_row.contains("alpha"));
-
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, view()))
-            .unwrap();
-        state = view();
-        state.object_sort = ThreadObjectSort::Own;
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("object 0x0000000000000008"));
-        assert!(rendered.contains("app::clone_eight"));
-        assert!(rendered.contains("Own▲"));
-
-        let thread = snapshot.model().threads().get(ThreadId::new(1)).unwrap();
-        let participant = operation_by_kind(thread, Operation::ArcClone)
-            .participants()
-            .iter()
-            .find(|participant| participant.is_self())
-            .unwrap();
-        let mut object_grid = Grid::default();
-        terminal
-            .draw(|frame| {
-                assert_eq!(
-                    draw_objects(
-                        frame,
-                        &MouseRows::default(),
-                        Rect::new(0, 0, 120, 8),
-                        &mut object_grid,
-                        participant,
-                        Source::single(99),
-                        view(),
-                    ),
-                    Some(ObjectIdentity::Address(ObjectId::new(7)))
-                );
-            })
-            .unwrap();
-        let mut objects_by_own = view();
-        objects_by_own.object_sort = ThreadObjectSort::Own;
-        terminal
-            .draw(|frame| {
-                assert_eq!(
-                    draw_objects(
-                        frame,
-                        &MouseRows::default(),
-                        Rect::new(0, 0, 120, 8),
-                        &mut object_grid,
-                        participant,
-                        Source::single(99),
-                        objects_by_own,
-                    ),
-                    Some(ObjectIdentity::Address(ObjectId::new(8)))
-                );
-            })
-            .unwrap();
-        assert!(output(&terminal).contains("Own▲"));
-    }
-
-    #[test]
-    fn selected_operation_uses_its_matching_relationship_and_stack() {
-        let snapshot = navigation_snapshot();
-        let thread = snapshot.model().threads().get(ThreadId::new(1)).unwrap();
-        let mut operations = thread
-            .operations()
-            .iter()
-            .map(seismograph_model::threads::ThreadOperation::operation)
-            .collect::<Vec<_>>();
-        for operation in &operations {
-            assert_eq!(operation_by_kind(thread, *operation).operation(), *operation);
+        let initial = view();
+        // Each sort step keeps the earlier state, so the changed table is re-sorted from
+        // its cached rows instead of being reloaded for a new source.
+        let objects_by_own = ThreadViewState {
+            object_sort: ThreadObjectSort::Own,
+            ..initial
+        };
+        let operations_by_events = ThreadViewState {
+            operation_sort: ThreadOperationSort::Events,
+            ..objects_by_own
+        };
+        let participants_by_name = ThreadViewState {
+            participant_sort: ThreadParticipantSort::Name,
+            ..operations_by_events
+        };
+        let threads_by_name = ThreadViewState {
+            thread_sort: ThreadListSort::Name,
+            ..participants_by_name
+        };
+        // "Arc final drop" follows "Arc clone" in the default operation order.
+        let final_drop_selected = ThreadViewState {
+            operation_selected: 1,
+            ..initial
+        };
+        for (name, state) in [
+            ("thread_navigation", initial),
+            ("thread_navigation_objects_by_own", objects_by_own),
+            ("thread_navigation_operations_by_events", operations_by_events),
+            ("thread_navigation_participants_by_name", participants_by_name),
+            ("thread_navigation_threads_by_name", threads_by_name),
+            ("thread_navigation_final_drop_selected", final_drop_selected),
+        ] {
+            insta::assert_snapshot!(name, render(areas(120), Some(&snapshot), None, state));
         }
-        operations.sort_unstable_by_key(|operation| operation_label(*operation));
-        let operation_index = operations.iter().position(|operation| *operation == Operation::ArcDrop).unwrap();
-        let mut state = view();
-        state.operation_selected = operation_index;
-        let areas = areas(120);
-        let mut terminal = Terminal::new(TestBackend::new(120, 28)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, Some(&snapshot), None, state))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let selected_stack_row = buffer
-            .content()
-            .chunks(usize::from(buffer.area.width))
-            .nth(22)
-            .unwrap()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(selected_stack_row.contains("app::drop_seven"));
     }
 
     #[test]
@@ -1668,13 +1390,7 @@ mod tests {
             let _guard = snapshot.ui.threads.lock().unwrap();
             panic!("poison thread query cache");
         }));
-        let mut terminal = Terminal::new(TestBackend::new(80, 28)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas(80), Some(&snapshot), None, view()))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("The thread cache is unavailable after a panic:"));
-        assert_eq!(rendered.matches("The thread cache is unavailable").count(), 5);
+        insta::assert_snapshot!("thread_poisoned_cache", render(areas(80), Some(&snapshot), None, view()));
         assert_eq!(total(&snapshot, ThreadFocus::Threads), 0);
     }
 
@@ -1682,12 +1398,12 @@ mod tests {
     fn missing_capture_index_reports_stack_loading_failure_in_every_panel() {
         let mut snapshot = snapshot();
         snapshot.filter_index = None;
-        let mut terminal = Terminal::new(TestBackend::new(110, 28)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas(110), Some(&snapshot), None, view()))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(rendered.matches("This snapshot has no capture model.").count(), 5);
+        assert_eq!(
+            render(areas(110), Some(&snapshot), None, view())
+                .matches("This snapshot has no capture model.")
+                .count(),
+            5
+        );
     }
 
     #[test]
@@ -1705,54 +1421,48 @@ mod tests {
             .iter()
             .find(|object| object.identity() == &ObjectIdentity::Address(ObjectId::new(7)))
             .unwrap();
-        assert_eq!(top_stack(&[]), None);
-        let (events, stack_id) = top_stack(object.own_stacks()).unwrap();
+        assert_eq!(top_call_site(&[]), None);
+        let (events, call_site) = top_call_site(object.own_stacks()).unwrap();
         assert_eq!(events, 2);
-        let stack_id = stack_id.unwrap();
+        let stack_id = call_site.stack_id().unwrap();
         assert_eq!(snapshot.model().capture().stack(&stack_id).unwrap(), [Address::new(0x2000)]);
 
         let detail = primitive_ui::selected_frames(&snapshot, Some(&stack_id), false).unwrap();
         let stacks = InteractionStacks {
-            own: Some((events, detail)),
+            own: Some((events, call_site, detail)),
             related: None,
         };
         let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
-        terminal
-            .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 80, 6), &stacks, 7, view()))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("Selected thread operation · 2 event(s)"));
-        assert!(rendered.contains("app::most_frequent"));
-        assert!(rendered.contains("Related thread operation · 0 event(s)"));
-        assert!(!rendered.contains("Backtraces were not captured."));
-
-        let mut scrolled = view();
-        scrolled.stack_scroll = usize::MAX;
-        terminal
-            .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 80, 6), &stacks, 7, scrolled))
-            .unwrap();
-        let rendered = output(&terminal);
-        assert!(!rendered.contains("Selected thread operation · 2 event(s)"));
-        assert!(rendered.contains("app::most_frequent"));
-        assert!(rendered.contains("Related thread operation · 0 event(s)"));
-        assert!(rendered.contains("Backtraces were not captured."));
+        for (stack_scroll, name) in [(0, "thread_stacks"), (usize::MAX, "thread_stacks_scrolled")] {
+            let state = ThreadViewState { stack_scroll, ..view() };
+            terminal
+                .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 80, 6), &stacks, 7, state))
+                .unwrap();
+            insta::assert_snapshot!(name, buffer_text(&terminal));
+        }
     }
 
     #[test]
     fn thread_unavailable_message_fills_all_panels() {
-        let areas = [
-            Rect::new(0, 0, 80, 4),
-            Rect::new(0, 4, 80, 4),
-            Rect::new(0, 8, 80, 4),
-            Rect::new(0, 12, 80, 4),
-            Rect::new(0, 16, 80, 4),
-        ];
-        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        let areas = [0, 4, 8, 12, 16].map(|y| Rect::new(0, y, 80, 4));
+        insta::assert_snapshot!("thread_unavailable", render(areas, None, Some("capture failed"), view()));
+    }
+
+    #[test]
+    fn thread_stacks_display_recorded_location_from_call_site() {
+        let detail = primitive_ui::selected_frames(&empty_snapshot(), None, false).unwrap();
+        let stacks = InteractionStacks {
+            own: Some((
+                3,
+                CallSite::from_location(seismograph::Location::new("src/shared.rs", 14, 5)),
+                detail,
+            )),
+            related: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
         terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, None, Some("capture failed"), view()))
+            .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 60, 10), &stacks, 7, view()))
             .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(fingerprint(&rendered), 17_894_151_916_141_393_564);
-        assert_eq!(rendered.matches("capture failed").count(), 5);
+        insta::assert_snapshot!("thread_stacks_recorded_location", buffer_text(&terminal));
     }
 }

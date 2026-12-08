@@ -30,6 +30,7 @@
 pub mod allocations;
 mod build;
 pub mod cache;
+mod call_site;
 mod capture;
 mod enums;
 mod error;
@@ -48,6 +49,7 @@ pub mod threads;
 use std::fmt;
 use std::sync::Arc;
 
+pub use call_site::{CallSite, CallSiteKind};
 pub use capture::Capture;
 pub use enums::Label;
 pub use error::Error;

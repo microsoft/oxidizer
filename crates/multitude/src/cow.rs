@@ -360,7 +360,7 @@ impl<T: ?Sized + SmartPointerPointee + Hash, A: Allocator + Clone> Hash for Cow<
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<T: ?Sized + SmartPointerPointee + serde::Serialize, A: Allocator + Clone> serde::Serialize for Cow<'_, T, A> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         (**self).serialize(serializer)

@@ -31,9 +31,9 @@ pub struct Config {
     pub slow_task_poll: SignedDuration,
     /// Strict percentage boundary for frequent slow task polls.
     pub slow_task_poll_percent: u64,
-    /// Minimum blocking queue delay for a finding.
+    /// Minimum blocking queue time for a finding.
     pub long_blocking_queue: SignedDuration,
-    /// Minimum blocking queue delay for a high-severity finding.
+    /// Minimum blocking queue time for a high-severity finding.
     pub very_long_blocking_queue: SignedDuration,
     /// Minimum blocking execution duration used by advice.
     pub long_blocking_execution: SignedDuration,
@@ -80,7 +80,7 @@ impl Config {
         tracked != 0 && u128::from(slow) * 100 > u128::from(tracked) * u128::from(self.slow_task_poll_percent)
     }
 
-    /// Returns whether a poll or scheduling delay crosses the asynchronous threshold.
+    /// Returns whether a poll or poll delay crosses the asynchronous threshold.
     #[must_use]
     pub fn is_long_async_poll(&self, maximum: SignedDuration, samples: u64) -> bool {
         maximum >= self.long_async_poll && (samples >= 3 || maximum >= self.very_long_async_poll)

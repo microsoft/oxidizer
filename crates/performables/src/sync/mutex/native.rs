@@ -8,6 +8,7 @@ impl<T: ?Sized> Mutex<T, Sync> {
         &self.raw.inner
     }
 
+    #[track_caller]
     pub(in crate::sync) fn lock_result_native(&self) -> Result<MutexGuard<'_, T>, Error<MutexGuard<'_, T>>> {
         let raw = if let Some(raw) = self.raw.inner.try_lock() {
             raw
@@ -17,11 +18,13 @@ impl<T: ?Sized> Mutex<T, Sync> {
         self.acquired_native(raw, std::thread::panicking())
     }
 
+    #[track_caller]
     fn lock_contended_native(&self) -> hal::Guard<'_> {
         self.record(EventKind::MutexContention);
         self.raw.inner.lock()
     }
 
+    #[track_caller]
     pub(in crate::sync) fn try_lock_result_native(&self) -> Result<Option<MutexGuard<'_, T>>, Error<MutexGuard<'_, T>>> {
         if let Some(raw) = self.raw.inner.try_lock() {
             self.acquired_native(raw, std::thread::panicking()).map(Some)
@@ -31,6 +34,7 @@ impl<T: ?Sized> Mutex<T, Sync> {
         }
     }
 
+    #[track_caller]
     pub(in crate::sync) fn acquired_native<'a>(
         &'a self,
         raw: hal::Guard<'a>,
@@ -57,6 +61,7 @@ impl<T: ?Sized> Mutex<T, Sync> {
         self.raw.inner.is_poisoned()
     }
 
+    #[track_caller]
     pub(in crate::sync) fn clear_poison_native(&self) {
         if self.raw.inner.clear_poison() {
             self.record(EventKind::LockPoisonCleared);
@@ -67,13 +72,14 @@ impl<T: ?Sized> Mutex<T, Sync> {
     fn release_panicking_native<'a>(&'a self, raw: hal::Guard<'a>) {
         let unlock = hal::Unlock::new(&self.raw.inner, raw);
         if self.raw.inner.prepare_poison() {
-            self.record(EventKind::LockPoisoned);
+            self.record_without_location(EventKind::LockPoisoned);
         }
         drop(unlock);
     }
 }
 
 impl<'a, T: ?Sized> MutexGuard<'a, T, Sync> {
+    #[track_caller]
     pub(in crate::sync) fn into_native(self) -> (hal::Guard<'a>, bool) {
         let mut this = ManuallyDrop::new(self);
         let mutex = this.mutex;
@@ -99,11 +105,11 @@ impl<'a, T: ?Sized> MutexGuard<'a, T, Sync> {
         } else {
             mutex.raw.inner.unlock(raw);
         }
-        mutex.record(EventKind::MutexRelease);
+        mutex.record_without_location(EventKind::MutexRelease);
     }
 }
 
-#[cfg(all(test, feature = "seismograph"))]
+#[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod ownership_telemetry_tests {
     use seismograph::recorder::event::EventKind as RecordedKind;

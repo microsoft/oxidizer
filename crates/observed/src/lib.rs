@@ -141,6 +141,10 @@
 //! the plumbing underneath, and is aimed at people writing such an integration -
 //! a spawner, a `tower` layer, or similar middleware.
 //!
+//! For native Arty async tasks, opt a sink into the
+//! [`observed_arty` integration](https://docs.rs/observed_arty).
+//! Blocking functions submitted through `spawn_blocking` are not covered by that integration.
+//!
 //! Integrators transfer it explicitly:
 //!
 //! - [`Sink::transfer_context`] snapshots the current thread's enrichment into a

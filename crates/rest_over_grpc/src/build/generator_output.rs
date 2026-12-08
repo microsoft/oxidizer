@@ -23,7 +23,7 @@ pub struct GeneratedOutput {
     trait_name: String,
     service_trait: TokenStream,
     tonic_bridge: Option<TokenStream>,
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     openapi_spec: Option<String>,
 }
 
@@ -35,13 +35,13 @@ impl GeneratedOutput {
             trait_name,
             service_trait,
             tonic_bridge,
-            #[cfg(feature = "build-openapi")]
+            #[cfg(any(test, feature = "build-openapi"))]
             openapi_spec: None,
         }
     }
 
     /// Attaches the OpenAPI 3.1 document (pretty-printed JSON) for this service.
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[must_use]
     pub(crate) fn with_openapi_spec(mut self, spec: Option<String>) -> Self {
         self.openapi_spec = spec;
@@ -76,7 +76,7 @@ impl GeneratedOutput {
     /// The OpenAPI 3.1 document (pretty-printed JSON) for this service, when an
     /// OpenAPI spec is requested and the service carries OpenAPI schema state;
     /// otherwise `None`.
-    #[cfg(feature = "build-openapi")]
+    #[cfg(any(test, feature = "build-openapi"))]
     #[cfg_attr(docsrs, doc(cfg(feature = "build-openapi")))]
     #[must_use]
     pub fn openapi_spec(&self) -> Option<&str> {

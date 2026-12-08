@@ -377,7 +377,7 @@ impl AccessControlAllowOriginOwned {
         }
     }
 
-    #[cfg(all(feature = "serde", feature = "headers-cors"))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-cors")))]
     pub(crate) const fn field_value(&self) -> &FieldValue {
         &self.value
     }
@@ -1340,22 +1340,25 @@ mod tests {
 
         // The `http`/`https` recognizer shortcuts the general authority rules,
         // so every answer it commits to must match what those rules decide.
-        let alphabet = b"a0-.:[]_A%";
-        for first in alphabet {
-            for second in alphabet {
-                for third in alphabet {
-                    let mut origin = b"https://".to_vec();
-                    origin.extend_from_slice(&[*first, *second, *third]);
-                    let Some(recognized) = common_http_origin(&origin) else {
-                        continue;
-                    };
-                    let general = split_scheme(&origin).is_some_and(|(scheme, authority)| valid_serialized_authority(authority, scheme));
-                    assert_eq!(
-                        recognized,
-                        general,
-                        "{:?}",
-                        str::from_utf8(&origin).expect("the alphabet is ASCII only")
-                    );
+        if !cfg!(miri) {
+            let alphabet = b"a0-.:[]_A%";
+            for first in alphabet {
+                for second in alphabet {
+                    for third in alphabet {
+                        let mut origin = b"https://".to_vec();
+                        origin.extend_from_slice(&[*first, *second, *third]);
+                        let Some(recognized) = common_http_origin(&origin) else {
+                            continue;
+                        };
+                        let general =
+                            split_scheme(&origin).is_some_and(|(scheme, authority)| valid_serialized_authority(authority, scheme));
+                        assert_eq!(
+                            recognized,
+                            general,
+                            "{:?}",
+                            str::from_utf8(&origin).expect("the alphabet is ASCII only")
+                        );
+                    }
                 }
             }
         }

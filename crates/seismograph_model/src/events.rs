@@ -12,8 +12,8 @@ use std::time::Instant;
 use seismograph::recorder::event::{Address, EventKind, EventPayload, EventSequence, EventTimestamp};
 use seismograph::recorder::thread::ThreadId;
 
-use crate::Error;
 use crate::capture::{CompactEvent, Storage};
+use crate::{CallSite, Error};
 
 /// Original zero-based event position within one capture.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -399,18 +399,18 @@ impl<'a> EventRef<'a> {
         self.event.payload
     }
 
-    /// Returns the interned stack identity, when the event captured frames.
+    /// Returns the unified call-site identity combining captured stack and source location.
     #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.event.stack.clone()
+    pub fn call_site(&self) -> &'a CallSite {
+        &self.event.call_site
     }
 
     /// Returns captured frames in their original order, including recursion.
     #[must_use]
     pub fn stack(&self) -> Option<&'a [Address]> {
         self.event
-            .stack
-            .as_ref()
+            .call_site
+            .stack_id()
             .and_then(|id| usize::try_from(id.get()).ok())
             .and_then(|index| self.storage.stacks.get(index))
             .map(AsRef::as_ref)
@@ -458,7 +458,7 @@ impl std::fmt::Debug for EventRef<'_> {
             .field("instant", &self.event.instant)
             .field("kind", &self.event.kind)
             .field("payload", &self.event.payload)
-            .field("stack", &self.event.stack)
+            .field("call_site", &self.event.call_site)
             .finish()
     }
 }
@@ -489,7 +489,7 @@ fn validate_range(range: &Range<Instant>) -> Result<(), Error> {
 mod tests {
     use std::time::Duration;
 
-    use seismograph::recorder::event::{Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
+    use seismograph::recorder::event::{Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, ObjectId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::snapshot::DecodedSnapshot;
 
@@ -533,23 +533,20 @@ mod tests {
 
     #[test]
     fn collections_preserve_exact_lengths_and_half_open_boundaries() {
-        let events = [(10, 0, 0), (30, 1, 30), (20, 1, 20)].map(|(ticks, thread, sequence)| Event {
-            thread_id: ThreadId::new(thread),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(ticks),
-            kind: EventKind::MutexAccess,
-            payload: EventPayload::Object(ObjectId::new(ticks)),
-            call_stack: vec![seismograph::recorder::event::Address::new(ticks)],
+        let events = [(10, 0, 0), (30, 1, 30), (20, 1, 20)].map(|(ticks, thread, sequence)| {
+            Event::new(
+                ThreadId::new(thread),
+                EventSequence::new(sequence),
+                EventKind::MutexAccess,
+                EventPayload::Object(ObjectId::new(ticks)),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+            .call_stack(vec![seismograph::recorder::event::Address::new(ticks)])
         });
-        let model = Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                events: events.into(),
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
-        })
-        .unwrap();
+        let mut snapshot = DecodedSnapshot::new();
+        snapshot.events.clock = EventClock::ProcessMonotonic;
+        snapshot.events.events = events.into();
+        let model = Model::from_snapshot(snapshot).unwrap();
         let collection = model.capture().events();
         assert_eq!(collection.iter().size_hint(), (3, Some(3)));
         assert_eq!(collection.len(), 3);
@@ -590,22 +587,18 @@ mod tests {
 
     #[test]
     fn reversed_ranges_return_errors_in_both_entry_points() {
-        let model = Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                events: vec![Event {
-                    thread_id: ThreadId::new(1),
-                    sequence: EventSequence::new(1),
-                    timestamp: EventTimestamp::from_ticks(1),
-                    kind: EventKind::MutexAccess,
-                    payload: EventPayload::Object(ObjectId::new(1)),
-                    call_stack: Vec::new(),
-                }],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
-        })
-        .unwrap();
+        let mut snapshot = DecodedSnapshot::new();
+        snapshot.events.clock = EventClock::ProcessMonotonic;
+        snapshot.events.events = vec![
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(1),
+                EventKind::MutexAccess,
+                EventPayload::Object(ObjectId::new(1)),
+            )
+            .timestamp(EventTimestamp::from_ticks(1)),
+        ];
+        let model = Model::from_snapshot(snapshot).unwrap();
         let anchor = model.capture().instant_anchor().unwrap();
         let later = anchor + Duration::from_nanos(1);
         assert!(model.capture().events().in_range(later..anchor).unwrap_err().is_invalid_range());

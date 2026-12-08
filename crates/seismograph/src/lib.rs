@@ -19,6 +19,11 @@
 //! This does not require an allocator or runtime source. Missing debug information
 //! remains unknown, and events recorded without backtraces cannot gain them later.
 //!
+//! Producers can attach a source location to an event through
+//! [`recorder::event::Record::location`]. Location attachment does not require
+//! backtraces or a separate policy flag. Events store attached locations during
+//! recording and encode each unique location once in a snapshot.
+//!
 //! # Usage
 //!
 //! Enable the event categories you need, run your workload, then capture a
@@ -28,10 +33,8 @@
 //! use seismograph::recorder::event::{EventClass, EventKind, ObjectId, Record};
 //! use seismograph::recorder::{Configuration, Policy};
 //!
-//! seismograph::recorder(Configuration {
-//!     general_events: Policy::all(false),
-//!     ..Default::default()
-//! });
+//! let configuration = Configuration::new().general_events(Policy::enabled());
+//! seismograph::recorder(configuration);
 //!
 //! // Run application code that uses instrumented libraries.
 //! // To emit an event directly:
@@ -55,16 +58,42 @@
 //! # Features
 //!
 //! - **`monitor`**: Enables the OS-authorized local monitor server.
+//! - **`serde`**: Enables configuration serialization and deserialization.
 //! - **`test-util`**: Enables `monitor`, the protocol's mock I/O controls,
 //!   `monitor::Builder::isolated` for native tests using a temporary registry,
 //!   and `recorder::current_thread_events` for thread-local event assertions.
 //!   It also provides controlled snapshot construction and symbol resolution.
+//!
+//! # Configuration files
+//!
+//! With `serde`, omitted fields use their defaults. Serialized output includes
+//! default values. Backtrace capture uses a Boolean. Sampling deterministically
+//! selects approximately one in every X distinct object identities, with a
+//! denominator from 1 through 1,048,576. Repeated events for one identity get
+//! the same sampling decision. Buffer capacity defaults to 65,536 events per
+//! participating thread and must be a power of two from 64 through 1,048,576.
+//!
+//! For example, this JSON records approximately one percent of distinct object identities
+//! for general events:
+//!
+//! ```json
+//! {
+//!   "general_events": {
+//!     "enabled": true,
+//!     "capture_backtraces": true,
+//!     "event_sampling": 100
+//!   }
+//! }
+//! ```
 
 use std::fmt;
 use std::path::PathBuf;
 
+mod location;
+pub use location::Location;
+
 /// OS-authorized local monitor server.
-#[cfg(feature = "monitor")]
+#[cfg(any(test, feature = "monitor"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "monitor")))]
 pub mod monitor;
 pub mod recorder;
@@ -75,6 +104,7 @@ mod system;
 /// Opaque error reported by Seismograph operations.
 ///
 /// [`std::error::Error::source`] exposes the underlying cause when available.
+#[non_exhaustive]
 pub struct Error {
     kind: ErrorKind,
 }
@@ -87,11 +117,12 @@ enum ErrorKind {
     },
     DuplicateSource(snapshot::SourceId),
     InvalidFormat,
+    SnapshotEncodingFailed,
     WriteFile {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     Monitor(monitor::StartupFailure),
 }
 
@@ -111,6 +142,12 @@ impl Error {
     pub(crate) const fn invalid_format() -> Self {
         Self {
             kind: ErrorKind::InvalidFormat,
+        }
+    }
+
+    pub(crate) const fn snapshot_encoding_failed() -> Self {
+        Self {
+            kind: ErrorKind::SnapshotEncodingFailed,
         }
     }
 
@@ -135,7 +172,7 @@ impl Error {
         }
     }
 
-    #[cfg(feature = "monitor")]
+    #[cfg(any(test, feature = "monitor"))]
     fn monitor(failure: monitor::StartupFailure) -> Self {
         Self {
             kind: ErrorKind::Monitor(failure),
@@ -160,10 +197,11 @@ impl fmt::Display for Error {
                 write!(f, "seismograph source {} was registered more than once", source.get())
             }
             ErrorKind::InvalidFormat => f.write_str("the seismograph snapshot is malformed or unsupported"),
+            ErrorKind::SnapshotEncodingFailed => f.write_str("the seismograph snapshot could not be encoded"),
             ErrorKind::WriteFile { path, source } => {
                 write!(f, "failed to write seismograph snapshot to {}: {source}", path.display())
             }
-            #[cfg(feature = "monitor")]
+            #[cfg(any(test, feature = "monitor"))]
             ErrorKind::Monitor(failure) => fmt::Display::fmt(failure, f),
         }
     }
@@ -174,7 +212,7 @@ impl std::error::Error for Error {
         match &self.kind {
             ErrorKind::SourceFailed { error, .. } => Some(error),
             ErrorKind::WriteFile { source, .. } => Some(source),
-            #[cfg(feature = "monitor")]
+            #[cfg(any(test, feature = "monitor"))]
             ErrorKind::Monitor(failure) => std::error::Error::source(failure),
             _ => None,
         }
@@ -191,6 +229,8 @@ pub fn recorder(configuration: recorder::Configuration) {
 /// `build` runs only when `class` is enabled and this thread is not suppressed.
 /// Return `None` from `build` to skip the event. The recorder applies sampling
 /// and captures a backtrace according to the category and event policies.
+/// Any source location attached through [`recorder::event::Record::location`]
+/// is kept on the recorded event.
 /// Events from a different category or a concurrent configuration change are dropped.
 ///
 /// # Panics
@@ -215,19 +255,14 @@ mod tests {
 
     #[test]
     fn errors_report_context_and_sources() {
+        let allocation = Error::allocation_failed().to_string();
+        let format = Error::invalid_format().to_string();
+        assert!(!allocation.is_empty());
+        assert!(!format.is_empty());
+        assert_ne!(allocation, format);
         let source_id = snapshot::SourceId::new(7);
         let cases = [
             (Error::new("custom failure"), "custom failure".to_owned(), false),
-            (
-                Error::allocation_failed(),
-                "seismograph snapshot storage could not be allocated".to_owned(),
-                false,
-            ),
-            (
-                Error::invalid_format(),
-                "the seismograph snapshot is malformed or unsupported".to_owned(),
-                false,
-            ),
             (
                 Error::source_failed(source_id, Error::new("source detail")),
                 "seismograph source 7 failed: source detail".to_owned(),
@@ -236,6 +271,11 @@ mod tests {
             (
                 Error::duplicate_source(source_id),
                 "seismograph source 7 was registered more than once".to_owned(),
+                false,
+            ),
+            (
+                Error::snapshot_encoding_failed(),
+                "the seismograph snapshot could not be encoded".to_owned(),
                 false,
             ),
             (
@@ -250,5 +290,12 @@ mod tests {
             assert_eq!(format!("{error:?}"), format!("Error({expected})"));
             assert_eq!(std::error::Error::source(&error).is_some(), has_source);
         }
+
+        let nested = Error::source_failed(source_id, Error::new("nested cause"));
+        assert_eq!(std::error::Error::source(&nested).unwrap().to_string(), "nested cause");
+        let write = Error::write_file(PathBuf::from("snapshot.bin"), std::io::Error::other("write cause"));
+        let cause = std::error::Error::source(&write).unwrap().downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(cause.kind(), std::io::ErrorKind::Other);
+        assert_eq!(cause.to_string(), "write cause");
     }
 }

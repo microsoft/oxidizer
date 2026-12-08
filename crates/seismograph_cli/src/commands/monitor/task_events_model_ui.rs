@@ -14,11 +14,11 @@ use seismograph_model::filter::{Filter, Match, RuntimeStackMode, StackProvenance
 use seismograph_model::operations::Operation;
 use seismograph_model::runtime::TaskKey;
 use seismograph_model::task_history::HistoryId;
-use seismograph_model::{EventCollection, EventId, EventRef, ObjectIdentity};
+use seismograph_model::{CallSite, EventCollection, EventId, EventRef, ObjectIdentity};
 
 use super::app::{RuntimeDetailMode, RuntimeViewState, TaskEventsViewState};
 use super::data::CapturedSnapshot;
-use super::formatting::{format_runtime_duration, identity_note, operation_label};
+use super::formatting::{format_location, format_location_tail, format_runtime_duration, identity_note, operation_label};
 use super::grid::{self, Column, Page, Presentation};
 use super::mouse::{ListTarget, MouseRows};
 use super::runtime::RuntimeTaskSummary;
@@ -39,6 +39,7 @@ struct OccurrenceRow {
     operation: Operation,
     object: u64,
     elapsed_ns: Option<u64>,
+    call_site: CallSite,
 }
 
 fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentity, start: u64) -> Vec<OccurrenceRow> {
@@ -58,15 +59,21 @@ fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentit
                 }
                 // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "Every occurrence event identity is copied from this immutable capture's event collection.")]
                 let event = capture.events().get(occurrence.event_id())?;
-                Some((event.timestamp().ticks(), event.sequence(), occurrence, group.operation()))
+                Some((
+                    event.timestamp().ticks(),
+                    event.sequence(),
+                    event.call_site().clone(),
+                    occurrence,
+                    group.operation(),
+                ))
             })
         })
         .collect::<Vec<_>>();
-    occurrences.sort_unstable_by_key(|(time, sequence, occurrence, _)| (*time, *sequence, occurrence.event_id()));
+    occurrences.sort_unstable_by_key(|(time, sequence, _, occurrence, _)| (*time, *sequence, occurrence.event_id()));
     let mut previous = start;
     occurrences
         .into_iter()
-        .map(|(time, _, occurrence, operation)| {
+        .map(|(time, _, call_site, occurrence, operation)| {
             let elapsed_ns = time
                 .checked_sub(previous)
                 .filter(|_| capture.clock() == EventClock::ProcessMonotonic);
@@ -80,6 +87,7 @@ fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentit
                     ObjectIdentity::Address(id) => id.get(),
                 },
                 elapsed_ns,
+                call_site,
             }
         })
         .collect()
@@ -183,8 +191,18 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
             format: |row: &OccurrenceRow| format!("0x{:x}", row.object),
             target: ListTarget::TaskOperations,
         },
+        Column {
+            heading: "Location",
+            // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, tag = "non-contractual", reason = "Minimum column width floor when the poll-operations panel is narrower than the preceding fixed columns; Ratatui clamps column constraints to the panel inner width.")]
+            width: area.width.saturating_sub(62).max(12),
+            alignment: Alignment::Left,
+            // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "Every poll-operation column is deliberately nonsortable and sort is fixed at column 0, so column 3 never displays a sort indicator.")]
+            sortable: false,
+            format: |row: &OccurrenceRow| format_location(row.call_site.location()),
+            target: ListTarget::TaskOperations,
+        },
     ];
-    grid::draw(
+    grid::draw_formatted(
         frame,
         mouse,
         area,
@@ -209,6 +227,13 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
                     Style::default()
                 }
             },
+        },
+        |row, index, width| {
+            if index == 3 {
+                format_location_tail(&format_location(row.call_site.location()), usize::from(width))
+            } else {
+                (columns[index].format)(row)
+            }
         },
     );
 }
@@ -257,6 +282,7 @@ fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Opt
     Some(TaskEvent {
         kind: event.kind(),
         detail: detail(&event),
+        location: event.call_site().location().map(ToString::to_string),
         relative_stack_known: application.len() != complete.len(),
         identity_note: identity_note(history.family()),
         application_frames: format_frames(snapshot.model().capture(), application),
@@ -372,39 +398,45 @@ fn detail(event: &EventRef<'_>) -> String {
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::layout::{Constraint, Layout};
     use seismograph::recorder::event::{Event, EventKind, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
     use seismograph::snapshot::{DecodedSnapshot, Symbol};
+    use seismograph_protocol::io::MonitorIo;
 
+    use super::super::app::{App, MonitorTab, Screen};
+    use super::super::test_ui::buffer_text;
     use super::*;
     use crate::commands::monitor::runtime_timeline::{ExecutionMetrics, Interval};
 
     fn capture(stack: &[u64], symbols: &[(u64, &str)]) -> Box<CapturedSnapshot> {
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                events: vec![Event {
-                    thread_id: ThreadId::new(1),
-                    sequence: EventSequence::new(1),
-                    timestamp: EventTimestamp::from_ticks(1),
-                    kind: EventKind::MutexAccess,
-                    payload: EventPayload::Object(ObjectId::new(1)),
-                    call_stack: stack.iter().copied().map(Address::new).collect(),
-                }],
-                ..Events::default()
-            },
-            symbols: symbols
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = vec![
+                    Event::new(
+                        ThreadId::new(1),
+                        EventSequence::new(1),
+                        EventKind::MutexAccess,
+                        EventPayload::Object(ObjectId::new(1)),
+                    )
+                    .timestamp(EventTimestamp::from_ticks(1))
+                    .call_stack(stack.iter().copied().map(Address::new).collect()),
+                ];
+                value
+            };
+            value.symbols = symbols
                 .iter()
-                .map(|(address, name)| Symbol {
-                    address: Address::new(*address),
-                    name: Some((*name).into()),
-                    filename: None,
-                    line: None,
-                    column: None,
+                .map(|(address, name)| {
+                    let mut value = Symbol::new(Address::new(*address));
+                    value.name = Some((*name).into());
+                    value
                 })
-                .collect(),
-            ..DecodedSnapshot::default()
+                .collect();
+            value
         })
         .unwrap()
     }
@@ -443,98 +475,66 @@ mod tests {
     }
 
     fn task_decoded(clock: EventClock) -> DecodedSnapshot {
-        let boundary = |kind, sequence, ticks| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(ticks),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: WorkerId::from_raw(1),
-                type_id: None,
-                subject_id: 1,
-                related_id: 0,
-                value_0: match kind {
-                    EventKind::WorkerStarted => 1,
-                    EventKind::TaskPollFinished => 60,
-                    _ => 0,
-                },
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
+        let boundary = |kind, sequence, ticks| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(1)
+                        .value_0(match kind {
+                            EventKind::WorkerStarted => 1,
+                            EventKind::TaskPollFinished => 60,
+                            _ => 0,
+                        }),
+                ),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
         };
-        let operation = |kind, sequence, ticks, object, stack: Vec<u64>| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(ticks),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(object)),
-            call_stack: stack.into_iter().map(Address::new).collect(),
+        let operation = |kind, sequence, ticks, object, stack: Vec<u64>| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Object(ObjectId::new(object)),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+            .call_stack(stack.into_iter().map(Address::new).collect())
         };
-        DecodedSnapshot {
-            events: Events {
-                clock,
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
-                },
-                events: vec![
+        {
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.clock = clock;
+                value.recording = Policies::new().runtime_tasks(Policy::enabled());
+                value.events = vec![
                     boundary(EventKind::WorkerStarted, 1, 0),
                     boundary(EventKind::TaskPollStarted, 2, 100),
                     operation(EventKind::MutexAccess, 3, 107, 0x11, vec![0x1000, 0x2000]),
                     operation(EventKind::MutexRelease, 4, 125, 0x11, vec![0x3000]),
                     operation(EventKind::ArcClone, 5, 125, 0x22, vec![0x4000]),
                     boundary(EventKind::TaskPollFinished, 6, 160),
-                ],
-                ..Events::default()
-            },
-            symbols: vec![
-                Symbol {
-                    address: Address::new(0x1000),
-                    name: Some("app::lock".into()),
-                    filename: Some("src/task.rs".into()),
-                    line: Some(10),
-                    column: Some(2),
+                ];
+                value
+            };
+            value.symbols = vec![
+                {
+                    let mut value = Symbol::new(Address::new(0x1000));
+                    value.name = Some("app::lock".into());
+                    value.filename = Some("src/task.rs".into());
+                    value.line = Some(10);
+                    value.column = Some(2);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x2000),
-                    name: Some("runtime::poll".into()),
-                    filename: None,
-                    line: None,
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x2000));
+                    value.name = Some("runtime::poll".into());
+                    value
                 },
-            ],
-            ..DecodedSnapshot::default()
+            ];
+            value
         }
-    }
-
-    fn fingerprint(text: &str) -> u64 {
-        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-        })
-    }
-
-    fn terminal_text(terminal: &Terminal<TestBackend>) -> String {
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
-    }
-
-    fn terminal_lines(terminal: &Terminal<TestBackend>) -> Vec<String> {
-        let area = terminal.backend().buffer().area;
-        (0..area.height)
-            .map(|y| {
-                (0..area.width)
-                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned()
-            })
-            .collect()
     }
 
     fn task_summary(polls: &[(u64, u64, PollIdentity)]) -> RuntimeTaskSummary {
@@ -546,7 +546,7 @@ mod tests {
                     .iter()
                     .map(|(start, end, identity)| PollExecution {
                         interval: Interval { start: *start, end: *end },
-                        scheduling_delay_nanos: None,
+                        poll_delay: None,
                         identity: Some(*identity),
                     })
                     .collect(),
@@ -556,21 +556,20 @@ mod tests {
         }
     }
 
-    fn draw_task(snapshot: &CapturedSnapshot, task: &RuntimeTaskSummary, view: RuntimeViewState) -> Terminal<TestBackend> {
-        let mut terminal = Terminal::new(TestBackend::new(100, 14)).unwrap();
+    fn draw_task(
+        terminal: &mut Terminal<TestBackend>,
+        mouse: &MouseRows,
+        snapshot: &CapturedSnapshot,
+        task: &RuntimeTaskSummary,
+        view: RuntimeViewState,
+    ) {
         terminal
             .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::new(0, 0, 100, 1), Rect::new(0, 1, 100, 6), Rect::new(0, 7, 100, 7)],
-                    snapshot,
-                    task,
-                    view,
-                );
+                mouse.begin(frame.area());
+                let areas = Layout::vertical([Constraint::Length(1), Constraint::Length(6), Constraint::Min(0)]).areas(frame.area());
+                draw(frame, mouse, areas, snapshot, task, view);
             })
             .unwrap();
-        terminal
     }
 
     fn task_snapshot() -> Box<CapturedSnapshot> {
@@ -602,42 +601,41 @@ mod tests {
     }
 
     fn multi_poll_snapshot() -> Box<CapturedSnapshot> {
-        let boundary = |kind, sequence, ticks, stack: &[u64]| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(ticks),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: WorkerId::from_raw(1),
-                type_id: None,
-                subject_id: 1,
-                related_id: 0,
-                value_0: match kind {
-                    EventKind::WorkerStarted => 1,
-                    EventKind::TaskPollFinished => 40,
-                    _ => 0,
-                },
-                value_1: 0,
-            }),
-            call_stack: stack.iter().copied().map(Address::new).collect(),
+        let boundary = |kind, sequence, ticks, stack: &[u64]| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(1)
+                        .value_0(match kind {
+                            EventKind::WorkerStarted => 1,
+                            EventKind::TaskPollFinished => 40,
+                            _ => 0,
+                        }),
+                ),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+            .call_stack(stack.iter().copied().map(Address::new).collect())
         };
-        let operation = |kind, sequence, ticks, stack: &[u64]| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(ticks),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(0x11)),
-            call_stack: stack.iter().copied().map(Address::new).collect(),
+        let operation = |kind, sequence, ticks, stack: &[u64]| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Object(ObjectId::new(0x11)),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+            .call_stack(stack.iter().copied().map(Address::new).collect())
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
-                },
-                events: vec![
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.clock = EventClock::ProcessMonotonic;
+                value.recording = Policies::new().runtime_tasks(Policy::enabled());
+                value.events = vec![
                     boundary(EventKind::WorkerStarted, 1, 0, &[]),
                     boundary(EventKind::TaskPollStarted, 2, 100, &[0x2000, 0x3000]),
                     operation(EventKind::MutexAccess, 3, 110, &[0x1000, 0x2000, 0x3000]),
@@ -649,10 +647,10 @@ mod tests {
                     boundary(EventKind::TaskPollFinished, 9, 240, &[0x6000, 0x7000]),
                     boundary(EventKind::TaskPollStarted, 10, 300, &[0x8000]),
                     boundary(EventKind::TaskPollFinished, 11, 340, &[0x8000]),
-                ],
-                ..Events::default()
-            },
-            symbols: [
+                ];
+                value
+            };
+            value.symbols = [
                 (0x1000, "app::first"),
                 (0x2000, "runtime::first"),
                 (0x3000, "executor::first"),
@@ -661,15 +659,13 @@ mod tests {
                 (0x7000, "executor::second"),
             ]
             .into_iter()
-            .map(|(address, name)| Symbol {
-                address: Address::new(address),
-                name: Some(name.into()),
-                filename: None,
-                line: None,
-                column: None,
+            .map(|(address, name)| {
+                let mut value = Symbol::new(Address::new(address));
+                value.name = Some(name.into());
+                value
             })
-            .collect(),
-            ..DecodedSnapshot::default()
+            .collect();
+            value
         })
         .unwrap()
     }
@@ -692,148 +688,89 @@ mod tests {
 
         let event = presented_event(&snapshot, &rows[0]).unwrap();
         assert_eq!(event.kind, EventKind::MutexAccess);
-        assert!(event.detail.contains("address observation"));
         assert_eq!(event.application_frames, ["app::lock (src/task.rs:10:2)", "runtime::poll"]);
         assert_eq!(event.complete_frames, event.application_frames);
-
-        let page = Page::from_rows(&rows, 0);
-        let mut view = RuntimeViewState::new();
-        view.detail_mode = RuntimeDetailMode::Events;
-        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw_operations(frame, &MouseRows::default(), frame.area(), &page, view);
-            })
-            .unwrap();
-        let rendered = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert_eq!(fingerprint(&rendered), 1_701_991_357_163_268_965);
-        assert!(rendered.contains("Poll operations"));
-        assert!(rendered.contains("Mutex acquisition"));
-        assert!(rendered.contains("7ns"));
-        assert!(rendered.contains("0x11"));
     }
 
     #[test]
-    fn poll_panels_render_exact_empty_selection_and_focus_states() {
+    fn poll_selection_and_stack_navigation_render_the_current_operation() {
         let snapshot = task_snapshot();
         let empty = RuntimeTaskSummary {
             task_id: 1,
             runtime_id: 1,
             ..RuntimeTaskSummary::default()
         };
-        let terminal = draw_task(&snapshot, &empty, RuntimeViewState::new());
-        let text = terminal_text(&terminal);
-        assert!(text.contains("Poll operations"));
-        assert!(text.contains("No completed poll to inspect."));
+        let (io, _) = MonitorIo::new_mocked();
+        let mut app = App::with_io(io);
+        app.screen = Screen::Offline {
+            path: "capture.seismograph".into(),
+            tab: MonitorTab::RuntimeTask,
+            snapshot: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        let render = |terminal: &mut Terminal<TestBackend>, app: &App, task: &RuntimeTaskSummary| {
+            draw_task(terminal, &app.panels.rows, &snapshot, task, app.runtime_view);
+        };
+        render(&mut terminal, &app, &empty);
+        insta::assert_snapshot!("poll_panels_without_completed_poll", buffer_text(&terminal));
         assert_eq!(terminal.backend().buffer()[(0, 1)].style().fg, Some(Color::DarkGray));
 
-        let identity = poll_identity(&snapshot, &task_key());
-        let task = task_summary(&[(100, 160, identity)]);
-        let terminal = draw_task(&snapshot, &task, RuntimeViewState::new());
-        assert!(terminal_text(&terminal).contains("Select a poll to see its operations."));
+        let task = task_summary(&[(100, 160, poll_identity(&snapshot, &task_key()))]);
+        render(&mut terminal, &app, &task);
+        insta::assert_snapshot!("poll_panels_without_selection", buffer_text(&terminal));
 
-        let mut view = RuntimeViewState::new();
-        view.selected_poll = Some((1, 1, 0));
-        let terminal = draw_task(&snapshot, &task, view);
-        let text = terminal_text(&terminal);
-        assert!(text.contains("e: focus operations"));
-        assert!(!text.contains("Shift+Up/Down: scroll stack"));
+        app.activate_mouse_row(ListTarget::RuntimeTaskPolls(1, 1), 0);
+        render(&mut terminal, &app, &task);
+        insta::assert_snapshot!("poll_panels_selected_poll", buffer_text(&terminal));
 
-        view.detail_mode = RuntimeDetailMode::Events;
-        let terminal = draw_task(&snapshot, &task, view);
-        let text = terminal_text(&terminal);
-        assert!(text.contains("Shift+Up/Down: scroll stack"));
-        assert!(!text.contains("e: focus operations"));
+        let area = Rect::new(0, 0, 100, 12);
+        let (target, index) = app.panels.rows.at(area, 2, 3).unwrap();
+        assert_eq!((target, index), (ListTarget::TaskOperations, 0));
+        app.activate_mouse_row(target, index);
+        render(&mut terminal, &app, &task);
+        insta::assert_snapshot!("poll_panels_operations_focused", buffer_text(&terminal));
         assert_eq!(terminal.backend().buffer()[(0, 1)].style().fg, Some(Color::Cyan));
+        assert_eq!(snapshot.ui.task_history.lock().unwrap().stack_scroll_limit, 3);
+
+        let press = |app: &mut App, key, modifiers| handle_key(key, modifiers, &mut app.runtime_view.events, &snapshot);
+        assert!(press(&mut app, KeyCode::Down, KeyModifiers::SHIFT));
+        render(&mut terminal, &app, &task);
+        insta::assert_snapshot!("poll_stack_scrolled_one_line", buffer_text(&terminal));
+        assert!(press(&mut app, KeyCode::Down, KeyModifiers::SHIFT));
+        assert!(press(&mut app, KeyCode::Up, KeyModifiers::SHIFT));
+
+        // The renderer clamps distinct stored offsets to the same visible column, so keep the state assertions.
+        assert!(press(&mut app, KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.runtime_view.events.stack_horizontal_scroll, 8);
+        assert!(press(&mut app, KeyCode::Right, KeyModifiers::NONE));
+        assert!(press(&mut app, KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(app.runtime_view.events.stack_horizontal_scroll, 8);
+        assert!(press(&mut app, KeyCode::Right, KeyModifiers::SHIFT));
+        assert_eq!(app.runtime_view.events.stack_horizontal_scroll, 16);
+        render(&mut terminal, &app, &task);
+        insta::assert_snapshot!("poll_stack_scrolled_after_navigation", buffer_text(&terminal));
+
+        assert!(press(&mut app, KeyCode::Down, KeyModifiers::NONE));
+        render(&mut terminal, &app, &task);
+        insta::assert_snapshot!("poll_stack_after_row_change", buffer_text(&terminal));
+
+        assert!(press(&mut app, KeyCode::Down, KeyModifiers::SHIFT));
+        assert!(press(&mut app, KeyCode::Right, KeyModifiers::NONE));
+        render(&mut terminal, &app, &task);
+        insta::assert_snapshot!("poll_stack_before_filter_toggle", buffer_text(&terminal));
+        assert!(press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE));
+        render(&mut terminal, &app, &task);
+        insta::assert_snapshot!("poll_stack_after_filter_toggle", buffer_text(&terminal));
+        assert!(!press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE));
     }
 
     #[test]
     fn operation_table_renders_missing_time_contention_style_and_nonsortable_headers() {
         let snapshot = super::super::snapshot::prepare(task_decoded(EventClock::Unspecified)).unwrap();
         let key = task_key();
-        let rows = poll_rows(snapshot.model(), &key, poll_identity(&snapshot, &key), 100);
-        let rendered_rows = [
-            OccurrenceRow {
-                event_id: rows[0].event_id.clone(),
-                history_id: rows[0].history_id.clone(),
-                operation: Operation::MutexContention,
-                object: rows[0].object,
-                elapsed_ns: rows[0].elapsed_ns,
-            },
-            OccurrenceRow {
-                event_id: rows[2].event_id.clone(),
-                history_id: rows[2].history_id.clone(),
-                operation: rows[2].operation,
-                object: rows[2].object,
-                elapsed_ns: rows[2].elapsed_ns,
-            },
-        ];
-        let page = Page::from_rows(&rendered_rows, 1);
-        let mut view = RuntimeViewState::new();
-        view.detail_mode = RuntimeDetailMode::Group;
-        view.events.event_selected = 1;
-        let mut terminal = Terminal::new(TestBackend::new(100, 8)).unwrap();
-        let mouse = MouseRows::default();
-        let area = Rect::new(0, 0, 100, 8);
-        mouse.begin(area);
-        terminal
-            .draw(|frame| {
-                draw_operations(frame, &mouse, area, &page, view);
-            })
-            .unwrap();
-
-        let lines = terminal_lines(&terminal);
-        let contention = lines.iter().position(|line| line.contains("Mutex contention")).unwrap();
-        let contention_column = lines[contention].find("Mutex contention").unwrap();
-        assert!(lines[contention].contains("              -"));
-        assert_eq!(
-            terminal.backend().buffer()[(u16::try_from(contention_column).unwrap(), u16::try_from(contention).unwrap())]
-                .style()
-                .fg,
-            Some(Color::Yellow)
-        );
-        let clone = lines.iter().position(|line| line.contains("0x22")).unwrap();
-        let clone_column = lines[clone].find("0x22").unwrap();
-        assert_eq!(
-            terminal.backend().buffer()[(u16::try_from(clone_column).unwrap(), u16::try_from(clone).unwrap())]
-                .style()
-                .fg,
-            Some(Color::Reset)
-        );
-        assert_eq!(mouse.at(area, 27, 1), None);
-        assert_eq!(mouse.at(area, 43, 1), None);
-    }
-
-    #[test]
-    fn empty_operation_table_renders_its_contract_and_focus() {
-        let rows = Vec::<OccurrenceRow>::new();
-        let page = Page::from_rows(&rows, 0);
-        let mut view = RuntimeViewState::new();
-        view.detail_mode = RuntimeDetailMode::Events;
-        let mut terminal = Terminal::new(TestBackend::new(80, 5)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw_operations(frame, &MouseRows::default(), frame.area(), &page, view);
-            })
-            .unwrap();
-        let text = terminal_text(&terminal);
-        assert!(text.contains("Poll operations"));
-        assert!(text.contains("No retained operations attributed to this poll."));
-        assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::Cyan));
-    }
-
-    #[test]
-    fn poll_rows_reject_other_polls_and_non_monotonic_clocks_hide_elapsed_values() {
-        let snapshot = super::super::snapshot::prepare(task_decoded(EventClock::Unspecified)).unwrap();
-        let key = task_key();
         let identity = poll_identity(&snapshot, &key);
-        let rows = poll_rows(snapshot.model(), &key, identity, 100);
+        let mut rows = poll_rows(snapshot.model(), &key, identity, 100);
+        assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|row| row.elapsed_ns.is_none()));
         assert!(
             poll_rows(
@@ -847,6 +784,28 @@ mod tests {
             )
             .is_empty()
         );
+        rows[0].operation = Operation::MutexContention;
+        rows.remove(1);
+        let page = Page::from_rows(&rows, 1);
+        let mut view = RuntimeViewState::new();
+        view.detail_mode = RuntimeDetailMode::Group;
+        view.events.event_selected = 1;
+        let mut terminal = Terminal::new(TestBackend::new(100, 8)).unwrap();
+        let mouse = MouseRows::default();
+        let area = Rect::new(0, 0, 100, 8);
+        mouse.begin(area);
+        terminal
+            .draw(|frame| {
+                draw_operations(frame, &mouse, area, &page, view);
+            })
+            .unwrap();
+
+        insta::assert_snapshot!("poll_operations_without_elapsed_time", buffer_text(&terminal));
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(1, 2)].style().fg, Some(Color::Yellow));
+        assert_eq!(buffer[(57, 3)].style().fg, Some(Color::Reset));
+        assert_eq!(mouse.at(area, 27, 1), None);
+        assert_eq!(mouse.at(area, 43, 1), None);
     }
 
     #[test]
@@ -866,22 +825,26 @@ mod tests {
 
     #[test]
     fn boundary_stacks_preserve_single_events_and_shared_suffixes() {
-        let decoded = DecodedSnapshot {
-            events: Events {
-                events: [(1, vec![1, 2, 3]), (2, vec![9, 2, 3]), (3, vec![7])]
+        let decoded = {
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = [(1, vec![1, 2, 3]), (2, vec![9, 2, 3]), (3, vec![7])]
                     .into_iter()
-                    .map(|(sequence, stack)| Event {
-                        thread_id: ThreadId::new(1),
-                        sequence: EventSequence::new(sequence),
-                        timestamp: EventTimestamp::from_ticks(sequence),
-                        kind: EventKind::MutexAccess,
-                        payload: EventPayload::Object(ObjectId::new(sequence)),
-                        call_stack: stack.into_iter().map(Address::new).collect(),
+                    .map(|(sequence, stack)| {
+                        Event::new(
+                            ThreadId::new(1),
+                            EventSequence::new(sequence),
+                            EventKind::MutexAccess,
+                            EventPayload::Object(ObjectId::new(sequence)),
+                        )
+                        .timestamp(EventTimestamp::from_ticks(sequence))
+                        .call_stack(stack.into_iter().map(Address::new).collect())
                     })
-                    .collect(),
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+                    .collect();
+                value
+            };
+            value
         };
         let snapshot = super::super::snapshot::prepare(decoded).unwrap();
         let events = snapshot.model().capture().events();
@@ -917,24 +880,16 @@ mod tests {
 
     #[test]
     fn frame_formatting_preserves_unknown_names_and_line_only_locations() {
-        let snapshot = super::super::snapshot::prepare(DecodedSnapshot {
-            symbols: vec![
-                Symbol {
-                    address: Address::new(1),
-                    name: None,
-                    filename: None,
-                    line: None,
-                    column: None,
-                },
-                Symbol {
-                    address: Address::new(2),
-                    name: Some("app::line".into()),
-                    filename: Some("src/line.rs".into()),
-                    line: Some(19),
-                    column: None,
-                },
-            ],
-            ..DecodedSnapshot::default()
+        let snapshot = super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.symbols = vec![Symbol::new(Address::new(1)), {
+                let mut value = Symbol::new(Address::new(2));
+                value.name = Some("app::line".into());
+                value.filename = Some("src/line.rs".into());
+                value.line = Some(19);
+                value
+            }];
+            value
         })
         .unwrap();
         assert_eq!(
@@ -944,26 +899,7 @@ mod tests {
     }
 
     #[test]
-    fn presented_event_uses_the_selected_polls_boundaries() {
-        let snapshot = multi_poll_snapshot();
-        let rows = poll_rows(
-            snapshot.model(),
-            &task_key(),
-            PollIdentity {
-                thread_id: 1,
-                finish_sequence: 9,
-            },
-            200,
-        );
-        let event = presented_event(&snapshot, &rows[0]).unwrap();
-        assert_eq!(event.kind, EventKind::MutexAccess);
-        assert!(event.relative_stack_known);
-        assert_eq!(event.application_frames, ["app::second"]);
-        assert_eq!(event.complete_frames, ["app::second", "runtime::second", "executor::second"]);
-    }
-
-    #[test]
-    fn changing_to_an_empty_poll_clears_the_previous_event_stack() {
+    fn poll_selection_uses_its_own_boundaries_and_clears_stale_stacks() {
         let snapshot = multi_poll_snapshot();
         let task = task_summary(&[
             (
@@ -994,111 +930,160 @@ mod tests {
         let mut view = RuntimeViewState::new();
         view.detail_mode = RuntimeDetailMode::Events;
         view.selected_poll = Some((1, 1, 1));
-        assert!(terminal_text(&draw_task(&snapshot, &task, view)).contains("app::second"));
+        let mut terminal = Terminal::new(TestBackend::new(100, 14)).unwrap();
+        let mouse = MouseRows::default();
+        draw_task(&mut terminal, &mouse, &snapshot, &task, view);
+        insta::assert_snapshot!("poll_interaction_selected_second", buffer_text(&terminal));
 
         view.selected_poll = Some((1, 1, 2));
-        let text = terminal_text(&draw_task(&snapshot, &task, view));
-        assert!(text.contains("No retained operations attributed to this poll."));
-        assert!(text.contains("Select a poll operation."));
-        assert!(!text.contains("app::second"));
+        draw_task(&mut terminal, &mouse, &snapshot, &task, view);
+        insta::assert_snapshot!("poll_interaction_selected_empty", buffer_text(&terminal));
+        assert_eq!(terminal.backend().buffer()[(0, 1)].style().fg, Some(Color::Cyan));
     }
 
     #[test]
     fn event_details_cover_all_special_payloads() {
         use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 
-        let allocation = Allocation {
-            allocation_id: AllocationId::new(1),
-            event_thread_id: EventThreadId::new(1),
-            heap_id: HeapId::new(2),
-            heap_kind: HeapKind::General,
-            freed_after_heap_release: true,
-            address: Address::new(0x1000),
-            size: 64,
-            alignment: 16,
-        };
+        let allocation = Allocation::new(
+            AllocationId::new(1),
+            EventThreadId::new(1),
+            HeapId::new(2),
+            HeapKind::General,
+            Address::new(0x1000),
+        )
+        .freed_after_heap_release(true)
+        .size(64)
+        .alignment(16);
         let events = [
             (EventKind::Allocation, EventPayload::Allocation(allocation)),
             (
                 EventKind::Reallocation,
-                EventPayload::Reallocation(Reallocation {
-                    allocation_id: allocation.allocation_id,
-                    heap_id: allocation.heap_id,
-                    heap_kind: allocation.heap_kind,
-                    old_address: allocation.address,
-                    new_address: allocation.address,
-                    old_size: 64,
-                    new_size: 128,
-                    alignment: 16,
-                }),
+                EventPayload::Reallocation(
+                    Reallocation::new(
+                        allocation.allocation_id,
+                        allocation.heap_id,
+                        allocation.heap_kind,
+                        allocation.address,
+                        allocation.address,
+                    )
+                    .old_size(64)
+                    .new_size(128)
+                    .alignment(16),
+                ),
             ),
             (
                 EventKind::CacheHit,
-                EventPayload::Numeric(NumericEvent {
-                    object_id: ObjectId::new(1),
-                    value: 42,
-                }),
+                EventPayload::Numeric(NumericEvent::new(ObjectId::new(1)).value(42)),
             ),
         ]
         .into_iter()
         .enumerate()
-        .map(|(index, (kind, payload))| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(u64::try_from(index).unwrap() + 1),
-            timestamp: EventTimestamp::from_ticks(1),
-            kind,
-            payload,
-            call_stack: Vec::new(),
+        .map(|(index, (kind, payload))| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(u64::try_from(index).unwrap() + 1),
+                kind,
+                payload,
+            )
+            .timestamp(EventTimestamp::from_ticks(1))
         })
         .collect();
-        let snapshot = super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                events,
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+        let snapshot = super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = events;
+                value
+            };
+            value
         })
         .unwrap();
-        let events = snapshot.model().capture().events();
-        assert!(detail(&events.iter().next().unwrap()).contains("after heap release"));
-        assert!(detail(&events.iter().nth(1).unwrap()).contains("in place"));
-        assert_eq!(detail(&events.iter().nth(2).unwrap()), "value=42");
+        let details = snapshot
+            .model()
+            .capture()
+            .events()
+            .iter()
+            .map(|event| detail(&event))
+            .collect::<Vec<_>>()
+            .join("\n");
+        insta::assert_snapshot!("poll_event_payload_details", details);
     }
 
     #[test]
-    fn task_event_navigation_scrolls_stacks_and_resets_on_row_changes() {
-        let snapshot = task_snapshot();
-        {
-            let mut queries = snapshot.ui.task_history.lock().unwrap();
-            let key = task_key();
-            queries.rows = poll_rows(snapshot.model(), &key, poll_identity(&snapshot, &key), 100);
-            queries.stack_scroll_limit = 2;
-        }
-        let mut view = TaskEventsViewState {
-            event_selected: 0,
-            stack_scroll: 0,
-            stack_horizontal_scroll: 0,
-            stack_filter: super::super::data::AllocationStackFilter::Application,
+    fn poll_operations_render_recorded_location_and_placeholder() {
+        let runtime_event = |sequence, ticks, kind| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(1),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
         };
-        assert!(handle_key(KeyCode::Down, KeyModifiers::SHIFT, &mut view, &snapshot));
-        assert_eq!(view.stack_scroll, 1);
-        view.stack_scroll = 2;
-        assert!(handle_key(KeyCode::Up, KeyModifiers::SHIFT, &mut view, &snapshot));
-        assert_eq!(view.stack_scroll, 1);
-        assert!(handle_key(KeyCode::Right, KeyModifiers::NONE, &mut view, &snapshot));
-        assert_eq!(view.stack_horizontal_scroll, 8);
-        assert!(handle_key(KeyCode::Right, KeyModifiers::NONE, &mut view, &snapshot));
-        assert!(handle_key(KeyCode::Left, KeyModifiers::NONE, &mut view, &snapshot));
-        assert_eq!(view.stack_horizontal_scroll, 8);
-        assert!(handle_key(KeyCode::Right, KeyModifiers::SHIFT, &mut view, &snapshot));
-        assert_eq!((view.stack_scroll, view.stack_horizontal_scroll), (1, 16));
-        assert!(handle_key(KeyCode::Down, KeyModifiers::NONE, &mut view, &snapshot));
-        assert_eq!((view.event_selected, view.stack_scroll, view.stack_horizontal_scroll), (1, 0, 0));
-        view.stack_scroll = 1;
-        view.stack_horizontal_scroll = 8;
-        assert!(handle_key(KeyCode::Char('f'), KeyModifiers::NONE, &mut view, &snapshot));
-        assert_eq!(view.stack_filter, super::super::data::AllocationStackFilter::All);
-        assert_eq!((view.stack_scroll, view.stack_horizontal_scroll), (0, 0));
-        assert!(!handle_key(KeyCode::Char('x'), KeyModifiers::NONE, &mut view, &snapshot));
+        let mut decoded = DecodedSnapshot::new();
+        decoded.events = Events::new()
+            .clock(EventClock::ProcessMonotonic)
+            .recording(Policies::new().general_events(Policy::enabled()).runtime_tasks(Policy::enabled()))
+            .events(vec![
+                runtime_event(1, 100, EventKind::TaskPollStarted),
+                Event::new(ThreadId::new(1), EventSequence::new(2), EventKind::MutexAccess, ObjectId::new(0x11))
+                    .timestamp(EventTimestamp::from_ticks(110))
+                    .location(seismograph::Location::new("src/worker.rs", 88, 13)),
+                Event::new(
+                    ThreadId::new(1),
+                    EventSequence::new(3),
+                    EventKind::MutexRelease,
+                    ObjectId::new(0x11),
+                )
+                .timestamp(EventTimestamp::from_ticks(120)),
+                runtime_event(4, 130, EventKind::TaskPollFinished),
+            ]);
+        let snapshot = super::super::snapshot::prepare(decoded).unwrap();
+        let task = task_summary(&[(
+            100,
+            130,
+            PollIdentity {
+                thread_id: 1,
+                finish_sequence: 4,
+            },
+        )]);
+        let mut view = RuntimeViewState::new();
+        view.detail_mode = RuntimeDetailMode::Events;
+        view.selected_poll = Some((1, 1, 0));
+        let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        let mouse = MouseRows::default();
+        draw_task(&mut terminal, &mouse, &snapshot, &task, view);
+        insta::assert_snapshot!("poll_operations_recorded_location", buffer_text(&terminal));
+
+        view.events.event_selected = 1;
+        draw_task(&mut terminal, &mouse, &snapshot, &task, view);
+        insta::assert_snapshot!("poll_operations_unlocated_selected", buffer_text(&terminal));
+
+        let long_path = "crates/my_service/src/handlers/checkout/lock_guard.rs";
+        let mut long_decoded = DecodedSnapshot::new();
+        long_decoded.events = Events::new()
+            .clock(EventClock::ProcessMonotonic)
+            .recording(Policies::new().general_events(Policy::enabled()).runtime_tasks(Policy::enabled()))
+            .events(vec![
+                runtime_event(1, 100, EventKind::TaskPollStarted),
+                Event::new(ThreadId::new(1), EventSequence::new(2), EventKind::MutexAccess, ObjectId::new(0x11))
+                    .timestamp(EventTimestamp::from_ticks(110))
+                    .location(seismograph::Location::new(long_path, 77, 5)),
+                runtime_event(3, 130, EventKind::TaskPollFinished),
+            ]);
+        let long_snapshot = super::super::snapshot::prepare(long_decoded).unwrap();
+        let long_task = task_summary(&[(
+            100,
+            130,
+            PollIdentity {
+                thread_id: 1,
+                finish_sequence: 3,
+            },
+        )]);
+        view.events.event_selected = 0;
+        let mut narrow = Terminal::new(TestBackend::new(82, 12)).unwrap();
+        draw_task(&mut narrow, &mouse, &long_snapshot, &long_task, view);
+        insta::assert_snapshot!("poll_operations_long_location", buffer_text(&narrow));
     }
 }

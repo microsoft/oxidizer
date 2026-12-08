@@ -91,21 +91,16 @@ mod tests {
     use super::decode;
 
     fn runtime_source(data: Vec<u8>) -> SourceSnapshot {
-        SourceSnapshot {
-            id: seismograph_runtime::snapshot::source::ID,
-            name: "runtime".into(),
-            schema_version: seismograph_runtime::snapshot::source::SCHEMA_VERSION,
-            data,
-        }
+        SourceSnapshot::new(
+            seismograph_runtime::snapshot::source::ID,
+            "runtime",
+            seismograph_runtime::snapshot::source::SCHEMA_VERSION,
+        )
+        .data(data)
     }
 
     fn empty_runtime_payload() -> Vec<u8> {
-        let mut data = b"SEISRUNT".to_vec();
-        data.extend(1_u16.to_le_bytes());
-        data.extend(seismograph_runtime::snapshot::source::SCHEMA_VERSION.to_le_bytes());
-        data.extend(0_u32.to_le_bytes());
-        data.extend(0_u32.to_le_bytes());
-        data
+        seismograph_runtime::snapshot::encode(&seismograph_runtime::snapshot::Snapshot::new()).unwrap()
     }
 
     fn native_source() -> SourceSnapshot {
@@ -115,22 +110,12 @@ mod tests {
         };
         let mut data = vec![0; snapshot::encoded_len(&snapshot).unwrap()];
         snapshot::encode(&snapshot, &mut data).unwrap();
-        SourceSnapshot {
-            id: source::ID,
-            name: "native".into(),
-            schema_version: snapshot::SCHEMA_VERSION,
-            data,
-        }
+        SourceSnapshot::new(source::ID, "native", snapshot::SCHEMA_VERSION).data(data)
     }
 
     #[test]
     fn runtime_source_rejects_an_unsupported_schema_before_decoding() {
-        let result = decode(&[SourceSnapshot {
-            id: seismograph_runtime::snapshot::source::ID,
-            name: "runtime".into(),
-            schema_version: u16::MAX,
-            data: Vec::new(),
-        }]);
+        let result = decode(&[SourceSnapshot::new(seismograph_runtime::snapshot::source::ID, "runtime", u16::MAX)]);
         let Err(error) = result else {
             panic!("an unsupported runtime schema must fail")
         };
@@ -155,12 +140,7 @@ mod tests {
 
     #[test]
     fn runtime_sources_do_not_hide_later_or_unknown_sources() {
-        let unknown = SourceSnapshot {
-            id: SourceId::new(42),
-            name: "unknown".into(),
-            schema_version: 0,
-            data: Vec::new(),
-        };
+        let unknown = SourceSnapshot::new(SourceId::new(42), "unknown", 0);
         let metadata = decode(&[runtime_source(empty_runtime_payload()), unknown, native_source()]).unwrap();
         assert!(metadata.runtime.is_some());
         assert!(metadata.snmalloc.is_some());

@@ -323,11 +323,22 @@ fn draw_unavailable(frame: &mut ratatui::Frame<'_>, areas: [Rect; 2], error: &st
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
     use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::snapshot::DecodedSnapshot;
 
     use super::*;
+
+    const TIER_SORTS: [CacheTierSort; 7] = [
+        CacheTierSort::Identity,
+        CacheTierSort::Role,
+        CacheTierSort::Events,
+        CacheTierSort::Hits,
+        CacheTierSort::Misses,
+        CacheTierSort::Errors,
+        CacheTierSort::HitRate,
+    ];
 
     fn view(tier_sort: CacheTierSort, operation_sort: CacheOperationSort) -> CacheViewState {
         CacheViewState {
@@ -354,44 +365,21 @@ mod tests {
         }
     }
 
-    fn rendered(areas: [Rect; 2], snapshot: Option<&CapturedSnapshot>, unavailable: Option<&str>, view: CacheViewState) -> String {
+    fn draw_terminal(
+        areas: [Rect; 2],
+        snapshot: Option<&CapturedSnapshot>,
+        unavailable: Option<&str>,
+        view: CacheViewState,
+    ) -> Terminal<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
         terminal
             .draw(|frame| draw(frame, &MouseRows::default(), areas, snapshot, unavailable, view))
             .unwrap();
         terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
     }
 
-    fn style_fingerprint(areas: [Rect; 2], snapshot: Option<&CapturedSnapshot>, view: CacheViewState) -> u64 {
-        let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
-        terminal
-            .draw(|frame| draw(frame, &MouseRows::default(), areas, snapshot, Some("unavailable"), view))
-            .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .fold(0xcbf2_9ce4_8422_2325, |hash, cell| {
-                format!("{:?}", cell.style())
-                    .bytes()
-                    .fold(hash, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
-            })
-    }
-
-    fn fingerprint(text: &str) -> u64 {
-        mix_fingerprint(0xcbf2_9ce4_8422_2325, text)
-    }
-
-    fn mix_fingerprint(hash: u64, text: &str) -> u64 {
-        text.bytes()
-            .fold(hash, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+    fn rendered(areas: [Rect; 2], snapshot: Option<&CapturedSnapshot>, unavailable: Option<&str>, view: CacheViewState) -> String {
+        super::super::test_ui::buffer_text(&draw_terminal(areas, snapshot, unavailable, view))
     }
 
     #[test]
@@ -407,16 +395,9 @@ mod tests {
 
     #[test]
     fn cache_sort_keys_and_comparators_cover_every_visible_column() {
-        let tier_sorts = [
-            CacheTierSort::Identity,
-            CacheTierSort::Role,
-            CacheTierSort::Events,
-            CacheTierSort::Hits,
-            CacheTierSort::Misses,
-            CacheTierSort::Errors,
-            CacheTierSort::HitRate,
-        ];
-        assert_eq!(tier_sorts.map(tier_sort), [0, 1, 2, 3, 4, 5, 6]);
+        for sort in TIER_SORTS {
+            assert_eq!(TIER_COLUMNS[tier_sort(sort)].target, ListTarget::CacheTierHeader(sort));
+        }
 
         let left = tier(1, TierRole::Primary, [2, 3, 4, 5, 6]);
         let cases = [
@@ -428,20 +409,21 @@ mod tests {
             tier(1, TierRole::Primary, [2, 3, 4, 6, 6]),
             tier(1, TierRole::Primary, [2, 4, 4, 5, 6]),
         ];
-        for (sort, right) in tier_sorts.into_iter().zip(cases) {
-            let ascending = view(sort, CacheOperationSort::Outcome);
-            assert_eq!(compare_tiers(&left, &right, ascending), Ordering::Less);
-            assert_eq!(
-                compare_tiers(
-                    &left,
-                    &right,
-                    CacheViewState {
-                        tier_descending: true,
-                        ..ascending
-                    },
-                ),
-                Ordering::Greater
-            );
+        for (sort, right) in TIER_SORTS.into_iter().zip(cases) {
+            for (tier_descending, expected) in [(false, Ordering::Less), (true, Ordering::Greater)] {
+                assert_eq!(
+                    compare_tiers(
+                        &left,
+                        &right,
+                        CacheViewState {
+                            tier_descending,
+                            ..view(sort, CacheOperationSort::Outcome)
+                        },
+                    ),
+                    expected,
+                    "{sort:?} descending={tier_descending}"
+                );
+            }
         }
 
         let hit = OutcomeRow { label: "Hit", events: 3 };
@@ -457,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_columns_format_identity_counts_and_hit_rates() {
+    fn cache_tier_columns_format_identity_counts_and_hit_rates() {
         let populated = tier(0x2a, TierRole::Fallback, [7, 3, 2, 1, 5]);
         let empty = tier(0x2b, TierRole::Primary, [0; 5]);
         assert_eq!(
@@ -465,47 +447,33 @@ mod tests {
             ["0x2a               ", "fallback", "7", "3", "2", "1", "60.0%"]
         );
         assert_eq!((TIER_COLUMNS[6].format)(&empty), "-");
-        assert_eq!(
-            (OUTCOME_COLUMNS[0].format)(&OutcomeRow {
-                label: "Expired",
-                events: 4
-            }),
-            "Expired"
-        );
-        assert_eq!(
-            (OUTCOME_COLUMNS[1].format)(&OutcomeRow {
-                label: "Expired",
-                events: 4
-            }),
-            "4"
-        );
     }
 
     fn populated_snapshot() -> Box<CapturedSnapshot> {
-        let event = |sequence, kind, tier, fallback| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind,
-            payload: EventPayload::Numeric(NumericEvent {
-                object_id: ObjectId::new(tier),
-                value: u64::from(fallback),
-            }),
-            call_stack: Vec::new(),
+        let event = |sequence, kind, tier, fallback| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Numeric(NumericEvent::new(ObjectId::new(tier)).value(u64::from(fallback))),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 5,
-                lost_events: 1,
-                events: vec![
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 5;
+                value.lost_events = 1;
+                value.events = vec![
                     event(1, EventKind::CacheHit, 0x2a, false),
                     event(2, EventKind::CacheMiss, 0x2a, false),
                     event(3, EventKind::CacheGetError, 0x2a, false),
                     event(4, EventKind::CacheRefreshHit, 0x2b, true),
-                ],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+                ];
+                value
+            };
+            value
         })
         .unwrap()
     }
@@ -515,24 +483,47 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_tier_sort_reorders_cached_rows() {
+    fn cache_sorting_reorders_cached_tier_and_outcome_rows() {
         let snapshot = populated_snapshot();
-        let areas = cache_areas();
-        let identity = rendered(
-            areas,
-            Some(&snapshot),
-            None,
-            view(CacheTierSort::Identity, CacheOperationSort::Outcome),
-        );
-        assert!(identity.find("0x2a").unwrap() < identity.find("0x2b").unwrap());
-
-        let events = rendered(
-            areas,
-            Some(&snapshot),
-            None,
-            view(CacheTierSort::Events, CacheOperationSort::Outcome),
-        );
-        assert!(events.find("0x2b").unwrap() < events.find("0x2a").unwrap());
+        let mut matrix = Vec::new();
+        for tier_sort in TIER_SORTS {
+            for tier_descending in [false, true] {
+                let text = rendered(
+                    cache_areas(),
+                    Some(&snapshot),
+                    None,
+                    CacheViewState {
+                        tier_descending,
+                        ..view(tier_sort, CacheOperationSort::Outcome)
+                    },
+                );
+                matrix.push(format!("tiers by {tier_sort:?}, descending={tier_descending}"));
+                // Skip the size line and the top border; keep the header and both tier rows.
+                matrix.extend(text.lines().skip(2).take(3).map(str::to_owned));
+            }
+        }
+        for tier_selected in 0..2 {
+            for operation_sort in [CacheOperationSort::Outcome, CacheOperationSort::Events] {
+                for operation_descending in [false, true] {
+                    let text = rendered(
+                        cache_areas(),
+                        Some(&snapshot),
+                        None,
+                        CacheViewState {
+                            tier_selected,
+                            operation_descending,
+                            ..view(CacheTierSort::Identity, operation_sort)
+                        },
+                    );
+                    matrix.push(format!(
+                        "tier {tier_selected} outcomes by {operation_sort:?}, descending={operation_descending}"
+                    ));
+                    // Skip the size line, the tier panel, and the outcome border; keep the header and rows.
+                    matrix.extend(text.lines().skip(8).take(4).map(str::to_owned));
+                }
+            }
+        }
+        insta::assert_snapshot!("cache_sort_matrix", matrix.join("\n"));
     }
 
     #[test]
@@ -548,61 +539,9 @@ mod tests {
                 ..view(CacheTierSort::Events, CacheOperationSort::Events)
             },
         );
-        assert_eq!(fingerprint(&output), 1_091_488_475_481_494_605);
-
-        assert!(output.contains("Cache Tiers"));
-        assert!(output.contains("4 retained cache events"));
-        assert!(output.contains("0x2a"));
-        assert!(output.contains("33.3%"));
-        assert!(output.contains("Outcomes"));
-        assert!(output.contains("Get error"), "{output}");
+        insta::assert_snapshot!("cache_metrics_and_outcomes", output);
         assert_eq!(total(&snapshot, CacheFocus::Tiers), 2);
         assert_eq!(total(&snapshot, CacheFocus::Operations), 3);
-    }
-
-    #[test]
-    fn cache_rendering_covers_every_sort_focus_and_selection_state() {
-        let snapshot = populated_snapshot();
-        let areas = cache_areas();
-        let mut matrix = 0xcbf2_9ce4_8422_2325;
-        for tier_sort in [
-            CacheTierSort::Identity,
-            CacheTierSort::Role,
-            CacheTierSort::Events,
-            CacheTierSort::Hits,
-            CacheTierSort::Misses,
-            CacheTierSort::Errors,
-            CacheTierSort::HitRate,
-        ] {
-            for operation_sort in [CacheOperationSort::Outcome, CacheOperationSort::Events] {
-                for tier_descending in [false, true] {
-                    for operation_descending in [false, true] {
-                        for focus in [CacheFocus::Tiers, CacheFocus::Operations] {
-                            for tier_selected in 0..2 {
-                                matrix = mix_fingerprint(
-                                    matrix,
-                                    &rendered(
-                                        areas,
-                                        Some(&snapshot),
-                                        None,
-                                        CacheViewState {
-                                            focus,
-                                            tier_selected,
-                                            operation_selected: 0,
-                                            tier_sort,
-                                            tier_descending,
-                                            operation_sort,
-                                            operation_descending,
-                                        },
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(matrix, 10_925_478_023_387_897_421);
     }
 
     #[test]
@@ -611,65 +550,27 @@ mod tests {
         let empty = super::super::snapshot::prepare(DecodedSnapshot::default()).unwrap();
         assert_eq!(total(&empty, CacheFocus::Tiers), 0);
         assert_eq!(total(&empty, CacheFocus::Operations), 0);
-        let unavailable = rendered(
-            areas,
-            None,
-            Some("capture failed"),
-            view(CacheTierSort::Identity, CacheOperationSort::Outcome),
-        );
-        assert_eq!(fingerprint(&unavailable), 1_924_857_905_556_448_231);
-        assert_eq!(unavailable.matches("capture failed").count(), 2);
-        assert!(
-            rendered(areas, None, None, view(CacheTierSort::Identity, CacheOperationSort::Outcome),)
-                .contains("Capture a snapshot to inspect cache activity.")
-        );
+        let identity = view(CacheTierSort::Identity, CacheOperationSort::Outcome);
+        let events = view(CacheTierSort::Events, CacheOperationSort::Events);
+        insta::assert_snapshot!("cache_unavailable", rendered(areas, None, Some("capture failed"), identity));
+        insta::assert_snapshot!("cache_without_snapshot", rendered(areas, None, None, identity));
+        insta::assert_snapshot!("cache_empty", rendered(areas, Some(&empty), None, events));
 
-        let empty_output = rendered(areas, Some(&empty), None, view(CacheTierSort::Events, CacheOperationSort::Events));
-        assert!(empty_output.contains("No instrumented cache activity was retained in this capture."));
-        assert!(empty_output.contains("Outcomes · 0 of 0"));
-        assert!(empty_output.contains("Select a cache tier to inspect its outcomes."));
-        assert_eq!(
-            [
-                style_fingerprint(
-                    areas,
-                    None,
-                    CacheViewState {
-                        focus: CacheFocus::Tiers,
-                        ..view(CacheTierSort::Events, CacheOperationSort::Events)
-                    },
-                ),
-                style_fingerprint(
-                    areas,
-                    None,
-                    CacheViewState {
-                        focus: CacheFocus::Operations,
-                        ..view(CacheTierSort::Events, CacheOperationSort::Events)
-                    },
-                ),
-            ],
-            [7_380_475_064_905_900_981, 17_962_495_427_250_174_581]
-        );
-        assert_eq!(
-            [
-                style_fingerprint(
-                    areas,
-                    Some(&empty),
-                    CacheViewState {
-                        focus: CacheFocus::Tiers,
-                        ..view(CacheTierSort::Events, CacheOperationSort::Events)
-                    },
-                ),
-                style_fingerprint(
-                    areas,
-                    Some(&empty),
-                    CacheViewState {
-                        focus: CacheFocus::Operations,
-                        ..view(CacheTierSort::Events, CacheOperationSort::Events)
-                    },
-                ),
-            ],
-            [7_380_475_064_905_900_981, 17_962_495_427_250_174_581]
-        );
+        for capture in [None, Some(&*empty)] {
+            for (focus, borders) in [
+                (CacheFocus::Tiers, [Color::Cyan, Color::DarkGray]),
+                (CacheFocus::Operations, [Color::DarkGray, Color::Cyan]),
+            ] {
+                let terminal = draw_terminal(areas, capture, Some("unavailable"), CacheViewState { focus, ..events });
+                let buffer = terminal.backend().buffer();
+                assert_eq!(
+                    [buffer[(0, 0)].style().fg, buffer[(0, 6)].style().fg],
+                    borders.map(Some),
+                    "{focus:?} with snapshot={}",
+                    capture.is_some()
+                );
+            }
+        }
 
         let poisoned = super::super::snapshot::prepare(DecodedSnapshot::default()).unwrap();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -677,12 +578,6 @@ mod tests {
             panic!("poison cache");
         }));
         assert_eq!(total(&poisoned, CacheFocus::Tiers), 0);
-        let poisoned_output = rendered(
-            areas,
-            Some(&poisoned),
-            None,
-            view(CacheTierSort::Events, CacheOperationSort::Events),
-        );
-        assert!(poisoned_output.contains("The cache view is unavailable after a panic"));
+        insta::assert_snapshot!("cache_poisoned", rendered(areas, Some(&poisoned), None, events));
     }
 }

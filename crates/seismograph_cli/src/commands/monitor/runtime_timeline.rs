@@ -4,6 +4,7 @@
 //! Retained execution evidence. Gaps are unobserved, never proof of an idle executor.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TimeWindow {
@@ -20,7 +21,7 @@ pub(super) struct Interval {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PollExecution {
     pub(super) interval: Interval,
-    pub(super) scheduling_delay_nanos: Option<u64>,
+    pub(super) poll_delay: Option<Duration>,
     pub(super) identity: Option<PollIdentity>,
 }
 
@@ -62,7 +63,11 @@ pub(super) fn median_nanos(samples: &mut [u64]) -> Option<u64> {
     let even = samples.len().is_multiple_of(2);
     let (lower, upper, _) = samples.select_nth_unstable(middle);
     if even {
-        let lower = lower.iter().copied().max()?;
+        let lower = lower
+            .iter()
+            .copied()
+            .max()
+            .expect("a nonempty even-length slice has at least one lower sample");
         Some(lower + (*upper - lower) / 2)
     } else {
         Some(*upper)
@@ -145,11 +150,49 @@ mod tests {
             (
                 median_nanos(&mut []),
                 median_nanos(&mut [0]),
+                median_nanos(&mut [0, 0]),
                 median_nanos(&mut [1, 2, 900]),
+                median_nanos(&mut [100, 1, 2]),
                 median_nanos(&mut [9, 1, 4, 2]),
+                median_nanos(&mut [100, 4, 1, 3]),
+                median_nanos(&mut [u64::MAX]),
+                median_nanos(&mut [u64::MAX, u64::MAX]),
+                median_nanos(&mut [u64::MAX, u64::MAX - 1]),
+                median_nanos(&mut [u64::MAX, 0]),
                 median_nanos(&mut [u64::MAX, u64::MAX - 2]),
             ),
-            (None, Some(0), Some(2), Some(3), Some(u64::MAX - 1))
+            (
+                None,
+                Some(0),
+                Some(0),
+                Some(2),
+                Some(2),
+                Some(3),
+                Some(3),
+                Some(u64::MAX),
+                Some(u64::MAX),
+                Some(u64::MAX - 1),
+                Some(u64::MAX / 2),
+                Some(u64::MAX - 1),
+            )
+        );
+    }
+
+    #[test]
+    fn union_ignores_reversed_intervals_without_losing_valid_activity() {
+        assert_eq!(
+            union(&[
+                Interval { start: 5, end: 9 },
+                Interval { start: 1, end: 3 },
+                Interval { start: 3, end: 4 },
+                Interval { start: 11, end: 11 },
+                Interval { start: 15, end: 12 },
+            ]),
+            [
+                Interval { start: 1, end: 4 },
+                Interval { start: 5, end: 9 },
+                Interval { start: 11, end: 11 },
+            ]
         );
     }
 
@@ -160,12 +203,12 @@ mod tests {
             poll_executions: vec![
                 PollExecution {
                     interval: Interval { start: 5, end: 10 },
-                    scheduling_delay_nanos: Some(2),
+                    poll_delay: Some(Duration::from_nanos(2)),
                     identity: None,
                 },
                 PollExecution {
                     interval: Interval { start: 1, end: 6 },
-                    scheduling_delay_nanos: None,
+                    poll_delay: None,
                     identity: None,
                 },
             ],
@@ -180,12 +223,12 @@ mod tests {
             [
                 PollExecution {
                     interval: Interval { start: 1, end: 6 },
-                    scheduling_delay_nanos: None,
+                    poll_delay: None,
                     identity: None,
                 },
                 PollExecution {
                     interval: Interval { start: 5, end: 10 },
-                    scheduling_delay_nanos: Some(2),
+                    poll_delay: Some(Duration::from_nanos(2)),
                     identity: None,
                 }
             ]

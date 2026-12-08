@@ -19,7 +19,7 @@ pub enum RuntimeStackMode {
     /// Classify each runtime event by its own captured stack.
     #[default]
     Event,
-    /// Classify task activity by the first retained spawn or enqueue stack.
+    /// Classify task activity by the first retained spawn stack.
     Spawn,
 }
 
@@ -278,7 +278,7 @@ impl Index {
         let mut event_provenance = Vec::with_capacity(storage.events.len());
         for event in &storage.events {
             // #[gamma::skip(try.propagate_to_unwrap, reason = "A retained stack index cannot exceed u32::MAX because the validated stack table uses compact stack identities.")]
-            event_provenance.push(direct(event.stack.as_ref())?);
+            event_provenance.push(direct(event.call_site.stack_id().as_ref())?);
         }
 
         let mut io_events = HashMap::<IoOperationId, Vec<usize>>::new();
@@ -311,7 +311,7 @@ impl Index {
                 let task_index = task_index(task_keys.len())?;
                 task_keys.push(key.clone());
                 // #[gamma::skip(try.propagate_to_unwrap, reason = "A retained spawn stack index cannot exceed u32::MAX because the validated stack table uses compact stack identities.")]
-                spawn_provenance.insert(key, direct(task.spawn_stack().as_ref())?);
+                spawn_provenance.insert(key, direct(task.call_site().stack_id().as_ref())?);
                 for event in task.events().iter() {
                     let index = usize::try_from(event.id().get()).expect("validated event identities fit the platform index");
                     *actor_by_event
@@ -395,21 +395,8 @@ impl Index {
         }
     }
 
-    pub(crate) fn selected_runtime_source(&self, storage: &Storage, events: &[usize]) -> Option<seismograph_runtime::snapshot::Snapshot> {
-        let mut source = self.runtime_source.clone()?;
-        let visible_workers = events
-            .iter()
-            .filter_map(|&index| {
-                let EventPayload::Runtime(payload) = storage.events[index].payload else {
-                    return None;
-                };
-                Some((payload.runtime_id, payload.worker_id?))
-            })
-            .collect::<HashSet<_>>();
-        for runtime in &mut source.runtimes {
-            runtime.workers.retain(|worker| visible_workers.contains(&(runtime.id, worker.id)));
-        }
-        Some(source)
+    pub(crate) fn runtime_source(&self) -> Option<&seismograph_runtime::snapshot::Snapshot> {
+        self.runtime_source.as_ref()
     }
 }
 

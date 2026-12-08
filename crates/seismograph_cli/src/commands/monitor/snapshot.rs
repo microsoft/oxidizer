@@ -112,14 +112,25 @@ mod tests {
     use super::{prepare, release_chunks, release_stacks};
 
     #[test]
+    fn a_capture_without_heap_sources_explains_which_allocation_data_is_available() {
+        let capture = prepare(DecodedSnapshot::default()).unwrap();
+
+        assert_eq!(
+            capture.heap_error.as_deref(),
+            Some("Native allocator source unavailable; container allocation events remain available.")
+        );
+    }
+
+    #[test]
     fn invalid_runtime_payload_stops_before_ready_without_opening_a_runtime_view() {
         let mut source = runtime_source();
         source.data.clear();
         let mut ready = false;
         let error = super::prepare_with_progress(
-            DecodedSnapshot {
-                sources: vec![source],
-                ..Default::default()
+            {
+                let mut value = DecodedSnapshot::new();
+                value.sources = vec![source];
+                value
             },
             &mut |phase| ready |= matches!(phase, super::Phase::Ready),
         )
@@ -135,9 +146,10 @@ mod tests {
             let mut source = runtime_source();
             source.schema_version = version;
             source.data.clear();
-            let error = prepare(DecodedSnapshot {
-                sources: vec![source],
-                ..DecodedSnapshot::default()
+            let error = prepare({
+                let mut updated = DecodedSnapshot::default();
+                updated.sources = vec![source];
+                updated
             })
             .err()
             .unwrap();
@@ -147,20 +159,16 @@ mod tests {
 
     #[test]
     fn runtime_progress_is_reported_when_other_sources_are_also_present() {
-        let unrelated = SourceSnapshot {
-            id: seismograph::snapshot::SourceId::new(999),
-            name: "unrelated".into(),
-            schema_version: 1,
-            data: Vec::new(),
-        };
+        let unrelated = SourceSnapshot::new(seismograph::snapshot::SourceId::new(999), "unrelated", 1);
         let mut runtime = runtime_source();
         runtime.data.clear();
         let mut phases = Vec::new();
 
         let error = super::prepare_with_progress(
-            DecodedSnapshot {
-                sources: vec![unrelated, runtime],
-                ..DecodedSnapshot::default()
+            {
+                let mut value = DecodedSnapshot::new();
+                value.sources = vec![unrelated, runtime];
+                value
             },
             &mut |phase| phases.push(phase),
         )
@@ -178,70 +186,58 @@ mod tests {
         use super::super::data::Operation;
         use super::super::filter::{FilterSpec, RuntimeStackMode};
 
-        let allocation = Allocation {
-            allocation_id: AllocationId::new(0x8000),
-            event_thread_id: EventThreadId::new(1001),
-            heap_id: HeapId::new(0),
-            heap_kind: HeapKind::General,
-            freed_after_heap_release: false,
-            address: Address::new(0x8000),
-            size: 64,
-            alignment: 16,
-        };
+        let allocation = Allocation::new(
+            AllocationId::new(0x8000),
+            EventThreadId::new(1001),
+            HeapId::new(0),
+            HeapKind::General,
+            Address::new(0x8000),
+        )
+        .size(64)
+        .alignment(16);
         let raw = [
             (EventKind::Allocation, EventPayload::Allocation(allocation), 0x100),
             (
                 EventKind::Reallocation,
-                EventPayload::Reallocation(Reallocation {
-                    allocation_id: allocation.allocation_id,
-                    heap_id: allocation.heap_id,
-                    heap_kind: allocation.heap_kind,
-                    old_address: allocation.address,
-                    new_address: Address::new(0x9000),
-                    old_size: 64,
-                    new_size: 4096,
-                    alignment: 16,
-                }),
+                EventPayload::Reallocation(Reallocation::from_allocation(allocation, Address::new(0x9000)).new_size(4096)),
                 0x200,
             ),
             (
                 EventKind::Deallocation,
-                EventPayload::Allocation(Allocation {
-                    allocation_id: AllocationId::new(0x9000),
-                    event_thread_id: EventThreadId::new(1003),
-                    address: Address::new(0x9000),
-                    size: 4096,
-                    ..allocation
+                EventPayload::Allocation({
+                    let mut updated = allocation;
+                    updated.allocation_id = AllocationId::new(0x9000);
+                    updated.event_thread_id = EventThreadId::new(1003);
+                    updated.address = Address::new(0x9000);
+                    updated.size = 4096;
+                    updated
                 }),
                 0x100,
             ),
         ];
-        let decoded = DecodedSnapshot {
-            events: Events {
-                events: raw
+        let decoded = {
+            let mut updated = DecodedSnapshot::default();
+            updated.events = {
+                let mut updated = Events::default();
+                updated.events = raw
                     .into_iter()
                     .enumerate()
-                    .map(|(index, (kind, payload, frame))| Event {
-                        thread_id: ThreadId::new(index as u64 + 1),
-                        sequence: EventSequence::new(1),
-                        timestamp: EventTimestamp::from_ticks(index as u64 + 1),
-                        kind,
-                        payload,
-                        call_stack: vec![Address::new(frame)],
+                    .map(|(index, (kind, payload, frame))| {
+                        Event::new(ThreadId::new(index as u64 + 1), EventSequence::new(1), kind, payload)
+                            .timestamp(EventTimestamp::from_ticks(index as u64 + 1))
+                            .call_stack(vec![Address::new(frame)])
                     })
-                    .collect(),
-                ..Events::default()
-            },
-            symbols: [(0x100, "app::work"), (0x200, "noise::resize")]
-                .map(|(address, name)| seismograph::snapshot::Symbol {
-                    address: Address::new(address),
-                    name: Some(name.into()),
-                    filename: None,
-                    line: None,
-                    column: None,
+                    .collect();
+                updated
+            };
+            updated.symbols = [(0x100, "app::work"), (0x200, "noise::resize")]
+                .map(|(address, name)| {
+                    let mut updated = seismograph::snapshot::Symbol::new(Address::new(address));
+                    updated.name = Some(name.into());
+                    updated
                 })
-                .into(),
-            ..DecodedSnapshot::default()
+                .into();
+            updated
         };
 
         let original = prepare(decoded).unwrap();
@@ -283,9 +279,10 @@ mod tests {
         let source = || allocator_source(&seismograph_rallocator::native::Snapshot::default());
         let mut phases = Vec::new();
         let result = super::prepare_with_progress(
-            DecodedSnapshot {
-                sources: vec![source(), source()],
-                ..DecodedSnapshot::default()
+            {
+                let mut updated = DecodedSnapshot::default();
+                updated.sources = vec![source(), source()];
+                updated
             },
             &mut |phase| {
                 phases.push(format!("{phase:?}"));
@@ -301,26 +298,22 @@ mod tests {
     fn allocator_source(snapshot: &seismograph_rallocator::native::Snapshot) -> SourceSnapshot {
         let mut data = vec![0; seismograph_rallocator::encoded_len(snapshot).unwrap()];
         seismograph_rallocator::encode(snapshot, &mut data).unwrap();
-        SourceSnapshot {
-            id: seismograph_rallocator::source::ID,
-            name: "allocator".into(),
-            schema_version: seismograph_rallocator::source::SCHEMA_VERSION,
-            data,
-        }
+        SourceSnapshot::new(
+            seismograph_rallocator::source::ID,
+            "allocator",
+            seismograph_rallocator::source::SCHEMA_VERSION,
+        )
+        .data(data)
     }
 
     fn runtime_source() -> SourceSnapshot {
-        let mut data = b"SEISRUNT".to_vec();
-        data.extend_from_slice(&1_u16.to_le_bytes());
-        data.extend_from_slice(&seismograph_runtime::snapshot::source::SCHEMA_VERSION.to_le_bytes());
-        data.extend_from_slice(&0_u32.to_le_bytes());
-        data.extend_from_slice(&0_u32.to_le_bytes());
-        SourceSnapshot {
-            id: seismograph_runtime::snapshot::source::ID,
-            name: "runtime".into(),
-            schema_version: seismograph_runtime::snapshot::source::SCHEMA_VERSION,
-            data,
-        }
+        let data = seismograph_runtime::snapshot::encode(&seismograph_runtime::snapshot::Snapshot::new()).unwrap();
+        SourceSnapshot::new(
+            seismograph_runtime::snapshot::source::ID,
+            "runtime",
+            seismograph_runtime::snapshot::source::SCHEMA_VERSION,
+        )
+        .data(data)
     }
 
     #[test]
@@ -335,9 +328,10 @@ mod tests {
         ] {
             let mut phases = Vec::new();
             let capture = super::prepare_with_progress(
-                DecodedSnapshot {
-                    sources,
-                    ..Default::default()
+                {
+                    let mut updated = DecodedSnapshot::default();
+                    updated.sources = sources;
+                    updated
                 },
                 &mut |phase| phases.push(phase),
             )
@@ -357,9 +351,10 @@ mod tests {
     #[test]
     fn native_source_and_unknown_inventory_survive_event_filtering() {
         let allocator = seismograph_rallocator::native::Snapshot::default();
-        let snapshot = prepare(DecodedSnapshot {
-            sources: vec![allocator_source(&allocator)],
-            ..Default::default()
+        let snapshot = prepare({
+            let mut updated = DecodedSnapshot::default();
+            updated.sources = vec![allocator_source(&allocator)];
+            updated
         })
         .unwrap();
         assert!(snapshot.native_heaps().is_some());
@@ -387,55 +382,52 @@ mod tests {
             (EventKind::Deallocation, 2, 0x200, 32),
             (EventKind::Allocation, 1, 0x100, 16),
         ];
-        DecodedSnapshot {
-            symbols: vec![seismograph::snapshot::Symbol {
-                address: Address::new(16),
-                name: Some("application::runtime".into()),
-                filename: None,
-                line: None,
-                column: None,
-            }],
-            events: Events {
-                total_events: 6,
-                threads: vec![
-                    seismograph::recorder::thread::ThreadLog {
-                        thread_id: ThreadId::new(1),
-                        name: "owner".into(),
-                        total_events: 3,
-                        lost_events: 0,
-                    },
-                    seismograph::recorder::thread::ThreadLog {
-                        thread_id: ThreadId::new(2),
-                        name: "remote".into(),
-                        total_events: 3,
-                        lost_events: 0,
-                    },
-                ],
-                events: operations
+        {
+            let mut updated = DecodedSnapshot::default();
+            updated.symbols = vec![{
+                let mut updated = seismograph::snapshot::Symbol::new(Address::new(16));
+                updated.name = Some("application::runtime".into());
+                updated
+            }];
+            updated.events = {
+                let mut updated = Events::default();
+                updated.total_events = 6;
+                updated.threads = vec![
+                    seismograph::recorder::thread::ThreadLog::new(ThreadId::new(1))
+                        .name("owner")
+                        .total_events(3),
+                    seismograph::recorder::thread::ThreadLog::new(ThreadId::new(2))
+                        .name("remote")
+                        .total_events(3),
+                ];
+                updated.events = operations
                     .into_iter()
                     .enumerate()
-                    .map(|(index, (kind, thread, address, stack))| Event {
-                        thread_id: ThreadId::new(thread),
-                        sequence: EventSequence::new(index as u64 + 1),
-                        timestamp: EventTimestamp::from_ticks(index as u64 + 1),
-                        kind,
-                        payload: EventPayload::Allocation(Allocation {
-                            allocation_id: AllocationId::new(address),
-                            event_thread_id: EventThreadId::new(0),
-                            heap_id: HeapId::new(0),
-                            heap_kind: HeapKind::General,
-                            freed_after_heap_release: false,
-                            address: Address::new(address),
-                            size: 32,
-                            alignment: 8,
-                        }),
-                        call_stack: vec![Address::new(stack)],
+                    .map(|(index, (kind, thread, address, stack))| {
+                        Event::new(
+                            ThreadId::new(thread),
+                            EventSequence::new(index as u64 + 1),
+                            kind,
+                            EventPayload::Allocation(
+                                Allocation::new(
+                                    AllocationId::new(address),
+                                    EventThreadId::new(0),
+                                    HeapId::new(0),
+                                    HeapKind::General,
+                                    Address::new(address),
+                                )
+                                .size(32)
+                                .alignment(8),
+                            ),
+                        )
+                        .timestamp(EventTimestamp::from_ticks(index as u64 + 1))
+                        .call_stack(vec![Address::new(stack)])
                     })
-                    .collect(),
-                ..Events::default()
-            },
-            sources: vec![runtime_source()],
-            ..DecodedSnapshot::default()
+                    .collect();
+                updated
+            };
+            updated.sources = vec![runtime_source()];
+            updated
         }
     }
 
@@ -444,14 +436,11 @@ mod tests {
         use super::super::filter::{FilterSpec, RuntimeStackMode};
 
         let mut decoded = allocation_capture();
-        decoded.capture_duration_nanos = 123;
+        decoded.capture_duration = std::time::Duration::from_nanos(123);
         decoded.events.lost_events = 7;
-        decoded.sources.push(SourceSnapshot {
-            id: seismograph::snapshot::SourceId::new(999),
-            name: "opaque".into(),
-            schema_version: 42,
-            data: vec![0, 255, 17],
-        });
+        decoded
+            .sources
+            .push(SourceSnapshot::new(seismograph::snapshot::SourceId::new(999), "opaque", 42).data(vec![0, 255, 17]));
         decoded.sources.sort_by_key(|source| source.id.get());
         let expected_sources = decoded.sources.clone();
         let capture = prepare(decoded).unwrap();
@@ -558,19 +547,17 @@ mod tests {
         let mut decoded = allocation_capture();
         decoded.sources.clear();
         decoded.symbols = vec![
-            seismograph::snapshot::Symbol {
-                address: Address::new(16),
-                name: Some("application::allocate".into()),
-                filename: Some("src\\allocate.rs".into()),
-                line: Some(9),
-                column: None,
+            {
+                let mut updated = seismograph::snapshot::Symbol::new(Address::new(16));
+                updated.name = Some("application::allocate".into());
+                updated.filename = Some("src\\allocate.rs".into());
+                updated.line = Some(9);
+                updated
             },
-            seismograph::snapshot::Symbol {
-                address: Address::new(32),
-                name: Some("application::release".into()),
-                filename: None,
-                line: None,
-                column: None,
+            {
+                let mut updated = seismograph::snapshot::Symbol::new(Address::new(32));
+                updated.name = Some("application::release".into());
+                updated
             },
         ];
 
@@ -602,13 +589,7 @@ mod tests {
 
         let mut decoded = allocation_capture();
         decoded.sources.clear();
-        let unresolved = |address| seismograph::snapshot::Symbol {
-            address: Address::new(address),
-            name: None,
-            filename: None,
-            line: None,
-            column: None,
-        };
+        let unresolved = |address| seismograph::snapshot::Symbol::new(Address::new(address));
         decoded.symbols = vec![unresolved(16), unresolved(32)];
 
         let capture = prepare(decoded).unwrap();
@@ -651,32 +632,27 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_or_malformed_native_source_is_not_silently_replaced() {
+    fn unsupported_or_malformed_native_source_is_rejected() {
         let native = seismograph_rallocator::native::Snapshot::default();
         let mut unsupported = allocator_source(&native);
         unsupported.schema_version = 2;
         assert_eq!(
-            prepare(DecodedSnapshot {
-                sources: vec![unsupported],
-                ..Default::default()
+            prepare({
+                let mut updated = DecodedSnapshot::default();
+                updated.sources = vec![unsupported];
+                updated
             })
             .err()
             .unwrap(),
             "unsupported allocator source schema 2"
         );
-        assert!(
-            prepare(DecodedSnapshot {
-                sources: vec![allocator_source(&native), allocator_source(&native)],
-                ..Default::default()
-            })
-            .is_err()
-        );
         let mut source = allocator_source(&native);
         source.data.pop();
         assert!(
-            prepare(DecodedSnapshot {
-                sources: vec![source],
-                ..Default::default()
+            prepare({
+                let mut updated = DecodedSnapshot::default();
+                updated.sources = vec![source];
+                updated
             })
             .is_err()
         );
@@ -691,18 +667,12 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "million-event parallel release stress test requires native execution")]
-    fn event_sets_at_the_parallel_release_threshold_are_released() {
-        let mut events = vec![1_u8; 1_000_000];
-        release_stacks(&mut events, |event| *event = 0);
-        assert_eq!(events, vec![0; 1_000_000]);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "million-event parallel release stress test requires native execution")]
-    fn large_event_sets_release_every_stack_before_returning() {
-        let mut events = vec![1_u8; 1_000_003];
-        release_stacks(&mut events, |event| *event = 0);
-        assert_eq!(events, vec![0; 1_000_003]);
+    fn event_sets_at_and_above_the_parallel_release_threshold_are_released() {
+        for count in [1_000_000, 1_000_003] {
+            let mut events = vec![1_u8; count];
+            release_stacks(&mut events, |event| *event = 0);
+            assert_eq!(events, vec![0; count]);
+        }
     }
 
     #[test]

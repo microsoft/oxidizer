@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
+use ratatui::text::Line;
 use seismograph::recorder::io::{IoOutcome, IoResourceId};
-use seismograph_model::Label;
 use seismograph_model::io::Resource;
+use seismograph_model::{CallSite, Label};
 
 use super::app::{IoFocus, IoOperationSort, IoResourceSort, IoViewState};
 use super::data::CapturedSnapshot;
-use super::formatting::{format_bytes, format_count, format_runtime_duration};
+use super::formatting::{format_bytes, format_count, format_location, format_location_tail, format_runtime_duration};
 use super::grid::{self, Column, Grid, Presentation, Source};
 use super::mouse::{ListTarget, MouseRows};
 use super::table_ui;
@@ -51,6 +52,7 @@ struct OperationRow {
     buffer_len: u64,
     buffer_spans: u32,
     resource_kind_label: &'static str,
+    call_site: CallSite,
 }
 
 fn label(value: &impl Label) -> &'static str {
@@ -390,6 +392,7 @@ fn draw_operations(
                     buffer_len: operation.buffer_len(),
                     buffer_spans: operation.buffer_span_count(),
                     resource_kind_label: label(&operation.resource_kind()),
+                    call_site: operation.call_site().clone(),
                 })
                 .collect()
         },
@@ -399,13 +402,18 @@ fn draw_operations(
     let detail = operations
         .selected(view.operation_selected)
         .map(|row| {
-            format!(
-                "buffer {} · {} across {} span(s) · resource {}",
+            let suffix = format!(
+                " · buffer {} · {} across {} span(s) · resource {}",
                 row.buffer.map_or_else(|| "-".into(), |id| format!("#{id}")),
                 format_bytes(row.buffer_len),
                 format_count(u64::from(row.buffer_spans)),
                 row.resource_kind_label
-            )
+            );
+            let location = format_location(row.call_site.location());
+            let available = usize::from(area.width.saturating_sub(4));
+            let fixed_width = Line::from("Location: ").width() + Line::from(suffix.as_str()).width();
+            let max_width = available.saturating_sub(fixed_width).max(1);
+            format!("Location: {}{suffix}", format_location_tail(&location, max_width))
         })
         .unwrap_or_default();
     grid::draw(
@@ -493,119 +501,110 @@ mod tests {
             buffer_len: id * 20,
             buffer_spans: u32::try_from(id).unwrap(),
             resource_kind_label: if id == 1 { "File" } else { "TcpStream" },
+            call_site: CallSite::unknown(),
         }
     }
 
-    fn output(terminal: &Terminal<TestBackend>) -> String {
+    const AREAS: [Rect; 2] = [Rect::new(0, 0, 120, 6), Rect::new(0, 6, 120, 6)];
+    const RESOURCE_SORTS: [IoResourceSort; 7] = [
+        IoResourceSort::Resource,
+        IoResourceSort::Kind,
+        IoResourceSort::Reads,
+        IoResourceSort::Writes,
+        IoResourceSort::Requested,
+        IoResourceSort::Completed,
+        IoResourceSort::Errors,
+    ];
+    const OPERATION_SORTS: [IoOperationSort; 7] = [
+        IoOperationSort::Operation,
+        IoOperationSort::Type,
+        IoOperationSort::Outcome,
+        IoOperationSort::Thread,
+        IoOperationSort::Requested,
+        IoOperationSort::Completed,
+        IoOperationSort::Duration,
+    ];
+
+    /// Draws into a fixed-width terminal that extends through the lowest panel boundary.
+    fn draw_terminal(
+        areas: [Rect; 2],
+        snapshot: Option<&CapturedSnapshot>,
+        unavailable: Option<&str>,
+        view: IoViewState,
+    ) -> Terminal<TestBackend> {
+        let height = areas[0].bottom().max(areas[1].bottom()).max(1);
+        let mut terminal = Terminal::new(TestBackend::new(120, height)).unwrap();
         terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect()
+            .draw(|frame| draw(frame, &MouseRows::default(), areas, snapshot, unavailable, view))
+            .unwrap();
+        terminal
     }
 
-    fn fingerprint(text: &str) -> u64 {
-        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-        })
-    }
-
-    fn mix_buffer(mut hash: u64, terminal: &Terminal<TestBackend>) -> u64 {
-        for cell in terminal.backend().buffer().content() {
-            for byte in cell.symbol().bytes().chain(format!("{:?}", cell.style()).bytes()) {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
-            }
-        }
-        hash
+    fn render(areas: [Rect; 2], snapshot: Option<&CapturedSnapshot>, unavailable: Option<&str>, view: IoViewState) -> String {
+        super::super::test_ui::buffer_text(&draw_terminal(areas, snapshot, unavailable, view))
     }
 
     fn io_snapshot() -> Box<CapturedSnapshot> {
-        let event = |sequence, timestamp, kind, operation_id, resource_id, outcome| Event {
-            thread_id: ThreadId::new(7),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(timestamp),
-            kind,
-            payload: EventPayload::Io(IoEvent {
-                operation_id: IoOperationId::from_raw(operation_id).unwrap(),
-                resource_id: IoResourceId::from_raw(resource_id).unwrap(),
-                buffer_id: BufferId::from_raw(3),
-                requested_bytes: 4_096,
-                completed_bytes: if matches!(kind, EventKind::IoReadFinished | EventKind::IoWriteFinished) {
-                    2_048
-                } else {
-                    0
-                },
-                buffer_len: 8_192,
-                buffer_span_count: 2,
-                resource_kind: if resource_id == 1 {
-                    IoResourceKind::File
-                } else {
-                    IoResourceKind::TcpStream
-                },
-                outcome,
-            }),
-            call_stack: Vec::new(),
+        let event = |sequence, timestamp, kind, operation_id, resource_id, outcome| {
+            Event::new(
+                ThreadId::new(7),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Io(
+                    IoEvent::new(
+                        IoOperationId::from_raw(operation_id).unwrap(),
+                        IoResourceId::from_raw(resource_id).unwrap(),
+                        if resource_id == 1 {
+                            IoResourceKind::File
+                        } else {
+                            IoResourceKind::TcpStream
+                        },
+                        outcome,
+                    )
+                    .buffer_id(BufferId::from_raw(3).unwrap())
+                    .requested_bytes(4_096)
+                    .completed_bytes(if matches!(kind, EventKind::IoReadFinished | EventKind::IoWriteFinished) {
+                        2_048
+                    } else {
+                        0
+                    })
+                    .buffer_len(8_192)
+                    .buffer_span_count(2),
+                ),
+            )
+            .timestamp(EventTimestamp::from_ticks(timestamp))
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 5,
-                lost_events: 1,
-                events: vec![
-                    event(1, 10, EventKind::IoReadStarted, 1, 1, IoOutcome::Pending),
-                    event(2, 30, EventKind::IoReadFinished, 1, 1, IoOutcome::Success),
-                    event(3, 20, EventKind::IoWriteStarted, 2, 2, IoOutcome::Pending),
-                    event(4, 40, EventKind::IoWriteFinished, 2, 2, IoOutcome::Error),
-                ],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
-        })
+        super::super::snapshot::prepare(
+            DecodedSnapshot::new().events(Events::new().total_events(7).lost_events(1).events(vec![
+                event(1, 10, EventKind::IoReadStarted, 1, 1, IoOutcome::Pending),
+                event(2, 30, EventKind::IoReadFinished, 1, 1, IoOutcome::Success),
+                event(3, 20, EventKind::IoWriteStarted, 2, 2, IoOutcome::Pending),
+                event(4, 40, EventKind::IoWriteFinished, 2, 2, IoOutcome::Error),
+                event(5, 50, EventKind::IoWriteStarted, 3, 1, IoOutcome::Pending),
+                event(6, 80, EventKind::IoWriteFinished, 3, 1, IoOutcome::Error),
+            ])),
+        )
         .unwrap()
     }
 
     #[test]
-    fn io_sort_keys_cover_every_visible_column() {
-        let resource_sorts = [
-            IoResourceSort::Resource,
-            IoResourceSort::Kind,
-            IoResourceSort::Reads,
-            IoResourceSort::Writes,
-            IoResourceSort::Requested,
-            IoResourceSort::Completed,
-            IoResourceSort::Errors,
-        ];
-        let operation_sorts = [
-            IoOperationSort::Operation,
-            IoOperationSort::Type,
-            IoOperationSort::Outcome,
-            IoOperationSort::Thread,
-            IoOperationSort::Requested,
-            IoOperationSort::Completed,
-            IoOperationSort::Duration,
-        ];
-        assert_eq!(
-            resource_sorts.map(|sort| resource_sort(view(sort, IoOperationSort::Operation))),
-            [0, 1, 2, 3, 4, 5, 6]
-        );
-        assert_eq!(
-            operation_sorts.map(|sort| operation_sort(view(IoResourceSort::Resource, sort))),
-            [0, 1, 2, 3, 4, 5, 6]
-        );
+    fn io_sort_keys_mark_their_visible_columns() {
+        for sort in RESOURCE_SORTS {
+            assert_eq!(
+                RESOURCE_COLUMNS[resource_sort(view(sort, IoOperationSort::Operation))].target,
+                ListTarget::IoResourceHeader(sort)
+            );
+        }
+        for sort in OPERATION_SORTS {
+            assert_eq!(
+                OPERATION_COLUMNS[operation_sort(view(IoResourceSort::Resource, sort))].target,
+                ListTarget::IoOperationHeader(sort)
+            );
+        }
     }
 
     #[test]
     fn io_comparators_order_every_visible_column() {
-        let resource_sorts = [
-            IoResourceSort::Resource,
-            IoResourceSort::Kind,
-            IoResourceSort::Reads,
-            IoResourceSort::Writes,
-            IoResourceSort::Requested,
-            IoResourceSort::Completed,
-            IoResourceSort::Errors,
-        ];
         let left = resource(1, [9, 1, 2, 3, 4, 5]);
         let cases = [
             resource(2, [9, 1, 2, 3, 4, 5]),
@@ -616,34 +615,26 @@ mod tests {
             resource(1, [9, 1, 2, 3, 5, 5]),
             resource(1, [9, 1, 2, 3, 4, 6]),
         ];
-        for (sort, right) in resource_sorts.into_iter().zip(cases) {
-            let ascending = view(sort, IoOperationSort::Operation);
-            assert_eq!(compare_resources(&left, &right, ascending), Ordering::Less);
-            assert_eq!(
-                compare_resources(
-                    &left,
-                    &right,
-                    IoViewState {
-                        resource_descending: true,
-                        ..ascending
-                    },
-                ),
-                Ordering::Greater
-            );
+        for (sort, right) in RESOURCE_SORTS.into_iter().zip(cases) {
+            for (resource_descending, expected) in [(false, Ordering::Less), (true, Ordering::Greater)] {
+                assert_eq!(
+                    compare_resources(
+                        &left,
+                        &right,
+                        IoViewState {
+                            resource_descending,
+                            ..view(sort, IoOperationSort::Operation)
+                        },
+                    ),
+                    expected,
+                    "{sort:?} descending={resource_descending}"
+                );
+            }
         }
 
-        let operation_sorts = [
-            IoOperationSort::Operation,
-            IoOperationSort::Type,
-            IoOperationSort::Outcome,
-            IoOperationSort::Thread,
-            IoOperationSort::Requested,
-            IoOperationSort::Completed,
-            IoOperationSort::Duration,
-        ];
         let left = operation(1, Some(Duration::from_nanos(10)));
         let right = operation(2, Some(Duration::from_nanos(20)));
-        for (sort, expected) in operation_sorts.into_iter().zip([
+        for (sort, expected) in OPERATION_SORTS.into_iter().zip([
             Ordering::Less,
             Ordering::Less,
             Ordering::Greater,
@@ -697,19 +688,12 @@ mod tests {
     }
 
     #[test]
-    fn io_columns_format_ids_counts_bytes_and_intervals() {
-        let resource = resource(42, [7, 1, 2, 3, 4, 5]);
-        assert_eq!((RESOURCE_COLUMNS[0].format)(&resource), "#42");
-        assert_eq!((RESOURCE_COLUMNS[1].format)(&resource), "TcpStream");
-        assert_eq!((RESOURCE_COLUMNS[2].format)(&resource), "1");
-        assert_eq!((RESOURCE_COLUMNS[6].format)(&resource), "5");
-
-        let complete = operation(2, Some(Duration::from_micros(2)));
-        let pending = operation(1, None);
-        assert_eq!((OPERATION_COLUMNS[0].format)(&complete), "#2");
-        assert_eq!((OPERATION_COLUMNS[3].format)(&complete), "#2");
-        assert_eq!((OPERATION_COLUMNS[6].format)(&complete), "2.00µs");
-        assert_eq!((OPERATION_COLUMNS[6].format)(&pending), "-");
+    fn io_intervals_and_outcome_styles_format_operation_cells() {
+        assert_eq!(
+            (OPERATION_COLUMNS[6].format)(&operation(2, Some(Duration::from_micros(2)))),
+            "2.00µs"
+        );
+        assert_eq!((OPERATION_COLUMNS[6].format)(&operation(1, None)), "-");
         assert_eq!(operation_style(&operation(2, None), 2).fg, Some(Color::Red));
         let pending = OperationRow {
             outcome: IoOutcome::Pending,
@@ -720,158 +704,136 @@ mod tests {
     }
 
     #[test]
-    fn io_rendering_exposes_resources_operations_buffers_and_sort_states() {
+    fn io_rendering_exposes_resources_operations_buffers_and_styles() {
         let snapshot = io_snapshot();
-        let areas = [Rect::new(0, 0, 120, 6), Rect::new(0, 6, 120, 6)];
-        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    areas,
-                    Some(&snapshot),
-                    None,
-                    view(IoResourceSort::Completed, IoOperationSort::Duration),
-                );
-            })
-            .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(fingerprint(&rendered), 14_117_675_598_570_863_617);
-        assert!(rendered.contains("I/O Resources"));
-        assert!(rendered.contains("4 retained I/O events"));
-        assert!(rendered.contains("File"));
-        assert!(rendered.contains("2.00 KiB"));
-        assert!(rendered.contains("buffer #3"));
-        assert!(rendered.contains("8.00 KiB across 2 span(s)"));
+        let terminal = draw_terminal(
+            AREAS,
+            Some(&snapshot),
+            None,
+            view(IoResourceSort::Completed, IoOperationSort::Duration),
+        );
+        insta::assert_snapshot!("io_resources_and_operations", super::super::test_ui::buffer_text(&terminal));
         assert_eq!(total(&snapshot, IoFocus::Resources), 2);
         assert_eq!(total(&snapshot, IoFocus::Operations), 1);
+        let red = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| cell.style().fg == Some(Color::Red))
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert_eq!(red.trim_end(), "error");
 
-        let mut matrix = 0xcbf2_9ce4_8422_2325;
-        for resource_sort in [
-            IoResourceSort::Resource,
-            IoResourceSort::Kind,
-            IoResourceSort::Reads,
-            IoResourceSort::Writes,
-            IoResourceSort::Requested,
-            IoResourceSort::Completed,
-            IoResourceSort::Errors,
+        for (focus, borders) in [
+            (IoFocus::Resources, [Color::Cyan, Color::DarkGray]),
+            (IoFocus::Operations, [Color::DarkGray, Color::Cyan]),
         ] {
-            for operation_sort in [
-                IoOperationSort::Operation,
-                IoOperationSort::Type,
-                IoOperationSort::Outcome,
-                IoOperationSort::Thread,
-                IoOperationSort::Requested,
-                IoOperationSort::Completed,
-                IoOperationSort::Duration,
-            ] {
-                for resource_descending in [false, true] {
-                    for operation_descending in [false, true] {
-                        for focus in [IoFocus::Resources, IoFocus::Operations] {
-                            for resource_selected in 0..2 {
-                                let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-                                terminal
-                                    .draw(|frame| {
-                                        draw(
-                                            frame,
-                                            &MouseRows::default(),
-                                            areas,
-                                            Some(&snapshot),
-                                            None,
-                                            IoViewState {
-                                                focus,
-                                                resource_selected,
-                                                operation_selected: 0,
-                                                resource_sort,
-                                                resource_descending,
-                                                operation_sort,
-                                                operation_descending,
-                                            },
-                                        );
-                                    })
-                                    .unwrap();
-                                matrix = mix_buffer(matrix, &terminal);
-                            }
-                        }
-                    }
-                }
+            let terminal = draw_terminal(
+                AREAS,
+                Some(&snapshot),
+                None,
+                IoViewState {
+                    focus,
+                    ..view(IoResourceSort::Resource, IoOperationSort::Operation)
+                },
+            );
+            let buffer = terminal.backend().buffer();
+            assert_eq!(
+                [buffer[(0, 0)].style().fg, buffer[(0, 6)].style().fg],
+                borders.map(Some),
+                "{focus:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn io_sorting_reorders_cached_resource_and_operation_rows() {
+        let snapshot = io_snapshot();
+        let mut matrix = Vec::new();
+        for sort in RESOURCE_SORTS {
+            for resource_descending in [false, true] {
+                let text = render(
+                    AREAS,
+                    Some(&snapshot),
+                    None,
+                    IoViewState {
+                        resource_descending,
+                        ..view(sort, IoOperationSort::Operation)
+                    },
+                );
+                let heading = RESOURCE_COLUMNS[resource_sort(view(sort, IoOperationSort::Operation))].heading;
+                matrix.push(format!("resources by {heading}, descending={resource_descending}"));
+                // Skip the size line and the top border; keep the header and both resource rows.
+                matrix.extend(text.lines().skip(usize::from(AREAS[0].y) + 2).take(3).map(str::to_owned));
             }
         }
-        assert_eq!(matrix, 1_743_515_947_774_426_705);
+        for sort in OPERATION_SORTS {
+            for operation_descending in [false, true] {
+                let text = render(
+                    AREAS,
+                    Some(&snapshot),
+                    None,
+                    IoViewState {
+                        operation_descending,
+                        ..view(IoResourceSort::Resource, sort)
+                    },
+                );
+                let heading = OPERATION_COLUMNS[operation_sort(view(IoResourceSort::Resource, sort))].heading;
+                matrix.push(format!("operations by {heading}, descending={operation_descending}"));
+                // Skip the size line and the operation border; keep the header and both rows.
+                matrix.extend(text.lines().skip(usize::from(AREAS[1].y) + 2).take(3).map(str::to_owned));
+            }
+        }
+        insta::assert_snapshot!("io_sort_matrix", matrix.join("\n"));
+    }
+
+    #[test]
+    fn io_resource_selection_refreshes_cached_operation_rows() {
+        let snapshot = io_snapshot();
+        let file_selected = view(IoResourceSort::Resource, IoOperationSort::Operation);
+        let tcp_selected = IoViewState {
+            resource_selected: 1,
+            ..file_selected
+        };
+        for (name, state, selected_row) in [
+            ("io_file_resource_selected", file_selected, 0),
+            ("io_tcp_resource_selected", tcp_selected, 1),
+        ] {
+            let terminal = draw_terminal(AREAS, Some(&snapshot), None, state);
+            insta::assert_snapshot!(name, super::super::test_ui::buffer_text(&terminal));
+            let selected = super::table_ui::selection_style(true);
+            let buffer = terminal.backend().buffer();
+            for row in 0..2 {
+                assert_eq!(
+                    buffer[(2, u16::try_from(row).unwrap() + 2)].style().bg == selected.bg,
+                    row == selected_row,
+                    "selected row {selected_row}, inspected row {row}"
+                );
+            }
+        }
     }
 
     #[test]
     fn io_messages_preserve_diagnostics_and_focus() {
-        let areas = [Rect::new(0, 0, 120, 6), Rect::new(0, 6, 120, 6)];
-        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    areas,
-                    None,
-                    Some("capture failed"),
-                    view(IoResourceSort::Resource, IoOperationSort::Operation),
-                );
-            })
-            .unwrap();
-        let rendered = output(&terminal);
-        assert_eq!(fingerprint(&rendered), 18_415_008_275_804_241_837);
-        assert_eq!(rendered.matches("capture failed").count(), 2);
-        assert_eq!(terminal.backend().buffer()[(0, 0)].style().fg, Some(Color::DarkGray));
-        assert_eq!(terminal.backend().buffer()[(0, 6)].style().fg, Some(Color::DarkGray));
-        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(), areas[1]],
-                    None,
-                    None,
-                    view(IoResourceSort::Resource, IoOperationSort::Operation),
-                );
-            })
-            .unwrap();
-        assert!(output(&terminal).contains("Capture a snapshot to inspect I/O activity."));
+        let default_view = view(IoResourceSort::Resource, IoOperationSort::Operation);
+        let terminal = draw_terminal(AREAS, None, Some("capture failed"), default_view);
+        insta::assert_snapshot!("io_unavailable", super::super::test_ui::buffer_text(&terminal));
+        let buffer = terminal.backend().buffer();
+        assert_eq!([buffer[(0, 0)].style().fg, buffer[(0, 6)].style().fg], [Some(Color::DarkGray); 2]);
+        insta::assert_snapshot!("io_without_snapshot", render([Rect::ZERO, AREAS[1]], None, None, default_view));
 
         let empty = super::super::snapshot::prepare(DecodedSnapshot::default()).unwrap();
-        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    areas,
-                    Some(&empty),
-                    None,
-                    view(IoResourceSort::Resource, IoOperationSort::Operation),
-                );
-            })
-            .unwrap();
-        let empty_output = output(&terminal);
-        assert!(empty_output.contains("No instrumented I/O was retained in this capture."));
-        assert!(empty_output.contains("Operations · 0 of 0"));
-        assert!(empty_output.contains("Select a resource to inspect its operations."));
-
-        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    areas,
-                    Some(&empty),
-                    None,
-                    IoViewState {
-                        focus: IoFocus::Operations,
-                        ..view(IoResourceSort::Resource, IoOperationSort::Operation)
-                    },
-                );
-            })
-            .unwrap();
+        insta::assert_snapshot!("io_empty", render(AREAS, Some(&empty), None, default_view));
+        let terminal = draw_terminal(
+            AREAS,
+            Some(&empty),
+            None,
+            IoViewState {
+                focus: IoFocus::Operations,
+                ..default_view
+            },
+        );
         assert_eq!(terminal.backend().buffer()[(0, 6)].style().fg, Some(Color::Cyan));
 
         let poisoned = super::super::snapshot::prepare(DecodedSnapshot::default()).unwrap();
@@ -880,59 +842,74 @@ mod tests {
             panic!("poison I/O");
         }));
         assert_eq!(total(&poisoned, IoFocus::Resources), 0);
-        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    areas,
-                    Some(&poisoned),
-                    None,
-                    view(IoResourceSort::Resource, IoOperationSort::Operation),
-                );
-            })
-            .unwrap();
-        assert!(output(&terminal).contains("The I/O cache is unavailable after a panic"));
+        insta::assert_snapshot!("io_poisoned", render(AREAS, Some(&poisoned), None, default_view));
     }
 
     #[test]
     fn io_layout_guards_do_not_query_or_erase_hidden_panels() {
+        let default_view = view(IoResourceSort::Resource, IoOperationSort::Operation);
         let snapshot = io_snapshot();
-        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::default(), Rect::default()],
-                    Some(&snapshot),
-                    None,
-                    view(IoResourceSort::Resource, IoOperationSort::Operation),
-                );
-            })
-            .unwrap();
+        draw_terminal([Rect::ZERO; 2], Some(&snapshot), None, default_view);
         assert_eq!(total(&snapshot, IoFocus::Resources), 0);
         assert_eq!(total(&snapshot, IoFocus::Operations), 0);
 
         let snapshot = io_snapshot();
-        let mut terminal = Terminal::new(TestBackend::new(120, 6)).unwrap();
-        terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &MouseRows::default(),
-                    [Rect::new(0, 0, 120, 6), Rect::default()],
-                    Some(&snapshot),
-                    None,
-                    view(IoResourceSort::Resource, IoOperationSort::Operation),
-                );
-            })
-            .unwrap();
-        let rendered = output(&terminal);
-        assert!(rendered.contains("File"));
-        assert!(rendered.contains("4 retained I/O events"));
+        insta::assert_snapshot!(
+            "io_resources_only",
+            render([AREAS[0], Rect::ZERO], Some(&snapshot), None, default_view)
+        );
         assert_eq!(total(&snapshot, IoFocus::Resources), 2);
         assert_eq!(total(&snapshot, IoFocus::Operations), 0);
+    }
+
+    #[test]
+    fn io_long_operation_location_preserves_tail_and_buffer_details() {
+        let mut decoded = DecodedSnapshot::new();
+        let long_path = "crates/my_service/src/storage/engine/wal/segment_writer.rs";
+        let make_event = |sequence, ticks, kind, outcome, completed| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Io(
+                    IoEvent::new(
+                        IoOperationId::from_raw(1).unwrap(),
+                        IoResourceId::from_raw(10).unwrap(),
+                        IoResourceKind::File,
+                        outcome,
+                    )
+                    .buffer_id(BufferId::from_raw(7).unwrap())
+                    .requested_bytes(4_096)
+                    .completed_bytes(completed)
+                    .buffer_len(4_096)
+                    .buffer_span_count(2),
+                ),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+            .location(seismograph::Location::new(long_path, 215, 13))
+        };
+        decoded.events = Events::new().total_events(2).events(vec![
+            make_event(1, 10, EventKind::IoWriteStarted, IoOutcome::Pending, 0),
+            make_event(2, 20, EventKind::IoWriteFinished, IoOutcome::Success, 4_096),
+        ]);
+        let snapshot = super::super::snapshot::prepare(decoded).unwrap();
+        insta::assert_snapshot!(
+            "io_long_location",
+            render(
+                [Rect::new(0, 0, 100, 5), Rect::new(0, 5, 100, 6)],
+                Some(&snapshot),
+                None,
+                view(IoResourceSort::Resource, IoOperationSort::Operation),
+            )
+        );
+        insta::assert_snapshot!(
+            "io_long_location_narrow",
+            render(
+                [Rect::new(0, 0, 50, 5), Rect::new(0, 5, 50, 6)],
+                Some(&snapshot),
+                None,
+                view(IoResourceSort::Resource, IoOperationSort::Operation),
+            )
+        );
     }
 }

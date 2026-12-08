@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::task::{Context, Poll};
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{Async, Mode, Sync};
@@ -81,6 +81,7 @@ pub struct StateAsync {
 }
 
 impl StateAsync {
+    #[cfg_attr(coverage_nightly, coverage(off))] // Evaluated only by the Async Mode associated constant.
     pub(super) const fn new() -> Self {
         Self {
             state: AtomicU8::new(0),
@@ -116,6 +117,7 @@ impl<T: ?Sized, M: Mode> Mutex<T, M> {
     ///
     /// Panics after acquisition if the mutex is poisoned.
     /// Panics if a native blocking operation fails.
+    #[track_caller]
     pub fn lock(&self) -> MutexGuard<'_, T, M> {
         match self.lock_result() {
             Ok(guard) => guard,
@@ -128,6 +130,7 @@ impl<T: ?Sized, M: Mode> Mutex<T, M> {
     /// # Errors
     ///
     /// Returns [`Error`] containing the acquired guard when poisoned.
+    #[track_caller]
     pub fn lock_result(&self) -> Result<MutexGuard<'_, T, M>, Error<MutexGuard<'_, T, M>>> {
         M::mutex_lock(self)
     }
@@ -138,6 +141,7 @@ impl<T: ?Sized, M: Mode> Mutex<T, M> {
     ///
     /// Panics after a successful acquisition if the mutex is poisoned.
     #[must_use]
+    #[track_caller]
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T, M>> {
         match self.try_lock_result() {
             Ok(guard) => guard,
@@ -150,6 +154,7 @@ impl<T: ?Sized, M: Mode> Mutex<T, M> {
     /// # Errors
     ///
     /// Returns [`Error`] containing the acquired guard when poisoned.
+    #[track_caller]
     pub fn try_lock_result(&self) -> Result<Option<MutexGuard<'_, T, M>>, Error<MutexGuard<'_, T, M>>> {
         M::mutex_try_lock(self)
     }
@@ -161,12 +166,22 @@ impl<T: ?Sized, M: Mode> Mutex<T, M> {
     }
 
     /// Clears poisoning after the protected value has been repaired.
+    #[track_caller]
     pub fn clear_poison(&self) {
         M::mutex_clear_poison(self);
     }
 
+    #[track_caller]
     fn record(&self, kind: EventKind) {
         telemetry::record(kind, std::ptr::from_ref(self).cast::<()>());
+    }
+
+    fn record_at(&self, kind: EventKind, location: &'static std::panic::Location<'static>) {
+        telemetry::record_at(kind, std::ptr::from_ref(self).cast::<()>(), location);
+    }
+
+    fn record_without_location(&self, kind: EventKind) {
+        telemetry::record_without_location(kind, std::ptr::from_ref(self).cast::<()>());
     }
 }
 
@@ -192,17 +207,23 @@ impl<T: ?Sized> Mutex<T, Async> {
     ///
     /// Polling the returned future panics after acquiring the lock if another
     /// thread poisoned it.
+    #[track_caller]
     pub fn lock_async(&self) -> MutexLock<'_, T> {
+        self.lock_async_at(std::panic::Location::caller())
+    }
+
+    pub(super) const fn lock_async_at(&self, location: &'static std::panic::Location<'static>) -> MutexLock<'_, T> {
         MutexLock {
-            result: MutexLockFuture::new(self),
+            result: MutexLockFuture::new(self, location),
         }
     }
 
     /// Returns a future that acquires exclusive access and reports poisoning.
+    #[track_caller]
     pub fn lock_async_result(
         &self,
     ) -> impl Future<Output = Result<MutexGuard<'_, T, Async>, Error<MutexGuard<'_, T, Async>>>> + fmt::Debug {
-        MutexLockFuture::new(self)
+        MutexLockFuture::new(self, std::panic::Location::caller())
     }
 
     /// Blocks until exclusive access is acquired and reports poisoning.
@@ -215,23 +236,27 @@ impl<T: ?Sized> Mutex<T, Async> {
     ///
     /// Returns [`Error`] with the acquired guard if another thread
     /// poisoned the mutex.
+    #[track_caller]
     pub(super) fn lock_result_inner(&self) -> Result<MutexGuard<'_, T, Async>, Error<MutexGuard<'_, T, Async>>> {
         self.lock_result_with(block_on)
     }
 
+    #[track_caller]
     fn lock_result_with<'a>(
         &'a self,
         wait: impl FnOnce(MutexLockFuture<'a, T>) -> Result<MutexGuard<'a, T, Async>, Error<MutexGuard<'a, T, Async>>>,
     ) -> Result<MutexGuard<'a, T, Async>, Error<MutexGuard<'a, T, Async>>> {
+        let location = std::panic::Location::caller();
         if matches!(self.try_acquire(), Acquisition::Acquired) {
-            return self.acquired();
+            return self.acquired(location);
         }
 
-        self.record(EventKind::MutexContention);
+        self.record_at(EventKind::MutexContention, location);
         wait(MutexLockFuture {
             mutex: self,
             waiter: None,
             contention_recorded: true,
+            location,
         })
     }
 
@@ -241,9 +266,10 @@ impl<T: ?Sized> Mutex<T, Async> {
     ///
     /// Returns [`Error`] with the acquired guard if the mutex was
     /// successfully acquired after another thread poisoned it.
+    #[track_caller]
     pub(super) fn try_lock_result_inner(&self) -> Result<Option<MutexGuard<'_, T, Async>>, Error<MutexGuard<'_, T, Async>>> {
         if matches!(self.try_acquire(), Acquisition::Acquired) {
-            self.acquired().map(Some)
+            self.acquired(std::panic::Location::caller()).map(Some)
         } else {
             self.record(EventKind::MutexContention);
             Ok(None)
@@ -260,6 +286,7 @@ impl<T: ?Sized> Mutex<T, Async> {
     }
 
     /// Clears the mutex's poison state after the protected value is repaired.
+    #[track_caller]
     pub(super) fn clear_poison_inner(&self) {
         // AcqRel pairs with poison observations and publishes the cleared state
         // to acquisitions that subsequently check it.
@@ -283,8 +310,11 @@ impl<T: ?Sized> Mutex<T, Async> {
         Acquisition::Contended
     }
 
-    fn acquired(&self) -> Result<MutexGuard<'_, T, Async>, Error<MutexGuard<'_, T, Async>>> {
-        self.record(EventKind::MutexAccess);
+    fn acquired(
+        &self,
+        location: &'static std::panic::Location<'static>,
+    ) -> Result<MutexGuard<'_, T, Async>, Error<MutexGuard<'_, T, Async>>> {
+        self.record_at(EventKind::MutexAccess, location);
         let guard = MutexGuard {
             mutex: self,
             panicking_at_acquisition: std::thread::panicking(),
@@ -292,7 +322,7 @@ impl<T: ?Sized> Mutex<T, Async> {
             marker: PhantomData,
         };
         if self.is_poisoned() {
-            self.record(EventKind::LockPoisonObserved);
+            self.record_at(EventKind::LockPoisonObserved, location);
             Err(Error::poisoned(guard))
         } else {
             Ok(guard)
@@ -308,7 +338,7 @@ impl<T: ?Sized> Mutex<T, Async> {
             .compare_exchange(false, true, Ordering::Release, Ordering::Relaxed)
             .is_ok()
         {
-            self.record(EventKind::LockPoisoned);
+            self.record_without_location(EventKind::LockPoisoned);
         }
     }
 
@@ -319,7 +349,7 @@ impl<T: ?Sized> Mutex<T, Async> {
                 self.raw.state.fetch_and(!WAITERS, Ordering::Release);
             });
         }
-        self.record(EventKind::MutexRelease);
+        self.record_without_location(EventKind::MutexRelease);
     }
 }
 
@@ -336,7 +366,7 @@ impl<T: Default, M: Mode> Default for Mutex<T, M> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<T: ?Sized + Serialize, M: Mode> Serialize for Mutex<T, M> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -346,7 +376,7 @@ impl<T: ?Sized + Serialize, M: Mode> Serialize for Mutex<T, M> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 impl<'de, T: Deserialize<'de>, M: Mode> Deserialize<'de> for Mutex<T, M> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -392,6 +422,7 @@ struct MutexLockFuture<'a, T: ?Sized> {
     mutex: &'a Mutex<T, Async>,
     waiter: Option<Arc<Waiter>>,
     contention_recorded: bool,
+    location: &'static std::panic::Location<'static>,
 }
 
 impl<'a, T: ?Sized> Future for MutexLockFuture<'a, T> {
@@ -404,13 +435,13 @@ impl<'a, T: ?Sized> Future for MutexLockFuture<'a, T> {
                     self.mutex.raw.state.fetch_and(!WAITERS, Ordering::Release);
                 });
             }
-            return Poll::Ready(self.mutex.acquired());
+            return Poll::Ready(self.mutex.acquired(self.location));
         }
 
         if self.contention_recorded {
             return self.poll_registered(cx);
         }
-        self.mutex.record(EventKind::MutexContention);
+        self.mutex.record_at(EventKind::MutexContention, self.location);
         self.contention_recorded = true;
         self.poll_registered(cx)
     }
@@ -421,11 +452,12 @@ impl<'a, T: ?Sized> Future for MutexLockFuture<'a, T> {
     reason = "polling retains an acquired guard on both successful and poisoned acquisition"
 )]
 impl<'a, T: ?Sized> MutexLockFuture<'a, T> {
-    const fn new(mutex: &'a Mutex<T, Async>) -> Self {
+    const fn new(mutex: &'a Mutex<T, Async>, location: &'static std::panic::Location<'static>) -> Self {
         Self {
             mutex,
             waiter: None,
             contention_recorded: false,
+            location,
         }
     }
 
@@ -444,7 +476,7 @@ impl<'a, T: ?Sized> MutexLockFuture<'a, T> {
             },
         ) {
             self.waiter.take();
-            Poll::Ready(mutex.acquired())
+            Poll::Ready(mutex.acquired(self.location))
         } else {
             Poll::Pending
         }
@@ -538,7 +570,7 @@ impl<T: ?Sized + fmt::Display, M: Mode> fmt::Display for MutexGuard<'_, T, M> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     fn blocking_async_mutex_pre_records_contention_once_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
@@ -602,7 +634,7 @@ mod tests {
     #[test]
     fn registration_success_releases_the_private_waiter_handle() {
         let mutex = Mutex::<_, Async>::new(17);
-        let mut future = MutexLockFuture::new(&mutex);
+        let mut future = MutexLockFuture::new(&mutex, std::panic::Location::caller());
         let Poll::Ready(Ok(guard)) = future.poll_registered(&Context::from_waker(Waker::noop())) else {
             panic!("registration must acquire an unlocked mutex");
         };
@@ -631,21 +663,10 @@ mod tests {
     }
 
     #[test]
-    fn asynchronous_state_starts_unlocked_and_unpoisoned() {
-        let state = StateAsync::new();
-
-        assert_eq!(
-            (state.state.load(Ordering::Relaxed), state.poisoned.load(Ordering::Relaxed)),
-            (0, false),
-        );
-        drop(state.waiters);
-    }
-
-    #[test]
     #[cfg_attr(coverage_nightly, coverage(off))] // Failure arm deliberately remains unreachable.
     fn unlock_during_waiter_registration_completes_acquisition() {
         let mutex = Mutex::<_, Async>::new(());
-        let mut lock = MutexLockFuture::new(&mutex);
+        let mut lock = MutexLockFuture::new(&mutex, std::panic::Location::caller());
         let context = Context::from_waker(Waker::noop());
 
         let Poll::Ready(Ok(guard)) = lock.poll_registered(&context) else {

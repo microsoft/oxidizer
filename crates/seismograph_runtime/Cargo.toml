@@ -32,7 +32,12 @@ all-features = true
 test-util = []
 
 [dependencies]
+postcard.workspace = true
 seismograph.workspace = true
+serde = { workspace = true, features = ["alloc", "derive"] }
+
+[dev-dependencies]
+seismograph = { path = "../seismograph", features = ["test-util"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

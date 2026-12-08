@@ -1,0 +1,65 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: buffer_text(&terminal)
+---
+180x60
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │ Runtime Task │  I/O  │  Cache                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Hotspots · 0 findings ──────────────────────────────────────────────────────┐┌ Finding Details ──────────────────────────────────────────────────────────────────────────────────┐
+│Severity▼ Category         Finding                      Location             ││No actionable hotspot met the current evidence thresholds.                                         │
+│No action                                                                    ││                                                                                                   │
+│                                                                             ││Evidence limit                                                                                     │
+│                                                                             ││The recorder overwrote 1 of 10 accepted events (10.0%). Counts, timings, and percentages below     │
+│                                                                             ││describe only retained events.                                                                     │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+│                                                                             ││                                                                                                   │
+└ Capture loss limits evidence; see Finding Details. ─────────────────────────┘└───────────────────────────────────────────────────────────────────────────────────────────────────┘
+ F1 help │ A/E/X/R/I/C: ------ [c configure] [F filters] │ Record and continue [s] [d mode] [C clear] │ Tab tabs │ drag borders to resize │ Esc disconnect │ q quit 12:34:56 (now)

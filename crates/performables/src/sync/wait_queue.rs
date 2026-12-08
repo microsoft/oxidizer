@@ -160,6 +160,11 @@ impl Waiter {
         self.active.store(false, Ordering::Release);
     }
 
+    /// Returns whether the waiter is in a queue, so that a wake-up will reach it.
+    pub(super) fn is_queued(&self) -> bool {
+        self.queued.load(Ordering::Acquire)
+    }
+
     fn take_waker(&self) -> Option<Waker> {
         self.waker.lock().take()
     }

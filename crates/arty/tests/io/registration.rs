@@ -247,7 +247,8 @@ fn inconsistent_primary_role_on_another_worker_is_rejected() {
 fn racing_registrations_select_one_consistent_primary() {
     // Sixteen iterations sample both competing registration orders without
     // turning this integration test into an open-ended stress workload.
-    for _ in 0..16 {
+    let iterations = if cfg!(miri) { 2 } else { 16 };
+    for _ in 0..iterations {
         race_primary_registration_once();
     }
 }

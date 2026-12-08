@@ -1,0 +1,35 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/help.rs
+expression: "render(&app, 100, 30)"
+---
+100x30
+┌ help-test.seismograph · offline · read-only ─────────────────────────────────────────────────────┐
+┌ F1 Help: Stack filters ──────────────────────────────────────────────────────────────────────────┐
+│STACK FILTERS - WHOLE RECORDS                                                                     │
+│                                                                                                  │
+│  * Include                                                                                       │
+│    Comma/space-separated crate:name, module:crate::module, function:crate::module::name rules.   │
+│    Any captured frame may match; includes are ORed.                                              │
+│                                                                                                  │
+│  * Exclude                                                                                       │
+│    Same syntax; exclusions win. Empty Include and Exclude reset all records.                     │
+│                                                                                                  │
+│  * Symbol ownership                                                                              │
+│    Normalized symbol owners, not execution lineage, generic type arguments or implemented traits.│
+│    module rules match descendants; function rules match the exact normalized path.               │
+│                                                                                                  │
+│  * Unknown stacks                                                                                │
+│    Show/hide records where missing or unresolved frames prevent a definite decision.             │
+│                                                                                                  │
+│  * Runtime stack                                                                                 │
+│    Select event stack or spawn provenance. Spawn attribution does not imply execution at the     │
+│    spawn site.                                                                                   │
+│                                                                                                  │
+│  * Events / Allocations / Tasks                                                                  │
+│    Filter banner shown/total counts describe retained indexed populations. unknown counts        │
+│    incomplete attribution, not source loss.                                                      │
+│                                                                                                  │
+│  * Background filtering                                                                          │
+│    Current view remains available until rebuilding finishes. Help keeps its original topic even  │
+└ F1/Esc/q close | Up/Down PgUp/PgDn Home/End | 1-26 / 67 ─────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

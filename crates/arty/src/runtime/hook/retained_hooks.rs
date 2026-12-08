@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 
-use super::{ErasedHookFn, HookRegistration, TaskObservers, TaskSpawn, WorkerSpawn};
+use super::{ErasedHookFn, Error, HookRegistration, TaskObservers, TaskSpawn, WorkerRun};
 
 pub(crate) struct ClearedHooks {
     _task_spawn: Arc<Vec<Arc<ErasedHookFn<TaskSpawn>>>>,
-    _worker_spawn: Vec<ErasedHookFn<WorkerSpawn>>,
+    _worker_run: Vec<ErasedHookFn<WorkerRun<'static>>>,
 }
 
 #[derive(derive_more::Debug)]
@@ -19,17 +19,17 @@ pub(crate) struct RetainedHooks {
     closed: AtomicBool,
     has_task_spawn: AtomicBool,
     task_spawn: ArcSwap<Vec<Arc<ErasedHookFn<TaskSpawn>>>>,
-    worker_spawn: Mutex<Vec<ErasedHookFn<WorkerSpawn>>>,
+    worker_run: Mutex<Vec<ErasedHookFn<WorkerRun<'static>>>>,
 }
 
 impl RetainedHooks {
     pub(crate) fn new(hooks: Vec<HookRegistration>) -> Self {
         let mut task_spawn = Vec::new();
-        let mut worker_spawn = Vec::new();
+        let mut worker_run = Vec::new();
         for hook in hooks {
             match hook {
                 HookRegistration::TaskSpawn(hook) => task_spawn.push(Arc::new(hook)),
-                HookRegistration::WorkerSpawn(hook) => worker_spawn.push(hook),
+                HookRegistration::WorkerRun(hook) => worker_run.push(hook),
                 HookRegistration::TaskPanic(_) => {}
             }
         }
@@ -39,7 +39,7 @@ impl RetainedHooks {
             closed: AtomicBool::new(false),
             has_task_spawn: AtomicBool::new(has_task_spawn),
             task_spawn: ArcSwap::from_pointee(task_spawn),
-            worker_spawn: Mutex::new(worker_spawn),
+            worker_run: Mutex::new(worker_run),
         }
     }
 
@@ -53,11 +53,7 @@ impl RetainedHooks {
                 Self::push_to(&self.task_spawn, hook);
                 self.has_task_spawn.store(true, Ordering::Release);
             }
-            HookRegistration::WorkerSpawn(hook) => self
-                .worker_spawn
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(hook),
+            HookRegistration::WorkerRun(hook) => self.worker_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(hook),
             HookRegistration::TaskPanic(_) => {}
         }
         true
@@ -76,16 +72,17 @@ impl RetainedHooks {
         self.has_task_spawn.load(Ordering::Acquire)
     }
 
-    pub(crate) fn execute_task_spawn(&self, create_event: impl FnOnce() -> TaskSpawn) -> Option<TaskObservers> {
+    /// Runs the `TaskSpawn` hooks until one of them returns an error.
+    pub(crate) fn execute_task_spawn(&self, create_event: impl FnOnce() -> TaskSpawn) -> Result<Option<TaskObservers>, Error> {
         let hooks = self.task_spawn.load();
         if hooks.is_empty() {
-            return None;
+            return Ok(None);
         }
         let mut event = create_event();
         for hook in hooks.iter() {
-            hook.execute(&mut event);
+            hook.execute(&mut event)?;
         }
-        event.into_observers()
+        Ok(event.into_observers())
     }
 
     pub(crate) fn clear(&self) -> ClearedHooks {
@@ -93,7 +90,7 @@ impl RetainedHooks {
         self.closed.store(true, Ordering::Release);
         let cleared = ClearedHooks {
             _task_spawn: self.task_spawn.swap(Arc::new(Vec::new())),
-            _worker_spawn: std::mem::take(&mut *self.worker_spawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
+            _worker_run: std::mem::take(&mut *self.worker_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
         };
         self.has_task_spawn.store(false, Ordering::Release);
         cleared
@@ -104,7 +101,7 @@ impl RetainedHooks {
         self.task_spawn
             .load()
             .len()
-            .saturating_add(self.worker_spawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len())
+            .saturating_add(self.worker_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len())
     }
 }
 
@@ -113,7 +110,7 @@ mod tests {
     use std::cell::Cell;
     use std::sync::atomic::AtomicUsize;
 
-    use thread_aware::{Thread, ThreadAware, ThreadBuilder};
+    use thread_aware::{Thread, ThreadAware};
 
     use super::*;
     use crate::runtime::hook::{HookFn, TaskPanic, registration};
@@ -129,30 +126,28 @@ mod tests {
     fn initial_task_spawn_hooks_enable_the_global_check() {
         let task_spawn = registration(HookFn::<TaskSpawn, _>::new(
             Calls(Arc::new(AtomicUsize::new(0))),
-            |_event, _calls| {},
+            |_event, _calls| Ok(()),
         ));
-        let worker_spawn = registration(HookFn::<WorkerSpawn, _>::new(
+        let worker_run = registration(HookFn::<WorkerRun, _>::new(
             Calls(Arc::new(AtomicUsize::new(0))),
-            |_event, _calls| {},
+            |_event, _calls| Ok(()),
         ));
 
         assert!(RetainedHooks::new(vec![task_spawn]).has_task_spawn());
-        assert!(!RetainedHooks::new(vec![worker_spawn]).has_task_spawn());
+        assert!(!RetainedHooks::new(vec![worker_run]).has_task_spawn());
     }
 
     #[test]
     fn publishes_executes_and_clears_snapshots() {
         let spawn_calls = Arc::new(AtomicUsize::new(0));
-        let worker_spawn_calls = Arc::new(AtomicUsize::new(0));
+        let worker_run_calls = Arc::new(AtomicUsize::new(0));
         let hooks = RetainedHooks::new(Vec::new());
-        let target = ThreadBuilder::default().build(std::thread::current().id());
         assert!(!hooks.has_task_spawn());
         let created = Cell::new(false);
         drop(hooks.execute_task_spawn(|| {
             created.set(true);
             TaskSpawn::new(
                 None,
-                target.clone(),
                 seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
             )
         }));
@@ -165,10 +160,10 @@ mod tests {
                     created.set(true);
                     TaskSpawn::new(
                         None,
-                        target.clone(),
                         seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
                     )
                 })
+                .unwrap()
                 .is_none()
         );
         assert!(!created.get());
@@ -177,6 +172,7 @@ mod tests {
         let panic_calls = Arc::new(AtomicUsize::new(0));
         let panic_hook = registration(HookFn::<TaskPanic, _>::new(Calls(Arc::clone(&panic_calls)), |_event, calls| {
             calls.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
         }));
         let panic_only = RetainedHooks::new(vec![panic_hook.clone()]);
         assert_eq!(panic_only.len(), 0);
@@ -187,48 +183,47 @@ mod tests {
             Calls(Arc::clone(&spawn_calls)),
             |_event, calls| {
                 calls.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
             },
         ))));
         assert!(hooks.has_task_spawn());
-        assert!(hooks.push(registration(HookFn::<WorkerSpawn, _>::new(
-            Calls(Arc::clone(&worker_spawn_calls)),
+        assert!(hooks.push(registration(HookFn::<WorkerRun, _>::new(
+            Calls(Arc::clone(&worker_run_calls)),
             |_event, calls| {
                 calls.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
             },
         ))));
         drop(hooks.execute_task_spawn(|| {
             TaskSpawn::new(
                 None,
-                target.clone(),
                 seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
             )
         }));
         drop(hooks.execute_task_spawn(|| {
             TaskSpawn::new(
                 None,
-                target.clone(),
                 seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
             )
         }));
         assert_eq!(hooks.len(), 2);
         drop(hooks.clear());
         assert!(!hooks.has_task_spawn());
-        assert!(!hooks.push(registration(HookFn::<WorkerSpawn, _>::new(
-            Calls(Arc::clone(&worker_spawn_calls)),
-            |_event, _calls| {},
+        assert!(!hooks.push(registration(HookFn::<WorkerRun, _>::new(
+            Calls(Arc::clone(&worker_run_calls)),
+            |_event, _calls| Ok(()),
         ))));
         assert_eq!(hooks.len(), 0);
         drop(hooks.execute_task_spawn(|| {
             created.set(true);
             TaskSpawn::new(
                 None,
-                target,
                 seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
             )
         }));
 
         assert_eq!(spawn_calls.load(Ordering::Relaxed), 2);
-        assert_eq!(worker_spawn_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(worker_run_calls.load(Ordering::Relaxed), 0);
         assert_eq!(panic_calls.load(Ordering::Relaxed), 0);
         assert!(!created.get());
     }

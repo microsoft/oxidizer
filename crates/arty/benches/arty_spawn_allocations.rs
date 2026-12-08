@@ -22,8 +22,8 @@ use std::hint::black_box;
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
-use arty::runtime::Runtime;
-use arty::runtime::policy::{BlockingPoolPolicy, MonitorPolicy, WorkersPolicy};
+use arty::runtime::policy::MonitorPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 use arty::task::JoinHandle;
 use criterion::{BenchmarkId, Criterion, Throughput};
 use metabench::benchmark;
@@ -57,8 +57,11 @@ struct Case {
 impl Case {
     fn new(workload: Workload, enabled: bool) -> Self {
         let runtime = Runtime::builder()
-            .workers(WorkersPolicy::exactly(if matches!(workload, Workload::Local) { 1 } else { 4 }))
-            .blocking_pool(BlockingPoolPolicy::shared().max(1))
+            .thread_pool(
+                ThreadPool::new()
+                    .async_workers(if matches!(workload, Workload::Local) { 1 } else { 4 })
+                    .max_blocking_threads(1),
+            )
             .monitor(if enabled {
                 MonitorPolicy::enabled()
             } else {

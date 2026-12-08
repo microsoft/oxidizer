@@ -1079,20 +1079,12 @@ fn lazy_lock_supports_debug_default_and_poisoning() {
 #[cfg_attr(miri, ignore)]
 #[expect(clippy::too_many_lines, reason = "one scenario verifies all telemetry-enabled primitives")]
 fn ownership_and_lock_operations_emit_runtime_telemetry() {
-    seismograph::recorder(Configuration {
-        general_events: seismograph::recorder::Policy {
-            enabled: true,
-            capture_backtraces: true,
-            ..Default::default()
-        },
-        arc_dereferences: seismograph::recorder::Policy {
-            enabled: true,
-            capture_backtraces: true,
-            ..Default::default()
-        },
-        event_capacity_per_thread: seismograph::recorder::EventBufferCapacity::new(4_096),
-        ..Default::default()
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .general_events(seismograph::recorder::Policy::enabled().capture_backtraces(true))
+            .arc_dereferences(seismograph::recorder::Policy::enabled().capture_backtraces(true))
+            .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(4_096)),
+    );
 
     let value = Arc::new(7_u64);
     let arc_id = recorder::ObjectId::from_ptr(Arc::as_ptr(&value).cast::<()>());

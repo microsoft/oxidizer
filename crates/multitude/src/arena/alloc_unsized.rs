@@ -533,7 +533,7 @@ impl<A: Allocator + Clone> Arena<A> {
     }
 }
 
-#[cfg(feature = "dst")]
+#[cfg(any(test, feature = "dst"))]
 impl<A: Allocator + Clone> Arena<A> {
     /// `Pin` variant of [`Self::alloc_dst_arc`]. Returns a pinned
     /// `Arc<T, A>` where the value's address is fixed in the arena

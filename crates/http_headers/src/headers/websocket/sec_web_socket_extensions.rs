@@ -215,7 +215,7 @@ impl fmt::Display for SecWebSocketExtensionsOwned {
 }
 
 impl SecWebSocketExtensionsOwned {
-    #[cfg(all(feature = "serde", feature = "headers-websocket"))]
+    #[cfg(any(test, all(feature = "serde", feature = "headers-websocket")))]
     pub(crate) fn field_values(&self) -> impl Iterator<Item = FieldValueRef<'_>> + '_ {
         self.values.iter().map(FieldValue::as_field_value_ref)
     }
@@ -1144,6 +1144,10 @@ mod tests {
     use crate::{DecodeErrorKind, Field, FieldValue, TestSink};
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive byte-substitution oracle; native and cargo-careful runs retain every substitution while compact WebSocket extension tests exercise parsing under Miri"
+    )]
     fn cached_extension_substitutions_match_structured_parsing() {
         for literal in [
             b"permessage-deflate".as_slice(),

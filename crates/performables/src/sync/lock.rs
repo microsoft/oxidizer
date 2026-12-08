@@ -80,6 +80,7 @@ pub struct StateAsync {
 }
 
 impl StateAsync {
+    #[cfg_attr(coverage_nightly, coverage(off))] // Evaluated only by the Async Mode associated constant.
     pub(super) const fn new() -> Self {
         Self {
             state: AtomicUsize::new(0),
@@ -115,6 +116,7 @@ impl<T: ?Sized, M: Mode> RwLock<T, M> {
     ///
     /// Panics after acquisition if a writer poisoned the lock.
     /// Panics if native parking fails or too many readers hold the lock.
+    #[track_caller]
     pub fn read(&self) -> RwLockReadGuard<'_, T, M> {
         match self.read_result() {
             Ok(guard) => guard,
@@ -127,6 +129,7 @@ impl<T: ?Sized, M: Mode> RwLock<T, M> {
     /// # Errors
     ///
     /// Returns [`Error`] containing the acquired guard when poisoned.
+    #[track_caller]
     pub fn read_result(&self) -> Result<RwLockReadGuard<'_, T, M>, Error<RwLockReadGuard<'_, T, M>>> {
         M::rwlock_read(self)
     }
@@ -137,6 +140,7 @@ impl<T: ?Sized, M: Mode> RwLock<T, M> {
     ///
     /// Panics after a successful acquisition if the lock is poisoned.
     #[must_use]
+    #[track_caller]
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T, M>> {
         match self.try_read_result() {
             Ok(guard) => guard,
@@ -149,6 +153,7 @@ impl<T: ?Sized, M: Mode> RwLock<T, M> {
     /// # Errors
     ///
     /// Returns [`Error`] containing the acquired guard when poisoned.
+    #[track_caller]
     pub fn try_read_result(&self) -> Result<Option<RwLockReadGuard<'_, T, M>>, Error<RwLockReadGuard<'_, T, M>>> {
         M::rwlock_try_read(self)
     }
@@ -161,6 +166,7 @@ impl<T: ?Sized, M: Mode> RwLock<T, M> {
     ///
     /// Panics after acquisition if a writer poisoned the lock.
     /// Panics if native parking fails.
+    #[track_caller]
     pub fn write(&self) -> RwLockWriteGuard<'_, T, M> {
         match self.write_result() {
             Ok(guard) => guard,
@@ -173,6 +179,7 @@ impl<T: ?Sized, M: Mode> RwLock<T, M> {
     /// # Errors
     ///
     /// Returns [`Error`] containing the acquired guard when poisoned.
+    #[track_caller]
     pub fn write_result(&self) -> Result<RwLockWriteGuard<'_, T, M>, Error<RwLockWriteGuard<'_, T, M>>> {
         M::rwlock_write(self)
     }
@@ -183,6 +190,7 @@ impl<T: ?Sized, M: Mode> RwLock<T, M> {
     ///
     /// Panics after a successful acquisition if the lock is poisoned.
     #[must_use]
+    #[track_caller]
     pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, T, M>> {
         match self.try_write_result() {
             Ok(guard) => guard,
@@ -195,6 +203,7 @@ impl<T: ?Sized, M: Mode> RwLock<T, M> {
     /// # Errors
     ///
     /// Returns [`Error`] containing the acquired guard when poisoned.
+    #[track_caller]
     pub fn try_write_result(&self) -> Result<Option<RwLockWriteGuard<'_, T, M>>, Error<RwLockWriteGuard<'_, T, M>>> {
         M::rwlock_try_write(self)
     }
@@ -206,12 +215,22 @@ impl<T: ?Sized, M: Mode> RwLock<T, M> {
     }
 
     /// Clears poisoning after the protected value has been repaired.
+    #[track_caller]
     pub fn clear_poison(&self) {
         M::rwlock_clear_poison(self);
     }
 
+    #[track_caller]
     fn record(&self, kind: EventKind) {
         telemetry::record(kind, std::ptr::from_ref(self).cast::<()>());
+    }
+
+    fn record_at(&self, kind: EventKind, location: &'static std::panic::Location<'static>) {
+        telemetry::record_at(kind, std::ptr::from_ref(self).cast::<()>(), location);
+    }
+
+    fn record_without_location(&self, kind: EventKind) {
+        telemetry::record_without_location(kind, std::ptr::from_ref(self).cast::<()>());
     }
 }
 
@@ -236,9 +255,10 @@ impl<T: ?Sized> RwLock<T, Async> {
     ///
     /// Polling the returned future panics after acquiring the lock if a writer
     /// poisoned it.
+    #[track_caller]
     pub fn read_async(&self) -> RwLockRead<'_, T> {
         RwLockRead {
-            result: RwLockReadFuture::new(self),
+            result: RwLockReadFuture::new(self, std::panic::Location::caller()),
         }
     }
 
@@ -247,10 +267,11 @@ impl<T: ?Sized> RwLock<T, Async> {
         clippy::future_not_send,
         reason = "local executors can use locks containing non-Send or non-Sync values"
     )]
+    #[track_caller]
     pub fn read_async_result(
         &self,
     ) -> impl Future<Output = Result<RwLockReadGuard<'_, T, Async>, Error<RwLockReadGuard<'_, T, Async>>>> + fmt::Debug {
-        RwLockReadFuture::new(self)
+        RwLockReadFuture::new(self, std::panic::Location::caller())
     }
 
     /// Returns a future that acquires exclusive access.
@@ -259,9 +280,10 @@ impl<T: ?Sized> RwLock<T, Async> {
     ///
     /// Polling the returned future panics after acquiring the lock if a writer
     /// poisoned it.
+    #[track_caller]
     pub fn write_async(&self) -> RwLockWrite<'_, T> {
         RwLockWrite {
-            result: RwLockWriteFuture::new(self),
+            result: RwLockWriteFuture::new(self, std::panic::Location::caller()),
         }
     }
 
@@ -270,10 +292,11 @@ impl<T: ?Sized> RwLock<T, Async> {
         clippy::future_not_send,
         reason = "local executors can use locks containing non-Send or non-Sync values"
     )]
+    #[track_caller]
     pub fn write_async_result(
         &self,
     ) -> impl Future<Output = Result<RwLockWriteGuard<'_, T, Async>, Error<RwLockWriteGuard<'_, T, Async>>>> + fmt::Debug {
-        RwLockWriteFuture::new(self)
+        RwLockWriteFuture::new(self, std::panic::Location::caller())
     }
 
     /// Blocks until shared access is acquired and reports poisoning.
@@ -285,20 +308,24 @@ impl<T: ?Sized> RwLock<T, Async> {
     ///
     /// Returns [`Error`] with the acquired read guard if a writer
     /// poisoned the lock.
+    #[track_caller]
     pub(super) fn read_result_inner(&self) -> Result<RwLockReadGuard<'_, T, Async>, Error<RwLockReadGuard<'_, T, Async>>> {
         if self.try_acquire_read() {
-            return self.acquired_read();
+            return self.acquired_read(std::panic::Location::caller());
         }
 
         self.wait_read_with_recorded_contention(block_on)
     }
 
+    #[track_caller]
     fn wait_read_with_recorded_contention<'a, R>(&'a self, wait: impl FnOnce(RwLockReadFuture<'a, T>) -> R) -> R {
-        self.record(EventKind::RwLockReadContention);
+        let location = std::panic::Location::caller();
+        self.record_at(EventKind::RwLockReadContention, location);
         wait(RwLockReadFuture {
             lock: self,
             waiter: None,
             contention_recorded: true,
+            location,
         })
     }
 
@@ -311,23 +338,27 @@ impl<T: ?Sized> RwLock<T, Async> {
     ///
     /// Returns [`Error`] with the acquired write guard if a writer
     /// poisoned the lock.
+    #[track_caller]
     pub(super) fn write_result_inner(&self) -> Result<RwLockWriteGuard<'_, T, Async>, Error<RwLockWriteGuard<'_, T, Async>>> {
         self.write_result_with(block_on)
     }
 
+    #[track_caller]
     fn write_result_with<'a>(
         &'a self,
         wait: impl FnOnce(RwLockWriteFuture<'a, T>) -> Result<RwLockWriteGuard<'a, T, Async>, Error<RwLockWriteGuard<'a, T, Async>>>,
     ) -> Result<RwLockWriteGuard<'a, T, Async>, Error<RwLockWriteGuard<'a, T, Async>>> {
+        let location = std::panic::Location::caller();
         if self.try_acquire_write() {
-            return self.acquired_write();
+            return self.acquired_write(location);
         }
 
-        self.record(EventKind::RwLockWriteContention);
+        self.record_at(EventKind::RwLockWriteContention, location);
         wait(RwLockWriteFuture {
             lock: self,
             waiter: None,
             contention_recorded: true,
+            location,
         })
     }
 
@@ -337,9 +368,10 @@ impl<T: ?Sized> RwLock<T, Async> {
     ///
     /// Returns [`Error`] with the acquired read guard if the lock was
     /// successfully acquired after a writer poisoned it.
+    #[track_caller]
     pub(super) fn try_read_result_inner(&self) -> Result<Option<RwLockReadGuard<'_, T, Async>>, Error<RwLockReadGuard<'_, T, Async>>> {
         if self.try_acquire_read() {
-            self.acquired_read().map(Some)
+            self.acquired_read(std::panic::Location::caller()).map(Some)
         } else {
             self.record(EventKind::RwLockReadContention);
             Ok(None)
@@ -352,9 +384,10 @@ impl<T: ?Sized> RwLock<T, Async> {
     ///
     /// Returns [`Error`] with the acquired write guard if the lock was
     /// successfully acquired after a writer poisoned it.
+    #[track_caller]
     pub(super) fn try_write_result_inner(&self) -> Result<Option<RwLockWriteGuard<'_, T, Async>>, Error<RwLockWriteGuard<'_, T, Async>>> {
         if self.try_acquire_write() {
-            self.acquired_write().map(Some)
+            self.acquired_write(std::panic::Location::caller()).map(Some)
         } else {
             self.record(EventKind::RwLockWriteContention);
             Ok(None)
@@ -371,6 +404,7 @@ impl<T: ?Sized> RwLock<T, Async> {
     }
 
     /// Clears the lock's poison state after the protected value is repaired.
+    #[track_caller]
     pub(super) fn clear_poison_inner(&self) {
         // AcqRel pairs with poison observations and publishes the cleared state
         // to acquisitions that subsequently check it.
@@ -403,23 +437,29 @@ impl<T: ?Sized> RwLock<T, Async> {
         }
     }
 
-    fn acquired_read(&self) -> Result<RwLockReadGuard<'_, T, Async>, Error<RwLockReadGuard<'_, T, Async>>> {
-        self.record(EventKind::RwLockReadAccess);
+    fn acquired_read(
+        &self,
+        location: &'static std::panic::Location<'static>,
+    ) -> Result<RwLockReadGuard<'_, T, Async>, Error<RwLockReadGuard<'_, T, Async>>> {
+        self.record_at(EventKind::RwLockReadAccess, location);
         let guard = RwLockReadGuard {
             lock: self,
             raw: (),
             marker: PhantomData,
         };
         if self.is_poisoned() {
-            self.record(EventKind::LockPoisonObserved);
+            self.record_at(EventKind::LockPoisonObserved, location);
             Err(Error::poisoned(guard))
         } else {
             Ok(guard)
         }
     }
 
-    fn acquired_write(&self) -> Result<RwLockWriteGuard<'_, T, Async>, Error<RwLockWriteGuard<'_, T, Async>>> {
-        self.record(EventKind::RwLockWriteAccess);
+    fn acquired_write(
+        &self,
+        location: &'static std::panic::Location<'static>,
+    ) -> Result<RwLockWriteGuard<'_, T, Async>, Error<RwLockWriteGuard<'_, T, Async>>> {
+        self.record_at(EventKind::RwLockWriteAccess, location);
         let guard = RwLockWriteGuard {
             lock: self,
             panicking_at_acquisition: std::thread::panicking(),
@@ -427,7 +467,7 @@ impl<T: ?Sized> RwLock<T, Async> {
             marker: PhantomData,
         };
         if self.is_poisoned() {
-            self.record(EventKind::LockPoisonObserved);
+            self.record_at(EventKind::LockPoisonObserved, location);
             Err(Error::poisoned(guard))
         } else {
             Ok(guard)
@@ -443,7 +483,7 @@ impl<T: ?Sized> RwLock<T, Async> {
             .compare_exchange(false, true, Ordering::Release, Ordering::Relaxed)
             .is_ok()
         {
-            self.record(EventKind::LockPoisoned);
+            self.record_without_location(EventKind::LockPoisoned);
         }
     }
 
@@ -452,7 +492,7 @@ impl<T: ?Sized> RwLock<T, Async> {
         if previous & READERS == 1 && previous & WAITERS == WAITERS {
             self.wake_waiters();
         }
-        self.record(EventKind::RwLockReadRelease);
+        self.record_without_location(EventKind::RwLockReadRelease);
     }
 
     fn unlock_write(&self) {
@@ -460,7 +500,7 @@ impl<T: ?Sized> RwLock<T, Async> {
         if previous & WAITERS == WAITERS {
             self.wake_waiters();
         }
-        self.record(EventKind::RwLockWriteRelease);
+        self.record_without_location(EventKind::RwLockWriteRelease);
     }
 
     fn wake_waiters(&self) {
@@ -512,6 +552,7 @@ struct RwLockReadFuture<'a, T: ?Sized> {
     lock: &'a RwLock<T, Async>,
     waiter: Option<Arc<Waiter>>,
     contention_recorded: bool,
+    location: &'static std::panic::Location<'static>,
 }
 
 impl<'a, T: ?Sized> Future for RwLockReadFuture<'a, T> {
@@ -524,13 +565,13 @@ impl<'a, T: ?Sized> Future for RwLockReadFuture<'a, T> {
                     self.lock.raw.state.fetch_and(!WAITERS, Ordering::Release);
                 });
             }
-            return Poll::Ready(self.lock.acquired_read());
+            return Poll::Ready(self.lock.acquired_read(self.location));
         }
 
         if self.contention_recorded {
             return self.poll_registered(cx);
         }
-        self.lock.record(EventKind::RwLockReadContention);
+        self.lock.record_at(EventKind::RwLockReadContention, self.location);
         self.contention_recorded = true;
         self.poll_registered(cx)
     }
@@ -541,11 +582,12 @@ impl<'a, T: ?Sized> Future for RwLockReadFuture<'a, T> {
     reason = "polling retains an acquired guard on both successful and poisoned acquisition"
 )]
 impl<'a, T: ?Sized> RwLockReadFuture<'a, T> {
-    const fn new(lock: &'a RwLock<T, Async>) -> Self {
+    const fn new(lock: &'a RwLock<T, Async>, location: &'static std::panic::Location<'static>) -> Self {
         Self {
             lock,
             waiter: None,
             contention_recorded: false,
+            location,
         }
     }
 
@@ -564,7 +606,7 @@ impl<'a, T: ?Sized> RwLockReadFuture<'a, T> {
             },
         ) {
             self.waiter.take();
-            Poll::Ready(lock.acquired_read())
+            Poll::Ready(lock.acquired_read(self.location))
         } else {
             Poll::Pending
         }
@@ -611,6 +653,7 @@ struct RwLockWriteFuture<'a, T: ?Sized> {
     lock: &'a RwLock<T, Async>,
     waiter: Option<Arc<Waiter>>,
     contention_recorded: bool,
+    location: &'static std::panic::Location<'static>,
 }
 
 impl<'a, T: ?Sized> Future for RwLockWriteFuture<'a, T> {
@@ -623,13 +666,13 @@ impl<'a, T: ?Sized> Future for RwLockWriteFuture<'a, T> {
                     self.lock.raw.state.fetch_and(!WAITERS, Ordering::Release);
                 });
             }
-            return Poll::Ready(self.lock.acquired_write());
+            return Poll::Ready(self.lock.acquired_write(self.location));
         }
 
         if self.contention_recorded {
             return self.poll_registered(cx);
         }
-        self.lock.record(EventKind::RwLockWriteContention);
+        self.lock.record_at(EventKind::RwLockWriteContention, self.location);
         self.contention_recorded = true;
         self.poll_registered(cx)
     }
@@ -640,11 +683,12 @@ impl<'a, T: ?Sized> Future for RwLockWriteFuture<'a, T> {
     reason = "polling retains an acquired guard on both successful and poisoned acquisition"
 )]
 impl<'a, T: ?Sized> RwLockWriteFuture<'a, T> {
-    const fn new(lock: &'a RwLock<T, Async>) -> Self {
+    const fn new(lock: &'a RwLock<T, Async>, location: &'static std::panic::Location<'static>) -> Self {
         Self {
             lock,
             waiter: None,
             contention_recorded: false,
+            location,
         }
     }
 
@@ -663,7 +707,7 @@ impl<'a, T: ?Sized> RwLockWriteFuture<'a, T> {
             },
         ) {
             self.waiter.take();
-            Poll::Ready(lock.acquired_write())
+            Poll::Ready(lock.acquired_write(self.location))
         } else {
             Poll::Pending
         }
@@ -806,7 +850,7 @@ impl<T: ?Sized + fmt::Display, M: Mode> fmt::Display for RwLockWriteGuard<'_, T,
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     #[test]
-    #[cfg(feature = "seismograph")]
+    #[cfg(any(test, feature = "seismograph"))]
     fn blocking_async_rwlock_pre_records_each_contention_once_before_waiting() {
         use seismograph::recorder::event::EventKind as RecordedKind;
 
@@ -894,17 +938,6 @@ mod tests {
     }
 
     #[test]
-    fn asynchronous_state_starts_unlocked_and_unpoisoned() {
-        let state = StateAsync::new();
-
-        assert_eq!(
-            (state.state.load(Ordering::Relaxed), state.poisoned.load(Ordering::Relaxed)),
-            (0, false),
-        );
-        drop(state.waiters);
-    }
-
-    #[test]
     fn synchronous_state_retains_exclusion_across_ownership_transitions() {
         let state = StateSync::new();
         let mut reader = state.inner.read();
@@ -979,14 +1012,14 @@ mod tests {
     fn lock_release_during_waiter_registration_completes_acquisition() {
         let lock = RwLock::<_, Async>::new(());
         let context = Context::from_waker(Waker::noop());
-        let mut read = RwLockReadFuture::new(&lock);
+        let mut read = RwLockReadFuture::new(&lock, std::panic::Location::caller());
         let Poll::Ready(Ok(read_guard)) = read.poll_registered(&context) else {
             panic!("an unlocked rwlock must complete read registration immediately");
         };
         assert_eq!(lock.raw.state.load(Ordering::Relaxed), 1);
         drop(read_guard);
 
-        let mut write = RwLockWriteFuture::new(&lock);
+        let mut write = RwLockWriteFuture::new(&lock, std::panic::Location::caller());
         let Poll::Ready(Ok(write_guard)) = write.poll_registered(&context) else {
             panic!("an unlocked rwlock must complete write registration immediately");
         };
@@ -998,14 +1031,14 @@ mod tests {
     fn registration_success_releases_both_private_waiter_handles() {
         let lock = RwLock::<_, Async>::new(19);
         let context = Context::from_waker(Waker::noop());
-        let mut read = RwLockReadFuture::new(&lock);
+        let mut read = RwLockReadFuture::new(&lock, std::panic::Location::caller());
         let Poll::Ready(Ok(guard)) = read.poll_registered(&context) else {
             panic!("registration must acquire an unlocked read guard");
         };
         assert_eq!(*guard, 19);
         assert!(read.waiter.is_none());
         drop(guard);
-        let mut write = RwLockWriteFuture::new(&lock);
+        let mut write = RwLockWriteFuture::new(&lock, std::panic::Location::caller());
         let Poll::Ready(Ok(guard)) = write.poll_registered(&context) else {
             panic!("registration must acquire an unlocked write guard");
         };

@@ -9,7 +9,7 @@ use seismograph::recorder::Policies;
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, Symbol};
 use seismograph_model::filter::{Filter, Match, RuntimeStackMode, StackProvenance};
@@ -18,14 +18,9 @@ use seismograph_model::runtime::TaskKey;
 use seismograph_model::{Model, ObjectIdentity};
 
 fn event(sequence: u64, kind: EventKind, payload: EventPayload, stack: &[u64]) -> Event {
-    Event {
-        thread_id: ThreadId::new(sequence % 2 + 1),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(sequence),
-        kind,
-        payload,
-        call_stack: stack.iter().copied().map(Address::new).collect(),
-    }
+    Event::new(ThreadId::new(sequence % 2 + 1), EventSequence::new(sequence), kind, payload)
+        .timestamp(EventTimestamp::from_ticks(sequence))
+        .call_stack(stack.iter().copied().map(Address::new).collect())
 }
 
 #[test]
@@ -57,41 +52,35 @@ fn direct_stack_indexes_keep_unknown_and_first_stack_provenance_distinct() {
 }
 
 fn symbol(address: u64, name: &str) -> Symbol {
-    Symbol {
-        address: Address::new(address),
-        name: Some(name.into()),
-        filename: None,
-        line: None,
-        column: None,
+    {
+        let mut value = Symbol::new(Address::new(address));
+        value.name = Some(name.into());
+        value
     }
 }
 
 fn snapshot(events: Vec<Event>, symbols: Vec<Symbol>) -> DecodedSnapshot {
-    DecodedSnapshot {
-        events: Events {
-            total_events: u64::try_from(events.len()).unwrap(),
-            recording: Policies {
-                runtime_tasks: seismograph::recorder::Policy::all(false),
-                ..Policies::default()
-            },
-            events,
-            ..Events::default()
-        },
-        symbols,
-        ..DecodedSnapshot::default()
+    {
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = u64::try_from(events.len()).unwrap();
+            value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
+            value.events = events;
+            value
+        };
+        value.symbols = symbols;
+        value
     }
 }
 
-fn runtime_payload(task: u64, worker: Option<u64>, descriptor: u64, value_0: u64, value_1: u64) -> EventPayload {
-    EventPayload::Runtime(RuntimeEvent {
-        runtime_id: RuntimeId::from_raw(1).unwrap(),
-        worker_id: worker.and_then(WorkerId::from_raw),
-        type_id: TypeDescriptorId::from_raw(descriptor),
-        subject_id: task,
-        related_id: 0,
-        value_0,
-        value_1,
-    })
+fn runtime_payload(task: u64, _worker: Option<u64>, _descriptor: u64, value_0: u64, value_1: u64) -> EventPayload {
+    EventPayload::Runtime(
+        RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+            .subject_id(task)
+            .value_0(value_0)
+            .value_1(value_1),
+    )
 }
 
 #[test]
@@ -317,21 +306,22 @@ fn io_operations_merge_stack_provenance_and_preserve_unknown_evidence() {
         event(
             operation,
             kind,
-            EventPayload::Io(IoEvent {
-                operation_id: IoOperationId::from_raw(1).unwrap(),
-                resource_id: IoResourceId::from_raw(1).unwrap(),
-                buffer_id: None,
-                requested_bytes: 8,
-                completed_bytes: 8,
-                buffer_len: 8,
-                buffer_span_count: 1,
-                resource_kind: IoResourceKind::File,
-                outcome: if kind == EventKind::IoReadStarted {
-                    IoOutcome::Pending
-                } else {
-                    IoOutcome::Success
-                },
-            }),
+            EventPayload::Io(
+                IoEvent::new(
+                    IoOperationId::from_raw(1).unwrap(),
+                    IoResourceId::from_raw(1).unwrap(),
+                    IoResourceKind::File,
+                    if kind == EventKind::IoReadStarted {
+                        IoOutcome::Pending
+                    } else {
+                        IoOutcome::Success
+                    },
+                )
+                .requested_bytes(8)
+                .completed_bytes(8)
+                .buffer_len(8)
+                .buffer_span_count(1),
+            ),
             stack,
         )
     };
@@ -383,18 +373,11 @@ fn filtered_threads_drop_metadata_only_members_but_keep_selected_names() {
         vec![symbol(10, "app::work")],
     );
     input.events.threads = vec![
-        ThreadLog {
-            thread_id: ThreadId::new(2),
-            total_events: 1,
-            lost_events: 0,
-            name: "selected".into(),
-        },
-        ThreadLog {
-            thread_id: ThreadId::new(9),
-            total_events: 7,
-            lost_events: 3,
-            name: "metadata only".into(),
-        },
+        ThreadLog::new(ThreadId::new(2)).total_events(1).name("selected"),
+        ThreadLog::new(ThreadId::new(9))
+            .total_events(7)
+            .lost_events(3)
+            .name("metadata only"),
     ];
     let model = Model::from_snapshot(input).unwrap();
     let filtered = model
@@ -413,26 +396,25 @@ fn filtered_threads_drop_metadata_only_members_but_keep_selected_names() {
 
 #[test]
 fn hidden_allocation_endpoints_keep_complete_lifetime_context() {
-    let allocation = Allocation {
-        allocation_id: AllocationId::new(1),
-        event_thread_id: EventThreadId::new(1),
-        heap_id: HeapId::new(1),
-        heap_kind: HeapKind::General,
-        freed_after_heap_release: false,
-        address: Address::new(0x1000),
-        size: 64,
-        alignment: 16,
-    };
-    let resize = Reallocation {
-        allocation_id: AllocationId::new(1),
-        heap_id: HeapId::new(1),
-        heap_kind: HeapKind::General,
-        old_address: Address::new(0x1000),
-        new_address: Address::new(0x2000),
-        old_size: 64,
-        new_size: 4096,
-        alignment: 16,
-    };
+    let allocation = Allocation::new(
+        AllocationId::new(1),
+        EventThreadId::new(1),
+        HeapId::new(1),
+        HeapKind::General,
+        Address::new(0x1000),
+    )
+    .size(64)
+    .alignment(16);
+    let resize = Reallocation::new(
+        AllocationId::new(1),
+        HeapId::new(1),
+        HeapKind::General,
+        Address::new(0x1000),
+        Address::new(0x2000),
+    )
+    .old_size(64)
+    .new_size(4096)
+    .alignment(16);
     let model = Model::from_snapshot(snapshot(
         vec![
             event(1, EventKind::Allocation, EventPayload::Allocation(allocation), &[10]),

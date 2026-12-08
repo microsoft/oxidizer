@@ -21,24 +21,28 @@ impl Analysis for RuntimeAnalysis {
         // A task can run on multiple workers. The runtime owns one copy of each task's samples.
         for task in model.runtime().runtimes().iter().flat_map(crate::runtime::Runtime::tasks) {
             match task.kind() {
-                // #[gamma::skip(match_guard.always_true, tag = "equivalent", reason = "A task with neither an initial queue wait nor a completed poll only creates an empty site entry; it records no sample and produces no finding.")]
-                TaskKind::Asynchronous if task.initial_queue_wait().is_some() || !task.polls().is_empty() => {
-                    let site = sites.entry(Site::of(task)).or_default();
-                    if let Some(wait) = task.initial_queue_wait() {
-                        site.initial_waits.observe(wait.duration, task);
+                TaskKind::Asynchronous => {
+                    if let Some(queue_time) = task.queue_time() {
+                        sites
+                            .entry(Site::of(task))
+                            .or_default()
+                            .queue_times
+                            .observe(queue_time.duration, task);
                     }
                     if !task.polls().is_empty() {
-                        site.observe(task, config);
+                        sites.entry(Site::of(task)).or_default().observe(task, config);
                     }
                 }
                 TaskKind::Blocking => {
                     if let Some(execution) = task.execution() {
                         let site = blocking_sites.entry(Site::of(task)).or_default();
-                        site.queue.observe(execution.queue_delay(), task);
+                        if let Some(queue_time) = execution.queue_time() {
+                            site.queue.observe(queue_time, task);
+                        }
                         site.max_execution = site.max_execution.max(execution.duration());
                     }
                 }
-                _ => {}
+                TaskKind::Unknown => {}
             }
         }
         let mut findings = Vec::new();
@@ -52,14 +56,14 @@ impl Analysis for RuntimeAnalysis {
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 enum Site<'a> {
-    Location(&'a str, u32, u32),
+    Location(&'a seismograph::Location),
     Task(u64, u64),
 }
 
 impl<'a> Site<'a> {
     fn of(task: &'a Task) -> Self {
-        match task.location() {
-            Some(site) => Self::Location(site.file(), site.line(), site.column()),
+        match task.call_site().location() {
+            Some(location) => Self::Location(location),
             None => Self::Task(task.key().runtime_id().get(), task.key().task_id().get()),
         }
     }
@@ -68,7 +72,7 @@ impl<'a> Site<'a> {
 impl std::fmt::Display for Site<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Location(file, line, column) => write!(f, "{file}:{line}:{column}"),
+            Self::Location(location) => std::fmt::Display::fmt(location, f),
             Self::Task(runtime, task) => write!(f, "runtime #{runtime} task #{task}"),
         }
     }
@@ -87,7 +91,7 @@ impl Samples {
         // #[gamma::skip(literal.int_increment, logical.or_remove_left, tag = "equivalent", reason = "For the first sample, a positive value exceeds the zero default and a zero value satisfies the equal-value missing-stack arm, so count == 0 is redundant.")]
         if self.count == 0 || value > self.maximum || (value == self.maximum && self.stack.is_none()) {
             self.maximum = value;
-            self.stack = task.spawn_stack();
+            self.stack = task.call_site().stack_id();
         }
         self.count += 1;
         self.total_ns += value.as_nanos();
@@ -121,7 +125,7 @@ struct AsyncSite {
     slow_polls: u64,
     slow: Samples,
     polls: Samples,
-    initial_waits: Samples,
+    queue_times: Samples,
     delays: Samples,
 }
 
@@ -135,7 +139,7 @@ impl AsyncSite {
             self.polls.observe(duration, task);
             maximum = maximum.max(duration);
             slow += u64::from(signed(duration) > config.slow_task_poll);
-            if let Some(delay) = poll.scheduling_delay() {
+            if let Some(delay) = poll.poll_delay() {
                 self.delays.observe(delay, task);
             }
         }
@@ -173,31 +177,31 @@ impl AsyncSite {
             });
         }
         let longest_delay =
-            if (self.initial_waits.maximum, self.initial_waits.stack.is_some()) > (self.delays.maximum, self.delays.stack.is_some()) {
-                &self.initial_waits
+            if (self.queue_times.maximum, self.queue_times.stack.is_some()) > (self.delays.maximum, self.delays.stack.is_some()) {
+                &self.queue_times
             } else {
                 &self.delays
             };
         // #[gamma::skip(collection.reverse_array, tag = "equivalent", reason = "Analyzer::analyze later sorts findings by severity and kind, so reversing these two independent finding candidates cannot change the report.")]
         for (samples, count, scheduling) in [
             (&self.polls, self.polls.count, false),
-            (longest_delay, self.initial_waits.count + self.delays.count, true),
+            (longest_delay, self.queue_times.count + self.delays.count, true),
         ] {
             if count == 0 || !config.is_long_async_poll(signed(samples.maximum), count) {
                 continue;
             }
             let (kind, title, evidence, explanation, advice) = if scheduling {
                 (
-                    FindingKind::LongSchedulingDelay,
+                    FindingKind::LongPollDelay,
                     "Ready tasks waited for an async worker",
-                    [(&self.initial_waits, "initial queue waits"), (&self.delays, "ready-to-poll delays")]
+                    [(&self.queue_times, "queue times"), (&self.delays, "ready-to-poll delays")]
                         .into_iter()
                         .filter(|(timing, _)| timing.count != 0)
                         .map(|(timing, metric)| timing.evidence(metric))
                         .collect::<Vec<_>>()
                         .join(" "),
                     "This is time waiting to run, not time executing. Other tasks can hold workers in long polls, or the workload can exceed available worker capacity.",
-                    "Check other tasks for long polls. If workers stay busy and CPU is available, test more async workers. If CPU is saturated, add CPU capacity or scale out. Compare scheduling delay at the same load.",
+                    "Check other tasks for long polls. If workers stay busy and CPU is available, test more async workers. If CPU is saturated, add CPU capacity or scale out. Compare poll delay at the same load.",
                 )
             } else {
                 (
@@ -243,10 +247,10 @@ impl BlockingSite {
         Some(Finding {
             severity: if high { Severity::High } else { Severity::Medium },
             kind: FindingKind::BlockingQueue,
-            title: "Blocking pool queue delay".into(),
+            title: "Blocking pool queue time".into(),
             location: site.to_string(),
             evidence: format!(
-                "{} runs. Queue wait: {} mean, {} longest. Execution: {} longest.",
+                "{} runs. Queue time: {} mean, {} longest. Execution: {} longest.",
                 format_count(queue.count),
                 queue.mean(),
                 display(queue.maximum),
@@ -254,9 +258,9 @@ impl BlockingSite {
             ),
             explanation: "Blocking work waited for a worker before it started. If the wait persists at normal load, the blocking pool may be too small.".into(),
             next_step: if config.is_long_blocking_execution(signed(self.max_execution)) {
-                "Test more blocking workers at the same load and compare queue wait and request latency. Time the long blocking calls separately: more workers can reduce waiting, not the time each call takes."
+                "Test more blocking workers at the same load and compare queue time and request latency. Time the long blocking calls separately: more workers can reduce waiting, not the time each call takes."
             } else {
-                "Test more blocking workers at the same load. Keep the higher limit if queue wait and request latency fall without overloading the downstream service."
+                "Test more blocking workers at the same load. Keep the higher limit if queue time and request latency fall without overloading the downstream service."
             }
             .into(),
             score: nanos(queue.maximum),

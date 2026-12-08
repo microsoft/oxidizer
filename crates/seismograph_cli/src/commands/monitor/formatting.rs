@@ -5,8 +5,44 @@
 
 use jiff::fmt::friendly::{FractionalUnit, Spacing, SpanPrinter};
 use jiff::{SignedDuration, SignedDurationRound, Unit};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 use seismograph_model::Label;
 use seismograph_model::operations::{Family, Operation};
+
+pub(super) const LOCATION_UNAVAILABLE: &str = "not captured";
+
+pub(super) fn format_location(location: Option<&(impl std::fmt::Display + ?Sized)>) -> String {
+    location.map_or_else(|| LOCATION_UNAVAILABLE.to_owned(), ToString::to_string)
+}
+
+pub(super) fn format_location_tail(location: &str, limit: usize) -> String {
+    if limit == 0 {
+        return String::new();
+    }
+    if Line::from(location).width() <= limit {
+        return location.to_owned();
+    }
+    let ellipsis = "…";
+    let budget = limit.saturating_sub(Line::from(ellipsis).width());
+    let span = Span::raw(location);
+    let graphemes: Vec<&str> = span.styled_graphemes(Style::default()).map(|grapheme| grapheme.symbol).collect();
+    let mut used = 0;
+    let mut start = graphemes.len();
+    for (index, symbol) in graphemes.iter().enumerate().rev() {
+        let width = Line::from(*symbol).width();
+        if used + width > budget {
+            break;
+        }
+        used += width;
+        start = index;
+    }
+    let mut result = String::from(ellipsis);
+    for symbol in &graphemes[start..] {
+        result.push_str(symbol);
+    }
+    result
+}
 
 pub(super) fn operation_label(operation: Operation) -> &'static str {
     operation
@@ -120,23 +156,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn histogram_labels_increase_precision_to_avoid_collisions() {
+    fn histogram_labels_increase_precision_and_preserve_units() {
         let labels = format_histogram_durations(&[120_000, 670_000, 1_100_000, 1_600_000, 2_000_000]);
 
         assert!(labels.windows(2).all(|pair| pair[0] != pair[1]));
         assert_eq!(&labels[2..], ["1.1ms", "1.6ms", "2.0ms"]);
-    }
-
-    #[test]
-    fn histogram_labels_keep_units_at_nanosecond_precision() {
         let labels = format_histogram_durations(&[1_000_000, 1_000_001]);
 
         assert!(labels.windows(2).all(|pair| pair[0] != pair[1]));
         assert!(labels.iter().all(|label| label.ends_with("ms")));
-    }
 
-    #[test]
-    fn histogram_labels_keep_close_second_values_readable() {
         assert_eq!(
             format_histogram_durations(&[
                 1_250_560_000,
@@ -163,5 +192,29 @@ mod tests {
             assert!(!family_label(operation.family()).is_empty());
             assert!(!identity_note(operation.family()).is_empty());
         }
+    }
+
+    #[test]
+    fn location_tail_preserves_filename_line_and_column() {
+        let path = "crates/my_service/src/handlers/orders/checkout.rs:142:9";
+        assert_eq!(format_location_tail(path, 0), "");
+        assert_eq!(format_location_tail(path, 1), "…");
+        assert_eq!(format_location_tail(path, 20), "…s/checkout.rs:142:9");
+        assert_eq!(format_location_tail(path, 55), path);
+        assert_eq!(format_location_tail("src/lib.rs:4:1", 20), "src/lib.rs:4:1");
+
+        let wide = "src/处理.rs:42:9";
+        let truncated_10 = format_location_tail(wide, 10);
+        assert_eq!(truncated_10, "….rs:42:9");
+        assert!(Line::from(truncated_10.as_str()).width() <= 10);
+
+        let truncated_11 = format_location_tail(wide, 11);
+        assert_eq!(truncated_11, "…理.rs:42:9");
+        assert_eq!(Line::from(truncated_11.as_str()).width(), 11);
+
+        let combining = "crates/demo/src/cafe\u{0301}.rs:4:1";
+        let truncated_combining = format_location_tail(combining, 14);
+        assert_eq!(truncated_combining, "…c/cafe\u{0301}.rs:4:1");
+        assert_eq!(Line::from(truncated_combining.as_str()).width(), 14);
     }
 }

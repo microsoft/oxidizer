@@ -158,7 +158,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(
-    not(feature = "std"),
+    not(any(test, feature = "std")),
     expect(rustdoc::broken_intra_doc_links, reason = "documentation links to the std-only ThreadedLexicon")
 )]
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/internity/logo.png")]
@@ -167,7 +167,7 @@
 
 extern crate alloc;
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 extern crate std;
 
 #[forbid(unsafe_code)]
@@ -181,16 +181,16 @@ mod sym;
 #[forbid(unsafe_code)]
 mod symbol_map;
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 #[forbid(unsafe_code)]
 mod shard;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 #[forbid(unsafe_code)]
 mod shard_write;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 #[forbid(unsafe_code)]
 mod threaded_lexicon;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 #[forbid(unsafe_code)]
 mod threaded_reader;
 
@@ -198,7 +198,7 @@ mod threaded_reader;
 // unsafe code.
 #[forbid(unsafe_code)]
 mod local_reader;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 #[forbid(unsafe_code)]
 mod shard_reader;
 
@@ -207,15 +207,15 @@ mod shard_reader;
 mod stable_fx;
 mod storage;
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 #[forbid(unsafe_code)]
 mod serde_impls;
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 #[forbid(unsafe_code)]
 pub mod de;
 
-#[cfg(feature = "serde")]
+#[cfg(any(test, feature = "serde"))]
 #[forbid(unsafe_code)]
 pub mod se;
 
@@ -225,9 +225,9 @@ pub use local_reader::LocalReader;
 pub use reader::Reader;
 pub use sym::Sym;
 pub use symbol_map::{SymBuildHasher, SymHasher};
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 pub use symbol_map::{SymMap, SymSet};
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 pub use threaded_lexicon::ThreadedLexicon;
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std"))]
 pub use threaded_reader::ThreadedReader;

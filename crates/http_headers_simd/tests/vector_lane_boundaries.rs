@@ -5,6 +5,15 @@
 
 use http_headers_simd::{eq_ignore_ascii_case, find_either, find_interesting, is_field_value, is_token, is_token68};
 
+#[expect(
+    dead_code,
+    reason = "the shared probe module also contains the case-pair helper used by a sibling integration target"
+)]
+#[path = "../src/test_support.rs"]
+mod test_support;
+
+use self::test_support::{lane_bytes, lanes};
+
 #[test]
 fn long_base64_and_uri_inputs_exercise_architecture_dispatch_with_both_answers() {
     for length in [32, 33, 64, 65] {
@@ -34,10 +43,14 @@ fn range_windows_retain_a_single_member_starting_at_lane_zero() {
 }
 
 #[test]
-fn case_folding_covers_every_byte_in_vector_and_overlapping_tail_lanes() {
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive byte-by-tail case-folding mutation sweep; http_headers_simd unit tests cover vector and tail lanes under Miri"
+)]
+fn case_folding_matches_oracle_at_vector_and_overlapping_tail_lanes() {
     for length in [16, 23, 24, 25, 31, 32, 33, 39, 40, 41, 47, 48, 49, 63, 64, 65] {
         for lane in [0, length / 2, length - 1] {
-            for byte in 0..=u8::MAX {
+            for byte in lane_bytes(length, lane) {
                 let mut left = vec![b'a'; length];
                 let mut right = vec![b'A'; length];
                 left[lane] = byte;
@@ -60,6 +73,10 @@ fn case_folding_covers_every_byte_in_vector_and_overlapping_tail_lanes() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive 0..=80 tail-length mutation sweep; http_headers_simd unit tests cover vector and tail boundaries under Miri"
+)]
 fn all_tail_lengths_preserve_the_first_match_and_invalid_byte() {
     for length in 0..=80 {
         let input = vec![b'a'; length];
@@ -68,7 +85,7 @@ fn all_tail_lengths_preserve_the_first_match_and_invalid_byte() {
         assert!(is_field_value(&input));
         assert_eq!(find_interesting(&input), None);
         assert_eq!(find_either(&input, b'?', b'!'), None);
-        for lane in 0..length {
+        for lane in lanes(length) {
             let mut input = input.clone();
             input[lane] = b'\n';
             assert!(!is_token(&input));
@@ -88,6 +105,10 @@ fn all_tail_lengths_preserve_the_first_match_and_invalid_byte() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive 0..=80 padding-position mutation sweep; http_headers_simd unit tests cover token68 padding boundaries under Miri"
+)]
 fn token68_padding_must_follow_data_and_remain_a_suffix_across_vectors() {
     for length in 0..=80 {
         for data_length in 0..=length {
@@ -104,15 +125,19 @@ fn token68_padding_must_follow_data_and_remain_a_suffix_across_vectors() {
 
 #[cfg(feature = "benchmarking")]
 #[test]
-fn uri_backends_match_the_rfc_byte_grammar_at_every_vector_lane() {
+#[cfg_attr(
+    miri,
+    ignore = "exhaustive lane-by-byte URI backend mutation sweep; http_headers_simd unit tests cover x86 URI kernels under Miri"
+)]
+fn uri_backends_match_rfc_grammar_at_selected_vector_boundaries() {
     use http_headers_simd::benchmarking::{is_simple_uri_path_sse2, is_simple_uri_path_sse42, is_simple_uri_path_ssse3};
     use http_headers_simd::is_simple_uri_path;
 
     for length in [16, 17, 23, 24, 31, 32, 33, 47, 48, 49, 63, 64, 65, 79, 80] {
-        for lane in 1..length {
+        for lane in lanes(length).filter(|lane| *lane != 0) {
             let mut input = vec![b'a'; length];
             input[0] = b'/';
-            for byte in 0..=u8::MAX {
+            for byte in lane_bytes(length, lane) {
                 input[lane] = byte;
                 let allowed = byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?#".contains(&byte);
                 let expected = allowed && !(lane == 1 && byte == b'/');

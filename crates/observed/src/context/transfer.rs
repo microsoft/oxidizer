@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use crate::SinkId;
-use crate::enrichment::{ApplyState, Enrichment, EnrichmentTransfer};
+use crate::enrichment::{ApplyState, Enrichment, EnrichmentTransfer, Guard};
 
 /// Captured sink context (enrichment) for cross-thread transfer.
 ///
@@ -18,8 +18,8 @@ use crate::enrichment::{ApplyState, Enrichment, EnrichmentTransfer};
 /// for async code), or synchronously via [`Transfer::apply_current_thread`].
 ///
 /// This is the integration surface for spawners, `tower` layers and similar
-/// middleware; code that spawns through `observed_rt` or `oxidizer_rt` gets
-/// enrichment propagation without touching it.
+/// middleware. See the [runtime integration guidance](crate#transferring-enrichment-across-threads-and-tasks)
+/// before transferring context by hand.
 ///
 /// An integration that wants to contribute entries of its own should add them
 /// here, with [`with_enrichment`](Self::with_enrichment) or
@@ -107,8 +107,8 @@ impl Transfer {
     /// so a guard dropped on another thread would wipe that thread's live
     /// enrichment and strand the entries it applied on the origin thread.
     #[must_use = "the enrichment is removed as soon as the returned guard is dropped"]
-    pub fn apply_current_thread(&self) -> impl Sized + use<> {
-        ThreadBoundGuard::new(self.enrichment.apply_owned())
+    pub fn apply_current_thread(&self) -> TransferGuard {
+        TransferGuard::new(self.enrichment.apply_owned())
     }
 
     pub(crate) fn apply_state(&self) -> ApplyState {
@@ -117,6 +117,30 @@ impl Transfer {
 
     pub(crate) fn apply_current_thread_borrowed<'a>(&'a self, state: &'a mut ApplyState) -> impl Sized + 'a {
         ThreadBoundGuard::new(self.enrichment.apply(state))
+    }
+}
+
+/// Dropping this guard restores the thread's previous enrichment.
+///
+/// The guard belongs to the thread that created it. It cannot move to another
+/// thread.
+#[must_use = "dropping this guard restores the thread's previous enrichment"]
+pub struct TransferGuard {
+    _inner: ThreadBoundGuard<Guard>,
+}
+
+impl std::fmt::Debug for TransferGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Omit the held guard so enrichment values do not enter debug output.
+        f.debug_struct(type_name::<Self>()).finish_non_exhaustive()
+    }
+}
+
+impl TransferGuard {
+    fn new(guard: Guard) -> Self {
+        Self {
+            _inner: ThreadBoundGuard::new(guard),
+        }
     }
 }
 

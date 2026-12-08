@@ -9,6 +9,7 @@ use events_once::PooledReceiver;
 use thread_aware::{Thread, ThreadAware};
 
 use super::JoinError;
+use super::channel::Located;
 use crate::runtime::Shutdown;
 use crate::runtime::worker::asynchronous::LocalWorker as AsyncLocalWorker;
 use crate::runtime::worker::blocking::{LocalWorker as BlockingLocalWorker, PoolIdentity};
@@ -31,36 +32,41 @@ mod cancellation_tests {
         let mut context = task::Context::from_waker(task::Waker::noop());
         assert!(matches!(Pin::new(rx).poll(&mut context), Poll::Ready(Ok(Err(_)))));
     }
+
+    #[test]
+    fn a_channel_that_closes_without_a_result_reports_the_runtime_state() {
+        let events = events_once::EventLake::new();
+        let relocating_events = events_once::EventLake::new();
+        for stopped in [false, true] {
+            let shutdown = Shutdown::default();
+            let (tx, rx) = events.rent();
+            let handle = JoinHandle::<()>::new(rx, shutdown.clone());
+            let (relocating_tx, relocating_rx) = relocating_events.rent();
+            let relocating = JoinHandle::<()>::relocating(relocating_rx, shutdown.clone());
+            if stopped {
+                shutdown.begin(ShutdownCause::default());
+            }
+
+            drop((tx, relocating_tx));
+
+            for error in [handle.join().unwrap_err(), relocating.join().unwrap_err()] {
+                assert_eq!((error.is_shutdown(), error.is_cancelled()), (stopped, !stopped));
+            }
+        }
+    }
 }
 
-/// A future that returns an async or blocking task's result.
+/// A future that resolves to the result of a spawned task.
 ///
-/// Await this value inside async code. Successful completion produces `Ok(result)`.
-/// A task panic or shutdown cancellation returns [`JoinError`] instead of causing
-/// a panic in the task that awaits it.
-///
-/// Dropping this value does not cancel its task or rethrow a task panic.
-/// The runtime must remain running for pending async tasks to complete.
-/// If the task returns its own `Result<T, E>`, awaiting it produces
-/// `Result<Result<T, E>, JoinError>`.
-///
-/// Relocation updates a value's state for a selected worker.
-/// [`Scheduler::spawn_anywhere`](crate::task::Scheduler::spawn_anywhere) and
-/// [`Scheduler::spawn_at`](crate::task::Scheduler::spawn_at) relocate a result
-/// to the Arty async worker that awaits it before returning it.
-/// Awaiting outside an Arty async worker does not relocate the result.
-/// Other methods that start tasks do not relocate results.
-///
-/// The result type must implement `Send + 'static` because another task receives it.
+/// Dropping a `JoinHandle` does not cancel its task. When a [`Scheduler`](crate::task::Scheduler)
+/// spawns a task with [`spawn_anywhere`](crate::task::Scheduler::spawn_anywhere) or
+/// [`spawn_at`](crate::task::Scheduler::spawn_at), Arty relocates the result to the worker that
+/// awaits it.
 ///
 /// # Panics
 ///
-/// Polling asks a future to make progress.
-/// Panics if polled again after it returns its result.
-/// A `JoinHandle` for a blocking task also panics if polled directly from a
-/// function running in the same blocking pool.
-/// Relocating the result also panics if its `ThreadAware` implementation panics.
-/// The trait requires implementations not to panic.
+/// Panics if polled after completion, or if a blocking task polls another task from the same
+/// blocking pool when the runtime uses [`ThreadPool`](crate::runtime::ThreadPool) directly.
 ///
 /// # Examples
 ///
@@ -82,17 +88,6 @@ where
     #[debug(ignore)]
     state: State<R>,
     blocking_pool: Option<PoolIdentity>,
-    #[debug(ignore)]
-    relocation: Option<ResultRelocation<R>>,
-}
-
-/// Optional metadata for relocating a successful result.
-///
-/// `source` is the worker that executed the task. The function pointer keeps
-/// the [`ThreadAware`] bound on registration instead of every `JoinHandle`.
-struct ResultRelocation<R> {
-    source: Thread,
-    relocate: fn(&mut R, Option<&Thread>, &Thread),
 }
 
 enum State<R>
@@ -102,6 +97,15 @@ where
     Pending {
         rx: PooledReceiver<Result<R, JoinError>>,
         shutdown: Shutdown,
+    },
+    /// The result carries the worker that produced it, and relocates from there.
+    ///
+    /// The function pointer keeps the [`ThreadAware`] bound on registration
+    /// instead of every `JoinHandle`.
+    PendingRelocating {
+        rx: PooledReceiver<Result<Located<R>, JoinError>>,
+        shutdown: Shutdown,
+        relocate: fn(&mut R, Option<&Thread>, &Thread),
     },
     Error(Option<ImmediateError>),
     Completed,
@@ -129,7 +133,21 @@ where
         Self {
             state: State::Pending { rx, shutdown },
             blocking_pool: None,
-            relocation: None,
+        }
+    }
+
+    /// Creates a handle that relocates a successful result from the worker that produced it.
+    pub(super) fn relocating(rx: PooledReceiver<Result<Located<R>, JoinError>>, shutdown: Shutdown) -> Self
+    where
+        R: ThreadAware,
+    {
+        Self {
+            state: State::PendingRelocating {
+                rx,
+                shutdown,
+                relocate: R::relocate,
+            },
+            blocking_pool: None,
         }
     }
 
@@ -137,7 +155,6 @@ where
         Self {
             state: State::Error(Some(ImmediateError::Shutdown(cause))),
             blocking_pool: None,
-            relocation: None,
         }
     }
 
@@ -149,7 +166,6 @@ where
         Self {
             state: State::Error(Some(ImmediateError::InvalidDestination)),
             blocking_pool: None,
-            relocation: None,
         }
     }
 
@@ -158,21 +174,20 @@ where
         self
     }
 
-    /// Opts a successful result into relocation from its execution worker when received.
-    pub(crate) fn relocate_result_from(mut self, source: Thread) -> Self
-    where
-        R: ThreadAware,
-    {
-        self.relocation = Some(ResultRelocation {
-            source,
-            relocate: R::relocate,
-        });
-        self
-    }
-
     #[cfg(test)]
     pub(crate) fn join(self) -> Result<R, JoinError> {
         futures::executor::block_on(self)
+    }
+}
+
+/// The error of a channel that closed without a result.
+///
+/// A sender that drops without a result publishes its own error. The channel
+/// closes without a value only if that publication fails.
+fn disconnected(shutdown: &Shutdown) -> JoinError {
+    match shutdown.state() {
+        crate::runtime::ShutdownState::Started => JoinError::shutdown(shutdown.error()),
+        crate::runtime::ShutdownState::Running => JoinError::cancelled(),
     }
 }
 
@@ -194,10 +209,20 @@ where
         // #[gamma::skip(call_result.default, reason = "The assertion returns unit; default_after still executes the assertion.")]
         assert_not_current_blocking_pool(this.blocking_pool.as_ref());
 
-        let mut result = match &mut this.state {
+        let result = match &mut this.state {
             State::Pending { rx, shutdown } => Pin::new(rx)
                 .poll(cx)
-                .map(|result| result.unwrap_or_else(|_| Err(JoinError::shutdown(shutdown.error())))),
+                .map(|result| result.unwrap_or_else(|_| Err(disconnected(shutdown)))),
+            State::PendingRelocating { rx, shutdown, relocate } => Pin::new(rx).poll(cx).map(|result| {
+                result
+                    .unwrap_or_else(|_| Err(disconnected(shutdown)))
+                    .map(|Located { mut value, source }| {
+                        if let Some(destination) = AsyncLocalWorker::current_thread() {
+                            relocate(&mut value, Some(&source), &destination);
+                        }
+                        value
+                    })
+            }),
             State::Error(error) => Poll::Ready(Err(error
                 .take()
                 .expect("an immediate join error is returned exactly once")
@@ -205,12 +230,6 @@ where
             State::Completed => unreachable!("JoinHandle polled after completion"),
         };
 
-        if let Poll::Ready(Ok(value)) = &mut result
-            && let Some(relocation) = this.relocation.as_ref()
-            && let Some(destination) = AsyncLocalWorker::current_thread()
-        {
-            (relocation.relocate)(value, Some(&relocation.source), &destination);
-        }
         if result.is_ready() {
             this.state = State::Completed;
         }

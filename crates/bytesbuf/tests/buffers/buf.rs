@@ -82,9 +82,7 @@ fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
     use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
     use seismograph_io::{Buffer, IoOutcome, IoResourceKind, Operation, Resource};
 
-    let release = SnapshotOptions {
-        event_buffers: EventBufferDisposition::Release,
-    };
+    let release = SnapshotOptions::default().event_buffers(EventBufferDisposition::Release);
     let memory = TestMemory::with_block_size(nz!(4));
     let mut buffer = memory.reserve(8);
     buffer.put_slice(*b"abcdef");
@@ -107,11 +105,11 @@ fn seismograph_io_recording_is_gated_and_captures_buffer_state_delta() {
         (0, 0, 0, 0)
     );
 
-    seismograph::recorder(Configuration {
-        io: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Configuration::default()
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .io(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64)),
+    );
     let initial_state = buffer.recording_state();
     let operation = Operation::write_started(&resource, 2, || buffer.recording_state());
     buffer.put_slice(*b"gh");

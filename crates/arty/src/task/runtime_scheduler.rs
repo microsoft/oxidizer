@@ -56,16 +56,14 @@ impl<F: Future> Future for ScopedStorage<F> {
     }
 }
 
-/// Submits tasks across an Arty runtime's workers.
+/// Submits tasks to a runtime from synchronous code.
 ///
-/// Borrow this scheduler through
-/// [`Runtime::scheduler`](crate::runtime::Runtime::scheduler).
-/// You cannot clone it or keep it after the `Runtime` value is dropped.
-/// To keep child tasks on their parent's worker, use [`Context::scheduler`] instead.
+/// Obtain one from [`Runtime`](crate::runtime::Runtime). The thread pool chooses which worker runs
+/// each task. Inside a task, use [`Scheduler`](crate::task::Scheduler) (from [`Context`]) to stay
+/// on the same worker.
 ///
-/// The runtime chooses where new tasks start.
-/// Tasks do not necessarily start or finish in the order you submit them.
-/// Await required task results before stopping the runtime.
+/// To preserve the caller's source location in a spawn wrapper, see
+/// [Task source locations](crate::task#task-source-locations).
 #[derive(Debug)]
 pub struct RuntimeScheduler {
     pub(crate) dispatcher: DispatcherClient,
@@ -76,44 +74,24 @@ impl RuntimeScheduler {
         Self { dispatcher }
     }
 
-    /// Runs a task that borrows the caller's data and waits for it to finish.
+    /// Runs an async task on a worker and waits for it to finish.
     ///
-    /// A task factory is a function that creates a future.
-    /// The factory runs on a worker, not on the calling thread. Both the
-    /// factory and future are dropped before this method returns, even if
-    /// the task fails or is cancelled.
-    ///
-    /// The factory must implement `Send`. The future can borrow the caller's
-    /// data and does not need to implement `Send`. The result must implement
-    /// `Send + 'static`.
-    ///
-    /// Return owned data or modify borrowed data in place. Results cannot borrow
-    /// the caller's stack. Arty does not automatically update captured values
-    /// or results for a different worker.
-    /// The runtime can run more tasks until it is stopped or dropped.
+    /// The factory and future can borrow data from the caller and drop before this method returns.
+    /// Arty does not relocate captured values or the result.
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if the factory or future panics, or if shutdown
-    /// cancels or rejects the task.
-    /// Its underlying error is a [`JoinError`](crate::task::JoinError).
-    ///
-    /// Calling this from any Arty worker returns an error. This includes task
-    /// workers, blocking workers, and workers that belong to another runtime.
-    /// It also returns an error inside an active `futures` executor. The method
-    /// rejects these calls before it submits the task.
+    /// Returns an [`Error`] if you call it from an Arty worker or an active `futures` executor.
+    /// Also returns an [`Error`] if the task panics, or if runtime shutdown rejects or cancels it.
+    /// For task failures, the error source is a [`JoinError`](crate::task::JoinError).
     ///
     /// # Examples
     ///
     /// ```
-    /// use arty::runtime::Runtime;
-    ///
-    /// let runtime = Runtime::builder().build()?;
+    /// # let runtime = arty::runtime::Runtime::new()?;
     /// let mut message = String::from("Hello");
-    /// runtime
-    ///     .scheduler()
-    ///     .block_on(async |_| message.push_str(", Arty"))?;
-    /// assert_eq!(message, "Hello, Arty");
+    /// runtime.scheduler().block_on(async |_| message.push('!'))?;
+    /// assert_eq!(message, "Hello!");
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[track_caller]
@@ -123,7 +101,7 @@ impl RuntimeScheduler {
         F: Future<Output = R> + 'a,
         R: Send + 'static,
     {
-        if crate::runtime::worker::WorkerMarker::is_current() {
+        if crate::runtime::worker::WorkerMarker::is_current() || crate::runtime::thread::BlockingTask::is_running_here() {
             return Err(Error::block_on_from_worker());
         }
         // Validate the ambient executor before any caller-borrowing work is submitted.
@@ -144,54 +122,24 @@ impl RuntimeScheduler {
             TaskIdentity::from_location(Location::caller()),
             || crate::task::preparation::SpawnOptions::context(size_of::<F>(), None),
         );
-        let task = self.dispatcher.spawn(factory, options);
+        let task = self.dispatcher.place(factory, options);
         futures::executor::block_on(task).map_err(Error::new)
     }
 
-    /// Lets the runtime choose a worker for an async task and relocates its data.
+    /// Spawns an async task on a worker that the thread pool chooses, and relocates `data`.
     ///
-    /// Relocation updates a value's state for a selected worker.
-    /// Before starting the task, Arty relocates `data` to the chosen worker.
-    /// The source worker is unknown because this scheduler can be used from
-    /// outside the runtime. The function pointer receives [`Context`] and
-    /// the relocated data. Its future need not be [`Send`], but its result must
-    /// be `Send`. The result is not relocated and need not implement `ThreadAware`.
-    /// The data, future, and result must be `'static`.
-    ///
-    /// Use `()` for tasks without input data. For data that does not implement
-    /// `ThreadAware`, see [`Unaware`](thread_aware::Unaware) and its guidance
-    /// before wrapping it.
-    ///
-    /// During shutdown, Arty rejects tasks.
-    /// Factory and future panics are reported through the returned [`JoinHandle`].
+    /// Arty relocates `data` to the chosen worker with no source worker before calling
+    /// `future_factory`. Arty does not relocate the result.
     ///
     /// # Examples
     ///
     /// ```
-    /// use arty::runtime::Runtime;
-    ///
-    /// let runtime = Runtime::builder().build()?;
+    /// # let runtime = arty::runtime::Runtime::new()?;
     /// let task = runtime
     ///     .scheduler()
     ///     .spawn_anywhere(String::from("Arty"), |_, name| async move { name.len() });
     /// assert_eq!(futures::executor::block_on(task)?, 4);
-    /// runtime.stop()?;
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// Results can contain ordinary `Send` values without thread awareness:
-    ///
-    /// ```
-    /// use arty::runtime::Runtime;
-    ///
-    /// struct SendOnly(u32);
-    /// let runtime = Runtime::builder().build()?;
-    /// let task = runtime
-    ///     .scheduler()
-    ///     .spawn_anywhere((), |_, ()| async { SendOnly(42) });
-    /// let result = futures::executor::block_on(task)?;
-    /// assert_eq!(result.0, 42);
-    /// runtime.stop()?;
+    /// # runtime.stop()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[track_caller]
@@ -206,7 +154,7 @@ impl RuntimeScheduler {
             TaskIdentity::from_location(Location::caller()),
             || crate::task::preparation::SpawnOptions::context(size_of::<F>(), LocalWorker::current_task()),
         );
-        self.dispatcher.spawn(
+        self.dispatcher.place(
             move |cx| {
                 let mut data = data;
                 data.relocate(None, cx.thread());
@@ -216,28 +164,15 @@ impl RuntimeScheduler {
         )
     }
 
-    /// Runs a function on a thread from a blocking pool.
+    /// Runs a blocking function on the runtime's blocking pool.
     ///
-    /// Uses a pool chosen by the runtime for synchronous I/O or other calls
-    /// that can stop an async worker from running other tasks.
-    /// A panic in this function returns an error through [`JoinHandle`].
-    /// It does not invoke the configured [`TaskPanic`](crate::runtime::hook::TaskPanic)
-    /// hook or stop the runtime.
-    /// The function and its result must implement `Send + 'static`.
-    ///
-    /// Shutdown rejects new blocking functions and cancels queued ones before they start.
-    /// Functions that already run can finish.
-    ///
-    /// Do not synchronously poll a [`JoinHandle`] for another task submitted to the same pool.
-    /// Direct attempts panic. [`block_on`](Self::block_on) also rejects calls
-    /// from blocking functions before starting any task.
+    /// A panic in `body` returns through the [`JoinHandle`] without invoking
+    /// [`TaskPanic`](crate::runtime::hook::TaskPanic) or stopping the runtime.
     ///
     /// # Examples
     ///
     /// ```
-    /// use arty::runtime::Runtime;
-    ///
-    /// let runtime = Runtime::builder().build()?;
+    /// # let runtime = arty::runtime::Runtime::new()?;
     /// let task = runtime.scheduler().spawn_blocking(|| 6 * 7);
     /// assert_eq!(futures::executor::block_on(task)?, 42);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -248,9 +183,8 @@ impl RuntimeScheduler {
         B: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        let worker = self.dispatcher.next_blocking_worker();
-        self.dispatcher
-            .spawn_blocking(&worker, body, TaskIdentity::from_location(Location::caller()))
+        let identity = TaskIdentity::from_location(Location::caller());
+        self.dispatcher.runtime_blocking_worker().spawn_blocking(body, identity)
     }
 }
 
@@ -439,7 +373,7 @@ mod tests {
     #[test]
     fn scoped_poll_panic_is_joined_after_borrowed_future_destruction() {
         let runtime = Runtime::builder()
-            .workers(crate::runtime::policy::WorkersPolicy::exactly(1))
+            .thread_pool(crate::runtime::ThreadPool::new().async_workers(1))
             .on(crate::runtime::hook::TaskPanic::ignore())
             .build()
             .unwrap();

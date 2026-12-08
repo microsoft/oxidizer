@@ -38,6 +38,7 @@ These are the primary crates built out of this repo:
 - [`cachet_tier`](./crates/cachet_tier/README.md) - Core cache tier trait and abstractions for building cache backends.
 - [`compressors`](./crates/compressors/README.md) - Streaming compression and decompression over bytesbuf byte sequences.
 - [`data_privacy`](./crates/data_privacy/README.md) - Mechanisms to classify, manipulate, and redact sensitive data.
+- [`enactor`](./crates/enactor/README.md) - Typed actors with prioritized lifecycle control for the Arty thread-per-core runtime.
 - [`fetch`](./crates/fetch/README.md) - "Universal, composable and resilient HTTP client."
 - [`fetch_azure`](./crates/fetch_azure/README.md) - Azure SDK HTTP transport backed by the fetch HTTP client.
 - [`fetch_hyper`](./crates/fetch_hyper/README.md) - Hyper-based HTTP transport utilities for fetch.
@@ -54,6 +55,7 @@ These are the primary crates built out of this repo:
 - [`layered`](./crates/layered/README.md) - A foundational service abstraction for building composable, middleware-driven systems.
 - [`metabench`](./crates/metabench/README.md) - Run Criterion, Gungraun, Linux perf, Intel VTune, and allocation benchmarks together and combine their reports.
 - [`multitude`](./crates/multitude/README.md) - Fast and flexible arena allocator.
+- [`observed_destination_file`](./crates/observed_destination_file/README.md) - File destination for Observed pipeline.
 - [`observed_destination_memory`](./crates/observed_destination_memory/README.md) - In-memory destination for Observed pipeline.
 - [`observed_destination_stdout`](./crates/observed_destination_stdout/README.md) - stdout destination for Observed pipeline.
 - [`ohno`](./crates/ohno/README.md) - High-quality Rust error handling.
