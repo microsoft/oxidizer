@@ -50,7 +50,6 @@ impl<B> RequestExt for Request<B> {
         if let Some(uris) = self.extensions().get::<RequestUris>() {
             return Ok(uris.routed().unwrap_or_else(|| uris.original()).clone());
         }
-        // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "TryFrom<http::Uri> for templated_uri::Uri only moves validated components and returns Ok on every branch")]
         Ok(self.uri().clone().try_into()?)
     }
 }
@@ -145,5 +144,30 @@ mod tests {
 
         let resolved = request.resolve_uri().unwrap();
         assert_eq!(resolved.to_string().declassify_into(), "https://example.com/api/users/123");
+    }
+
+    #[test]
+    fn resolve_uri_rejects_hand_built_request_with_userinfo() {
+        use ohno::Labeled;
+
+        let request = http::Request::get("https://alice:secret_token@example.com/api/users/123")
+            .body(HttpBodyBuilder::new_fake().empty())
+            .unwrap();
+
+        let err = request.resolve_uri().unwrap_err();
+        assert_eq!(err.label(), "uri_invalid");
+        assert!(!err.to_string().contains("secret_token"), "{err}");
+    }
+
+    #[test]
+    fn resolve_uri_rejects_hand_built_request_with_port_overflow() {
+        use ohno::Labeled;
+
+        let request = http::Request::get("https://example.com:65536/api/users/123")
+            .body(HttpBodyBuilder::new_fake().empty())
+            .unwrap();
+
+        let err = request.resolve_uri().unwrap_err();
+        assert_eq!(err.label(), "uri_invalid");
     }
 }

@@ -35,6 +35,8 @@ fn command_list_matches_enabled_features() {
     let help = String::from_utf8(result.stdout).unwrap();
     let listed = |name| help.lines().any(|line| line.split_whitespace().next() == Some(name));
     assert!(listed("hotspot"));
+    assert!(listed("capture"));
+    assert!(listed("list"));
     assert_eq!(listed("monitor"), cfg!(feature = "monitor"));
     assert_eq!(listed("view"), cfg!(feature = "monitor"));
 }

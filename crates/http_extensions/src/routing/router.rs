@@ -270,7 +270,6 @@ impl Router {
         // Clone the target so that an error leaves the request unchanged.
         let (original, built_request): (Uri, bool) = match request.extensions().get::<RequestUris>() {
             Some(uris) => (uris.original().clone(), true),
-            // #[gamma::skip(try.propagate_to_unwrap, tag = "equivalent", reason = "TryFrom<http::Uri> for templated_uri::Uri only moves validated components and returns Ok on every branch")]
             None => (request.uri().clone().try_into()?, false),
         };
         let resolved = self.resolve_uri(context.with_request(request), original.clone())?;
@@ -812,6 +811,35 @@ mod tests {
         let _ = router.resolve_request_uri(RouterContext::new(), &mut request).unwrap_err();
 
         assert_eq!(request.uri(), &original_uri);
+    }
+
+    #[test]
+    fn resolve_request_uri_rejects_hand_built_request_with_userinfo() {
+        let router = Router::fixed(BaseUri::from_static("https://api.example.com"));
+        let mut request = http::Request::get("https://alice:secret_token@existing.example.com/items")
+            .body(crate::HttpBodyBuilder::new_fake().empty())
+            .unwrap();
+        let original_uri = request.uri().clone();
+
+        let err = router.resolve_request_uri(RouterContext::new(), &mut request).unwrap_err();
+        assert_eq!(err.label(), "uri_invalid");
+        assert!(!err.to_string().contains("secret_token"), "{err}");
+        assert_eq!(request.uri(), &original_uri);
+        assert!(request.extensions().get::<RequestUris>().is_none());
+    }
+
+    #[test]
+    fn resolve_request_uri_rejects_hand_built_request_with_port_overflow() {
+        let router = Router::fixed(BaseUri::from_static("https://api.example.com"));
+        let mut request = http::Request::get("https://existing.example.com:65536/items")
+            .body(crate::HttpBodyBuilder::new_fake().empty())
+            .unwrap();
+        let original_uri = request.uri().clone();
+
+        let err = router.resolve_request_uri(RouterContext::new(), &mut request).unwrap_err();
+        assert_eq!(err.label(), "uri_invalid");
+        assert_eq!(request.uri(), &original_uri);
+        assert!(request.extensions().get::<RequestUris>().is_none());
     }
 
     #[test]

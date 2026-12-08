@@ -7,6 +7,7 @@ use std::fmt::{self, Formatter};
 
 use data_privacy::simple_redactor::{SimpleRedactor, SimpleRedactorMode};
 use data_privacy::{DataClass, RedactedDebug, RedactedDisplay, RedactedToString, Redactor, Sensitive};
+use ohno::Labeled;
 use templated_uri::{BasePath, BaseUri, EscapedString, Origin, PathAndQuery, PathAndQueryTemplate, Uri, UriError, templated};
 
 const SECRET: DataClass = DataClass::new("test", "secret");
@@ -202,6 +203,222 @@ fn invalid_base_and_origin_inputs() {
         assert!(input.parse::<BaseUri>().is_err(), "{input}");
     }
     "not a uri".parse::<Uri>().unwrap_err();
+}
+
+#[test]
+fn authority_rejects_userinfo_without_echoing_credentials() {
+    let inputs = [
+        "https://alice:secret_token@sts.example.test/",
+        "https://alice@sts.example.test/",
+        "https://@sts.example.test/",
+        "https://alice:secret_token@[::1]:8443/",
+        "ftp://alice:secret_token@sts.example.test:21/",
+    ];
+
+    for input in inputs {
+        let origin_err = input.parse::<Origin>().unwrap_err();
+        assert_eq!(origin_err.label(), "uri_invalid", "{input}");
+        assert!(!origin_err.to_string().contains("secret_token"), "{origin_err}");
+        assert!(!origin_err.to_string().contains("alice"), "{origin_err}");
+
+        let base_err = input.parse::<BaseUri>().unwrap_err();
+        assert_eq!(base_err.label(), "uri_invalid", "{input}");
+        assert!(!base_err.to_string().contains("secret_token"), "{base_err}");
+        assert!(!base_err.to_string().contains("alice"), "{base_err}");
+
+        let http_uri: http::Uri = input.parse().unwrap();
+        let from_http_err = BaseUri::try_from(&http_uri).unwrap_err();
+        assert_eq!(from_http_err.label(), "uri_invalid", "{input}");
+        assert!(!from_http_err.to_string().contains("secret_token"), "{from_http_err}");
+
+        let uri_err = input.parse::<Uri>().unwrap_err();
+        assert_eq!(uri_err.label(), "uri_invalid", "{input}");
+        assert!(!uri_err.to_string().contains("secret_token"), "{uri_err}");
+
+        let json = serde_json::to_string(input).unwrap();
+        assert!(
+            !serde_json::from_str::<Origin>(&json)
+                .unwrap_err()
+                .to_string()
+                .contains("secret_token")
+        );
+        assert!(
+            !serde_json::from_str::<BaseUri>(&json)
+                .unwrap_err()
+                .to_string()
+                .contains("secret_token")
+        );
+        assert!(!serde_json::from_str::<Uri>(&json).unwrap_err().to_string().contains("secret_token"));
+    }
+
+    let raw_err = BaseUri::try_from_raw_parts("https", "alice:secret_token@sts.example.test", 443, "/").unwrap_err();
+    assert_eq!(raw_err.label(), "uri_invalid");
+    assert!(!raw_err.to_string().contains("secret_token"));
+    assert!(!raw_err.to_string().contains("alice"));
+}
+
+#[expect(clippy::unwrap_used, reason = "test helper")]
+fn assert_authority_rejected(inputs: &[&str]) {
+    for input in inputs {
+        let origin_err = input.parse::<Origin>().unwrap_err();
+        assert_eq!(origin_err.label(), "uri_invalid", "Origin accepted {input}");
+
+        let base_err = input.parse::<BaseUri>().unwrap_err();
+        assert_eq!(base_err.label(), "uri_invalid", "BaseUri accepted {input}");
+
+        let http_uri: http::Uri = input.parse().unwrap();
+        let from_http_err = BaseUri::try_from(&http_uri).unwrap_err();
+        assert_eq!(from_http_err.label(), "uri_invalid", "BaseUri::try_from accepted {input}");
+
+        let uri_err = input.parse::<Uri>().unwrap_err();
+        assert_eq!(uri_err.label(), "uri_invalid", "Uri accepted {input}");
+    }
+}
+
+#[test]
+fn authority_rejects_port_overflow() {
+    assert_authority_rejected(&[
+        "https://sts.example.test:65536/",
+        "http://sts.example.test:65536/",
+        "https://sts.example.test:99999999999999999999/",
+        "https://[::1]:65536/",
+    ]);
+}
+
+#[test]
+fn authority_rejects_non_digit_ports() {
+    assert_authority_rejected(&[
+        "https://sts.example.test:abc/",
+        "https://sts.example.test:80a/",
+        "https://sts.example.test:-1/",
+        "https://sts.example.test:+443/",
+    ]);
+}
+
+#[test]
+fn authority_rejects_malformed_hosts() {
+    assert_authority_rejected(&[
+        "https://:8080/",
+        "https://:/",
+        "https://[]/",
+        "https://[]:8080/",
+        "https://foo[bar]/",
+        "https://foo[::1]/",
+        "https://[::1]junk/",
+    ]);
+
+    for bad_host in ["", "[]", "foo[bar]", "[::1]junk"] {
+        let err = BaseUri::try_from_raw_parts("https", bad_host, 443, "/").unwrap_err();
+        assert_eq!(err.label(), "uri_invalid", "try_from_raw_parts accepted host {bad_host}");
+    }
+}
+
+#[test]
+fn empty_port_is_removed() {
+    let base: BaseUri = "https://sts.example.test:/".parse().unwrap();
+    assert_eq!(base, BaseUri::from_static("https://sts.example.test/"));
+    assert_eq!(base.authority().as_str(), "sts.example.test");
+    assert_eq!(base.port(), None);
+    assert_eq!(base.effective_port(), Some(443));
+    assert_eq!(base.try_effective_port().unwrap(), 443);
+    assert_eq!(base.to_string(), "https://sts.example.test/");
+
+    let http_base: BaseUri = "http://sts.example.test:/".parse().unwrap();
+    assert_eq!(http_base.authority().as_str(), "sts.example.test");
+    assert_eq!(http_base.try_effective_port().unwrap(), 80);
+
+    let ipv6_origin: Origin = "https://[::1]:".parse().unwrap();
+    assert_eq!(ipv6_origin, Origin::from_static("https://[::1]"));
+    assert_eq!(ipv6_origin.authority().as_str(), "[::1]");
+    assert_eq!(ipv6_origin.port(), None);
+    assert_eq!(ipv6_origin.try_effective_port().unwrap(), 443);
+
+    let ipv6_zone: Origin = "https://[fe80::1%25eth0]:".parse().unwrap();
+    assert_eq!(ipv6_zone.authority().as_str(), "[fe80::1%25eth0]");
+    assert_eq!(ipv6_zone.port(), None);
+
+    let uri: Uri = "https://sts.example.test:/v1/items".parse().unwrap();
+    assert_eq!(uri.to_string().declassify_ref(), "https://sts.example.test/v1/items");
+}
+
+#[test]
+fn valid_ports_are_preserved() {
+    let port_zero: BaseUri = "https://sts.example.test:0/".parse().unwrap();
+    assert_eq!(port_zero.port(), Some(0));
+    assert_eq!(port_zero.try_effective_port().unwrap(), 0);
+
+    let port_max: BaseUri = "https://sts.example.test:65535/".parse().unwrap();
+    assert_eq!(port_max.port(), Some(65535));
+    assert_eq!(port_max.try_effective_port().unwrap(), 65535);
+
+    let ipv6_max: BaseUri = "https://[::1]:65535/".parse().unwrap();
+    assert_eq!(ipv6_max.port(), Some(65535));
+    assert_eq!(ipv6_max.try_effective_port().unwrap(), 65535);
+}
+
+#[test]
+fn uri_rejects_scheme_less_authority() {
+    for input in [
+        "sts.example.test:65536",
+        "alice:secret_token@sts.example.test",
+        "api.example.com",
+        "https:other.example.test",
+    ] {
+        let http_uri: http::Uri = input.parse().unwrap();
+        let err = Uri::try_from(http_uri).unwrap_err();
+        assert_eq!(err.label(), "uri_invalid", "Uri::try_from accepted {input}");
+        assert!(!err.to_string().contains("secret_token"), "{err}");
+
+        let parse_err = input.parse::<Uri>().unwrap_err();
+        assert_eq!(parse_err.label(), "uri_invalid", "Uri::from_str accepted {input}");
+        assert!(!parse_err.to_string().contains("secret_token"), "{parse_err}");
+    }
+}
+
+#[test]
+fn invalid_schemes_are_rejected() {
+    for input in ["1http://sts.example.test/", "a~b://sts.example.test/"] {
+        assert_eq!(
+            input.parse::<Origin>().unwrap_err().label(),
+            "uri_invalid",
+            "Origin accepted {input}"
+        );
+        assert_eq!(
+            input.parse::<BaseUri>().unwrap_err().label(),
+            "uri_invalid",
+            "BaseUri accepted {input}"
+        );
+        assert_eq!(input.parse::<Uri>().unwrap_err().label(), "uri_invalid", "Uri accepted {input}");
+    }
+
+    assert_eq!(
+        BaseUri::try_from_raw_parts("", "sts.example.test", 443, "/").unwrap_err().label(),
+        "uri_invalid"
+    );
+}
+
+#[test]
+#[should_panic(expected = "static str is not a valid base URI")]
+fn base_uri_from_static_panics_on_userinfo() {
+    let _ = BaseUri::from_static("https://user:pass@sts.example.test/");
+}
+
+#[test]
+#[should_panic(expected = "static str is not a valid base URI")]
+fn base_uri_from_static_panics_on_port_overflow() {
+    let _ = BaseUri::from_static("https://sts.example.test:65536/");
+}
+
+#[test]
+#[should_panic(expected = "invalid origin passed to Origin::from_static")]
+fn origin_from_static_panics_on_userinfo() {
+    let _ = Origin::from_static("https://user:pass@sts.example.test");
+}
+
+#[test]
+#[should_panic(expected = "invalid origin passed to Origin::from_static")]
+fn origin_from_static_panics_on_port_overflow() {
+    let _ = Origin::from_static("https://sts.example.test:65536");
 }
 
 #[test]
