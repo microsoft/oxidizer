@@ -460,11 +460,13 @@ fn encode_snapshot(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
     // Level 1 favors snapshot latency while still removing repeated Postcard
     // patterns. Zlib supplies its own stream checksum.
     // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "non-contractual", reason = "Adjacent compression levels preserve the snapshot format; their latency and size tradeoff requires benchmarks, not a behavior assertion.")]
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Both compression backends write to owned vectors and have no deterministic failure path other than allocator exhaustion.")]
     let compressed = compress_body(&body)?;
     // #[gamma::skip(try.propagate_to_unwrap, expr.decrement, expr.increment, reason = "validate_expansion has direct boundary tests; producing a zlib stream at exactly the private ratio boundary would restate compressor-specific output.")]
     validate_expansion(body.len(), compressed.len(), MAX_DECOMPRESSION_RATIO)?;
     // Prefix the compressed body with the private container envelope.
     // #[gamma::skip(try.propagate_to_unwrap, reason = "A Vec length cannot approach usize::MAX closely enough for adding the fixed header to overflow.")]
+    // #[gamma::skip(expr.decrement, expr.increment, tag = "non-contractual", reason = "This length only reserves capacity; Vec growth preserves the encoded bytes when the hint differs by one.")]
     let total_len = HEADER_LEN.checked_add(compressed.len()).ok_or_else(Error::allocation_failed)?;
     let mut bytes = Vec::new();
     // #[gamma::skip(try.propagate_to_unwrap, reason = "A reserve failure requires process-wide allocator exhaustion and cannot be tested deterministically.")]
