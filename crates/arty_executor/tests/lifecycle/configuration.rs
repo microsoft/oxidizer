@@ -103,30 +103,31 @@ fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
     let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
     let first = Rc::new(Cell::new(true));
     let first_poll = Rc::clone(&first);
-    executor
-        .tasks()
-        .task(
-            identity,
-            poll_fn(move |cx| {
-                if first_poll.replace(false) {
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
-                } else {
-                    Poll::Ready(())
-                }
-            }),
-        )
-        .register(DiscardCompletion);
+    let future = poll_fn(move |cx| {
+        if first_poll.replace(false) {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    });
+    let expected_future_size = std::mem::size_of_val(&future) as u64;
+    executor.tasks().task(identity, future).register(DiscardCompletion);
     seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
 
     let _ = executor.execute_cycle();
     let _ = executor.execute_cycle();
 
-    let kinds = seismograph::recorder::current_thread_events()
+    let events = seismograph::recorder::current_thread_events()
         .unwrap()
         .into_iter()
         .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
-        .map(|event| event.kind)
+        .collect::<Vec<_>>();
+    let kinds = events.iter().map(|event| event.kind).collect::<Vec<_>>();
+    let poll_finish_sizes = events
+        .iter()
+        .filter(|event| event.kind == EventKind::TaskPollFinished)
+        .map(|event| event.runtime().unwrap().value_0)
         .collect::<Vec<_>>();
     seismograph::recorder(seismograph::recorder::Configuration::default());
     assert_eq!(
@@ -140,6 +141,7 @@ fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
             seismograph::recorder::event::EventKind::TaskCompleted,
         ]
     );
+    assert_eq!(poll_finish_sizes, [expected_future_size, expected_future_size]);
 }
 
 #[test]

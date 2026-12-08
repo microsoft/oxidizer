@@ -153,6 +153,10 @@ fn assert_queue_and_execution_timing(events: &[&Event], blocking: bool) {
 }
 
 fn assert_poll_timing(events: &[&Event]) -> HashSet<EventKind> {
+    let spawned_body_size = events
+        .iter()
+        .find(|event| event.kind == EventKind::TaskSpawned)
+        .map(|event| event.runtime().unwrap().value_0);
     let mut started = None;
     let mut outcomes = HashSet::new();
     for event in events {
@@ -163,7 +167,9 @@ fn assert_poll_timing(events: &[&Event]) -> HashSet<EventKind> {
             EventKind::TaskPollFinished => {
                 let _start = started.take().expect("each poll finish follows a poll start");
                 let payload = event.runtime().unwrap();
-                assert_eq!(payload.value_0, 0);
+                if let Some(body_size) = spawned_body_size {
+                    assert_eq!(payload.value_0, body_size);
+                }
                 assert_eq!(payload.value_1, 0);
             }
             EventKind::TaskCompleted | EventKind::TaskCanceled | EventKind::TaskPanicked => {

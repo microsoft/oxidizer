@@ -361,7 +361,7 @@ fn queue_time_counts_once_on_the_first_poll_worker_and_is_optional_when_events_a
     let model = Model::from_snapshot(snapshot(vec![
         runtime_event(3, 1, 20_000_000, 1, EventKind::TaskSpawned, None, 7, 0, 17, 0),
         runtime_event(2, 1, 80_000_000, 1, EventKind::TaskPollStarted, Some(2), 7, 17, 0, 1),
-        runtime_event(2, 2, 83_000_000, 1, EventKind::TaskPollFinished, Some(2), 7, 17, 3_000_000, 0),
+        runtime_event(2, 2, 83_000_000, 1, EventKind::TaskPollFinished, Some(2), 7, 17, 0, 0),
         // Same-tick spawn on a higher thread id still computes a zero queue time.
         runtime_event(3, 2, 86_000_000, 1, EventKind::TaskSpawned, None, 8, 0, 17, 201),
         runtime_event(2, 3, 86_000_000, 1, EventKind::TaskPollStarted, Some(2), 8, 17, 0, 1),
@@ -369,15 +369,15 @@ fn queue_time_counts_once_on_the_first_poll_worker_and_is_optional_when_events_a
         runtime_event(2, 5, 87_000_000, 1, EventKind::TaskCompleted, Some(2), 8, 17, 0, 0),
         runtime_event(1, 1, 90_000_000, 1, EventKind::TaskReady, None, 7, 17, 0, 0),
         runtime_event(1, 2, 94_000_000, 1, EventKind::TaskPollStarted, Some(1), 7, 17, 4_000_000, 0),
-        runtime_event(1, 3, 95_000_000, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 1_000_000, 0),
-        // Missing spawn event leaves queue time absent.
+        runtime_event(1, 3, 95_000_000, 1, EventKind::TaskPollFinished, Some(1), 7, 17, 0, 0),
+        // Missing spawn event leaves queue time absent, but poll finish can still supply body size.
         runtime_event(2, 6, 96_000_000, 1, EventKind::TaskPollStarted, Some(2), 9, 18, 0, 1),
-        runtime_event(2, 7, 97_000_000, 1, EventKind::TaskPollFinished, Some(2), 9, 18, 1_000_000, 0),
+        runtime_event(2, 7, 97_000_000, 1, EventKind::TaskPollFinished, Some(2), 9, 18, 128, 0),
         // Missing first poll (wake observed before retained poll) leaves queue time absent.
         runtime_event(3, 3, 10_000_000, 1, EventKind::TaskSpawned, None, 10, 0, 19, 0),
         runtime_event(2, 8, 98_000_000, 1, EventKind::TaskReady, None, 10, 19, 0, 0),
         runtime_event(2, 9, 99_000_000, 1, EventKind::TaskPollStarted, Some(2), 10, 19, 1_000_000, 0),
-        runtime_event(2, 10, 100_000_000, 1, EventKind::TaskPollFinished, Some(2), 10, 19, 1_000_000, 0),
+        runtime_event(2, 10, 100_000_000, 1, EventKind::TaskPollFinished, Some(2), 10, 19, 0, 0),
     ]))
     .unwrap();
 
@@ -395,6 +395,7 @@ fn queue_time_counts_once_on_the_first_poll_worker_and_is_optional_when_events_a
     assert_eq!(task(&model, 8).body_size(), Some(200));
     assert_eq!(task(&model, 8).call_site().location().unwrap().file(), "src/task_17.rs");
     assert_eq!(task(&model, 9).queue_time(), None);
+    assert_eq!(task(&model, 9).body_size(), Some(128));
     assert_eq!(task(&model, 10).queue_time(), None);
     assert_eq!(task(&model, 10).polls()[0].poll_delay(), Some(Duration::from_millis(1)));
 

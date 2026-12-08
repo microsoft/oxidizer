@@ -1805,6 +1805,9 @@ impl TaskBuilder {
             }
             EventKind::TaskPollStarted => return self.observe_poll_started(event, payload),
             EventKind::TaskPollFinished => {
+                if self.body_size.is_none() && payload.value_0 != 0 {
+                    self.body_size = Some(payload.value_0);
+                }
                 if self.first_poll == FirstPoll::Unseen {
                     self.first_poll = FirstPoll::Unavailable;
                 }

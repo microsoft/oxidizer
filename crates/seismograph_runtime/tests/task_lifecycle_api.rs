@@ -100,7 +100,7 @@ fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
     }));
     assert_task_event(&events[0], identity, parent.id().get(), 64, 0);
     assert_task_event(&events[1], identity, 0, 0, 1);
-    assert_task_event(&events[2], identity, 0, 0, 0);
+    assert_task_event(&events[2], identity, 0, 64, 0);
     assert_task_event(&events[3], identity, 0, 0, 0);
     assert_task_event(
         &events[4],
@@ -112,7 +112,7 @@ fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
             .saturating_sub(events[3].timestamp.max(events[2].timestamp).ticks()),
         0,
     );
-    assert_task_event(&events[5], identity, 0, 0, 0);
+    assert_task_event(&events[5], identity, 0, 64, 0);
     assert_task_event(&events[6], identity, 0, 0, 0);
     assert_eq!(events[5].timestamp, events[6].timestamp);
 }
@@ -299,21 +299,23 @@ fn a_task_can_record_a_poll_without_a_spawn() {
     let runtime = Runtime::builder("late-recording").build();
     let identity = identity();
     let mut task = runtime.async_task(identity).unwrap();
+    task.set_body_size(48);
     task.poll_started(false);
     task.poll_finished();
     task.complete(TaskOutcome::Completed);
 
-    let kinds = runtime_events(runtime.id())
+    let events = runtime_events(runtime.id())
         .into_iter()
         .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
-        .map(|event| event.kind)
         .collect::<Vec<_>>();
+    let kinds = events.iter().map(|event| event.kind).collect::<Vec<_>>();
     seismograph::recorder(Configuration::default());
 
     assert_eq!(
         kinds,
         [EventKind::TaskPollStarted, EventKind::TaskPollFinished, EventKind::TaskCompleted]
     );
+    assert_task_event(&events[1], identity, 0, 48, 0);
 }
 
 #[test]

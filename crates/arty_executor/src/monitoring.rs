@@ -18,7 +18,7 @@ pub(crate) static RECORDER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::n
 pub(crate) trait MonitoringState: 'static {
     fn poll_recorded_started(&mut self, identity: TaskIdentity, shared: &ExecutorShared, ready_at: Option<EventTimestamp>);
 
-    fn poll_recorded_finished(&mut self, identity: TaskIdentity, shared: &ExecutorShared, outcome: Option<TaskOutcome>);
+    fn poll_recorded_finished(&mut self, identity: TaskIdentity, shared: &ExecutorShared, body_size: usize, outcome: Option<TaskOutcome>);
 
     fn poll_silent_finished(&mut self, outcome: Option<TaskOutcome>);
 
@@ -38,8 +38,9 @@ impl MonitoringState for Unmonitored {
         }
     }
 
-    fn poll_recorded_finished(&mut self, identity: TaskIdentity, shared: &ExecutorShared, outcome: Option<TaskOutcome>) {
+    fn poll_recorded_finished(&mut self, identity: TaskIdentity, shared: &ExecutorShared, body_size: usize, outcome: Option<TaskOutcome>) {
         if let Some(mut task) = task(identity, shared) {
+            task.set_body_size(body_size);
             task.poll_finished();
             if let Some(outcome) = outcome {
                 task.complete(outcome);
@@ -85,7 +86,13 @@ impl MonitoringState for Monitored {
         self.task.poll_started(initial);
     }
 
-    fn poll_recorded_finished(&mut self, _identity: TaskIdentity, _shared: &ExecutorShared, outcome: Option<TaskOutcome>) {
+    fn poll_recorded_finished(
+        &mut self,
+        _identity: TaskIdentity,
+        _shared: &ExecutorShared,
+        _body_size: usize,
+        outcome: Option<TaskOutcome>,
+    ) {
         self.task.poll_finished();
         if let Some(outcome) = outcome {
             self.task.complete(outcome);
@@ -120,6 +127,6 @@ mod tests {
         let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
 
         state.poll_recorded_started(identity, &shared, None);
-        state.poll_recorded_finished(identity, &shared, Some(seismograph_runtime::TaskOutcome::Completed));
+        state.poll_recorded_finished(identity, &shared, 0, Some(seismograph_runtime::TaskOutcome::Completed));
     }
 }

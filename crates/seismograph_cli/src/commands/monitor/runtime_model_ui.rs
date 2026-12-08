@@ -1815,7 +1815,7 @@ mod tests {
                 task,
                 Some(1),
                 17,
-                1,
+                0,
                 0,
             ));
             sequence += 3;
@@ -1848,7 +1848,7 @@ mod tests {
             full_width,
             Some(1),
             17,
-            1,
+            0,
             0,
         ));
         super::super::snapshot::prepare({
@@ -2073,7 +2073,7 @@ mod tests {
                 task,
                 Some(1),
                 descriptor,
-                1,
+                0,
                 0,
             ));
             sequence += 3;
@@ -3202,14 +3202,14 @@ mod tests {
                         4,
                         5,
                     )),
-                    runtime_event(4, 4, EventKind::TaskPollFinished, 1, None, 17, 1, 0).location(seismograph::Location::new(
+                    runtime_event(4, 4, EventKind::TaskPollFinished, 1, None, 17, 0, 0).location(seismograph::Location::new(
                         "src/task.rs",
                         4,
                         5,
                     )),
                     runtime_event(5, 5, EventKind::TaskSpawned, 2, None, 1, 18, 0),
                     runtime_event(6, 6, EventKind::TaskPollStarted, 2, Some(1), 18, 0, 0),
-                    runtime_event(7, 7, EventKind::TaskPollFinished, 2, Some(1), 18, 1, 0),
+                    runtime_event(7, 7, EventKind::TaskPollFinished, 2, Some(1), 18, 0, 0),
                 ];
                 value
             };
