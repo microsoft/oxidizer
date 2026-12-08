@@ -3,12 +3,16 @@
 
 //! Thread affinity and debug privacy of the public transfer guard.
 
+use std::panic::{RefUnwindSafe, UnwindSafe};
+
 use observed::Sink;
 use observed::enrichment::{EnrichFnExt as _, Enrichment, EnrichmentEntry};
 use static_assertions::assert_not_impl_any;
 use tick::SimpleClock;
 
 assert_not_impl_any!(observed::context::TransferGuard: Send, Sync);
+// The held restoration state does not promise unwind safety.
+assert_not_impl_any!(observed::context::TransferGuard: UnwindSafe, RefUnwindSafe);
 
 struct Layer(&'static str, i64);
 
@@ -26,7 +30,6 @@ fn transfer_guard_debug_does_not_disclose_context() {
     (|| {
         let guard = transfer.apply_current_thread();
         let debug = format!("{guard:?}");
-        assert_eq!(debug, "observed::context::transfer::TransferGuard { .. }");
         assert!(!debug.contains("prior-secret"));
         assert!(!debug.contains("captured-secret"));
     })

@@ -42,8 +42,10 @@ criterion = { workspace = true }
 futures = { workspace = true, features = ["executor"] }
 metabench = { path = "../metabench" }
 observed = { path = "../observed", features = ["test-util"] }
+ohno = { path = "../ohno", features = ["app-err"] }
 static_assertions = { workspace = true }
 testing_aids = { path = "../testing_aids" }
+tick = { path = "../tick" }
 
 [[bench]]
 name = "observed_arty_task_spawn"

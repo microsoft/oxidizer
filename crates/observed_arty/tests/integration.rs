@@ -6,6 +6,7 @@
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
 use std::future::poll_fn;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::thread::ThreadId;
@@ -21,6 +22,8 @@ use static_assertions::{assert_impl_all, assert_not_impl_any};
 
 assert_impl_all!(ObservedOptions: Clone, Send, Sync);
 assert_not_impl_any!(ObservedOptions: Copy);
+// Sink callbacks do not promise unwind safety.
+assert_not_impl_any!(ObservedOptions: UnwindSafe, RefUnwindSafe);
 
 struct Layer(&'static str, i64);
 

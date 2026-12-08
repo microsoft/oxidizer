@@ -52,7 +52,7 @@ impl EventProcessor for PrintingProcessor {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn main() -> Result<(), ohno::AppError> {
     let sink = Sink::builder("example").processors(vec![Arc::new(PrintingProcessor)]).build();
     let runtime = Runtime::builder()
         .thread_pool(ThreadPool::new().async_workers(2))
@@ -75,11 +75,10 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     emit!(sink, TaskObserved);
                 })
                 .await
-                .expect("the child task must complete");
         }
         .enrich(&sink, RequestContext { request_id: "request-42" })
-        .await;
-    })?;
+        .await
+    })??;
 
     runtime.stop()?;
     Ok(())

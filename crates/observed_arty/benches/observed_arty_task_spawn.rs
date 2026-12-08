@@ -13,7 +13,7 @@
 
 use std::borrow::BorrowMut;
 use std::hint::black_box;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use arty::runtime::policy::MonitorPolicy;
 use arty::runtime::{Runtime, ThreadPool};
@@ -22,6 +22,8 @@ use criterion::{BenchmarkId, Criterion, Throughput};
 use metabench::benchmark;
 use observed::Sink;
 use observed_arty::ObservedExt as _;
+use thread_aware::Unaware;
+use tick::SimpleClock;
 
 const BATCH_SIZE: usize = 64;
 const BATCHES: usize = 64;
@@ -52,6 +54,7 @@ impl Workload {
 /// Retains the runtime and per-batch storage across measured calls.
 struct Case {
     runtime: Runtime,
+    clock: SimpleClock,
     /// Preallocated before measurement, then cleared and reused per remote batch.
     handles: Vec<JoinHandle<()>>,
     workload: Workload,
@@ -79,6 +82,7 @@ impl Case {
         .expect("benchmark requires the configured worker count");
         let mut case = Self {
             runtime,
+            clock: SimpleClock::new_system(),
             handles: Vec::with_capacity(BATCH_SIZE),
             workload,
         };
@@ -89,20 +93,23 @@ impl Case {
     fn run(&mut self) -> Duration {
         match self.workload {
             Workload::Local => {
-                let parent = self.runtime.scheduler().spawn_anywhere((), |cx, ()| async move {
-                    let start = Instant::now();
-                    for _ in 0..TASK_COUNT {
-                        cx.scheduler()
-                            .spawn(async |_| black_box(()))
-                            .await
-                            .expect("benchmark child succeeds");
-                    }
-                    start.elapsed()
-                });
+                let parent = self
+                    .runtime
+                    .scheduler()
+                    .spawn_anywhere(Unaware(self.clock.clone()), |cx, Unaware(clock)| async move {
+                        let start = clock.instant();
+                        for _ in 0..TASK_COUNT {
+                            cx.scheduler()
+                                .spawn(async |_| black_box(()))
+                                .await
+                                .expect("benchmark child succeeds");
+                        }
+                        start.elapsed()
+                    });
                 futures::executor::block_on(parent).expect("benchmark parent succeeds")
             }
             Workload::Remote => {
-                let start = Instant::now();
+                let start = self.clock.instant();
                 for _ in 0..BATCHES {
                     self.handles.clear();
                     self.handles
