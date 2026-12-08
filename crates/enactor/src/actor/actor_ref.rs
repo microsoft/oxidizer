@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use futures::TryFutureExt;
 use futures::future::{Either, select};
+use performables::sync::channel;
 use tick::Clock;
 
 use super::ActorId;
@@ -483,7 +484,7 @@ where
     async fn ask_message_timeout<R>(
         &self,
         message: M,
-        answer: oneshot::Receiver<R>,
+        answer: channel::OneshotReceiver<R>,
         clock: &Clock,
         timeout: Duration,
     ) -> Result<R, AskError> {

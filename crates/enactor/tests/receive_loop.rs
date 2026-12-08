@@ -9,18 +9,19 @@ use std::rc::Rc;
 use arty::task::Context as TaskContext;
 use enactor::{ActorExit, ActorRef, ActorSystem, Context, Inbox, Reply};
 use futures::poll;
+use performables::sync::channel;
 
 use crate::support::within_turns;
 
 struct Gate {
-    entered: oneshot::Sender<()>,
-    release: oneshot::Receiver<()>,
+    entered: channel::OneshotSender<()>,
+    release: channel::OneshotReceiver<()>,
 }
 
 impl Gate {
-    fn new() -> (Self, oneshot::Receiver<()>, oneshot::Sender<()>) {
-        let (entered, entered_rx) = oneshot::channel();
-        let (release, release_rx) = oneshot::channel();
+    fn new() -> (Self, channel::OneshotReceiver<()>, channel::OneshotSender<()>) {
+        let (entered, entered_rx) = channel::oneshot();
+        let (release, release_rx) = channel::oneshot();
         (
             Self {
                 entered,
@@ -149,7 +150,7 @@ async fn body_keeps_worker_local_state_across_an_await(cx: TaskContext) {
 
 #[arty::test]
 async fn body_receives_stream_items(cx: TaskContext) {
-    let (sum, summed) = oneshot::channel();
+    let (sum, summed) = channel::oneshot();
     let spawned = ActorSystem::new(&cx)
         .builder()
         .stream(futures::stream::iter([1_u32, 2, 3]))
@@ -211,7 +212,7 @@ async fn early_return_during_a_drain_reports_stopped(cx: TaskContext) {
 
 #[arty::test]
 async fn try_recv_takes_ready_messages_without_waiting(cx: TaskContext) {
-    let (results_tx, results) = oneshot::channel();
+    let (results_tx, results) = channel::oneshot();
     let actor: ActorRef<u32> = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
         let first = inbox.recv().await;
         let _ = results_tx.send((
@@ -229,7 +230,7 @@ async fn try_recv_takes_ready_messages_without_waiting(cx: TaskContext) {
 
 #[arty::test]
 async fn inbox_errors_say_why_no_message_came(cx: TaskContext) {
-    let (texts_tx, texts) = oneshot::channel();
+    let (texts_tx, texts) = channel::oneshot();
     let _actor: ActorRef<u32> = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
         let empty = inbox.try_recv().unwrap_err();
         ctx.actor_ref().stop().await.unwrap();
