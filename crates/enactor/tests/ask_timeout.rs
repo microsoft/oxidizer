@@ -25,6 +25,7 @@ enum Request {
     Echo(u32, Reply<u32>),
     Ping(Reply<()>),
     Hold(Reply<u32>),
+    Cancel(Reply<u32>),
     Block(Gate),
 }
 
@@ -45,6 +46,7 @@ impl Actor for Responder {
                 let _ = reply.send(());
             }
             Request::Hold(reply) => self.held.push(reply),
+            Request::Cancel(reply) => drop(reply),
             Request::Block(gate) => {
                 let _ = gate.started.send(());
                 let _ = gate.release.await;
@@ -88,6 +90,18 @@ async fn reply_before_the_deadline_is_returned(cx: TaskContext) {
     let value = actor.ask_with_timeout(7, &frozen_clock(), TIMEOUT, Request::Echo).await.unwrap();
 
     assert_eq!(value, 7);
+}
+
+#[arty::test]
+async fn dropped_reply_before_the_deadline_is_canceled(cx: TaskContext) {
+    let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
+
+    let error = actor.ask_timeout(&frozen_clock(), TIMEOUT, Request::Cancel).await.unwrap_err();
+
+    assert_eq!(
+        (error.is_canceled(), error.is_timeout(), error.is_closed(), is_tell_error(&error)),
+        (true, false, false, false)
+    );
 }
 
 #[arty::test]
