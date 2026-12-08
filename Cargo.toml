@@ -195,8 +195,8 @@ metabench = { path = "crates/metabench", default-features = false, version = "0.
 metabench_macros = { path = "crates/metabench_macros", default-features = false, version = "=0.3.1" }
 metabench_macros_impl = { path = "crates/metabench_macros_impl", default-features = false, version = "=0.3.1" }
 mimalloc = { version = "0.1.52", default-features = false }
-miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 mime = { version = "0.3.17", default-features = false }
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 mockall = { version = "0.14.0", default-features = false }
 moka = { version = "0.12.14", default-features = false }
 msvc_spectre_libs_build = { path = "crates/msvc_spectre_libs_build", default-features = false, version = "0.1.4" }
