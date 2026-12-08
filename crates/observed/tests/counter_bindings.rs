@@ -1176,16 +1176,28 @@ fn repeated_and_reordered_metric_visits_do_not_update_the_wrong_target() {
             target
         })
         .unwrap();
-    for (indices, delivered) in [
-        (&[1, 0][..], vec![]),
-        (&[0, 0][..], vec![(0, Value::U64(7))]),
-        (&[0, 1, 1][..], vec![(0, Value::U64(7)), (1, Value::U64(7))]),
+    for (indices, delivered, expected_message) in [
+        (
+            &[1, 0][..],
+            vec![],
+            "event `visits` visited metric field 1 out of order (expected Some(0))",
+        ),
+        (
+            &[0, 0][..],
+            vec![(0, Value::U64(7))],
+            "event `visits` visited metric field 0 out of order (expected Some(1))",
+        ),
+        (
+            &[0, 1, 1][..],
+            vec![(0, Value::U64(7)), (1, Value::U64(7))],
+            "event `visits` visited metric field 1 out of order (expected None)",
+        ),
     ] {
         let probe = Visits(indices, None);
         let view = EventView::new_synthetic(&probe, SystemTime::UNIX_EPOCH);
         let mut values = Vec::new();
         let error = bindings.record(&view, |target, value| values.push((*target, value))).unwrap_err();
-        assert!(primary_message(&error).contains("out of order"));
+        assert_eq!(primary_message(&error), expected_message);
         assert_eq!(values, delivered);
     }
     let probe = Visits(&[0, 1], Some(1));
