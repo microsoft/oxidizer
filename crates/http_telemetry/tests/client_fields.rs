@@ -212,7 +212,7 @@ fn full_url_is_redacted_by_each_processor() {
 }
 
 #[test]
-fn url_full_is_base_uri_without_credentials_and_redacted_path_and_query() {
+fn url_full_formats_base_uri_with_redacted_path() {
     let review = Uri::default()
         .with_base(BaseUri::from_static("https://example.com/api/v1/"))
         .with_path_and_query(ReviewPath {
@@ -225,7 +225,7 @@ fn url_full_is_base_uri_without_credentials_and_redacted_path_and_query() {
             .get(BaseUri::from_static("https://example.com"))
             .build()
             .unwrap(),
-        common::get_to("https://user:secret@example.com/books/1?page=2"),
+        common::get_to("https://example.com/books/1?page=2"),
         common::get_to("https://example.com:443/books/1"),
         common::get_to("http://example.com:80/books/1"),
         common::get_to("http://example.com:8080/books/1"),
@@ -274,16 +274,25 @@ fn url_full_is_absent_without_scheme_and_host() {
 }
 
 #[test]
+fn url_full_is_absent_for_userinfo() {
+    let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::tagging_engine());
+    client(common::sink_with(&capture))
+        .layer(common::responding(StatusCode::OK))
+        .execute(common::get_to("https://user:secret@example.com/books/1?page=2"))
+        .unwrap_ready()
+        .unwrap();
+    assert_eq!(capture.single().log("url.full"), None);
+}
+
+#[test]
 fn url_full_is_absent_for_invalid_ports() {
-    for uri in ["https://example.com:65536/books/1", "https://user:secret@example.com:65536/books/1"] {
-        let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::tagging_engine());
-        client(common::sink_with(&capture))
-            .layer(common::responding(StatusCode::OK))
-            .execute(common::get_to(uri))
-            .unwrap_ready()
-            .unwrap();
-        assert_eq!(capture.single().log("url.full"), None, "expected no url.full for {uri}");
-    }
+    let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::tagging_engine());
+    client(common::sink_with(&capture))
+        .layer(common::responding(StatusCode::OK))
+        .execute(common::get_to("https://example.com:65536/books/1"))
+        .unwrap_ready()
+        .unwrap();
+    assert_eq!(capture.single().log("url.full"), None);
 }
 
 #[test]

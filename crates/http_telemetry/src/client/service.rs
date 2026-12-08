@@ -70,7 +70,7 @@ impl<T: RequestHandler> Telemetry<T> {
                 server_port: authority.as_ref().and_then(|authority| authority.port_u16().or(default_port)),
                 authority,
                 url_template: input.uri_template_label().map(UriTemplateLabel::into_cow),
-                full_url: FullUrl::from_request(&input),
+                full_url: input.resolve_uri().ok().and_then(FullUrl::new),
                 headers: RequestAndResponseHeaders::new(
                     client.request_header_fields.as_ref(),
                     client.response_header_fields.as_ref(),
