@@ -12,9 +12,8 @@ use thread_aware::Thread;
 use crate::io::RuntimeDriverHost;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::{
-    ErasedHookFn, HookRegistration, LocalHook, LocalHookGuard, LocalHookStorage, TaskObservers, TaskPanic, TaskSpawn, WorkerRun,
+    self, ErasedHookFn, HookRegistration, LocalHook, LocalHookGuard, LocalHookStorage, TaskObservers, TaskPanic, TaskSpawn, WorkerRun,
 };
-use crate::runtime::threads::ThreadError;
 use crate::runtime::worker::{self, WorkerMarker};
 use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
@@ -205,7 +204,7 @@ impl LocalWorker {
         });
     }
 
-    pub(crate) fn on_spawn(identity: TaskIdentity) -> Result<Option<TaskObservers>, ThreadError> {
+    pub(crate) fn on_spawn(identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
         let Some(origin) = Self::with_scheduler(|current| {
             let current = current?;
             current.has_spawn_hooks.get().then(|| current.thread.clone())
@@ -216,7 +215,7 @@ impl LocalWorker {
     }
 
     /// Runs the `TaskSpawn` hooks of this worker until one of them returns an error.
-    fn execute_spawn_hooks(origin: &Thread, identity: TaskIdentity) -> Result<Option<TaskObservers>, ThreadError> {
+    fn execute_spawn_hooks(origin: &Thread, identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
         let hooks = SPAWN_HOOKS.with_borrow(|hooks| Arc::clone(hooks.as_ref().expect("a running worker retains its installed hooks")));
         debug_assert!(!hooks.is_empty(), "the scheduler flag tracks installed spawn hooks");
         let mut event = TaskSpawn::new(Some(origin.clone()), identity);
@@ -277,7 +276,7 @@ impl LocalWorker {
     /// without driving the worker, the worker runs after the callback returns, so
     /// `drive` runs exactly once. If a callback returns an error, the later callbacks
     /// and `drive` do not run, and this returns the first error.
-    pub(crate) fn run_wrapped(thread: &Thread, drive: &mut dyn FnMut()) -> Result<(), ThreadError> {
+    pub(crate) fn run_wrapped(thread: &Thread, drive: &mut dyn FnMut()) -> Result<(), hook::Error> {
         let hooks = Self::with_scheduler(|current| {
             let current =
                 current.expect("run starts and resumes only a worker that did not stop, and only a stop or a detach clears the scheduler");
@@ -383,7 +382,7 @@ mod driver_access_tests {
 ///
 /// Returns the first error of a callback. An inner callback fails first, because it runs inside the
 /// outer one.
-fn wrap_run(hooks: &[Arc<ErasedHookFn<WorkerRun<'static>>>], thread: &Thread, drive: &mut dyn FnMut()) -> Result<(), ThreadError> {
+fn wrap_run(hooks: &[Arc<ErasedHookFn<WorkerRun<'static>>>], thread: &Thread, drive: &mut dyn FnMut()) -> Result<(), hook::Error> {
     let Some((outer, inner)) = hooks.split_first() else {
         drive();
         return Ok(());
@@ -484,7 +483,7 @@ mod tests {
     use crate::runtime::hook::{HookFn, registration};
     use crate::runtime::shutdown::Shutdown;
     use crate::runtime::testing::{JobQueue, QueuePool, blocking_worker, worker_endpoint};
-    use crate::runtime::threads::{RemoteTask, SharedPool};
+    use crate::runtime::thread::{RemoteTask, SharedPool};
 
     fn monitoring_worker() -> seismograph_runtime::Runtime {
         seismograph_runtime::Runtime::builder("").build()

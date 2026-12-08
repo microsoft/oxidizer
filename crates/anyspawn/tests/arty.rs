@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use anyspawn::{JoinHandle, Spawner};
 use arty::runtime::hook::TaskPanic;
-use arty::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
+use arty::runtime::thread::{BlockingTask, Error, Pool, Registry, RemoteRequest, RemoteTask};
 use arty::runtime::{Runtime, ThreadPool};
 use futures::future::join_all;
 use thread_aware::{Thread, ThreadAware};
@@ -187,10 +187,10 @@ fn arty_shutdown_cancels_pending_task() {
 }
 
 /// A `ThreadPool` that also gives its registry to the test, so that the test thread can attach.
-struct Attachable(ThreadPool, Arc<OnceLock<ThreadRegistry>>);
+struct Attachable(ThreadPool, Arc<OnceLock<Registry>>);
 
 impl Pool for Attachable {
-    fn start(&self, registry: &ThreadRegistry) -> Result<(), ThreadError> {
+    fn start(&self, registry: &Registry) -> Result<(), Error> {
         _ = self.1.set(registry.clone());
         self.0.start(registry)
     }
@@ -199,7 +199,7 @@ impl Pool for Attachable {
         self.0.submit_remote(task);
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.0.request_remote(request)
     }
 

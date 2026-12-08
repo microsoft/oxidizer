@@ -12,15 +12,11 @@ use crate::runtime::RuntimeControl;
 use crate::runtime::dispatch::DispatcherClient;
 use crate::task::scheduler::Scheduler;
 
-/// Services supplied to an async task on its worker.
+/// Worker services supplied to an async task.
 ///
-/// Arty passes a new `Context` to the function that creates the future of a task. It is not
-/// `std::task::Context`, which Rust passes to the `poll` method of a future. Cloning or moving a
-/// `Context` does not change its worker or keep its runtime running.
-///
-/// The functions of [`Scheduler::spawn_anywhere`] and [`Scheduler::spawn_at`] receive only their
-/// data. A `Context` in that data relocates to the worker of the task if that worker is ready and
-/// belongs to the same runtime. Otherwise the context stays unchanged.
+/// Cloning or moving a `Context` does not change its worker or keep the runtime running.
+/// Relocating a `Context` rebinds it to the destination worker when that worker belongs to the
+/// same runtime.
 #[derive(Debug, Clone)]
 pub struct Context {
     inner: Arc<ContextInner>,
@@ -36,63 +32,32 @@ struct ContextInner {
 }
 
 impl Context {
-    /// Returns a scheduler that creates tasks on this context's worker.
+    /// Returns a scheduler for this context's worker.
     ///
-    /// A clone targets the same worker, even on another thread. To let the thread
-    /// pool choose a worker, use [`Scheduler::spawn_anywhere`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # #[cfg(all(feature = "macros", feature = "rt"))]
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) -> Result<(), arty::task::JoinError> {
-    /// let task = cx.scheduler().spawn(async |child| child.thread().id());
-    /// assert_eq!(task.await?, cx.thread().id());
-    /// # Ok(())
-    /// # }
-    /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
-    /// ```
+    /// Clones target the same worker from any thread.
     #[must_use]
     #[inline]
     pub fn scheduler(&self) -> &Scheduler {
         &self.inner.scheduler
     }
 
-    /// Returns runtime-wide control available to this task.
-    ///
-    /// Use [`RuntimeControl::workers`] to list the runtime's workers.
-    /// Use [`RuntimeControl::shutdown`] to request shutdown without waiting.
+    /// Returns the [`RuntimeControl`] for this runtime.
     #[must_use]
     #[inline]
     pub fn control(&self) -> &RuntimeControl {
         &self.inner.control
     }
 
-    /// Returns this context's worker details, including its thread and NUMA node.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # #[cfg(all(feature = "macros", feature = "rt"))]
-    /// # #[arty::main]
-    /// # async fn main(cx: arty::task::Context) {
-    /// assert_eq!(cx.thread().id(), std::thread::current().id());
-    /// # }
-    /// # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
-    /// ```
+    /// Returns this context's worker [`Thread`].
     #[must_use]
     #[inline]
     pub fn thread(&self) -> &Thread {
         &self.inner.thread
     }
 
-    /// Returns this context's worker clock.
+    /// Returns this context's worker [`Clock`].
     ///
-    /// Use it for time queries, delays, stopwatches, and timeouts. The runtime
-    /// wakes tasks when their timers expire while the worker runs. With controlled
-    /// time, use `ClockControl` to advance time. Keeping the clock does not keep
-    /// that worker alive. See [`time`](crate::time) for examples.
+    /// Keeping the clock does not keep the runtime alive. See [`time`](crate::time) for details.
     #[must_use]
     #[inline]
     pub fn clock(&self) -> &Clock {

@@ -13,12 +13,25 @@
 
 </div>
 
-Single-threaded, thread-aware runtime for async applications.
+A thread-aware, extensible, performant runtime for async applications.
 
-Each async task stays on one worker thread for its entire life, so tasks can keep thread-local
-and non-[`Send`][__link0] state across awaits. A value that passes between workers can implement
-[`ThreadAware`][__link1] to update its state for the worker that receives it. This
-update is called relocation.
+Arty is:
+
+* **fast** - steady-state local spawns avoid heap allocations and cross-thread contention.
+* **thread-per-core** - tasks never move between threads, and workers can be pinned to cores.
+* **modular** - bring your own [thread pool][__link0],
+  [event hooks][__link1], and [I/O drivers][__link2], and they fit right in.
+* **explicit** - clocks, spawning, and I/O are passed via [`Context`][__link3] instead of
+  ambient globals.
+* **Tokio compatible** - host a companion Tokio runtime via [`arty_tokio`][__link4]
+  so existing code “just works”.
+
+It does this by running an independent, single-threaded executor on each worker thread instead
+of work-stealing across a shared pool. Because a task stays on one thread for its entire life,
+futures can keep thread-local and non-[`Send`][__link5] state across awaits, and each worker owns its
+own task storage, timers, and I/O drivers. When a value moves between workers, it can implement
+[`ThreadAware`][__link6] to update its state for the receiving thread or NUMA node,
+a process called relocation.
 
 ## Quickstart
 
@@ -37,28 +50,23 @@ async fn main(cx: Context) -> Result<(), JoinError> {
 }
 ```
 
-[`main`][__link2] starts the runtime, and stops it when `main` returns. Shutdown cancels pending tasks, so
-await child tasks before you return. [`Scheduler::spawn`][__link3] starts a
-task on the thread of the scheduler.
+[`main`][__link7] starts the runtime and stops it when `main` returns. Shutdown cancels pending tasks, so
+await child tasks before you return. Use [`Scheduler`][__link8] to
+[`spawn`][__link9] tasks on the same worker.
 
 ## Modules
 
-* [`runtime`][__link4] creates, configures, and stops a runtime.
-* [`task`][__link5] starts tasks, selects their workers, and receives their results.
-* [`time`][__link6] provides clocks, delays, and simulated time in tests.
-* [`io`][__link7] connects I/O libraries to the runtime.
-* [`core`][__link8] describes workers and relocation.
+* [`runtime`][__link10] creates, configures, and stops a runtime.
+* [`task`][__link11] starts tasks, selects their workers, and receives their results.
+* [`time`][__link12] provides clocks, delays, and simulated time in tests.
+* [`io`][__link13] connects I/O libraries to the runtime.
+* [`core`][__link14] describes workers and relocation.
 
 ## Features
 
-* `rt` (default) enables the runtime, task, and I/O APIs. It reports workers and tasks to
-  Seismograph, and enables the `seismograph` feature of `performables`. The default
-  [`MonitorPolicy`][__link9] turns monitoring off for tests,
-  doctests, documentation examples, and Miri, and on elsewhere. With monitoring on, the runtime
-  accepts local connections from the Seismograph CLI. Event
-  recording stays off until the application or the CLI turns it on.
-* `macros` (default) enables [`main`][__link10] and [`test`][__link11], and `rt`.
-* `test-util` enables testing utilities, such as [`ClockControl`][__link12].
+* `rt` (default) enables the [`runtime`][__link15], [`task`][__link16], and [`io`][__link17] modules.
+* `macros` (default) enables [`main`][__link18], [`test`][__link19], and `rt`.
+* `test-util` enables testing utilities such as [`ClockControl`][__link20].
   Enable it only in dev-dependencies.
 
 
@@ -67,17 +75,25 @@ task on the thread of the scheduler.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbsVNgwoyq7yob2BAXouCjNGMba-1GBhVdWsMbeJmY-W_VWodhZIKCZGFydHllMC43LjCCa2FydHlfbWFjcm9zZTAuNy4w
- [__link0]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
- [__link1]: https://docs.rs/arty/0.7.0/arty/?search=core::ThreadAware
- [__link10]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=main
- [__link11]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=test
- [__link12]: https://docs.rs/arty/0.7.0/arty/?search=time::ClockControl
- [__link2]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=main
- [__link3]: https://docs.rs/arty/0.7.0/arty/?search=task::Scheduler::spawn
- [__link4]: https://docs.rs/arty/0.7.0/arty/runtime/index.html
- [__link5]: https://docs.rs/arty/0.7.0/arty/task/index.html
- [__link6]: https://docs.rs/arty/0.7.0/arty/time/index.html
- [__link7]: https://docs.rs/arty/0.7.0/arty/io/index.html
- [__link8]: https://docs.rs/arty/0.7.0/arty/core/index.html
- [__link9]: https://docs.rs/arty/0.7.0/arty/?search=runtime::policy::MonitorPolicy
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbz5_SynxBCFIb7MtnrL32aygbKj8txR2aWb8bg_DuZynng0RhZIKCZGFydHllMC43LjCCa2FydHlfbWFjcm9zZTAuNy4w
+ [__link0]: https://docs.rs/arty/0.7.0/arty/?search=runtime::thread::Pool
+ [__link1]: https://docs.rs/arty/0.7.0/arty/?search=runtime::hook
+ [__link10]: https://docs.rs/arty/0.7.0/arty/runtime/index.html
+ [__link11]: https://docs.rs/arty/0.7.0/arty/task/index.html
+ [__link12]: https://docs.rs/arty/0.7.0/arty/time/index.html
+ [__link13]: https://docs.rs/arty/0.7.0/arty/io/index.html
+ [__link14]: https://docs.rs/arty/0.7.0/arty/core/index.html
+ [__link15]: https://docs.rs/arty/0.7.0/arty/runtime/index.html
+ [__link16]: https://docs.rs/arty/0.7.0/arty/task/index.html
+ [__link17]: https://docs.rs/arty/0.7.0/arty/io/index.html
+ [__link18]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=main
+ [__link19]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=test
+ [__link2]: https://docs.rs/arty/0.7.0/arty/io/index.html
+ [__link20]: https://docs.rs/arty/0.7.0/arty/?search=time::ClockControl
+ [__link3]: https://docs.rs/arty/0.7.0/arty/?search=task::Context
+ [__link4]: https://docs.rs/arty_tokio
+ [__link5]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
+ [__link6]: https://docs.rs/arty/0.7.0/arty/?search=core::ThreadAware
+ [__link7]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=main
+ [__link8]: https://docs.rs/arty/0.7.0/arty/?search=task::Scheduler
+ [__link9]: https://docs.rs/arty/0.7.0/arty/?search=task::Scheduler::spawn

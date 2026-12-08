@@ -2,6 +2,4 @@
 # Licensed under the MIT License.
 
 [advisories]
-# Temporary while serde_json 1.0.157 is unavailable through the approved package
-# feed. Upgrade and remove both exceptions by 2026-12-08.
-ignore = ["RUSTSEC-2026-0649", "RUSTSEC-2026-0650"]
+ignore = []

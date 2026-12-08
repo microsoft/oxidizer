@@ -15,14 +15,13 @@ use crate::task::Context;
 
 /// Access to the I/O contexts of an Arty runtime.
 ///
-/// Get it from [`Context::io`](crate::task::Context::io), and pass it to the endpoint builder of an
-/// I/O library, which keeps its concrete context and option types private. A clone keeps the
-/// worker assignment. [Relocation](crate::core::ThreadAware) to another worker of the same
-/// runtime moves the assignment there. If the thread of the assigned worker attaches again, a
-/// clone reaches the new worker, unless the thread now records another NUMA node. Context access
-/// then fails, as it does after the worker is gone. A thread outside Arty can call
-/// [`context`](Self::context) on a clone. The call blocks that thread until the
-/// assigned worker responds.
+/// Get it from [`Context`](crate::task::Context), and pass it to the endpoint builder of an I/O
+/// library, which keeps its concrete context and option types private. A clone keeps the worker
+/// assignment. [Relocation](crate::core::ThreadAware) to another worker of the same runtime moves
+/// the assignment there. If the thread of the assigned worker attaches again, a clone reaches the
+/// new worker, unless the thread now records another NUMA node. Context access then fails, as it
+/// does after the worker is gone. A thread outside Arty can call [`context`](Self::context) on a
+/// clone. The call blocks that thread until the assigned worker responds.
 #[derive(Clone, derive_more::Debug)]
 pub struct Io {
     runtime: IoRuntime,

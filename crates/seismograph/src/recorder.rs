@@ -41,7 +41,10 @@ use event::{
 };
 use thread::{ThreadId, ThreadLog};
 
+#[cfg(not(miri))]
 const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = 65_536;
+#[cfg(miri)]
+const DEFAULT_EVENT_CAPACITY_PER_THREAD: usize = 128;
 const MIN_EVENT_CAPACITY_PER_THREAD: usize = 64;
 const MAX_EVENT_CAPACITY_PER_THREAD: usize = 1_048_576;
 const INVALID_EVENT_BUFFER_CAPACITY: &str = "event buffer capacity must be a power of two between 64 and 1048576";

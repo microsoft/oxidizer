@@ -1202,12 +1202,16 @@ mod tests {
         use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
 
         let _test = crate::recorder::TEST_LOCK.lock().unwrap();
+        let mut default_configuration = RecordingConfiguration::default();
+        if cfg!(miri) {
+            default_configuration.event_capacity_per_thread = 64;
+        }
         let configuration = RecordingConfiguration {
             runtime_tasks: seismograph_protocol::message::RecordingPolicy {
                 enabled: true,
                 ..Default::default()
             },
-            ..Default::default()
+            ..default_configuration
         };
         assert_eq!(connected_response(&Request::SetRecording(configuration)), Response::Acknowledged);
         crate::record(EventClass::RuntimeTask, || {
@@ -1226,7 +1230,7 @@ mod tests {
             ))
         });
         assert_eq!(
-            connected_response(&Request::SetRecording(RecordingConfiguration::default())),
+            connected_response(&Request::SetRecording(default_configuration)),
             Response::Acknowledged
         );
         let statistics = recorder_statistics(&connected_response(&Request::ReadRecorderStatistics));
@@ -1242,6 +1246,8 @@ mod tests {
             ),
             (configuration, 1, true, 1, false)
         );
+        crate::recorder::configure(crate::recorder::Configuration::default());
+        crate::recorder::clear_buffers().unwrap();
     }
 
     #[test]

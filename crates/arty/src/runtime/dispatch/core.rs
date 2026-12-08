@@ -17,10 +17,10 @@ use performables::arc::Arc;
 use seismograph_runtime::TaskIdentity;
 use thread_aware::{Owner, Thread, ThreadAware, ThreadBuilder};
 
-use crate::runtime::hook::{HookRegistration, RetainedHooks, TaskObservers, TaskSpawn};
+use crate::runtime::hook::{self, HookRegistration, RetainedHooks, TaskObservers, TaskSpawn};
 use crate::runtime::monitoring::Monitoring;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
-use crate::runtime::threads::{RemoteTask, SharedPool, ThreadError, WorkerServices};
+use crate::runtime::thread::{RemoteTask, SharedPool, WorkerServices};
 use crate::runtime::worker::asynchronous::{CommandSender, LocalWorker, QueuedFactory, QueuedIoAccess, SpawnCommand, SystemCommand};
 use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
@@ -99,7 +99,7 @@ pub(crate) struct DispatcherCore {
     #[debug(ignore)]
     services: Option<Mutex<WorkerServices>>,
 
-    /// Number of threads inside `Worker::run` or `ThreadRegistry::attach_worker`.
+    /// Number of threads inside `Worker::run` or `Registry::attach_worker`.
     driving: Mutex<usize>,
     idle: Condvar,
     /// The first failure of Arty code on a thread that drove a worker, or of a hook callback.
@@ -165,7 +165,7 @@ impl DispatcherCore {
         core
     }
 
-    /// Creates a dispatcher without workers. Threads attach through `ThreadRegistry::attach_worker`.
+    /// Creates a dispatcher without workers. Threads attach through `Registry::attach_worker`.
     pub(crate) fn empty(
         thread_builder: ThreadBuilder,
         shutdown: Shutdown,
@@ -628,7 +628,7 @@ impl DispatcherCore {
     }
 
     /// Runs the `TaskSpawn` hooks on the submitting thread, until one of them returns an error.
-    fn submission_observers(&self, identity: TaskIdentity) -> Result<Option<TaskObservers>, ThreadError> {
+    fn submission_observers(&self, identity: TaskIdentity) -> Result<Option<TaskObservers>, hook::Error> {
         // #[gamma::skip(cond.always_false, reason = "This guard only avoids hook discovery; the empty hook snapshot also returns no observers.")]
         if !self.retained_hooks.has_task_spawn() {
             return Ok(None);
@@ -642,7 +642,7 @@ impl DispatcherCore {
 
     /// Stops the runtime after a `TaskSpawn` hook returned `error`, and rejects the task.
     #[cold]
-    fn reject_after_hook_failure<T: Send + 'static>(&self, error: ThreadError) -> JoinHandle<T> {
+    fn reject_after_hook_failure<T: Send + 'static>(&self, error: hook::Error) -> JoinHandle<T> {
         JoinHandle::shutdown(self.fail(error.into_runtime_error()))
     }
 
@@ -671,7 +671,7 @@ mod tests {
     use crate::runtime::dispatch::{DispatcherClient, test_threads};
     use crate::runtime::hook::{HookFn, TaskPanic, WorkerRun, registration};
     use crate::runtime::testing::blocking_worker;
-    use crate::runtime::threads::{BlockingTask, ThreadRegistry, WorkRequest};
+    use crate::runtime::thread::{self, BlockingTask, RemoteRequest};
     use crate::runtime::worker::asynchronous::{CommandReceiver, command_channel};
 
     #[derive(Default)]
@@ -680,8 +680,8 @@ mod tests {
     /// A thread pool that keeps every task that the dispatcher places.
     struct Recording(StdArc<Mutex<Vec<RemoteTask>>>);
 
-    impl crate::runtime::threads::Pool for Recording {
-        fn start(&self, _registry: &ThreadRegistry) -> Result<(), ThreadError> {
+    impl thread::Pool for Recording {
+        fn start(&self, _registry: &thread::Registry) -> Result<(), thread::Error> {
             Ok(())
         }
 
@@ -689,7 +689,7 @@ mod tests {
             self.0.lock().unwrap().push(task);
         }
 
-        fn request_remote(&self, _request: &WorkRequest<'_>) -> Option<RemoteTask> {
+        fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
             None
         }
 
