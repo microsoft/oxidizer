@@ -24,6 +24,8 @@
 //!   [event hooks](runtime::hook), and [I/O drivers](io), and they fit right in.
 //! - **explicit** - clocks, spawning, and I/O are passed via [`Context`](task::Context) instead of
 //!   ambient globals.
+//! - **observable** - built-in [Seismograph monitoring](runtime#monitoring) gives detailed per-task
+//!   insights.
 //! - **Tokio compatible** - host a companion Tokio runtime via [`arty_tokio`](https://docs.rs/arty_tokio)
 //!   so existing code "just works".
 //!

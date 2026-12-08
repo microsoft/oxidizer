@@ -15,39 +15,30 @@
 
 Command-line access to Seismograph monitoring and snapshot data.
 
-The `hotspot` command is available with or without default features.
-The default `monitor` feature adds the interactive `monitor` and `view` commands.
-Call [`execute`][__link0] to run the same parser from another Rust application.
+<img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seismograph/docs/images/seismograph-monitor.png" alt="Seismograph live monitor connected to an Arty runtime, showing live event rates, connection info, and worker thread activity" />
 
-The `monitor` command opens a live terminal UI. The `view` command opens a
-saved snapshot in the same UI.
+## Installation
 
-The `hotspot` command analyzes a saved snapshot and writes a Markdown report
-to standard output. It does not need an interactive terminal:
-
-```text
-seismograph hotspot capture.seismograph > hotspots.md
-seismograph hotspot capture.seismograph --config analyzer.json > hotspots.md
+```sh
+cargo install seismograph_cli
 ```
 
-Each finding gives the observed evidence, its location, and a next step.
-A runtime location identifies where the task was spawned, not where it spent CPU time.
-The report groups runtime samples from the same spawn site across workers.
+## Usage
 
-The optional configuration file contains a JSON object. Its keys match the
-fields of `seismograph_model::hotspot::Config`. Omitted fields keep their
-defaults. Durations use Jiff strings such as `"5ms"`.
-Counts and sizes are nonnegative integers. Size fields use bytes, and
-percentage fields use whole percentages.
-Unknown fields and invalid values produce an error. For example:
-
-```json
-{
-  "contention_events": 25,
-  "long_async_poll": "5ms",
-  "max_findings": 40
-}
+```sh
+seismograph monitor                      # open the live terminal UI
+seismograph view capture.seismograph     # open a saved snapshot in the UI
+seismograph hotspot capture.seismograph  # write a Markdown hotspot report
 ```
+
+## Human vs AI Analysis
+
+The interactive `monitor` and `view` commands are for human inspection of
+live activity and saved snapshots. For AI agents and automated tools, use
+[`seismograph_protocol`][__link0] to connect to
+a monitored process and [`seismograph_model`][__link1]
+to analyze recordings from code. You can also run `seismograph hotspot`
+to produce a Markdown summary without an interactive terminal.
 
 
 <hr/>
@@ -55,5 +46,5 @@ Unknown fields and invalid values produce an error. For example:
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_cli">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbCkM4T--IBi8brI9n5OHBWTUbbk7ksMWGPH8btueof2D6mTdhZIGCb3NlaXNtb2dyYXBoX2NsaWUwLjYuMA
- [__link0]: https://docs.rs/seismograph_cli/0.6.0/seismograph_cli/fn.execute.html
+ [__link0]: https://docs.rs/seismograph_protocol
+ [__link1]: https://docs.rs/seismograph_model
