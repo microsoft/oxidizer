@@ -440,7 +440,7 @@ impl ActorSystem {
     {
         let thread = thread.unwrap_or_else(|| self.cx.thread().clone());
         let scheduler = self.cx.scheduler();
-        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "spawn_at to the current worker runs the task on the same worker. spawn only skips the dispatcher queue.")]
+        // `spawn` keeps `data` as it is. `spawn_at` relocates it to the other worker.
         let completion = if thread == *self.cx.thread() {
             scheduler.spawn(move |_| run(data))
         } else {

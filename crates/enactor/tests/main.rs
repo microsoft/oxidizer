@@ -12,6 +12,7 @@ mod exit;
 mod lifecycle;
 mod on_start;
 mod pinning;
+mod relocation;
 mod spawn_location;
 mod spawn_with;
 mod stream;
