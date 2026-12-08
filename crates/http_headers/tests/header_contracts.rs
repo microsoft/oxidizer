@@ -503,9 +503,6 @@ fn etags_compare_strength_and_scan_every_chunk() {
 )]
 fn quality_hashing_and_builder_lengths_cover_every_thousandth() {
     for thousandths in 0..=1000 {
-        if cfg!(miri) && ![0, 1, 9, 10, 11, 99, 100, 101, 109, 110, 111, 499, 500, 501, 990, 999, 1000].contains(&thousandths) {
-            continue;
-        }
         let quality = Quality::from_thousandths(thousandths).unwrap();
         let expected = if thousandths == 1000 {
             "1".to_owned()
