@@ -274,6 +274,19 @@ fn url_full_is_absent_without_scheme_and_host() {
 }
 
 #[test]
+fn url_full_is_absent_for_invalid_ports() {
+    for uri in ["https://example.com:65536/books/1", "https://user:secret@example.com:65536/books/1"] {
+        let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::tagging_engine());
+        client(common::sink_with(&capture))
+            .layer(common::responding(StatusCode::OK))
+            .execute(common::get_to(uri))
+            .unwrap_ready()
+            .unwrap();
+        assert_eq!(capture.single().log("url.full"), None, "expected no url.full for {uri}");
+    }
+}
+
+#[test]
 fn dimension_adds_field_to_every_event() {
     let (sink, capture) = common::capture_sink();
 

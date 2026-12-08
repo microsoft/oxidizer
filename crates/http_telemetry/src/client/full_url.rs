@@ -7,7 +7,8 @@ use std::cell::Cell;
 use std::fmt::{self, Formatter, Write};
 
 use data_privacy::{DataClass, RedactedDisplay, Redactor};
-use templated_uri::{BaseUri, PathAndQuery, Uri};
+use http_extensions::{HttpRequest, RequestExt};
+use templated_uri::{BasePath, BaseUri, Origin, PathAndQuery};
 
 use crate::shared::known_scheme;
 
@@ -18,13 +19,28 @@ pub(crate) struct FullUrl {
 }
 
 impl FullUrl {
-    /// Returns `None` if `uri` has no base URI, as the URI `/books/1` or the URI `example.com:443` of a `CONNECT` request,
+    /// Returns `None` if `request` has no valid absolute base URI, such as `/books/1` or `CONNECT example.com:443`,
     /// because `url.full` is an absolute URL.
-    pub(crate) fn new(uri: Uri) -> Option<Self> {
-        match uri.into_parts() {
-            (Some(base_uri), path_and_query) => Some(Self { base_uri, path_and_query }),
-            (None, _) => None,
+    ///
+    /// If a hand-built [`HttpRequest`] contains userinfo in its raw URI authority, the credentials are stripped before
+    /// constructing the base URI so `url.full` records the target without leaking secrets.
+    pub(crate) fn from_request(request: &HttpRequest) -> Option<Self> {
+        if let Ok(uri) = request.resolve_uri() {
+            return match uri.into_parts() {
+                (Some(base_uri), path_and_query) => Some(Self { base_uri, path_and_query }),
+                (None, _) => None,
+            };
         }
+
+        let uri = request.uri();
+        let (Some(scheme), Some(authority)) = (uri.scheme(), uri.authority()) else {
+            return None;
+        };
+        let (_, host_and_port) = authority.as_str().rsplit_once('@')?;
+        let origin = Origin::try_from_parts(scheme.clone(), host_and_port).ok()?;
+        let base_uri = BaseUri::from_parts(origin, BasePath::default());
+        let path_and_query = uri.path_and_query().cloned().map(PathAndQuery::from);
+        Some(Self { base_uri, path_and_query })
     }
 }
 

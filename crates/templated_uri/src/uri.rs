@@ -250,24 +250,33 @@ impl TryFrom<http::Uri> for Uri {
     ///
     /// # Errors
     ///
-    /// Currently infallible in practice, but returns [`UriError`] for forward-compatibility
-    /// if internal validation fails.
+    /// Returns a [`UriError`] if the URI includes an authority without a
+    /// scheme ([RFC 3986, section 3](https://www.rfc-editor.org/rfc/rfc3986.html#section-3)
+    /// and [RFC 9112, section 3.2.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.3)),
+    /// or if the scheme or authority is not valid for an [`Origin`]
+    /// (see [`Origin::try_from_parts`]).
     fn try_from(uri: http::Uri) -> Result<Self, Self::Error> {
         let parts = uri.into_parts();
         let path_and_query = parts.path_and_query.map(PathAndQuery::from);
 
-        let (Some(authority), Some(scheme)) = (parts.authority, parts.scheme) else {
-            return Ok(Self {
+        match (parts.scheme, parts.authority) {
+            (Some(scheme), Some(authority)) => {
+                let origin = Origin::try_from_parts(scheme, authority)?;
+                let base_uri = BaseUri::from_parts(origin, BasePath::default());
+                Ok(Self {
+                    base_uri: Some(base_uri),
+                    path_and_query,
+                })
+            }
+            (None, None) => Ok(Self {
                 base_uri: None,
                 path_and_query,
-            });
-        };
-
-        let base_uri = BaseUri::from_parts(Origin::from_parts(scheme, authority), BasePath::default());
-        Ok(Self {
-            base_uri: Some(base_uri),
-            path_and_query,
-        })
+            }),
+            // RFC 3986, section 3 requires a scheme on every URI; RFC 9112,
+            // section 3.2.3 limits scheme-less authority-form targets to
+            // CONNECT requests, which `Uri` cannot represent.
+            _ => Err(UriError::invalid_uri("URI authority requires a scheme")),
+        }
     }
 }
 
@@ -726,6 +735,17 @@ mod tests {
         let redacted = uri.to_redacted_string(&redaction_engine);
 
         assert_eq!(redacted, "https://example.com/api/v1/");
+    }
+
+    #[test]
+    fn try_from_http_uri_rejects_scheme_less_authority() {
+        use ohno::ErrorExt;
+
+        for input in ["example.com", "example.com:65536", "alice:secret@example.com"] {
+            let http_uri: http::Uri = input.parse().unwrap();
+            let err = Uri::try_from(http_uri).unwrap_err();
+            assert_eq!(err.message(), "URI authority requires a scheme", "unexpected error for {input}");
+        }
     }
 }
 
