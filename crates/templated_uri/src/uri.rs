@@ -3,11 +3,12 @@
 
 //! Types and traits that constitute a Uri.
 
+use std::cell::Cell;
 use std::fmt;
-use std::fmt::{Debug, Formatter};
+use std::fmt::{Debug, Formatter, Write};
 use std::str::FromStr;
 
-use data_privacy::{DataClass, RedactedDebug, RedactedDisplay, RedactedToString, Redactor, Sensitive};
+use data_privacy::{DataClass, RedactedDebug, RedactedDisplay, Redactor, Sensitive};
 use http::uri::{Parts, PathAndQuery as HttpPathAndQuery};
 
 use crate::error::UriError;
@@ -218,34 +219,36 @@ impl Uri {
 }
 
 impl RedactedDisplay for Uri {
+    /// Writes the base URI without redaction. Then writes the path and the query, redacted according to their data
+    /// classes, without the slashes that the request drops when it joins them to the base path.
     fn fmt(&self, redactor: &dyn Redactor, f: &mut Formatter) -> fmt::Result {
-        if let Some(base_uri) = self.base_uri.as_ref() {
-            write!(f, "{base_uri}")?;
+        match (&self.base_uri, &self.path_and_query) {
+            (Some(base_uri), Some(path_and_query)) => {
+                RedactedDisplay::fmt(base_uri, redactor, f)?;
+                let in_leading_slashes = Cell::new(true);
+                let path_redactor = PathRedactor {
+                    redactor,
+                    in_leading_slashes: &in_leading_slashes,
+                };
+                let path_and_query = fmt::from_fn(|f| RedactedDisplay::fmt(path_and_query, &path_redactor, f));
+                write!(
+                    LeadingSlashTrimmer {
+                        formatter: f,
+                        in_leading_slashes: &in_leading_slashes,
+                    },
+                    "{path_and_query}"
+                )
+            }
+            (Some(base_uri), None) => RedactedDisplay::fmt(base_uri, redactor, f),
+            (None, Some(path_and_query)) => RedactedDisplay::fmt(path_and_query, redactor, f),
+            (None, None) => Ok(()),
         }
-
-        match self.path_and_query.as_ref().map(|p| p.to_redacted_string(redactor)) {
-            // If there is a base URI, trim the leading slash from the path and query to avoid double slashes.
-            Some(pq) if self.base_uri.is_some() => f.write_str(pq.trim_start_matches('/'))?,
-            Some(pq) => f.write_str(&pq)?,
-            None => {}
-        }
-        Ok(())
     }
 }
 
 impl RedactedDebug for Uri {
     fn fmt(&self, redactor: &dyn Redactor, f: &mut Formatter) -> fmt::Result {
-        if let Some(base_uri) = self.base_uri.as_ref() {
-            write!(f, "{base_uri}")?;
-        }
-
-        match self.path_and_query.as_ref().map(|p| p.to_redacted_string(redactor)) {
-            // If there is a base URI, trim the leading slash from the path and query to avoid double slashes.
-            Some(pq) if self.base_uri.is_some() => f.write_str(pq.trim_start_matches('/'))?,
-            Some(pq) => f.write_str(&pq)?,
-            None => {}
-        }
-        Ok(())
+        RedactedDisplay::fmt(self, redactor, f)
     }
 }
 
@@ -416,9 +419,51 @@ impl TryFrom<Uri> for HttpPathAndQuery {
     }
 }
 
+/// Writes text to a formatter without the slashes at the start of the path. The base path ends with a slash, so the
+/// request joins the path to it without these slashes.
+struct LeadingSlashTrimmer<'a, 'f> {
+    formatter: &'a mut Formatter<'f>,
+    in_leading_slashes: &'a Cell<bool>,
+}
+
+impl Write for LeadingSlashTrimmer<'_, '_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let s = if self.in_leading_slashes.get() {
+            s.trim_start_matches('/')
+        } else {
+            s
+        };
+        if !s.is_empty() {
+            self.in_leading_slashes.set(false);
+        }
+        self.formatter.write_str(s)
+    }
+}
+
+/// Redacts each value of the path and the query with `redactor`. Then sets `in_leading_slashes` to `false` if the value
+/// has a character other than a slash, because [`LeadingSlashTrimmer`] does not see a value that `redactor` erases.
+struct PathRedactor<'a> {
+    redactor: &'a dyn Redactor,
+    in_leading_slashes: &'a Cell<bool>,
+}
+
+impl Redactor for PathRedactor<'_> {
+    fn redacts(&self, data_class: &DataClass) -> bool {
+        self.redactor.redacts(data_class)
+    }
+
+    fn redact(&self, data_class: &DataClass, value: &str, output: &mut dyn Write) -> fmt::Result {
+        let result = self.redactor.redact(data_class, value, output);
+        if value.contains(|character| character != '/') {
+            self.in_leading_slashes.set(false);
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use data_privacy::RedactionEngine;
+    use data_privacy::{RedactedToString, RedactionEngine};
 
     use super::*;
 
