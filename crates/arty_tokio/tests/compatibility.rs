@@ -401,7 +401,11 @@ fn a_worker_attached_after_runtime_control_support_enters_tokio_before_its_first
     let (runtime, registry) = build_attachable(Runtime::builder());
     let control = runtime.control().clone();
 
-    tokio.block_on(control.tokio_compat_with(tokio.handle()));
+    let mut support = pin!(control.tokio_compat_with(tokio.handle()));
+    tokio.block_on(support.as_mut());
+    let wake_count = Arc::new(WakeCount(AtomicUsize::new(0)));
+    let task_waker = Waker::from(Arc::clone(&wake_count));
+    assert!(support.as_mut().poll(&mut TaskContext::from_waker(&task_waker)).is_ready());
 
     let (inside, observation) = mpsc::sync_channel(1);
     let worker_thread = std::thread::spawn(move || {
@@ -414,6 +418,7 @@ fn a_worker_attached_after_runtime_control_support_enters_tokio_before_its_first
     });
 
     assert!(observation.recv_timeout(support::TEST_TIMEOUT).unwrap());
+    assert_eq!(wake_count.0.load(Ordering::Relaxed), 0);
     worker_thread.join().unwrap();
     stop_bounded(runtime);
 }

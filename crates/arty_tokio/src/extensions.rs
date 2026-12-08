@@ -13,7 +13,7 @@ use std::thread::ThreadId;
 use arty::runtime::hook::{self, HookFn, WorkerRun};
 use arty::runtime::{RuntimeBuilder, RuntimeControl};
 use performables::sync::mutex::Mutex;
-use thread_aware::{Thread, ThreadAware};
+use thread_aware::ThreadAware;
 use tokio::runtime::{Handle, Runtime};
 
 use crate::TokioHandle;
@@ -48,10 +48,12 @@ struct InstallationBarrier {
 
 impl InstallationBarrier {
     fn record(&self, worker: ThreadId) {
-        self.installed.lock().insert(worker);
-        self.wake();
+        if self.installed.lock().insert(worker) {
+            self.wake();
+        }
     }
 
+    // #[gamma::skip(fn_value.bool_false, tag = "timeout", reason = "If no worker is ever acknowledged, TokioCompat waits forever.")]
     fn includes(&self, worker: ThreadId) -> bool {
         self.installed.lock().contains(&worker)
     }
@@ -70,12 +72,16 @@ impl InstallationBarrier {
     }
 }
 
+#[derive(ThreadAware)]
 struct TokioSupport {
+    #[thread_aware(skip)]
     handle: Option<Handle>,
+    #[thread_aware(skip)]
     owned_runtime: Option<Arc<StdMutex<RuntimeState>>>,
+    #[thread_aware(skip)]
     runtime: Weak<StdMutex<RuntimeState>>,
+    #[thread_aware(skip)]
     installation: Option<Weak<InstallationBarrier>>,
-    worker: Option<ThreadId>,
 }
 
 impl Clone for TokioSupport {
@@ -85,14 +91,7 @@ impl Clone for TokioSupport {
             owned_runtime: None,
             runtime: Weak::clone(&self.runtime),
             installation: self.installation.clone(),
-            worker: None,
         }
-    }
-}
-
-impl ThreadAware for TokioSupport {
-    fn relocate(&mut self, _: Option<&Thread>, destination: &Thread) {
-        self.worker = Some(destination.id());
     }
 }
 
@@ -125,7 +124,6 @@ impl TokioSupport {
             runtime: Arc::downgrade(&owned_runtime),
             owned_runtime: Some(owned_runtime),
             installation: None,
-            worker: None,
         }
     }
 
@@ -137,22 +135,21 @@ impl TokioSupport {
             runtime: Arc::downgrade(&owned_runtime),
             owned_runtime: Some(owned_runtime),
             installation: None,
-            worker: None,
         }
     }
 
     fn with_installation(mut self, installation: Weak<InstallationBarrier>) -> Self {
+        // #[gamma::skip(stmt.delete_assign, option.some_to_none, tag = "timeout", reason = "Without the barrier reference, workers cannot acknowledge installation and TokioCompat waits forever.")]
         self.installation = Some(installation);
         self
     }
 
-    fn record_installation(&self) {
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Without recording installation, TokioCompat waits forever for this live worker.")]
+    fn record_installation(&self, worker: ThreadId) {
         let Some(installation) = self.installation.as_ref().and_then(Weak::upgrade) else {
             return;
         };
-        let worker = self
-            .worker
-            .expect("WorkerRun hook data is relocated to its worker before the callback runs");
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without recording installation, TokioCompat waits forever for this live worker.")]
         installation.record(worker);
     }
 
@@ -288,14 +285,15 @@ impl TokioCompatExt for &RuntimeControl {
 /// default Tokio runtime stop Arty and are returned by
 /// [`Runtime::stop`](arty::runtime::Runtime::stop), not by this future.
 ///
-/// Do not replace a captured worker that did not start on the same operating-system thread while
-/// this future is pending. Arty identifies workers by their thread, so the replacement is
-/// indistinguishable until it runs.
+/// Arty identifies workers by their thread. If a captured worker detaches and another worker
+/// attaches on the same thread while this future is pending, the future treats the new worker as
+/// the captured one. It waits for the new worker to run unless the original worker already entered
+/// the Tokio context.
 #[derive(Debug)]
 #[must_use = "await this future before the calling task uses Tokio"]
 pub struct TokioCompat {
     control: RuntimeControl,
-    installation: Arc<InstallationBarrier>,
+    installation: Option<Arc<InstallationBarrier>>,
     workers: Vec<ThreadId>,
     yielded: bool,
 }
@@ -305,7 +303,7 @@ impl TokioCompat {
     fn new(control: &RuntimeControl, installation: Arc<InstallationBarrier>) -> Self {
         Self {
             control: control.clone(),
-            installation,
+            installation: Some(installation),
             workers: control.workers().map(|worker| worker.id()).collect(),
             // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "Without the initial yield, the calling worker never re-enters its new WorkerRun hook.")]
             yielded: false,
@@ -317,17 +315,21 @@ impl Future for TokioCompat {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(installation) = self.installation.as_ref() else {
+            return Poll::Ready(());
+        };
         // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without waiter registration, a worker can install Tokio after the initial yield without waking this future, so the awaiting task stalls.")]
-        self.installation.register(cx.waker());
+        installation.register(cx.waker());
         let live = self.control.workers().map(|worker| worker.id()).collect::<HashSet<_>>();
         let all_live_workers_installed = self
             .workers
             .iter()
             // #[gamma::skip(logical.or_remove_left, logical.or_remove_right, logical.or_to_and, tag = "timeout", reason = "Each mutation either keeps a detached worker pending or accepts a live uninstalled worker, so a focused barrier test waits forever.")]
-            .all(|worker| !live.contains(worker) || self.installation.includes(*worker));
+            .all(|worker| !live.contains(worker) || installation.includes(*worker));
 
         // #[gamma::skip(cond.always_false, tag = "timeout", reason = "A future that never completes makes the awaiting test task hang.")]
         if all_live_workers_installed {
+            self.installation = None;
             return Poll::Ready(());
         }
         if !self.yielded {
@@ -348,7 +350,7 @@ fn run_in_context(event: &mut WorkerRun<'_>, tokio: &TokioSupport) -> Result<(),
     // The worker runs its tasks inside the context, which ends when the worker stops running.
     let _context = handle.as_ref().map(Handle::enter);
     // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the acknowledgement, TokioCompat waits forever for this live worker.")]
-    tokio.record_installation();
+    tokio.record_installation(event.thread().id());
     event.run();
     Ok(())
 }
@@ -364,13 +366,22 @@ mod private {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, mpsc};
+    use std::task::{Wake, Waker};
 
     use testing_aids::TEST_TIMEOUT;
-    use thread_aware::{ThreadAware, ThreadBuilder};
 
     use super::{InstallationBarrier, RuntimeCreationError, RuntimeState, TokioSupport};
     use crate::TokioHandle;
+
+    struct WakeCount(AtomicUsize);
+
+    impl Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     #[test]
     fn a_runtime_creation_error_names_the_failure_and_keeps_the_tokio_error_as_its_source() {
@@ -406,18 +417,6 @@ mod tests {
     }
 
     #[test]
-    fn relocation_records_the_destination_worker_in_the_installation_barrier() {
-        let installation = Arc::new(InstallationBarrier::default());
-        let mut support = TokioSupport::new().with_installation(Arc::downgrade(&installation));
-        let destination = ThreadBuilder::default().build(std::thread::current().id());
-
-        support.relocate(None, &destination);
-        support.record_installation();
-
-        assert!(installation.includes(destination.id()));
-    }
-
-    #[test]
     fn retained_support_does_not_keep_a_completed_barrier_alive() {
         let installation = Arc::new(InstallationBarrier::default());
         let retained = TokioSupport::new().with_installation(Arc::downgrade(&installation));
@@ -427,6 +426,21 @@ mod tests {
 
         assert!(weak.upgrade().is_none());
         drop(retained);
+    }
+
+    #[test]
+    fn duplicate_installation_does_not_wake_the_waiter() {
+        let installation = InstallationBarrier::default();
+        let wake_count = Arc::new(WakeCount(AtomicUsize::new(0)));
+        let waker = Waker::from(Arc::clone(&wake_count));
+        let worker = std::thread::current().id();
+
+        installation.register(&waker);
+        installation.record(worker);
+        installation.register(&waker);
+        installation.record(worker);
+
+        assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
     }
 
     #[test]
