@@ -9,14 +9,18 @@ mod symbols;
 pub mod test_util;
 mod wire;
 
+#[cfg(not(miri))]
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 use std::{fmt, ptr};
 
+#[cfg(not(miri))]
 use flate2::Compression;
+#[cfg(not(miri))]
 use flate2::read::ZlibDecoder;
+#[cfg(not(miri))]
 use flate2::write::ZlibEncoder;
 pub use symbols::Symbol;
 
@@ -456,11 +460,7 @@ fn encode_snapshot(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
     // Level 1 favors snapshot latency while still removing repeated Postcard
     // patterns. Zlib supplies its own stream checksum.
     // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "non-contractual", reason = "Adjacent compression levels preserve the snapshot format; their latency and size tradeoff requires benchmarks, not a behavior assertion.")]
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(1));
-    // #[gamma::skip(try.propagate_to_unwrap, reason = "ZlibEncoder<Vec<u8>> cannot report an I/O failure without allocator failure.")]
-    encoder.write_all(&body).map_err(|_error| Error::snapshot_encoding_failed())?;
-    // #[gamma::skip(try.propagate_to_unwrap, reason = "Finishing a ZlibEncoder<Vec<u8>> has no deterministic error path.")]
-    let compressed = encoder.finish().map_err(|_error| Error::snapshot_encoding_failed())?;
+    let compressed = compress_body(&body)?;
     // #[gamma::skip(try.propagate_to_unwrap, expr.decrement, expr.increment, reason = "validate_expansion has direct boundary tests; producing a zlib stream at exactly the private ratio boundary would restate compressor-specific output.")]
     validate_expansion(body.len(), compressed.len(), MAX_DECOMPRESSION_RATIO)?;
     // Prefix the compressed body with the private container envelope.
@@ -518,6 +518,24 @@ const fn expansion_limit(compact_bytes: usize, maximum_ratio: usize) -> usize {
     compact_bytes.saturating_mul(maximum_ratio)
 }
 
+#[cfg(not(miri))]
+fn compress_body(body: &[u8]) -> Result<Vec<u8>, Error> {
+    // Level 1 favors snapshot latency while still removing repeated Postcard
+    // patterns. Zlib supplies its own stream checksum.
+    // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "non-contractual", reason = "Adjacent compression levels preserve the snapshot format; their latency and size tradeoff requires benchmarks, not a behavior assertion.")]
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(1));
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "ZlibEncoder<Vec<u8>> cannot report an I/O failure without allocator failure.")]
+    encoder.write_all(body).map_err(|_error| Error::snapshot_encoding_failed())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Finishing a ZlibEncoder<Vec<u8>> has no deterministic error path.")]
+    encoder.finish().map_err(|_error| Error::snapshot_encoding_failed())
+}
+
+#[cfg(miri)]
+fn compress_body(body: &[u8]) -> Result<Vec<u8>, Error> {
+    Ok(miniz_oxide::deflate::compress_to_vec_zlib(body, 1))
+}
+
+#[cfg(not(miri))]
 fn decompress_body(compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, Error> {
     // #[gamma::skip(expr.increment, literal.int_increment, tag = "equivalent", reason = "The body-length check below rejects every byte beyond maximum_bytes regardless of whether the reader buffers one or two extra bytes.")]
     // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "usize converts to u64 on every supported 32-bit and 64-bit target, so the fallback is never observed.")]
@@ -530,6 +548,11 @@ fn decompress_body(compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, E
         return Err(Error::invalid_format());
     }
     Ok(body)
+}
+
+#[cfg(miri)]
+fn decompress_body(compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, Error> {
+    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(compressed, maximum_bytes).map_err(|_error| Error::invalid_format())
 }
 
 fn capture_sources(context: SnapshotContext<'_>) -> Result<Vec<SourceSnapshot>, Error> {

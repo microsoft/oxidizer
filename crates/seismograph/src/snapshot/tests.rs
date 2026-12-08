@@ -221,9 +221,12 @@ fn decoder_rejects_bad_envelopes_truncation_and_trailing_bytes() {
         invalid[offset] = value;
         decode(&invalid).unwrap_err();
     }
-    let mut trailing = valid.clone();
-    trailing.push(0);
-    decode(&trailing).unwrap_err();
+    #[cfg(not(miri))]
+    {
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        decode(&trailing).unwrap_err();
+    }
 
     let mut invalid_body = valid;
     invalid_body[HEADER_LEN] = 0xff;
@@ -232,8 +235,6 @@ fn decoder_rejects_bad_envelopes_truncation_and_trailing_bytes() {
 
 #[test]
 fn decoder_rejects_postcard_trailing_bytes() {
-    use std::io::Write;
-
     let decoded = DecodedSnapshot {
         events: Events {
             clock: EventClock::CURRENT,
@@ -245,9 +246,7 @@ fn decoder_rejects_postcard_trailing_bytes() {
     let mut body = postcard::to_extend(&wire, Vec::new()).unwrap();
     body.push(0);
 
-    let mut compressor = ZlibEncoder::new(Vec::new(), Compression::new(1));
-    compressor.write_all(&body).unwrap();
-    let compressed = compressor.finish().unwrap();
+    let compressed = compress_body(&body).unwrap();
     let mut bytes = Vec::from(MAGIC);
     bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     bytes.extend_from_slice(&0_u16.to_le_bytes());

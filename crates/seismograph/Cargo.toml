@@ -40,6 +40,7 @@ backtrace = { workspace = true, features = ["std"] }
 derive_more = { workspace = true, features = ["debug"] }
 flate2 = { workspace = true, features = ["miniz_oxide"] }
 foldhash = { workspace = true, features = ["std"] }
+miniz_oxide.workspace = true
 postcard.workspace = true
 seismograph_protocol = { workspace = true, optional = true }
 serde = { workspace = true, features = ["alloc", "derive"] }

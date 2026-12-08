@@ -87,12 +87,6 @@ fn container_decode_rejects_truncation_without_panicking() {
 
 #[test]
 fn empty_thread_names_need_no_padding_and_invalid_utf8_is_reported_as_an_error() {
-    use std::io::{Read, Write};
-
-    use flate2::Compression;
-    use flate2::read::ZlibDecoder;
-    use flate2::write::ZlibEncoder;
-
     let mut fixture = {
         let mut updated = DecodedSnapshot::default();
         updated.events = {
@@ -110,19 +104,14 @@ fn empty_thread_names_need_no_padding_and_invalid_utf8_is_reported_as_an_error()
 
     fixture.events.threads[0].name = "unique-thread-name".into();
     let mut bytes = test_util::encode(&fixture).unwrap().as_bytes().to_vec();
-    let mut body = Vec::new();
-    ZlibDecoder::new(&bytes[12..])
-        .read_to_end(&mut body)
-        .expect("the valid fixture body must decompress");
+    let mut body = miniz_oxide::inflate::decompress_to_vec_zlib(&bytes[12..]).expect("the valid fixture body must decompress");
     let name = body
         .windows(b"unique-thread-name".len())
         .position(|value| value == b"unique-thread-name")
         .unwrap();
     body[name] = 0xff;
-    let mut compressor = ZlibEncoder::new(Vec::new(), Compression::new(1));
-    compressor.write_all(&body).expect("the corrupted fixture body must compress");
     bytes.truncate(12);
-    bytes.extend_from_slice(&compressor.finish().expect("the corrupted fixture stream must finish"));
+    bytes.extend_from_slice(&miniz_oxide::deflate::compress_to_vec_zlib(&body, 1));
 
     assert_eq!(
         decode(&bytes).unwrap_err().to_string(),

@@ -50,11 +50,6 @@ fn snapshot_file_persistence_uses_the_caller_path() {
 #[test]
 #[cfg(feature = "test-util")]
 fn invalid_utf8_source_name_is_rejected() {
-    use std::io::{Read, Write};
-
-    use flate2::Compression;
-    use flate2::read::ZlibDecoder;
-    use flate2::write::ZlibEncoder;
     use seismograph::recorder::event::{EventClock, Events};
     use seismograph::snapshot::{DecodedSnapshot, test_util};
 
@@ -72,16 +67,11 @@ fn invalid_utf8_source_name_is_rejected() {
     let mut bytes = encoded.as_bytes().to_vec();
     assert_eq!(snapshot::decode(&bytes).unwrap().sources, fixture.sources);
 
-    let mut body = Vec::new();
-    ZlibDecoder::new(&bytes[12..])
-        .read_to_end(&mut body)
-        .expect("the valid fixture body must decompress");
+    let mut body = miniz_oxide::inflate::decompress_to_vec_zlib(&bytes[12..]).expect("the valid fixture body must decompress");
     let name_offset = body.windows(b"source".len()).rposition(|value| value == b"source").unwrap();
     body[name_offset] = 0xff;
-    let mut compressor = ZlibEncoder::new(Vec::new(), Compression::new(1));
-    compressor.write_all(&body).expect("the corrupted fixture body must compress");
     bytes.truncate(12);
-    bytes.extend_from_slice(&compressor.finish().expect("the corrupted fixture stream must finish"));
+    bytes.extend_from_slice(&miniz_oxide::deflate::compress_to_vec_zlib(&body, 1));
 
     assert_eq!(
         snapshot::decode(&bytes).unwrap_err().to_string(),

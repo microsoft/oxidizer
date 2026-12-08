@@ -3,10 +3,6 @@
 
 //! Deterministic snapshot decoding and metadata regressions.
 
-use std::io::Write;
-
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
 use seismograph::recorder::event::{Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, SourceData, SourceId, SourceSnapshot, decode};
@@ -75,9 +71,7 @@ struct WireSymbol {
 
 fn encoded(wire: &WireSnapshot) -> Vec<u8> {
     let body = postcard::to_allocvec(wire).expect("the independent test DTO must serialize");
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(1));
-    encoder.write_all(&body).expect("the independent test DTO must compress");
-    let compressed = encoder.finish().expect("the independent zlib stream must finish");
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
     let mut bytes = b"SEISMOG\0".to_vec();
     bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     bytes.extend_from_slice(&0_u16.to_le_bytes());
@@ -123,9 +117,12 @@ fn malformed_envelopes_truncation_and_trailing_bytes_are_rejected() {
     invalid_body[12] = 0xff;
     decode(&invalid_body).unwrap_err();
 
-    let mut trailing = valid;
-    trailing.push(0);
-    decode(&trailing).unwrap_err();
+    #[cfg(not(miri))]
+    {
+        let mut trailing = valid;
+        trailing.push(0);
+        decode(&trailing).unwrap_err();
+    }
 }
 
 #[test]

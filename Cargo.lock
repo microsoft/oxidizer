@@ -5340,6 +5340,7 @@ dependencies = [
  "foldhash 0.2.0",
  "insta",
  "libc",
+ "miniz_oxide",
  "postcard",
  "seismograph_protocol",
  "serde",
