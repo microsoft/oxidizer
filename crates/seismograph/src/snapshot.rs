@@ -2,6 +2,9 @@
 // Licensed under the MIT License.
 
 //! Process snapshot capture, source registration, and encoding.
+//!
+//! The decoder accepts only snapshot format 13. To decode format 12 captures,
+//! use an earlier version of seismograph that supports format 12.
 
 mod symbols;
 /// Controlled snapshot construction for tests.
@@ -24,6 +27,8 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 pub use symbols::Symbol;
 
+#[cfg(miri)]
+use self::decompress_body_miniz as decompress_body;
 use crate::Error;
 use crate::recorder::event::{EventClock, Events};
 use crate::recorder::{self, SuppressionGuard};
@@ -457,9 +462,6 @@ fn encode_snapshot(snapshot: &DecodedSnapshot) -> Result<Snapshot, Error> {
     body.try_reserve_exact(body_len).map_err(|_error| Error::allocation_failed())?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "The pre-sized Vec sink and validated wire DTO have no deterministic serialization failure path.")]
     let body = postcard::to_extend(&wire, body).map_err(|_error| Error::snapshot_encoding_failed())?;
-    // Level 1 favors snapshot latency while still removing repeated Postcard
-    // patterns. Zlib supplies its own stream checksum.
-    // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "non-contractual", reason = "Adjacent compression levels preserve the snapshot format; their latency and size tradeoff requires benchmarks, not a behavior assertion.")]
     // #[gamma::skip(try.propagate_to_unwrap, reason = "Both compression backends write to owned vectors and have no deterministic failure path other than allocator exhaustion.")]
     let compressed = compress_body(&body)?;
     // #[gamma::skip(try.propagate_to_unwrap, expr.decrement, expr.increment, reason = "validate_expansion has direct boundary tests; producing a zlib stream at exactly the private ratio boundary would restate compressor-specific output.")]
@@ -511,7 +513,7 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedSnapshot, Error> {
 
 fn validate_expansion(expanded_bytes: usize, compact_bytes: usize, maximum_ratio: usize) -> Result<(), Error> {
     if expanded_bytes > expansion_limit(compact_bytes, maximum_ratio) {
-        return Err(Error::invalid_format());
+        return Err(Error::snapshot_encoding_failed());
     }
     Ok(())
 }
@@ -552,9 +554,33 @@ fn decompress_body(compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, E
     Ok(body)
 }
 
-#[cfg(miri)]
-fn decompress_body(compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, Error> {
-    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(compressed, maximum_bytes).map_err(|_error| Error::invalid_format())
+#[cfg(any(test, miri))]
+fn decompress_body_miniz(mut compressed: &[u8], maximum_bytes: usize) -> Result<Vec<u8>, Error> {
+    use miniz_oxide::inflate::stream::{InflateState, inflate};
+    use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+
+    let mut state = InflateState::new_boxed(DataFormat::Zlib);
+    let mut body = Vec::new();
+    let mut chunk = [0; 4096];
+    loop {
+        let result = inflate(&mut state, compressed, &mut chunk, MZFlush::None);
+        let status = result.status.map_err(|_error| Error::invalid_format())?;
+        if result.bytes_written > maximum_bytes.saturating_sub(body.len()) {
+            return Err(Error::invalid_format());
+        }
+        body.extend_from_slice(&chunk[..result.bytes_written]);
+        compressed = &compressed[result.bytes_consumed..];
+        if status == MZStatus::StreamEnd {
+            return if compressed.is_empty() {
+                Ok(body)
+            } else {
+                Err(Error::invalid_format())
+            };
+        }
+        if status != MZStatus::Ok || (result.bytes_consumed == 0 && result.bytes_written == 0) {
+            return Err(Error::invalid_format());
+        }
+    }
 }
 
 fn capture_sources(context: SnapshotContext<'_>) -> Result<Vec<SourceSnapshot>, Error> {

@@ -221,12 +221,9 @@ fn decoder_rejects_bad_envelopes_truncation_and_trailing_bytes() {
         invalid[offset] = value;
         decode(&invalid).unwrap_err();
     }
-    #[cfg(not(miri))]
-    {
-        let mut trailing = valid.clone();
-        trailing.push(0);
-        decode(&trailing).unwrap_err();
-    }
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    decode(&trailing).unwrap_err();
 
     let mut invalid_body = valid;
     invalid_body[HEADER_LEN] = 0xff;
@@ -265,8 +262,36 @@ fn decompression_rejects_output_above_the_budget() {
 
 #[test]
 fn encoding_rejects_bodies_above_the_decode_budget() {
-    validate_expansion(17, 1, 16).unwrap_err();
+    assert_eq!(
+        validate_expansion(17, 1, 16).unwrap_err().to_string(),
+        Error::snapshot_encoding_failed().to_string()
+    );
     validate_expansion(16, 1, 16).unwrap();
+}
+
+#[test]
+fn miniz_decompression_enforces_stream_and_output_boundaries() {
+    for body in [Vec::new(), vec![0; 17], vec![0; 4096], vec![0; 8193]] {
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
+        assert_eq!(decompress_body_miniz(&compressed, body.len()).unwrap(), body);
+        if !body.is_empty() {
+            decompress_body_miniz(&compressed, body.len() - 1).unwrap_err();
+        }
+        for length in 0..compressed.len() {
+            decompress_body_miniz(&compressed[..length], body.len()).unwrap_err();
+        }
+        let mut trailing = compressed.clone();
+        trailing.push(0);
+        decompress_body_miniz(&trailing, body.len()).unwrap_err();
+
+        let mut concatenated = compressed.clone();
+        concatenated.extend_from_slice(&compressed);
+        decompress_body_miniz(&concatenated, body.len()).unwrap_err();
+
+        let mut corrupt = compressed;
+        *corrupt.last_mut().unwrap() ^= 1;
+        decompress_body_miniz(&corrupt, body.len()).unwrap_err();
+    }
 }
 
 #[test]
