@@ -134,66 +134,56 @@ fn allocation_address_search_accepts_decimal_and_prefixed_hexadecimal_only() {
 
 fn runtime_capture(runtime_ids: &[u64]) -> Box<CapturedSnapshot> {
     use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
 
     let events = runtime_ids
         .iter()
         .enumerate()
-        .map(|(index, runtime_id)| Event {
-            thread_id: ThreadId::new(u64::try_from(index + 1).unwrap()),
-            sequence: EventSequence::new(1),
-            timestamp: EventTimestamp::from_ticks(u64::try_from(index + 1).unwrap()),
-            kind: EventKind::WorkerStarted,
-            payload: EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(*runtime_id).unwrap(),
-                worker_id: WorkerId::from_raw(1),
-                type_id: None,
-                subject_id: 0,
-                related_id: 0,
-                value_0: 1,
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
+        .map(|(index, runtime_id)| {
+            Event::new(
+                ThreadId::new(u64::try_from(index + 1).unwrap()),
+                EventSequence::new(1),
+                EventKind::WorkerStarted,
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(*runtime_id).unwrap()).value_0(1)),
+            )
+            .timestamp(EventTimestamp::from_ticks(u64::try_from(index + 1).unwrap()))
         })
         .collect::<Vec<_>>();
-    super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-        events: Events {
-            total_events: u64::try_from(events.len()).unwrap(),
-            recording: Policies {
-                runtime_tasks: Policy::all(false),
-                ..Policies::default()
-            },
-            events,
-            ..Events::default()
-        },
-        ..Default::default()
+    super::super::snapshot::prepare({
+        let mut value = seismograph::snapshot::DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = u64::try_from(events.len()).unwrap();
+            value.recording = Policies::new().runtime_tasks(Policy::enabled());
+            value.events = events;
+            value
+        };
+        value
     })
     .unwrap()
 }
 
 fn runtime_task_capture() -> Box<CapturedSnapshot> {
     use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
 
-    let event = |sequence, kind, value_0| Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(sequence * 10),
-        kind,
-        payload: EventPayload::Runtime(RuntimeEvent {
-            runtime_id: RuntimeId::from_raw(1).unwrap(),
-            worker_id: WorkerId::from_raw(1),
-            type_id: None,
-            subject_id: if kind == EventKind::WorkerStarted { 0 } else { 7 },
-            related_id: 17,
-            value_0,
-            value_1: 0,
-        }),
-        call_stack: Vec::new(),
+    let event = |sequence, kind, value_0| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(sequence),
+            kind,
+            EventPayload::Runtime(
+                RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                    .subject_id(if kind == EventKind::WorkerStarted { 0 } else { 7 })
+                    .related_id(17)
+                    .value_0(value_0),
+            ),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence * 10))
     };
     let events = vec![
         event(1, EventKind::WorkerStarted, 1),
@@ -201,17 +191,16 @@ fn runtime_task_capture() -> Box<CapturedSnapshot> {
         event(3, EventKind::TaskPollStarted, 0),
         event(4, EventKind::TaskPollFinished, 10),
     ];
-    super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-        events: Events {
-            total_events: u64::try_from(events.len()).unwrap(),
-            recording: Policies {
-                runtime_tasks: Policy::all(false),
-                ..Policies::default()
-            },
-            events,
-            ..Events::default()
-        },
-        ..Default::default()
+    super::super::snapshot::prepare({
+        let mut value = seismograph::snapshot::DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = u64::try_from(events.len()).unwrap();
+            value.recording = Policies::new().runtime_tasks(Policy::enabled());
+            value.events = events;
+            value
+        };
+        value
     })
     .unwrap()
 }
@@ -376,7 +365,7 @@ fn sort_keys_cycle_each_navigation_table_and_reset_dependent_positions() {
     runtime.section = RuntimeSectionFocus::Workers;
     runtime.focus = RuntimeWorkersFocus::Asynchronous;
     assert!(handle_runtime_key(KeyCode::Char('}'), &mut runtime, None));
-    assert_eq!(runtime.asynchronous_worker_sort, RuntimeWorkerSort::WorkerId);
+    assert_eq!(runtime.asynchronous_worker_sort, RuntimeWorkerSort::ThreadId);
 
     let mut io = IoViewState {
         resource_selected: 4,
@@ -522,36 +511,41 @@ fn io_and_cache_operation_navigation_preserves_nonzero_rows() {
     use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
     use seismograph::recorder::thread::ThreadId;
 
-    let io_event = |sequence, kind, operation_id, outcome| Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(sequence),
-        kind,
-        payload: EventPayload::Io(IoEvent {
-            operation_id: IoOperationId::from_raw(operation_id).unwrap(),
-            resource_id: IoResourceId::from_raw(1).unwrap(),
-            buffer_id: BufferId::from_raw(1),
-            requested_bytes: 8,
-            completed_bytes: if matches!(kind, EventKind::IoReadFinished) { 8 } else { 0 },
-            buffer_len: 8,
-            buffer_span_count: 1,
-            resource_kind: IoResourceKind::File,
-            outcome,
-        }),
-        call_stack: Vec::new(),
+    let io_event = |sequence, kind, operation_id, outcome| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(sequence),
+            kind,
+            EventPayload::Io(
+                IoEvent::new(
+                    IoOperationId::from_raw(operation_id).unwrap(),
+                    IoResourceId::from_raw(1).unwrap(),
+                    IoResourceKind::File,
+                    outcome,
+                )
+                .buffer_id(BufferId::from_raw(1).unwrap())
+                .requested_bytes(8)
+                .completed_bytes(if matches!(kind, EventKind::IoReadFinished) { 8 } else { 0 })
+                .buffer_len(8)
+                .buffer_span_count(1),
+            ),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
     };
-    let io_capture = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-        events: Events {
-            total_events: 4,
-            events: vec![
+    let io_capture = super::super::snapshot::prepare({
+        let mut value = seismograph::snapshot::DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = 4;
+            value.events = vec![
                 io_event(1, EventKind::IoReadStarted, 1, IoOutcome::Pending),
                 io_event(2, EventKind::IoReadFinished, 1, IoOutcome::Success),
                 io_event(3, EventKind::IoReadStarted, 2, IoOutcome::Pending),
                 io_event(4, EventKind::IoReadFinished, 2, IoOutcome::Error),
-            ],
-            ..Events::default()
-        },
-        ..Default::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     let mut io_view = IoViewState {
@@ -588,28 +582,28 @@ fn io_and_cache_operation_navigation_preserves_nonzero_rows() {
         .unwrap();
     insta::assert_snapshot!("io_operation_navigation", super::super::test_ui::buffer_text(&terminal));
 
-    let cache_event = |sequence, kind| Event {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(sequence),
-        kind,
-        payload: EventPayload::Numeric(NumericEvent {
-            object_id: ObjectId::new(1),
-            value: 0,
-        }),
-        call_stack: Vec::new(),
+    let cache_event = |sequence, kind| {
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(sequence),
+            kind,
+            EventPayload::Numeric(NumericEvent::new(ObjectId::new(1))),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
     };
-    let cache_capture = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-        events: Events {
-            total_events: 3,
-            events: vec![
+    let cache_capture = super::super::snapshot::prepare({
+        let mut value = seismograph::snapshot::DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = 3;
+            value.events = vec![
                 cache_event(1, EventKind::CacheHit),
                 cache_event(2, EventKind::CacheMiss),
                 cache_event(3, EventKind::CacheGetError),
-            ],
-            ..Events::default()
-        },
-        ..Default::default()
+            ];
+            value
+        };
+        value
     })
     .unwrap();
     let mut cache_view = CacheViewState {
@@ -817,17 +811,17 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
             poll_executions: vec![
                 PollExecution {
                     interval: Interval { start: 10, end: 20 },
-                    scheduling_delay_nanos: Some(30),
+                    poll_delay: Some(std::time::Duration::from_nanos(30)),
                     identity: None,
                 },
                 PollExecution {
                     interval: Interval { start: 30, end: 60 },
-                    scheduling_delay_nanos: None,
+                    poll_delay: None,
                     identity: None,
                 },
                 PollExecution {
                     interval: Interval { start: 70, end: 90 },
-                    scheduling_delay_nanos: Some(30),
+                    poll_delay: Some(std::time::Duration::from_nanos(30)),
                     identity: None,
                 },
             ],
@@ -844,7 +838,7 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
     assert_eq!(sorted_task_poll_orders(&task, view), vec![0, 2, 1]);
     view.poll_descending = true;
     assert_eq!(sorted_task_poll_orders(&task, view), vec![1, 2, 0]);
-    view.poll_sort = TaskPollSort::SchedulingDelay;
+    view.poll_sort = TaskPollSort::PollDelay;
     view.poll_descending = false;
     assert_eq!(sorted_task_poll_orders(&task, view), vec![0, 2, 1]);
     view.poll_descending = true;
@@ -889,7 +883,7 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
                         start: index * 10,
                         end: index * 10 + 1,
                     },
-                    scheduling_delay_nanos: None,
+                    poll_delay: None,
                     identity: None,
                 })
                 .collect(),
@@ -906,11 +900,12 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
 }
 
 #[test]
-fn scheduling_delay_comparison_preserves_ties_and_places_unknown_last() {
-    assert_eq!(compare_scheduling_delays(Some(30), Some(30)), std::cmp::Ordering::Equal);
-    assert_eq!(compare_scheduling_delays(Some(30), None), std::cmp::Ordering::Less);
-    assert_eq!(compare_scheduling_delays(None, Some(30)), std::cmp::Ordering::Greater);
-    assert_eq!(compare_scheduling_delays(None, None), std::cmp::Ordering::Equal);
+fn poll_delay_comparison_preserves_ties_and_places_unknown_last() {
+    let delay = std::time::Duration::from_nanos(30);
+    assert_eq!(compare_poll_delays(Some(delay), Some(delay)), std::cmp::Ordering::Equal);
+    assert_eq!(compare_poll_delays(Some(delay), None), std::cmp::Ordering::Less);
+    assert_eq!(compare_poll_delays(None, Some(delay)), std::cmp::Ordering::Greater);
+    assert_eq!(compare_poll_delays(None, None), std::cmp::Ordering::Equal);
 }
 
 #[test]
@@ -1448,23 +1443,28 @@ fn populated_navigation_fixture() -> (crate::allocator_view::Snapshot, CapturedS
     use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph_rallocator::callers::{Callers, CallersFields, EventFields};
-    let decoded = seismograph::snapshot::DecodedSnapshot {
-        capture_duration_nanos: 0,
-        sources: Vec::new(),
-        symbols: Vec::new(),
-        events: Events {
-            events: (1..=4)
-                .map(|id| Event {
-                    thread_id: ThreadId::new(id),
-                    sequence: EventSequence::new(1),
-                    timestamp: EventTimestamp::from_ticks(id),
-                    kind: EventKind::ArcDeref,
-                    payload: EventPayload::Object(ObjectId::new(42)),
-                    call_stack: vec![Address::new(id)],
+    let decoded = {
+        let mut value = seismograph::snapshot::DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.events = (1..=4)
+                .map(|id| {
+                    Event::new(
+                        ThreadId::new(id),
+                        EventSequence::new(1),
+                        EventKind::ArcDeref,
+                        EventPayload::Object(ObjectId::new(42)),
+                    )
+                    .timestamp(EventTimestamp::from_ticks(id))
+                    .call_stack(vec![Address::new(id)])
                 })
-                .collect(),
-            ..Events::default()
-        },
+                .collect();
+            value
+        };
+        value.sources = Vec::new();
+        value.symbols = Vec::new();
+        value.capture_duration = std::time::Duration::from_nanos(0);
+        value
     };
     let mut source = crate::allocator_view::Snapshot::event_only();
     source.callers = Some(Callers::from_fields(CallersFields {
@@ -1508,9 +1508,11 @@ fn populated_navigation_fixture() -> (crate::allocator_view::Snapshot, CapturedS
 }
 
 fn recorded_navigation_capture(source: &crate::allocator_view::Snapshot) -> Box<CapturedSnapshot> {
-    super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-        events: seismograph::recorder::event::Events {
-            events: source
+    super::super::snapshot::prepare({
+        let mut value = seismograph::snapshot::DecodedSnapshot::new();
+        value.events = {
+            let mut value = seismograph::recorder::event::Events::new();
+            value.events = source
                 .callers
                 .as_ref()
                 .unwrap()
@@ -1518,32 +1520,33 @@ fn recorded_navigation_capture(source: &crate::allocator_view::Snapshot) -> Box<
                 .iter()
                 .map(|event| {
                     use seismograph::recorder::{alloc, event as raw, thread};
-                    raw::Event {
-                        thread_id: thread::ThreadId::new(event.thread_log_id),
-                        sequence: raw::EventSequence::new(event.sequence),
-                        timestamp: raw::EventTimestamp::from_ticks(event.sequence),
-                        kind: if event.kind == seismograph_rallocator::callers::EventKind::Allocated {
+                    raw::Event::new(
+                        thread::ThreadId::new(event.thread_log_id),
+                        raw::EventSequence::new(event.sequence),
+                        if event.kind == seismograph_rallocator::callers::EventKind::Allocated {
                             raw::EventKind::Allocation
                         } else {
                             raw::EventKind::Deallocation
                         },
-                        payload: raw::EventPayload::Allocation(alloc::Allocation {
-                            allocation_id: alloc::AllocationId::new(event.allocation_id),
-                            event_thread_id: alloc::EventThreadId::new(event.event_thread_id),
-                            heap_id: alloc::HeapId::new(event.heap_id),
-                            heap_kind: alloc::HeapKind::General,
-                            freed_after_heap_release: false,
-                            address: raw::Address::new(event.address),
-                            size: event.size,
-                            alignment: event.align,
-                        }),
-                        call_stack: event.call_stack.iter().copied().map(raw::Address::new).collect(),
-                    }
+                        raw::EventPayload::Allocation(
+                            alloc::Allocation::new(
+                                alloc::AllocationId::new(event.allocation_id),
+                                alloc::EventThreadId::new(event.event_thread_id),
+                                alloc::HeapId::new(event.heap_id),
+                                alloc::HeapKind::General,
+                                raw::Address::new(event.address),
+                            )
+                            .size(event.size)
+                            .alignment(event.align),
+                        ),
+                    )
+                    .timestamp(raw::EventTimestamp::from_ticks(event.sequence))
+                    .call_stack(event.call_stack.iter().copied().map(raw::Address::new).collect())
                 })
-                .collect(),
-            ..Default::default()
-        },
-        ..Default::default()
+                .collect();
+            value
+        };
+        value
     })
     .unwrap()
 }
@@ -1680,9 +1683,10 @@ fn populated_thread_and_heap_navigation_counts_and_resets() {
         }
     }
     let native = crate::mimalloc_view::fixture::source(&crate::native_view::fixture::snapshot().into());
-    let capture = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-        sources: vec![native],
-        ..Default::default()
+    let capture = super::super::snapshot::prepare({
+        let mut value = seismograph::snapshot::DecodedSnapshot::new();
+        value.sources = vec![native];
+        value
     })
     .unwrap();
     let mut heap = HeapViewState::new();
@@ -2388,31 +2392,35 @@ fn io_keyboard_navigation_uses_the_visible_resource_order() {
     use seismograph::recorder::thread::ThreadId;
 
     let index = std::sync::Arc::new(super::super::filter_index::FilterIndex::new(
-        seismograph::snapshot::DecodedSnapshot {
-            events: Events {
-                events: [(1, 1, 1), (2, 2, 10), (3, 2, 10), (4, 2, 10)]
-                    .map(|(operation, resource, bytes)| Event {
-                        thread_id: ThreadId::new(1),
-                        sequence: EventSequence::new(operation),
-                        timestamp: EventTimestamp::from_ticks(operation),
-                        kind: EventKind::IoReadFinished,
-                        payload: EventPayload::Io(IoEvent {
-                            operation_id: IoOperationId::from_raw(operation).unwrap(),
-                            resource_id: IoResourceId::from_raw(resource).unwrap(),
-                            buffer_id: None,
-                            requested_bytes: bytes,
-                            completed_bytes: bytes,
-                            buffer_len: bytes,
-                            buffer_span_count: 1,
-                            resource_kind: IoResourceKind::File,
-                            outcome: IoOutcome::Success,
-                        }),
-                        call_stack: vec![],
+        {
+            let mut value = seismograph::snapshot::DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = [(1, 1, 1), (2, 2, 10), (3, 2, 10), (4, 2, 10)]
+                    .map(|(operation, resource, bytes)| {
+                        Event::new(
+                            ThreadId::new(1),
+                            EventSequence::new(operation),
+                            EventKind::IoReadFinished,
+                            EventPayload::Io(
+                                IoEvent::new(
+                                    IoOperationId::from_raw(operation).unwrap(),
+                                    IoResourceId::from_raw(resource).unwrap(),
+                                    IoResourceKind::File,
+                                    IoOutcome::Success,
+                                )
+                                .requested_bytes(bytes)
+                                .completed_bytes(bytes)
+                                .buffer_len(bytes)
+                                .buffer_span_count(1),
+                            ),
+                        )
+                        .timestamp(EventTimestamp::from_ticks(operation))
                     })
-                    .into(),
-                ..Default::default()
-            },
-            ..Default::default()
+                    .into();
+                value
+            };
+            value
         },
         None,
         None,
@@ -3336,9 +3344,10 @@ fn backend_keys_switch_only_when_both_allocator_sources_are_available() {
     let native = crate::mimalloc_view::fixture::source(&crate::native_view::fixture::snapshot().into());
     let mimalloc = crate::mimalloc_view::fixture::source(&crate::mimalloc_view::fixture::snapshot());
     let capture_with = |sources| {
-        super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-            sources,
-            ..Default::default()
+        super::super::snapshot::prepare({
+            let mut value = seismograph::snapshot::DecodedSnapshot::new();
+            value.sources = sources;
+            value
         })
         .unwrap()
     };
@@ -4231,18 +4240,18 @@ fn snapshot_sources_are_selected_by_exact_identifier() {
         (seismograph_runtime::snapshot::source::ID, Some("invalid runtime source payload")),
         (seismograph::snapshot::SourceId::new(999), None),
     ] {
-        let decoded = seismograph::snapshot::DecodedSnapshot {
-            sources: vec![seismograph::snapshot::SourceSnapshot {
+        let decoded = {
+            let mut value = seismograph::snapshot::DecodedSnapshot::new();
+            value.sources = vec![seismograph::snapshot::SourceSnapshot::new(
                 id,
-                name: "not-used-for-identification".into(),
-                schema_version: if id == seismograph_runtime::snapshot::source::ID {
+                "not-used-for-identification",
+                if id == seismograph_runtime::snapshot::source::ID {
                     seismograph_runtime::snapshot::source::SCHEMA_VERSION
                 } else {
                     seismograph_rallocator::snapshot::SCHEMA_VERSION
                 },
-                data: Vec::new(),
-            }],
-            ..Default::default()
+            )];
+            value
         };
         let result = super::super::snapshot::prepare(decoded);
         assert_eq!(

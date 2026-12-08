@@ -352,35 +352,38 @@ fn retained_routing_uses_first_topology_and_exact_default_thresholds() {
 
 #[test]
 fn io_summary_retains_read_write_kind_counts_and_order() {
-    let event = |sequence, timestamp, kind, resource, operation, requested, completed, outcome| RuntimeEvent {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(timestamp),
-        kind,
-        payload: EventPayload::Io(IoEvent {
-            operation_id: IoOperationId::from_raw(operation).unwrap(),
-            resource_id: IoResourceId::from_raw(resource).unwrap(),
-            buffer_id: None,
-            requested_bytes: requested,
-            completed_bytes: completed,
-            buffer_len: requested,
-            buffer_span_count: 1,
-            resource_kind: IoResourceKind::File,
-            outcome,
-        }),
-        call_stack: Vec::new(),
+    let event = |sequence, timestamp, kind, resource, operation, requested, completed, outcome| {
+        RuntimeEvent::new(
+            ThreadId::new(1),
+            EventSequence::new(sequence),
+            kind,
+            EventPayload::Io(
+                IoEvent::new(
+                    IoOperationId::from_raw(operation).unwrap(),
+                    IoResourceId::from_raw(resource).unwrap(),
+                    IoResourceKind::File,
+                    outcome,
+                )
+                .requested_bytes(requested)
+                .completed_bytes(completed)
+                .buffer_len(requested)
+                .buffer_span_count(1),
+            ),
+        )
+        .timestamp(EventTimestamp::from_ticks(timestamp))
     };
-    let summary = IoMonitorSnapshot::from_events(&Events {
-        total_events: 6,
-        events: vec![
+    let summary = IoMonitorSnapshot::from_events(&{
+        let mut value = Events::new();
+        value.total_events = 6;
+        value.events = vec![
             event(1, 1, RuntimeEventKind::IoReadStarted, 1, 1, 10, 0, IoOutcome::Pending),
             event(2, 2, RuntimeEventKind::IoWriteStarted, 1, 2, 20, 0, IoOutcome::Pending),
             event(3, 3, RuntimeEventKind::IoReadFinished, 1, 1, 10, 7, IoOutcome::Success),
             event(4, 4, RuntimeEventKind::IoWriteFinished, 1, 2, 20, 3, IoOutcome::Canceled),
             event(5, 5, RuntimeEventKind::IoWriteFinished, 2, 3, 30, 30, IoOutcome::Success),
             event(6, 6, RuntimeEventKind::IoReadFinished, 2, 4, 5, 5, IoOutcome::Success),
-        ],
-        ..Events::default()
+        ];
+        value
     });
     assert_eq!(
         summary.resources.iter().map(|resource| resource.resource_id).collect::<Vec<_>>(),
@@ -418,27 +421,29 @@ fn io_summary_retains_read_write_kind_counts_and_order() {
 
 #[test]
 fn unclassified_io_operation_does_not_drop_later_classified_operations() {
-    let event = |operation, kind| RuntimeEvent {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(operation),
-        timestamp: EventTimestamp::from_ticks(operation),
-        kind,
-        payload: EventPayload::Io(IoEvent {
-            operation_id: IoOperationId::from_raw(operation).unwrap(),
-            resource_id: IoResourceId::from_raw(operation).unwrap(),
-            buffer_id: None,
-            requested_bytes: 12,
-            completed_bytes: 0,
-            buffer_len: 12,
-            buffer_span_count: 1,
-            resource_kind: IoResourceKind::File,
-            outcome: IoOutcome::Pending,
-        }),
-        call_stack: Vec::new(),
+    let event = |operation, kind| {
+        RuntimeEvent::new(
+            ThreadId::new(1),
+            EventSequence::new(operation),
+            kind,
+            EventPayload::Io(
+                IoEvent::new(
+                    IoOperationId::from_raw(operation).unwrap(),
+                    IoResourceId::from_raw(operation).unwrap(),
+                    IoResourceKind::File,
+                    IoOutcome::Pending,
+                )
+                .requested_bytes(12)
+                .buffer_len(12)
+                .buffer_span_count(1),
+            ),
+        )
+        .timestamp(EventTimestamp::from_ticks(operation))
     };
-    let summary = IoMonitorSnapshot::from_events(&Events {
-        events: vec![event(1, RuntimeEventKind::ArcClone), event(2, RuntimeEventKind::IoWriteStarted)],
-        ..Events::default()
+    let summary = IoMonitorSnapshot::from_events(&{
+        let mut value = Events::new();
+        value.events = vec![event(1, RuntimeEventKind::ArcClone), event(2, RuntimeEventKind::IoWriteStarted)];
+        value
     });
     let first = summary.resources.iter().find(|resource| resource.resource_id == 1).unwrap();
     let second = summary.resources.iter().find(|resource| resource.resource_id == 2).unwrap();
@@ -683,22 +688,22 @@ fn thread_operation_metadata_covers_every_variant() {
 #[test]
 fn identical_thread_stacks_are_counted() {
     let events = [
-        RuntimeEvent {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(1),
-            timestamp: EventTimestamp::from_ticks(1),
-            kind: RuntimeEventKind::ArcClone,
-            payload: EventPayload::Object(ObjectId::new(7)),
-            call_stack: vec![RuntimeAddress::new(0x1000)],
-        },
-        RuntimeEvent {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(2),
-            timestamp: EventTimestamp::from_ticks(2),
-            kind: RuntimeEventKind::ArcClone,
-            payload: EventPayload::Object(ObjectId::new(7)),
-            call_stack: vec![RuntimeAddress::new(0x1000)],
-        },
+        RuntimeEvent::new(
+            ThreadId::new(1),
+            EventSequence::new(1),
+            RuntimeEventKind::ArcClone,
+            EventPayload::Object(ObjectId::new(7)),
+        )
+        .timestamp(EventTimestamp::from_ticks(1))
+        .call_stack(vec![RuntimeAddress::new(0x1000)]),
+        RuntimeEvent::new(
+            ThreadId::new(1),
+            EventSequence::new(2),
+            RuntimeEventKind::ArcClone,
+            EventPayload::Object(ObjectId::new(7)),
+        )
+        .timestamp(EventTimestamp::from_ticks(2))
+        .call_stack(vec![RuntimeAddress::new(0x1000)]),
     ];
 
     assert_eq!(
@@ -746,20 +751,22 @@ fn compact_stack_sets_preserve_the_first_stack_and_order() {
 
 #[test]
 fn unrelated_operations_on_the_same_object_do_not_link_threads() {
-    let events = Events {
-        events: [RuntimeEventKind::ArcClone, RuntimeEventKind::MutexAccess]
+    let events = {
+        let mut value = Events::new();
+        value.events = [RuntimeEventKind::ArcClone, RuntimeEventKind::MutexAccess]
             .into_iter()
             .enumerate()
-            .map(|(index, kind)| RuntimeEvent {
-                thread_id: ThreadId::new(u64::try_from(index).unwrap() + 1),
-                sequence: EventSequence::new(1),
-                timestamp: EventTimestamp::from_ticks(1),
-                kind,
-                payload: EventPayload::Object(ObjectId::new(7)),
-                call_stack: Vec::new(),
+            .map(|(index, kind)| {
+                RuntimeEvent::new(
+                    ThreadId::new(u64::try_from(index).unwrap() + 1),
+                    EventSequence::new(1),
+                    kind,
+                    EventPayload::Object(ObjectId::new(7)),
+                )
+                .timestamp(EventTimestamp::from_ticks(1))
             })
-            .collect(),
-        ..Default::default()
+            .collect();
+        value
     };
     let snapshot = ThreadSnapshot::from_events(&events, &[]);
     let operations = snapshot
@@ -836,27 +843,30 @@ fn thread_object_index_matches_reference_for_every_operation_and_event_order() {
         for thread in 1..=4 {
             for (index, kind) in Operation::ALL.into_iter().enumerate() {
                 for repetition in 0..=(index % 3) {
-                    events.push(RuntimeEvent {
-                        thread_id: ThreadId::new(thread),
-                        sequence: EventSequence::new(u64::try_from(events.len()).unwrap()),
-                        timestamp: EventTimestamp::from_ticks(1),
-                        kind: kind.event_kind(),
-                        payload: EventPayload::Object(ObjectId::new(object)),
-                        call_stack: vec![RuntimeAddress::new(0x1000 + u64::try_from(repetition % 2).unwrap())],
-                    });
+                    events.push(
+                        RuntimeEvent::new(
+                            ThreadId::new(thread),
+                            EventSequence::new(u64::try_from(events.len()).unwrap()),
+                            kind.event_kind(),
+                            EventPayload::Object(ObjectId::new(object)),
+                        )
+                        .timestamp(EventTimestamp::from_ticks(1))
+                        .call_stack(vec![RuntimeAddress::new(0x1000 + u64::try_from(repetition % 2).unwrap())]),
+                    );
                 }
             }
         }
     }
-    let mut decoded = Events {
-        events,
-        threads: vec![ThreadLog {
-            thread_id: ThreadId::new(99),
-            name: "empty thread".into(),
-            total_events: 12,
-            lost_events: 5,
-        }],
-        ..Default::default()
+    let mut decoded = {
+        let mut value = Events::new();
+        value.threads = vec![
+            ThreadLog::new(ThreadId::new(99))
+                .total_events(12)
+                .lost_events(5)
+                .name("empty thread"),
+        ];
+        value.events = events;
+        value
     };
     let canonical = |mut snapshot: ThreadSnapshot| {
         for object in snapshot
@@ -890,20 +900,23 @@ fn thread_object_index_matches_reference_for_every_operation_and_event_order() {
 #[test]
 fn thread_summary_shares_formatted_stacks_across_objects() {
     let object_count = if cfg!(miri) { 32 } else { 2_000 };
-    let events = Events {
-        events: (1..=object_count)
+    let events = {
+        let mut value = Events::new();
+        value.events = (1..=object_count)
             .flat_map(|object| {
-                [1, 2].map(|thread| RuntimeEvent {
-                    thread_id: ThreadId::new(thread),
-                    sequence: EventSequence::new(object),
-                    timestamp: EventTimestamp::from_ticks(object),
-                    kind: RuntimeEventKind::ArcClone,
-                    payload: EventPayload::Object(ObjectId::new(object)),
-                    call_stack: vec![RuntimeAddress::new(0x1000)],
+                [1, 2].map(|thread| {
+                    RuntimeEvent::new(
+                        ThreadId::new(thread),
+                        EventSequence::new(object),
+                        RuntimeEventKind::ArcClone,
+                        EventPayload::Object(ObjectId::new(object)),
+                    )
+                    .timestamp(EventTimestamp::from_ticks(object))
+                    .call_stack(vec![RuntimeAddress::new(0x1000)])
                 })
             })
-            .collect(),
-        ..Default::default()
+            .collect();
+        value
     };
     let snapshot = ThreadSnapshot::from_events(&events, &[]);
     for thread in &snapshot.threads {
@@ -925,32 +938,24 @@ fn thread_summary_shares_formatted_stacks_across_objects() {
 
 #[test]
 fn thread_snapshot_hides_monitor_internal_threads() {
-    let events = Events {
-        threads: vec![
-            ThreadLog {
-                thread_id: ThreadId::new(1),
-                name: "arty-async-0".into(),
-                total_events: 1,
-                ..ThreadLog::default()
-            },
-            ThreadLog {
-                thread_id: ThreadId::new(2),
-                name: "seismograph-monitor-client".into(),
-                total_events: 1,
-                ..ThreadLog::default()
-            },
-        ],
-        events: [1_u64, 2]
-            .map(|thread| RuntimeEvent {
-                thread_id: ThreadId::new(thread),
-                sequence: EventSequence::new(1),
-                timestamp: EventTimestamp::from_ticks(1),
-                kind: RuntimeEventKind::ArcClone,
-                payload: EventPayload::Object(ObjectId::new(thread)),
-                call_stack: Vec::new(),
+    let events = {
+        let mut value = Events::new();
+        value.threads = vec![
+            ThreadLog::new(ThreadId::new(1)).total_events(1).name("arty-async-0"),
+            ThreadLog::new(ThreadId::new(2)).total_events(1).name("seismograph-monitor-client"),
+        ];
+        value.events = [1_u64, 2]
+            .map(|thread| {
+                RuntimeEvent::new(
+                    ThreadId::new(thread),
+                    EventSequence::new(1),
+                    RuntimeEventKind::ArcClone,
+                    EventPayload::Object(ObjectId::new(thread)),
+                )
+                .timestamp(EventTimestamp::from_ticks(1))
             })
-            .to_vec(),
-        ..Events::default()
+            .to_vec();
+        value
     };
 
     let snapshot = ThreadSnapshot::from_events(&events, &[]);
@@ -1634,13 +1639,15 @@ fn allocation_snapshot_ranks_hotspots_by_count_then_bytes() {
 
 #[test]
 fn primitive_snapshot_aggregates_operations_and_application_stacks() {
-    let event = |thread, sequence, object, kind, stack: Vec<u64>| RuntimeEvent {
-        thread_id: ThreadId::new(thread),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(sequence),
-        kind,
-        payload: EventPayload::Object(ObjectId::new(object)),
-        call_stack: stack.into_iter().map(RuntimeAddress::new).collect(),
+    let event = |thread, sequence, object, kind, stack: Vec<u64>| {
+        RuntimeEvent::new(
+            ThreadId::new(thread),
+            EventSequence::new(sequence),
+            kind,
+            EventPayload::Object(ObjectId::new(object)),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
+        .call_stack(stack.into_iter().map(RuntimeAddress::new).collect())
     };
     let events = vec![
         event(1, 1, 42, RuntimeEventKind::ArcDeref, vec![0x3000, 0x1000]),
@@ -1734,13 +1741,14 @@ fn primitive_snapshot_aggregates_operations_and_application_stacks() {
 
 #[test]
 fn primitive_snapshot_counts_contentions_by_type() {
-    let event = |sequence, object, kind| RuntimeEvent {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(sequence),
-        kind,
-        payload: EventPayload::Object(ObjectId::new(object)),
-        call_stack: Vec::new(),
+    let event = |sequence, object, kind| {
+        RuntimeEvent::new(
+            ThreadId::new(1),
+            EventSequence::new(sequence),
+            kind,
+            EventPayload::Object(ObjectId::new(object)),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
     };
     let events = vec![
         event(1, 10, RuntimeEventKind::MutexContention),
@@ -1764,14 +1772,13 @@ fn primitive_snapshot_counts_contentions_by_type() {
 
 #[test]
 fn primitive_snapshot_omits_empty_types_and_operations() {
-    let event = RuntimeEvent {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(1),
-        timestamp: EventTimestamp::from_ticks(1),
-        kind: RuntimeEventKind::MutexContention,
-        payload: EventPayload::Object(ObjectId::new(10)),
-        call_stack: Vec::new(),
-    };
+    let event = RuntimeEvent::new(
+        ThreadId::new(1),
+        EventSequence::new(1),
+        RuntimeEventKind::MutexContention,
+        EventPayload::Object(ObjectId::new(10)),
+    )
+    .timestamp(EventTimestamp::from_ticks(1));
 
     let snapshot = PrimitiveSnapshot::from_events(1, 0, &[event], &[]);
 
@@ -1791,13 +1798,14 @@ fn primitive_snapshot_omits_empty_types_and_operations() {
 fn channel_receive_waits_remain_visible_without_counting_as_contention() {
     let events = [RuntimeEventKind::ChannelReceiveContention, RuntimeEventKind::ChannelSendContention]
         .into_iter()
-        .map(|kind| RuntimeEvent {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(1),
-            timestamp: EventTimestamp::from_ticks(1),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(7)),
-            call_stack: Vec::new(),
+        .map(|kind| {
+            RuntimeEvent::new(
+                ThreadId::new(1),
+                EventSequence::new(1),
+                kind,
+                EventPayload::Object(ObjectId::new(7)),
+            )
+            .timestamp(EventTimestamp::from_ticks(1))
         })
         .collect::<Vec<_>>();
     let snapshot = PrimitiveSnapshot::from_events(2, 0, &events, &[]);
@@ -1827,36 +1835,41 @@ fn thread_snapshot_links_same_thread_allocations_and_channels() {
     ]
     .into_iter()
     .enumerate()
-    .map(|(index, (object, kind))| RuntimeEvent {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(u64::try_from(index).unwrap()),
-        timestamp: EventTimestamp::from_ticks(1),
-        kind,
-        payload: if matches!(kind, RuntimeEventKind::Allocation | RuntimeEventKind::Deallocation) {
-            EventPayload::Allocation(Allocation {
-                allocation_id: AllocationId::new(object),
-                event_thread_id: EventThreadId::new(0),
-                heap_id: HeapId::new(0),
-                heap_kind: RecordedHeapKind::General,
-                freed_after_heap_release: false,
-                address: RuntimeAddress::new(0x1000),
-                size: 64,
-                alignment: 8,
-            })
-        } else {
-            EventPayload::Object(ObjectId::new(object))
-        },
-        call_stack: vec![RuntimeAddress::new(0x1000)],
+    .map(|(index, (object, kind))| {
+        RuntimeEvent::new(
+            ThreadId::new(1),
+            EventSequence::new(u64::try_from(index).unwrap()),
+            kind,
+            if matches!(kind, RuntimeEventKind::Allocation | RuntimeEventKind::Deallocation) {
+                EventPayload::Allocation(
+                    Allocation::new(
+                        AllocationId::new(object),
+                        EventThreadId::new(0),
+                        HeapId::new(0),
+                        RecordedHeapKind::General,
+                        RuntimeAddress::new(0x1000),
+                    )
+                    .size(64)
+                    .alignment(8),
+                )
+            } else {
+                EventPayload::Object(ObjectId::new(object))
+            },
+        )
+        .timestamp(EventTimestamp::from_ticks(1))
+        .call_stack(vec![RuntimeAddress::new(0x1000)])
     })
     .collect();
-    let decoded = Events {
-        events,
-        ..Events::default()
+    let decoded = {
+        let mut value = Events::new();
+        value.events = events;
+        value
     };
     let snapshot = ThreadSnapshot::from_events(&decoded, &[]);
-    let prepared = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-        events: decoded,
-        ..Default::default()
+    let prepared = super::super::snapshot::prepare({
+        let mut value = seismograph::snapshot::DecodedSnapshot::new();
+        value.events = decoded;
+        value
     })
     .unwrap();
     assert_eq!(*prepared.threads(), snapshot);
@@ -1889,13 +1902,14 @@ fn thread_snapshot_links_same_thread_allocations_and_channels() {
 
 #[test]
 fn lock_poison_events_correlate_with_their_lock_object_group() {
-    let event = |sequence, object, kind| RuntimeEvent {
-        thread_id: ThreadId::new(1),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(sequence),
-        kind,
-        payload: EventPayload::Object(ObjectId::new(object)),
-        call_stack: Vec::new(),
+    let event = |sequence, object, kind| {
+        RuntimeEvent::new(
+            ThreadId::new(1),
+            EventSequence::new(sequence),
+            kind,
+            EventPayload::Object(ObjectId::new(object)),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
     };
     let events = vec![
         event(1, 10, RuntimeEventKind::MutexAccess),
@@ -1942,44 +1956,36 @@ fn lock_poison_events_correlate_with_their_lock_object_group() {
 }
 
 fn io_and_cache_events() -> Events {
-    let event = |sequence, timestamp, kind, payload| RuntimeEvent {
-        thread_id: ThreadId::new(7),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(timestamp),
-        kind,
-        payload,
-        call_stack: Vec::new(),
+    let event = |sequence, timestamp, kind, payload| {
+        RuntimeEvent::new(ThreadId::new(7), EventSequence::new(sequence), kind, payload).timestamp(EventTimestamp::from_ticks(timestamp))
     };
     let io = |operation, resource, requested, completed, outcome| {
-        EventPayload::Io(IoEvent {
-            operation_id: IoOperationId::from_raw(operation).unwrap(),
-            resource_id: IoResourceId::from_raw(resource).unwrap(),
-            buffer_id: None,
-            requested_bytes: requested,
-            completed_bytes: completed,
-            buffer_len: requested,
-            buffer_span_count: 1,
-            resource_kind: if resource == 1 {
-                IoResourceKind::File
-            } else {
-                IoResourceKind::TcpStream
-            },
-            outcome,
-        })
+        EventPayload::Io(
+            IoEvent::new(
+                IoOperationId::from_raw(operation).unwrap(),
+                IoResourceId::from_raw(resource).unwrap(),
+                if resource == 1 {
+                    IoResourceKind::File
+                } else {
+                    IoResourceKind::TcpStream
+                },
+                outcome,
+            )
+            .requested_bytes(requested)
+            .completed_bytes(completed)
+            .buffer_len(requested)
+            .buffer_span_count(1),
+        )
     };
-    let cache = |tier, fallback| {
-        EventPayload::Numeric(NumericEvent {
-            object_id: ObjectId::new(tier),
-            value: u64::from(fallback),
-        })
-    };
-    Events {
-        clock: EventClock::ProcessMonotonic,
-        total_events: 10,
-        lost_events: 1,
-        recording: Policies::default(),
-        threads: Vec::new(),
-        events: vec![
+    let cache = |tier, fallback| EventPayload::Numeric(NumericEvent::new(ObjectId::new(tier)).value(u64::from(fallback)));
+    {
+        let mut value = Events::new();
+        value.clock = EventClock::ProcessMonotonic;
+        value.total_events = 10;
+        value.lost_events = 1;
+        value.recording = Policies::default();
+        value.threads = Vec::new();
+        value.events = vec![
             event(1, 10, RuntimeEventKind::IoReadStarted, io(1, 1, 100, 0, IoOutcome::Pending)),
             event(2, 30, RuntimeEventKind::IoReadFinished, io(1, 1, 100, 80, IoOutcome::Success)),
             event(3, 20, RuntimeEventKind::IoWriteStarted, io(2, 2, 50, 0, IoOutcome::Pending)),
@@ -1993,17 +1999,10 @@ fn io_and_cache_events() -> Events {
                 10,
                 100,
                 RuntimeEventKind::CacheHit,
-                EventPayload::Runtime(RuntimeEventPayload {
-                    runtime_id: RuntimeId::from_raw(1).unwrap(),
-                    worker_id: None,
-                    type_id: None,
-                    subject_id: 0,
-                    related_id: 0,
-                    value_0: 0,
-                    value_1: 0,
-                }),
+                EventPayload::Runtime(RuntimeEventPayload::new(RuntimeId::from_raw(1).unwrap())),
             ),
-        ],
+        ];
+        value
     }
 }
 
@@ -2052,60 +2051,36 @@ fn io_and_cache_snapshots_aggregate_resources_operations_and_outcomes() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the lifetime-source fixture keeps worker, task, and retained-event metrics together"
-)]
 fn thread_snapshot_links_cross_thread_object_activity() {
-    let event = |thread, sequence, object, kind, address| RuntimeEvent {
-        thread_id: ThreadId::new(thread),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(sequence),
-        kind,
-        payload: EventPayload::Object(ObjectId::new(object)),
-        call_stack: vec![RuntimeAddress::new(address)],
+    let event = |thread, sequence, object, kind, address| {
+        RuntimeEvent::new(
+            ThreadId::new(thread),
+            EventSequence::new(sequence),
+            kind,
+            EventPayload::Object(ObjectId::new(object)),
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
+        .call_stack(vec![RuntimeAddress::new(address)])
     };
-    let decoded = seismograph::snapshot::DecodedSnapshot {
-        symbols: Vec::new(),
-        capture_duration_nanos: 0,
-        events: Events {
-            clock: EventClock::ProcessMonotonic,
-            total_events: 8,
-            lost_events: 0,
-            recording: Policies::default(),
-            threads: vec![
-                ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 2,
-                    lost_events: 0,
-                    name: "producer".into(),
-                },
-                ThreadLog {
-                    thread_id: ThreadId::new(2),
-                    total_events: 2,
-                    lost_events: 0,
-                    name: "consumer".into(),
-                },
-                ThreadLog {
-                    thread_id: ThreadId::new(3),
-                    total_events: 2,
-                    lost_events: 0,
-                    name: "waiter".into(),
-                },
-            ],
-            events: vec![
-                event(1, 1, 100, RuntimeEventKind::Allocation, 0x1000),
-                event(2, 1, 100, RuntimeEventKind::Deallocation, 0x2000),
-                event(3, 1, 200, RuntimeEventKind::MutexContention, 0x3000),
-                event(2, 2, 200, RuntimeEventKind::MutexAccess, 0x4000),
-                event(1, 2, 300, RuntimeEventKind::ArcClone, 0x5000),
-                event(3, 2, 300, RuntimeEventKind::ArcDeref, 0x6000),
-                event(1, 3, 101, RuntimeEventKind::Allocation, 0x1000),
-                event(2, 3, 101, RuntimeEventKind::Deallocation, 0x2000),
-            ],
-        },
-        sources: Vec::new(),
-    };
+    let mut decoded = seismograph::snapshot::DecodedSnapshot::new();
+    decoded.events.clock = EventClock::ProcessMonotonic;
+    decoded.events.total_events = 8;
+    decoded.events.recording = Policies::default();
+    decoded.events.threads = vec![
+        ThreadLog::new(ThreadId::new(1)).total_events(2).name("producer"),
+        ThreadLog::new(ThreadId::new(2)).total_events(2).name("consumer"),
+        ThreadLog::new(ThreadId::new(3)).total_events(2).name("waiter"),
+    ];
+    decoded.events.events = vec![
+        event(1, 1, 100, RuntimeEventKind::Allocation, 0x1000),
+        event(2, 1, 100, RuntimeEventKind::Deallocation, 0x2000),
+        event(3, 1, 200, RuntimeEventKind::MutexContention, 0x3000),
+        event(2, 2, 200, RuntimeEventKind::MutexAccess, 0x4000),
+        event(1, 2, 300, RuntimeEventKind::ArcClone, 0x5000),
+        event(3, 2, 300, RuntimeEventKind::ArcDeref, 0x6000),
+        event(1, 3, 101, RuntimeEventKind::Allocation, 0x1000),
+        event(2, 3, 101, RuntimeEventKind::Deallocation, 0x2000),
+    ];
     let addresses = vec![
         AddressLookup::from_fields(AddressLookupFields {
             address: 0x1000,

@@ -52,14 +52,9 @@ struct IndexedEvent {
 #[cfg(test)]
 impl IndexedEvent {
     fn restore(self, stacks: &[Stack]) -> Event {
-        Event {
-            thread_id: self.thread_id,
-            sequence: self.sequence,
-            timestamp: self.timestamp,
-            kind: self.kind,
-            payload: self.payload,
-            call_stack: stacks[self.stack.0].addresses.iter().copied().map(Address::new).collect(),
-        }
+        Event::new(self.thread_id, self.sequence, self.kind, self.payload)
+            .timestamp(self.timestamp)
+            .call_stack(stacks[self.stack.0].addresses.iter().copied().map(Address::new).collect())
     }
 }
 
@@ -73,23 +68,27 @@ struct IndexedAllocation {
 fn events_header(model: &seismograph_model::Model) -> Events {
     let capture = model.capture();
     let summary = capture.events().summary();
-    Events {
-        clock: capture.clock(),
-        total_events: summary.reported.unwrap_or(0),
-        lost_events: summary.lost.unwrap_or(0),
-        recording: capture.recording(),
-        threads: capture.thread_logs().to_vec(),
-        events: Vec::new(),
+    {
+        let mut value = Events::new();
+        value.clock = capture.clock();
+        value.total_events = summary.reported.unwrap_or(0);
+        value.lost_events = summary.lost.unwrap_or(0);
+        value.recording = capture.recording();
+        value.threads = capture.thread_logs().to_vec();
+        value.events = Vec::new();
+        value
     }
 }
 
 #[cfg(test)]
 fn model_header(model: &seismograph_model::Model) -> DecodedSnapshot {
-    DecodedSnapshot {
-        capture_duration_nanos: model.capture().capture_duration_nanos(),
-        events: events_header(model),
-        sources: Vec::new(),
-        symbols: Vec::new(),
+    {
+        let mut value = DecodedSnapshot::new();
+        value.events = events_header(model);
+        value.sources = Vec::new();
+        value.symbols = Vec::new();
+        value.capture_duration = std::time::Duration::from_nanos(model.capture().capture_duration_nanos());
+        value
     }
 }
 

@@ -836,64 +836,53 @@ mod tests {
     }
 
     fn snapshot() -> Box<CapturedSnapshot> {
-        let event = |thread, sequence, kind, object, stack| Event {
-            thread_id: ThreadId::new(thread),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(object)),
-            call_stack: vec![Address::new(stack)],
+        let event = |thread, sequence, kind, object, stack| {
+            Event::new(
+                ThreadId::new(thread),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Object(ObjectId::new(object)),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
+            .call_stack(vec![Address::new(stack)])
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 5,
-                lost_events: 1,
-                threads: vec![
-                    ThreadLog {
-                        thread_id: ThreadId::new(1),
-                        total_events: 2,
-                        name: "producer".into(),
-                        ..ThreadLog::default()
-                    },
-                    ThreadLog {
-                        thread_id: ThreadId::new(2),
-                        total_events: 2,
-                        name: "consumer".into(),
-                        ..ThreadLog::default()
-                    },
-                    ThreadLog {
-                        thread_id: ThreadId::new(3),
-                        total_events: 1,
-                        name: "seismograph-monitor-reader".into(),
-                        ..ThreadLog::default()
-                    },
-                ],
-                events: vec![
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 5;
+                value.lost_events = 1;
+                value.threads = vec![
+                    ThreadLog::new(ThreadId::new(1)).total_events(2).name("producer"),
+                    ThreadLog::new(ThreadId::new(2)).total_events(2).name("consumer"),
+                    ThreadLog::new(ThreadId::new(3)).total_events(1).name("seismograph-monitor-reader"),
+                ];
+                value.events = vec![
                     event(1, 1, EventKind::ArcClone, 7, 0x1000),
                     event(2, 2, EventKind::ArcDeref, 7, 0x2000),
                     event(1, 3, EventKind::ArcDrop, 7, 0x1000),
                     event(2, 4, EventKind::ArcDrop, 7, 0x2000),
                     event(3, 5, EventKind::MutexAccess, 8, 0x3000),
-                ],
-                ..Events::default()
-            },
-            symbols: vec![
-                Symbol {
-                    address: Address::new(0x1000),
-                    name: Some("app::produce".into()),
-                    filename: Some("src/producer.rs".into()),
-                    line: Some(10),
-                    column: None,
+                ];
+                value
+            };
+            value.symbols = vec![
+                {
+                    let mut value = Symbol::new(Address::new(0x1000));
+                    value.name = Some("app::produce".into());
+                    value.filename = Some("src/producer.rs".into());
+                    value.line = Some(10);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x2000),
-                    name: Some("app::consume".into()),
-                    filename: Some("src/consumer.rs".into()),
-                    line: Some(20),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x2000));
+                    value.name = Some("app::consume".into());
+                    value.filename = Some("src/consumer.rs".into());
+                    value.line = Some(20);
+                    value
                 },
-            ],
-            ..DecodedSnapshot::default()
+            ];
+            value
         })
         .unwrap()
     }
@@ -903,74 +892,67 @@ mod tests {
     }
 
     fn stack_snapshot() -> Box<CapturedSnapshot> {
-        let event = |sequence, stack| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind: EventKind::ArcClone,
-            payload: EventPayload::Object(ObjectId::new(7)),
-            call_stack: vec![Address::new(stack)],
+        let event = |sequence, stack| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                EventKind::ArcClone,
+                EventPayload::Object(ObjectId::new(7)),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
+            .call_stack(vec![Address::new(stack)])
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 3,
-                threads: vec![ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 3,
-                    name: "worker".into(),
-                    ..ThreadLog::default()
-                }],
-                events: vec![event(1, 0x1000), event(2, 0x2000), event(3, 0x2000)],
-                ..Events::default()
-            },
-            symbols: vec![
-                Symbol {
-                    address: Address::new(0x1000),
-                    name: Some("app::less_frequent".into()),
-                    filename: Some("src/worker.rs".into()),
-                    line: Some(10),
-                    column: None,
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 3;
+                value.threads = vec![ThreadLog::new(ThreadId::new(1)).total_events(3).name("worker")];
+                value.events = vec![event(1, 0x1000), event(2, 0x2000), event(3, 0x2000)];
+                value
+            };
+            value.symbols = vec![
+                {
+                    let mut value = Symbol::new(Address::new(0x1000));
+                    value.name = Some("app::less_frequent".into());
+                    value.filename = Some("src/worker.rs".into());
+                    value.line = Some(10);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x2000),
-                    name: Some("app::most_frequent".into()),
-                    filename: Some("src/worker.rs".into()),
-                    line: Some(20),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x2000));
+                    value.name = Some("app::most_frequent".into());
+                    value.filename = Some("src/worker.rs".into());
+                    value.line = Some(20);
+                    value
                 },
-            ],
-            ..DecodedSnapshot::default()
+            ];
+            value
         })
         .unwrap()
     }
 
     fn navigation_snapshot() -> Box<CapturedSnapshot> {
-        let event = |thread, sequence, kind, object, stack| Event {
-            thread_id: ThreadId::new(thread),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(object)),
-            call_stack: vec![Address::new(stack)],
+        let event = |thread, sequence, kind, object, stack| {
+            Event::new(
+                ThreadId::new(thread),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Object(ObjectId::new(object)),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
+            .call_stack(vec![Address::new(stack)])
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 8,
-                threads: vec![
-                    ThreadLog {
-                        thread_id: ThreadId::new(1),
-                        total_events: 5,
-                        name: "zeta".into(),
-                        ..ThreadLog::default()
-                    },
-                    ThreadLog {
-                        thread_id: ThreadId::new(2),
-                        total_events: 3,
-                        name: "alpha".into(),
-                        ..ThreadLog::default()
-                    },
-                ],
-                events: vec![
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 8;
+                value.threads = vec![
+                    ThreadLog::new(ThreadId::new(1)).total_events(5).name("zeta"),
+                    ThreadLog::new(ThreadId::new(2)).total_events(3).name("alpha"),
+                ];
+                value.events = vec![
                     event(1, 1, EventKind::ArcClone, 7, 0x1000),
                     event(1, 2, EventKind::ArcClone, 7, 0x1000),
                     event(1, 3, EventKind::ArcClone, 8, 0x2000),
@@ -979,10 +961,10 @@ mod tests {
                     event(2, 6, EventKind::ArcDeref, 7, 0x3000),
                     event(2, 7, EventKind::ArcDeref, 8, 0x4000),
                     event(2, 8, EventKind::ArcDeref, 8, 0x4000),
-                ],
-                ..Events::default()
-            },
-            symbols: [
+                ];
+                value
+            };
+            value.symbols = [
                 (0x1000, "app::clone_seven"),
                 (0x2000, "app::clone_eight"),
                 (0x3000, "app::consume_seven"),
@@ -991,41 +973,40 @@ mod tests {
                 (0x6000, "app::drop_eight"),
             ]
             .into_iter()
-            .map(|(address, name)| Symbol {
-                address: Address::new(address),
-                name: Some(name.into()),
-                filename: Some("src/navigation.rs".into()),
-                line: Some(u32::try_from(address / 0x1000).unwrap()),
-                column: None,
+            .map(|(address, name)| {
+                let mut value = Symbol::new(Address::new(address));
+                value.name = Some(name.into());
+                value.filename = Some("src/navigation.rs".into());
+                value.line = Some(u32::try_from(address / 0x1000).unwrap());
+                value
             })
-            .collect(),
-            ..DecodedSnapshot::default()
+            .collect();
+            value
         })
         .unwrap()
     }
 
     fn contention_snapshot() -> Box<CapturedSnapshot> {
-        let event = |sequence, kind| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind,
-            payload: EventPayload::Object(ObjectId::new(9)),
-            call_stack: vec![Address::new(0x9000)],
+        let event = |sequence, kind| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Object(ObjectId::new(9)),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
+            .call_stack(vec![Address::new(0x9000)])
         };
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                total_events: 2,
-                threads: vec![ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: 2,
-                    name: "locker".into(),
-                    ..ThreadLog::default()
-                }],
-                events: vec![event(1, EventKind::MutexAccess), event(2, EventKind::MutexContention)],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.total_events = 2;
+                value.threads = vec![ThreadLog::new(ThreadId::new(1)).total_events(2).name("locker")];
+                value.events = vec![event(1, EventKind::MutexAccess), event(2, EventKind::MutexContention)];
+                value
+            };
+            value
         })
         .unwrap()
     }

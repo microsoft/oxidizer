@@ -19,7 +19,7 @@ pub enum RuntimeStackMode {
     /// Classify each runtime event by its own captured stack.
     #[default]
     Event,
-    /// Classify task activity by the first retained spawn or enqueue stack.
+    /// Classify task activity by the first retained spawn stack.
     Spawn,
 }
 
@@ -395,21 +395,8 @@ impl Index {
         }
     }
 
-    pub(crate) fn selected_runtime_source(&self, storage: &Storage, events: &[usize]) -> Option<seismograph_runtime::snapshot::Snapshot> {
-        let mut source = self.runtime_source.clone()?;
-        let visible_workers = events
-            .iter()
-            .filter_map(|&index| {
-                let EventPayload::Runtime(payload) = storage.events[index].payload else {
-                    return None;
-                };
-                Some((payload.runtime_id, payload.worker_id?))
-            })
-            .collect::<HashSet<_>>();
-        for runtime in &mut source.runtimes {
-            runtime.workers.retain(|worker| visible_workers.contains(&(runtime.id, worker.id)));
-        }
-        Some(source)
+    pub(crate) fn runtime_source(&self) -> Option<&seismograph_runtime::snapshot::Snapshot> {
+        self.runtime_source.as_ref()
     }
 }
 

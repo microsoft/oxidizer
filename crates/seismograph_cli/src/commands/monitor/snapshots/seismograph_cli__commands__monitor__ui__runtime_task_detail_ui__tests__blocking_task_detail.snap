@@ -1,6 +1,6 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/runtime_task_detail_ui.rs
-expression: text
+expression: buffer_text(&terminal)
 ---
 72x18
 ┌ Task Details · #12 ──────────────────────────────────────────────────┐
@@ -9,7 +9,7 @@ expression: text
 │Lifecycle                                                             │
 │Started           : no                                                │
 │Timing                                                                │
-│Queue wait        : -                                                 │
+│Queue time        : -                                                 │
 │Execution duration: 8.00ms                                            │
 │                                                                      │
 │                                                                      │

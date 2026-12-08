@@ -213,19 +213,13 @@ impl Operation {
                 resource_kind: resource.kind,
                 finish_kind,
             });
+            let event = IoEvent::new(operation_id, resource_id, resource.kind, IoOutcome::Pending)
+                .requested_bytes(requested_bytes)
+                .buffer_len(buffer.len)
+                .buffer_span_count(buffer.span_count);
             Some(Record::io(
                 start_kind,
-                IoEvent {
-                    operation_id,
-                    resource_id,
-                    buffer_id: buffer.id,
-                    requested_bytes,
-                    completed_bytes: 0,
-                    buffer_len: buffer.len,
-                    buffer_span_count: buffer.span_count,
-                    resource_kind: resource.kind,
-                    outcome: IoOutcome::Pending,
-                },
+                buffer.id.map_or(event, |buffer_id| event.buffer_id(buffer_id)),
             ))
         });
         Self { recorded: started }
@@ -252,19 +246,17 @@ fn record_finish(recorded: RecordedOperation, completed_bytes: u64, outcome: IoO
             },
             |buffer| buffer(),
         );
+        let event = IoEvent::new(recorded.operation_id, recorded.resource_id, recorded.resource_kind, outcome)
+            .requested_bytes(recorded.requested_bytes)
+            .completed_bytes(completed_bytes)
+            .buffer_len(buffer.len)
+            .buffer_span_count(buffer.span_count);
         Some(Record::io(
             recorded.finish_kind,
-            IoEvent {
-                operation_id: recorded.operation_id,
-                resource_id: recorded.resource_id,
-                buffer_id: recorded.buffer_id.or(buffer.id),
-                requested_bytes: recorded.requested_bytes,
-                completed_bytes,
-                buffer_len: buffer.len,
-                buffer_span_count: buffer.span_count,
-                resource_kind: recorded.resource_kind,
-                outcome,
-            },
+            recorded
+                .buffer_id
+                .or(buffer.id)
+                .map_or(event, |buffer_id| event.buffer_id(buffer_id)),
         ))
     });
 }
@@ -286,9 +278,7 @@ mod tests {
     fn recording_gates_work_and_enabled_operations_emit_pairs() {
         let _test = TEST_LOCK.lock().unwrap();
         seismograph::recorder(Configuration::default());
-        let release = SnapshotOptions {
-            event_buffers: seismograph::snapshot::EventBufferDisposition::Release,
-        };
+        let release = SnapshotOptions::default().event_buffers(seismograph::snapshot::EventBufferDisposition::Release);
         seismograph::snapshot(release).unwrap();
         let calls = AtomicUsize::new(0);
         let resource = Resource::new(IoResourceKind::File);
@@ -316,11 +306,11 @@ mod tests {
             (0, 0, 0, 0)
         );
 
-        seismograph::recorder(Configuration {
-            io: Policy::all(false),
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-            ..Configuration::default()
-        });
+        seismograph::recorder(
+            Configuration::default()
+                .io(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
         let resource = Resource::new(IoResourceKind::TcpStream);
         let operation = Operation::write_started(&resource, 8, BufferState::none);
         assert!(operation.was_recorded());
@@ -350,21 +340,21 @@ mod tests {
         );
         assert!(events[1].timestamp.ticks() >= events[0].timestamp.ticks());
 
-        seismograph::recorder(Configuration {
-            io: Policy::default(),
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-            ..Configuration::default()
-        });
+        seismograph::recorder(
+            Configuration::default()
+                .io(Policy::default())
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
     }
 
     #[test]
     fn dropping_recorded_operation_emits_cancellation() {
         let _test = TEST_LOCK.lock().unwrap();
-        seismograph::recorder(Configuration {
-            io: Policy::all(false),
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-            ..Configuration::default()
-        });
+        seismograph::recorder(
+            Configuration::default()
+                .io(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
         let resource = Resource::new(IoResourceKind::TcpListener);
 
         drop(Operation::read_started(&resource, 16, BufferState::none));

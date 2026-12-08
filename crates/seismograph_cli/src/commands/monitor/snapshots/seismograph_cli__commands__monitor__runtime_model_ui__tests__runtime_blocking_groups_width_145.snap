@@ -3,8 +3,8 @@ source: crates/seismograph_cli/src/commands/monitor/runtime_model_ui.rs
 expression: buffer_text(&terminal)
 ---
 145x10
-┌ Blocking Task Types · #3 · 1-1 of 1 · 1 spawned · 0 unclassified ─────────────────────────────────────────────────────────────────────────────┐
-│Spawned at                                  Closure B    Total     Live       Runs    Avg queue    Max queue     Avg exec    Max exec▼         │
+┌ Blocking Task Types · #1 · 1-1 of 1 · 1 spawned · 0 unclassified ─────────────────────────────────────────────────────────────────────────────┐
+│Location                                    Closure B    Total     Live       Runs    Avg queue    Max queue     Avg exec    Max exec▼         │
 │#18                                                64        1        0          1          7ns          7ns         10ns         10ns         │
 │                                                                                                                                               │
 │                                                                                                                                               │
