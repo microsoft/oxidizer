@@ -1,11 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-/// Selects the runtime's monitoring configuration.
+/// Selects the runtime's [monitoring](crate::runtime#monitoring) configuration.
 ///
-/// Pass a policy to [`RuntimeBuilder::monitor`](crate::runtime::RuntimeBuilder::monitor), which
-/// shows an example. The default is [`auto`](Self::auto). See
-/// [Monitoring](crate::runtime#monitoring) for what a runtime with monitoring enabled does.
+/// Pass a policy to [`RuntimeBuilder`](crate::runtime::RuntimeBuilder) via
+/// [`monitor`](crate::runtime::RuntimeBuilder::monitor). The default is [`auto`](Self::auto).
 #[derive(Debug, Clone)]
 pub struct MonitorPolicy {
     selection: Selection,
@@ -19,10 +18,9 @@ enum Selection {
 }
 
 impl MonitorPolicy {
-    /// Creates a policy that selects monitoring for the current environment.
+    /// Selects monitoring automatically for the current environment.
     ///
-    /// It disables monitoring for tests, doctests, documentation examples, and Miri, and enables
-    /// it in other environments. This selection can change in future releases.
+    /// Disables monitoring in test environments and enables it elsewhere.
     #[must_use]
     pub const fn auto() -> Self {
         Self {

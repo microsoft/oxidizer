@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(test)]
 use tests::ScriptedCondvar as Condvar;
 
-use crate::runtime::threads::PoolContext;
+use crate::runtime::thread::PoolContext;
 use crate::runtime::worker::blocking::LocalWorker;
 use crate::task::preparation::BlockingJob;
 

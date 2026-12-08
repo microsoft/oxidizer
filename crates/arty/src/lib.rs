@@ -14,12 +14,25 @@
 #![doc(html_logo_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty/logo.png")]
 #![doc(html_favicon_url = "https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty/favicon.ico")]
 
-//! Single-threaded, thread-aware runtime for async applications.
+//! A thread-aware, extensible, performant runtime for async applications.
 //!
-//! Each async task stays on one worker thread for its entire life, so tasks can keep thread-local
-//! and non-[`Send`] state across awaits. A value that passes between workers can implement
-//! [`ThreadAware`](core::ThreadAware) to update its state for the worker that receives it. This
-//! update is called relocation.
+//! Arty is:
+//!
+//! - **fast** - steady-state local spawns avoid heap allocations and cross-thread contention.
+//! - **thread-per-core** - tasks never move between threads, and workers can be pinned to cores.
+//! - **modular** - bring your own [thread pool](runtime::thread::Pool),
+//!   [event hooks](runtime::hook), and [I/O drivers](io), and they fit right in.
+//! - **explicit** - clocks, spawning, and I/O are passed via [`Context`](task::Context) instead of
+//!   ambient globals.
+//! - **Tokio compatible** - host a companion Tokio runtime via [`arty_tokio`](https://docs.rs/arty_tokio)
+//!   so existing code "just works".
+//!
+//! It does this by running an independent, single-threaded executor on each worker thread instead
+//! of work-stealing across a shared pool. Because a task stays on one thread for its entire life,
+//! futures can keep thread-local and non-[`Send`] state across awaits, and each worker owns its
+//! own task storage, timers, and I/O drivers. When a value moves between workers, it can implement
+//! [`ThreadAware`](core::ThreadAware) to update its state for the receiving thread or NUMA node,
+//! a process called relocation.
 //!
 //! # Quickstart
 //!
@@ -42,9 +55,9 @@
 //! # #[cfg(not(all(feature = "macros", feature = "rt")))] fn main() {}
 //! ```
 //!
-//! [`main`] starts the runtime, and stops it when `main` returns. Shutdown cancels pending tasks, so
-//! await child tasks before you return. [`Scheduler::spawn`](crate::task::Scheduler::spawn) starts a
-//! task on the thread of the scheduler.
+//! [`main`] starts the runtime and stops it when `main` returns. Shutdown cancels pending tasks, so
+//! await child tasks before you return. Use [`Scheduler`](crate::task::Scheduler) to
+//! [`spawn`](crate::task::Scheduler::spawn) tasks on the same worker.
 //!
 //! # Modules
 //!
@@ -56,14 +69,9 @@
 //!
 //! # Features
 //!
-//! - `rt` (default) enables the runtime, task, and I/O APIs. It reports workers and tasks to
-//!   Seismograph, and enables the `seismograph` feature of `performables`. The default
-//!   [`MonitorPolicy`](crate::runtime::policy::MonitorPolicy) turns monitoring off for tests,
-//!   doctests, documentation examples, and Miri, and on elsewhere. With monitoring on, the runtime
-//!   accepts local connections from the Seismograph CLI. Event
-//!   recording stays off until the application or the CLI turns it on.
-//! - `macros` (default) enables [`main`] and [`test`], and `rt`.
-//! - `test-util` enables testing utilities, such as [`ClockControl`](crate::time::ClockControl).
+//! - `rt` (default) enables the [`runtime`], [`task`], and [`io`] modules.
+//! - `macros` (default) enables [`main`], [`test`], and `rt`.
+//! - `test-util` enables testing utilities such as [`ClockControl`](crate::time::ClockControl).
 //!   Enable it only in dev-dependencies.
 
 #[cfg(all(test, not(miri)))]
@@ -84,12 +92,13 @@ use arty_io_core as _;
 ///   one worker. Workers share processors if there are fewer processors. The count does not limit the
 ///   threads for blocking functions.
 /// - `workers = all` starts one async worker for each available processor.
-/// - `monitor = enabled` or `monitor = disabled` turns the local Seismograph monitor on or off. The
-///   default is [`MonitorPolicy::auto`](crate::runtime::policy::MonitorPolicy::auto).
+/// - `monitor = enabled` or `monitor = disabled` turns the local Seismograph monitor on or off.
+///   By default, [`MonitorPolicy`](crate::runtime::policy::MonitorPolicy) selects monitoring
+///   automatically.
 /// - `panic = shutdown` (default) or `panic = ignore` stops the runtime, or keeps it running, after
 ///   Arty catches a task panic.
 ///
-/// For other settings, such as clocks or a custom [`Pool`](crate::runtime::threads::Pool), use
+/// For other settings, such as clocks or a custom [`Pool`](crate::runtime::thread::Pool), use
 /// [`RuntimeBuilder`](crate::runtime::RuntimeBuilder).
 ///
 /// # Panics
@@ -100,9 +109,9 @@ use arty_io_core as _;
 /// cancels the main task, the panic message includes that failure.
 ///
 /// An error that the body returns stays its return value. To handle runtime errors yourself, use
-/// [`RuntimeBuilder::build`](crate::runtime::RuntimeBuilder::build),
-/// [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on), and
-/// [`Runtime::stop`](crate::runtime::Runtime::stop).
+/// [`RuntimeBuilder`](crate::runtime::RuntimeBuilder),
+/// [`RuntimeScheduler`](crate::task::RuntimeScheduler), and [`Runtime`](crate::runtime::Runtime)
+/// directly.
 ///
 /// # Examples
 ///
@@ -135,7 +144,8 @@ pub use arty_macros::main;
 /// argument with another name. It controls the clocks of the runtime, also with `workers`, and its
 /// type can be an alias or an associated type. Time starts at the UNIX epoch and advances only
 /// through the control. See [`time`] for an example. For a custom runtime builder, create the control
-/// in a synchronous test, and pass it to [`RuntimeBuilder::clock`](crate::runtime::RuntimeBuilder::clock).
+/// in a synchronous test and pass it to [`RuntimeBuilder`](crate::runtime::RuntimeBuilder) via
+/// [`clock`](crate::runtime::RuntimeBuilder::clock).
 ///
 /// # Panics
 ///
@@ -193,8 +203,8 @@ pub mod core {
 
 /// Clocks, delays, and simulated time in tests.
 ///
-/// Each task gets a [`Clock`](crate::time::Clock) through
-/// [`Context::clock`](crate::task::Context::clock), and the runtime drives its timers. A busy worker
+/// Each task gets a [`Clock`](crate::time::Clock) from [`Context`](crate::task::Context), and the
+/// runtime drives its timers. A busy worker
 /// can resume a task later than its delay. For timeouts and other extension traits, add the [`tick`]
 /// crate as a direct dependency. A timeout limits the wait for a result, but does not cancel a
 /// spawned task.
@@ -229,7 +239,8 @@ pub mod core {
 /// ```
 ///
 /// For a custom runtime builder, pass a clone of the control to
-/// [`RuntimeBuilder::clock`](crate::runtime::RuntimeBuilder::clock).
+/// [`RuntimeBuilder`](crate::runtime::RuntimeBuilder) via
+/// [`clock`](crate::runtime::RuntimeBuilder::clock).
 ///
 /// # Without an Arty runtime
 ///

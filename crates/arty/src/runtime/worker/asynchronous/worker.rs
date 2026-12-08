@@ -21,7 +21,7 @@ use crate::io::{Io, RuntimeDriverHost};
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
-use crate::runtime::threads::{SharedPool, WorkRequest};
+use crate::runtime::thread::{RemoteRequest, SharedPool};
 use crate::runtime::worker::asynchronous::{CommandReceiver, LocalWorker, Signal, SpawnCommand, SystemCommand};
 #[cfg(test)]
 use crate::runtime::worker::asynchronous::{CommandSender, command_channel};
@@ -71,11 +71,11 @@ fn suspend_requires_suspend_outcome_and_unexhausted_batch() {
 ///
 /// The worker runs the async tasks that local or remote futures, commands, and timers wake.
 /// Runtime components send work and signals to it through channels. It exists only on its thread,
-/// and the public [`Worker`](crate::runtime::threads::Worker) owns it.
+/// and the public [`Worker`](crate::runtime::thread::Worker) owns it.
 ///
 /// # Lifecycle
 ///
-/// 1. Attach: a thread creates the worker through `ThreadRegistry::attach_worker`.
+/// 1. Attach: a thread creates the worker through `Registry::attach_worker`.
 /// 2. Running: in each cycle, the worker processes a bounded batch of system commands, then a
 ///    bounded batch of task submissions and of tasks from its pool. Then it polls tasks, advances
 ///    timers, and waits.
@@ -403,7 +403,7 @@ impl Worker {
             .state
             .as_ref()
             .expect("the worker takes jobs only after system command processing found it ready");
-        let request = WorkRequest::new(context.thread(), &self.waker);
+        let request = RemoteRequest::new(context.thread(), &self.waker);
         let mut taken = 0_usize;
         while taken < JOBS_PER_CYCLE {
             let Some(job) = self.pool.request_remote(&request) else {
@@ -422,7 +422,7 @@ impl Worker {
         let Some(ReadyWorkerState { context, .. }) = &self.state else {
             return;
         };
-        let request = WorkRequest::new(context.thread(), &self.waker);
+        let request = RemoteRequest::new(context.thread(), &self.waker);
         // Dropping a job cancels its task.
         // #[gamma::skip(cond.negate, option.is_some_to_is_none, tag = "timeout", reason = "The negated loop asks an empty pool forever, so the test run hangs.")]
         while self.pool.request_remote(&request).is_some() {}

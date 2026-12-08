@@ -13,40 +13,24 @@ use super::hook_fn::ErasedHookFn;
 
 /// Observes each top-level poll of an async task.
 ///
-/// Add an observer with [`TaskSpawn::observe`] or [`TaskSpawn::observe_with`]. Its
-/// methods run on the worker of the task, also for the poll that completes or
-/// panics. Arty does not observe blocking functions or nested future polls inside
-/// one task poll. Implementations must not panic. Arty does not catch these panics.
+/// Register an observer on a [`TaskSpawn`] event with [`observe`](TaskSpawn::observe) or
+/// [`observe_with`](TaskSpawn::observe_with). Methods run on the task's worker and must not panic.
 pub trait TaskObserver: 'static {
     /// Runs immediately before Arty polls the task.
     fn poll_start(&mut self);
 
     /// Runs immediately after Arty polls the task.
     ///
-    /// `outcome` is `Poll::Ready(())` if the task completed or panicked, and
-    /// `Poll::Pending` otherwise.
+    /// `outcome` is `Poll::Ready(())` if the task finished or panicked, and `Poll::Pending`
+    /// otherwise.
     fn poll_end(&mut self, outcome: Poll<()>);
 }
 
-/// Reports that Arty is submitting an async task.
+/// A hook event reported when Arty submits an async task.
 ///
-/// The callback runs on the submitting thread, before Arty sends the task to a
-/// worker or to the thread pool. So it can capture the state of that thread, for
-/// example the current context of a logging library. The event covers all async
-/// task submissions through [`Scheduler`](crate::task::Scheduler) and
-/// [`RuntimeScheduler`](crate::task::RuntimeScheduler). Its debug output shows the
-/// task identity and the source location of the submission.
-///
-/// To follow the task to the worker that runs it, add an observer with
-/// [`observe`](Self::observe) or [`observe_with`](Self::observe_with).
-/// [`ThreadAware::relocate`] then receives the submitting worker as the source, or
-/// `None` for a submission from outside the runtime workers.
-///
-/// Arty does not create the event for a task that it rejects before the hooks run.
-/// A hook can start shutdown, so Arty can still reject the task after the event.
-/// If a callback returns an error, the later hooks do not run, and the runtime stops
-/// with that error. Arty then rejects the task, and its
-/// [`JoinHandle`](crate::task::JoinHandle) reports shutdown.
+/// The callback runs on the submitting thread so it can capture thread-local context. Attach a
+/// [`TaskObserver`] with [`observe`](Self::observe) or [`observe_with`](Self::observe_with) to
+/// follow the task onto its worker. Returning an error stops the runtime and rejects the task.
 #[derive(derive_more::Debug)]
 pub struct TaskSpawn {
     pub(super) origin: Option<Thread>,
@@ -69,10 +53,9 @@ impl TaskSpawn {
         self.observers
     }
 
-    /// Adds a poll observer that Arty relocates to the worker that runs the task.
+    /// Adds a poll observer relocated to the task's worker.
     ///
-    /// Arty relocates `observer` before it registers the task there. If the observer
-    /// cannot move between threads, use [`observe_with`](Self::observe_with).
+    /// Use [`observe_with`](Self::observe_with) for observers that are not `Send`.
     pub fn observe<O>(&mut self, observer: O)
     where
         O: TaskObserver + ThreadAware,
@@ -80,11 +63,7 @@ impl TaskSpawn {
         self.observe_with(observer, std::convert::identity);
     }
 
-    /// Adds a poll observer that Arty creates on the worker that runs the task.
-    ///
-    /// Arty relocates `data` to that worker and calls `create` there, so the
-    /// observer does not need to be `Send`. The first observer is the outermost one.
-    /// The first two observers of a task use inline collection storage.
+    /// Adds a poll observer created on the task's worker from relocated `data`.
     pub fn observe_with<D, O>(&mut self, data: D, create: fn(D) -> O)
     where
         D: ThreadAware + 'static,

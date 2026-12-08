@@ -226,13 +226,12 @@ mod owner_identity_tests {
     }
 }
 
-/// An identifier for the memory nearest to a thread, usually a non-uniform memory access
-/// (NUMA) node.
+/// An identifier for the memory nearest to a [`Thread`].
 ///
-/// A NUMA node is a hardware region whose processors have similar access to local memory.
-/// Threads near the same memory share a `NumaNode`. This makes it useful for state shared within
-/// one region. Runtimes can share node-keyed state only if they number regions identically. See
-/// [what the ids mean](crate#what-the-ids-mean).
+/// A non-uniform memory access (NUMA) node is a hardware region whose processors have similar
+/// access to local memory. Threads near the same memory share a `NumaNode`. This makes it useful
+/// for state shared within one region. Runtimes can share node-keyed state only if they number
+/// regions identically. See [what the ids mean](crate#what-the-ids-mean).
 ///
 /// A node value has no meaning beyond identity. Its width is enough for real hardware.
 ///
