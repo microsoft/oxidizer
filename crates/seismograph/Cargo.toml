@@ -20,6 +20,12 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph
 [package.metadata.docs.rs]
 all-features = true
 
+# The Miri-only compression fallback avoids the workspace-unified zlib-rs
+# backend, which has a known Miri soundness failure. cargo-udeps does not
+# recognize cfg(miri) usage.
+[package.metadata.cargo-udeps.ignore]
+normal = ["miniz_oxide"]
+
 [package.metadata.cargo_check_external_types]
 allowed_external_types = [
     "serde_core::de::*",

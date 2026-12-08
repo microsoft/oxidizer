@@ -257,14 +257,7 @@ fn decoder_rejects_postcard_trailing_bytes() {
 
 #[test]
 fn decompression_rejects_output_above_the_budget() {
-    use std::io::Write;
-
-    use flate2::Compression;
-    use flate2::write::ZlibEncoder;
-
-    let mut compressor = ZlibEncoder::new(Vec::new(), Compression::new(1));
-    compressor.write_all(&[0; 17]).unwrap();
-    let compressed = compressor.finish().unwrap();
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&[0; 17], 1);
 
     decompress_body(&compressed, 16).unwrap_err();
     assert_eq!(decompress_body(&compressed, 17).unwrap(), [0; 17]);
