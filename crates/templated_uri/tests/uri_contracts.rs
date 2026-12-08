@@ -60,7 +60,6 @@ fn redacted_relative_and_based_paths() {
     assert_eq!(based.to_string().declassify_ref(), "https://example.com/api/users");
 }
 
-/// The path of one book of one tenant. The tenant has the data class [`SECRET`].
 #[templated(template = "/{tenant}/books/{book}")]
 struct TenantBookPath {
     tenant: Sensitive<EscapedString>,
@@ -68,7 +67,6 @@ struct TenantBookPath {
     book: EscapedString,
 }
 
-/// The path of one review of one book.
 #[templated(template = "/books/{book}/reviews/{review}", unredacted)]
 struct ReviewPath {
     book: EscapedString,
@@ -109,7 +107,6 @@ fn redacted_uri_drops_only_the_slashes_that_the_request_drops() {
     );
 }
 
-/// A hand-written path of book `1`, written as `/books/{book}` if the redactor redacts [`SECRET`].
 #[derive(Debug)]
 struct ManualBookPath;
 
