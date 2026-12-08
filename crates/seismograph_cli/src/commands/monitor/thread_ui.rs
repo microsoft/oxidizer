@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use seismograph::recorder::thread::ThreadId;
 use seismograph_model::operations::{Family, Operation};
 use seismograph_model::threads::{self, Participant, Thread};
@@ -796,16 +796,18 @@ fn draw_stacks(frame: &mut ratatui::Frame<'_>, area: Rect, stacks: &InteractionS
             );
         }
     }
-    let visible = usize::from(area.height.saturating_sub(2));
-    let scroll = view.stack_scroll.min(lines.len().saturating_sub(visible));
-    frame.render_widget(
-        Paragraph::new(lines.into_iter().skip(scroll).take(visible).collect::<Vec<_>>()).block(
-            Block::default()
-                .title(format!(" Stack Trace · object 0x{object:016x} "))
-                .borders(Borders::ALL),
-        ),
-        area,
-    );
+    let block = Block::default()
+        .title(format!(" Stack Trace · object 0x{object:016x} "))
+        .borders(Borders::ALL);
+    let inner = block.inner(area);
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let line_count = paragraph.line_count(inner.width);
+    let visible = usize::from(inner.height);
+    let scroll = view.stack_scroll.min(line_count.saturating_sub(visible));
+    // #[gamma::skip(expr.decrement, tag = "unreachable", reason = "scroll is bounded by line_count, which fits in u16 for rendered thread stack panels.")]
+    let offset = u16::try_from(scroll).unwrap_or(u16::MAX);
+    // #[gamma::skip(literal.int_increment, tag = "equivalent", reason = "Ratatui ignores the horizontal scroll offset when Paragraph wrapping is enabled.")]
+    frame.render_widget(paragraph.scroll((offset, 0)).block(block), area);
 }
 
 #[cfg(test)]
@@ -1476,17 +1478,41 @@ mod tests {
         let stacks = InteractionStacks {
             own: Some((
                 3,
-                CallSite::from_location(seismograph::Location::new("src/shared.rs", 14, 5)),
+                CallSite::from_location(seismograph::Location::new(
+                    "crates/my_service/src/handlers/checkout/shared.rs",
+                    14,
+                    5,
+                )),
                 detail,
             )),
             related: None,
         };
-        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
         terminal
-            .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 80, 8), &stacks, 7, view()))
+            .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 40, 8), &stacks, 7, view()))
             .unwrap();
         let rendered = buffer_text(&terminal);
-        assert!(rendered.contains("Location: src/shared.rs:14:5"), "{rendered}");
+        assert!(rendered.contains("  Location:"), "{rendered}");
+        assert!(rendered.contains("crates/my_service/src/handlers/checkou"), "{rendered}");
+        assert!(rendered.contains("t/shared.rs:14:5"), "{rendered}");
         assert!(rendered.contains("Backtraces were not captured."), "{rendered}");
+
+        let mut short = Terminal::new(TestBackend::new(40, 5)).unwrap();
+        short
+            .draw(|frame| {
+                draw_stacks(
+                    frame,
+                    Rect::new(0, 0, 40, 5),
+                    &stacks,
+                    7,
+                    ThreadViewState {
+                        stack_scroll: usize::MAX,
+                        ..view()
+                    },
+                );
+            })
+            .unwrap();
+        let scrolled = buffer_text(&short);
+        assert!(scrolled.contains("Related thread operation · 0 event(s)"), "{scrolled}");
     }
 }
