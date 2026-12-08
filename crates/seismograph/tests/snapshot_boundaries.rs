@@ -117,12 +117,9 @@ fn malformed_envelopes_truncation_and_trailing_bytes_are_rejected() {
     invalid_body[12] = 0xff;
     decode(&invalid_body).unwrap_err();
 
-    #[cfg(not(miri))]
-    {
-        let mut trailing = valid;
-        trailing.push(0);
-        decode(&trailing).unwrap_err();
-    }
+    let mut trailing = valid;
+    trailing.push(0);
+    decode(&trailing).unwrap_err();
 }
 
 #[test]
