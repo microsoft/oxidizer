@@ -11,6 +11,7 @@ use super::data::AllocationStackFilter;
 pub(super) struct TaskEvent {
     pub(super) kind: EventKind,
     pub(super) detail: String,
+    pub(super) location: Option<String>,
     pub(super) relative_stack_known: bool,
     pub(super) identity_note: &'static str,
     pub(super) application_frames: Vec<String>,

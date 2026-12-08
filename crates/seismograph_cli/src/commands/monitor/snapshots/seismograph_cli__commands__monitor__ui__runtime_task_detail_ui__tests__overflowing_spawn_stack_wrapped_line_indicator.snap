@@ -4,12 +4,12 @@ expression: buffer_text(&terminal)
 ---
 160x10
 ┌ Task Details · #1┐┌ Stack Trace ─────┐┌ Polls ───────────────────────────────┐┌ Poll duration ───────────────────────┐┌ Poll delay ──────────────────────────┐
-│Spawn hierarchy   ││frame_name_0      ││No completed polls.                   ││No completed duration samples.        ││No completed duration samples.        │
-│  0  #11          ││(src/worker.rs:0:1││                                      ││                                      ││                                      │
-│async.rs:10:2     ││)                 ││                                      ││                                      ││                                      │
-│[selected]        ││  1               ││                                      ││                                      ││                                      │
-│                  ││app::worker::long_││                                      ││                                      ││                                      │
-│                  ││frame_name_1      ││                                      ││                                      ││                                      │
+│Location          ││frame_name_0      ││No completed polls.                   ││No completed duration samples.        ││No completed duration samples.        │
+│  async.rs:10:2   ││(src/worker.rs:0:1││                                      ││                                      ││                                      │
+│Spawn hierarchy   ││)                 ││                                      ││                                      ││                                      │
+│  0  #11          ││  1               ││                                      ││                                      ││                                      │
+│async.rs:10:2     ││app::worker::long_││                                      ││                                      ││                                      │
+│[selected]        ││frame_name_1      ││                                      ││                                      ││                                      │
 │                  ││(src/worker.rs:1:1││                                      ││                                      ││                                      │
 │                  ││)                 ││                                      ││                                      ││                                      │
 └──────────────────┘└ line 3/60 ───────┘└──────────────────────────────────────┘└ n=0 · min - · mean - · max - ────────┘└ n=0 · min - · mean - · max - ────────┘

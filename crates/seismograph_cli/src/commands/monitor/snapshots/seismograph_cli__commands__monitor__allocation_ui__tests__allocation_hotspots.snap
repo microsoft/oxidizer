@@ -1,6 +1,6 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/allocation_ui.rs
-expression: rendered
+expression: "render(Some(capture), None, AREAS, view(events))"
 ---
 110x20
 ┌ Hotspots · 1-1 of 1 · source 5 accepted / 1 overwritten ───────────────────────────────────────────────────┐
@@ -12,8 +12,8 @@ expression: rendered
 │                                                                                                            │
 └ Unmatched retained allocations are not proven live allocations or leaks, even with zero overwrites ────────┘
 ┌ Stack Trace · application frames · app::frame_100 (frame_100.rs:256) ──────────────────────────────────────┐
+│Location: not captured                                                                                      │
 │  0  app::frame_100 (frame_100.rs:256)                                                                      │
-│                                                                                                            │
 │                                                                                                            │
 │                                                                                                            │
 │                                                                                                            │

@@ -23,8 +23,9 @@ Arty is:
   [event hooks][__link1], and [I/O drivers][__link2], and they fit right in.
 * **explicit** - clocks, spawning, and I/O are passed via [`Context`][__link3] instead of
   ambient globals.
-* **observable** - built-in [Seismograph monitoring][__link4] gives detailed per-task
-  insights.
+* **observable** - built-in
+  [Seismograph monitoring][__link4] gives
+  detailed per-task insights.
 * **Tokio compatible** - host a companion Tokio runtime via [`arty_tokio`][__link5]
   so existing code “just works”.
 
@@ -77,7 +78,7 @@ await child tasks before you return. Use [`Scheduler`][__link9] to
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbJUs2qVHepWkbRTGvVGjPBg8bWPc4JS85528bCSJVVdylDI1hZIKCZGFydHllMC43LjCCa2FydHlfbWFjcm9zZTAuNy4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbReKoluhpwt4bieU-s_H7whMbJNT8M_EAvSobxrIsHzbNWp9hZIKCZGFydHllMC43LjCCa2FydHlfbWFjcm9zZTAuNy4w
  [__link0]: https://docs.rs/arty/0.7.0/arty/?search=runtime::thread::Pool
  [__link1]: https://docs.rs/arty/0.7.0/arty/?search=runtime::hook
  [__link10]: https://docs.rs/arty/0.7.0/arty/?search=task::Scheduler::spawn
@@ -94,7 +95,7 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link20]: https://docs.rs/arty_macros/0.7.0/arty_macros/?search=test
  [__link21]: https://docs.rs/arty/0.7.0/arty/?search=time::ClockControl
  [__link3]: https://docs.rs/arty/0.7.0/arty/?search=task::Context
- [__link4]: runtime#monitoring
+ [__link4]: https://docs.rs/arty/latest/arty/runtime/index.html#monitoring
  [__link5]: https://docs.rs/arty_tokio
  [__link6]: https://doc.rust-lang.org/stable/std/marker/trait.Send.html
  [__link7]: https://docs.rs/arty/0.7.0/arty/?search=core::ThreadAware

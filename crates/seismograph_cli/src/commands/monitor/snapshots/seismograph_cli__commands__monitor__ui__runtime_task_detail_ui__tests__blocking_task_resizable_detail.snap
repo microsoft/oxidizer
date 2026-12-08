@@ -4,9 +4,11 @@ expression: buffer_text(&terminal)
 ---
 160x20
 ┌ Task Details · #1┐┌ Stack Trace ─────┐┌ Polls ───────────────────────────────┐┌ Poll duration ───────────────────────┐┌ Poll delay ──────────────────────────┐
-│Spawn hierarchy   ││Backtrace         ││This is not an asynchronous task.     ││This is not an asynchronous task.     ││This is not an asynchronous task.     │
-│  0  #12          ││unavailable for   ││                                      ││                                      ││                                      │
-│blocking.rs:5:4   ││this task.        ││                                      ││                                      ││                                      │
+│Location          ││Backtrace         ││This is not an asynchronous task.     ││This is not an asynchronous task.     ││This is not an asynchronous task.     │
+│  blocking.rs:5:4 ││unavailable for   ││                                      ││                                      ││                                      │
+│Spawn hierarchy   ││this task.        ││                                      ││                                      ││                                      │
+│  0  #12          ││                  ││                                      ││                                      ││                                      │
+│blocking.rs:5:4   ││                  ││                                      ││                                      ││                                      │
 │[selected]        ││                  ││                                      ││                                      ││                                      │
 │Lifecycle         ││                  ││                                      ││                                      ││                                      │
 │Started           ││                  ││                                      ││                                      ││                                      │
@@ -16,8 +18,6 @@ expression: buffer_text(&terminal)
 │: -               ││                  ││                                      ││                                      ││                                      │
 │Execution         ││                  ││                                      ││                                      ││                                      │
 │duration: -       ││                  ││                                      ││                                      ││                                      │
-│                  ││                  ││                                      ││                                      ││                                      │
-│                  ││                  ││                                      ││                                      ││                                      │
 │                  ││                  ││                                      ││                                      ││                                      │
 │                  ││                  ││                                      ││                                      ││                                      │
 │                  ││                  ││                                      ││                                      ││                                      │

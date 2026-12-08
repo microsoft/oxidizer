@@ -1,0 +1,11 @@
+---
+source: crates/seismograph_cli/src/commands/capture/profile.rs
+expression: "errors.join(\"\\n---\\n\")"
+---
+failed to read profile file 'missing.json': missing profile
+---
+failed to parse profile file 'runtime-io.json': expected ident at line 1 column 2
+---
+failed to parse profile file 'runtime-io.json': event buffer capacity must be a power of two between 64 and 1048576 at line 1 column 53
+---
+failed to validate profile: at least one recording category must be enabled

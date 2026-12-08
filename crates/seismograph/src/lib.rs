@@ -63,6 +63,9 @@
 use std::fmt;
 use std::path::PathBuf;
 
+mod location;
+pub use location::Location;
+
 /// OS-authorized local monitor server.
 #[cfg(any(test, feature = "monitor"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "monitor")))]
@@ -200,6 +203,8 @@ pub fn recorder(configuration: recorder::Configuration) {
 /// `build` runs only when `class` is enabled and this thread is not suppressed.
 /// Return `None` from `build` to skip the event. The recorder applies sampling
 /// and captures a backtrace according to the category and event policies.
+/// Any source location attached through [`recorder::event::Record::location`]
+/// is kept on the recorded event.
 /// Events from a different category or a concurrent configuration change are dropped.
 ///
 /// # Panics

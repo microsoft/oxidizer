@@ -26,9 +26,11 @@ cargo install seismograph_cli
 ## Usage
 
 ```sh
-seismograph monitor                      # open the live terminal UI
-seismograph view capture.seismograph     # open a saved snapshot in the UI
-seismograph hotspot capture.seismograph  # write a Markdown hotspot report
+seismograph monitor                            # open the live terminal UI
+seismograph view capture.seismograph           # open a saved snapshot in the UI
+seismograph list                               # list processes with live monitors
+seismograph capture timed 1234 --duration 10s  # capture a timed snapshot
+seismograph hotspot capture.seismograph        # write a Markdown hotspot report
 ```
 
 ## Human vs AI Analysis

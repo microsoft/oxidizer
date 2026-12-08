@@ -414,6 +414,21 @@ pub(crate) enum Error {
     },
 }
 
+impl From<super::control::Error> for Error {
+    fn from(error: super::control::Error) -> Self {
+        match error {
+            super::control::Error::Io(error) => Self::Io(error),
+            super::control::Error::Protocol(error) => Self::Protocol(error),
+            super::control::Error::Remote(message) => Self::Remote(message),
+            super::control::Error::UnexpectedResponse => Self::UnexpectedResponse,
+            super::control::Error::RecordingUnconfirmed(error) => Self::from(*error),
+            error @ (super::control::Error::ProcessNotFound { .. }
+            | super::control::Error::InvalidProcessId
+            | super::control::Error::ConfigurationMismatch) => Self::Remote(error.to_string()),
+        }
+    }
+}
+
 impl Error {
     fn snapshot_file(path: &std::path::Path, error: impl fmt::Display) -> Self {
         Self::SnapshotFile {

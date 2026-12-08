@@ -12,6 +12,7 @@ expression: "render(Some(&snapshot), None, AREAS, view(events))"
 │                                                                                                            │
 └ Selection IDs correlate retained evidence only; orphan frees/resizes remain explicit ──────────────────────┘
 ┌ Operation detail / stack ──────────────────────────────────────────────────────────────────────────────────┐
+│Location: not captured                                                                                      │
 │Operation: alloc · actor recorder thread 21 (-) · sequence 1                                                │
 │Selection lifetime #1 · origin recorder log 11 · unmatched allocation evidence (NOT proven live)            │
 │Address 0x1000 · requested 64 B · alignment 16 B · recorded heap key 9                                      │
@@ -19,7 +20,6 @@ expression: "render(Some(&snapshot), None, AREAS, view(events))"
 │order, not global lifetime identity.                                                                        │
 │Captured operation stack:                                                                                   │
 │No application frames after filtering                                                                       │
-│                                                                                                            │
 │                                                                                                            │
 │                                                                                                            │
 └────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

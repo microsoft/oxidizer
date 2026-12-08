@@ -21,6 +21,7 @@ expression: render(&app)
 │                                                                                                                      │
 └ Selection IDs correlate retained evidence only; orphan frees/resizes remain explicit ────────────────────────────────┘
 ┌ Operation detail / stack ────────────────────────────────────────────────────────────────────────────────────────────┐
+│Location: not captured                                                                                                │
 │Operation: alloc · actor recorder thread 1 (-) · sequence 2                                                           │
 │Selection lifetime #2 · origin recorder log 1 · unmatched allocation evidence (NOT proven live)                       │
 │Address 0x1a · requested 64 B · alignment 8 B · recorded heap key 1                                                   │
@@ -28,6 +29,5 @@ expression: render(&app)
 │global lifetime identity.                                                                                             │
 │Captured operation stack:                                                                                             │
 │0x0000000000000002                                                                                                    │
-│                                                                                                                      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
  F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit · Loading snapshot…

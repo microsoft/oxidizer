@@ -147,15 +147,22 @@ impl<'a, T> Page<'a, T> {
 }
 
 pub(super) fn draw<T>(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, page: &Page<'_, T>, view: Presentation<'_, T>) {
+    let columns = view.columns;
+    draw_formatted(frame, mouse, area, page, view, |row, index, _| (columns[index].format)(row));
+}
+
+pub(super) fn draw_formatted<T>(
+    frame: &mut ratatui::Frame<'_>,
+    mouse: &MouseRows,
+    area: Rect,
+    page: &Page<'_, T>,
+    view: Presentation<'_, T>,
+    format_cell: impl Fn(&T, usize, u16) -> String,
+) {
     // #[gamma::skip(cond.always_false, reason = "Ratatui widgets and mouse registration are also no-ops for an empty rectangle.")]
     if area.is_empty() {
         return;
     }
-    let rows = page.rows.iter().map(|row| {
-        Row::new(view.columns.iter().enumerate().map(|(index, column)| {
-            Cell::from(ratatui::text::Line::from((column.format)(row)).alignment(column.alignment)).style((view.style)(row, index))
-        }))
-    });
     let title = format!("{} · {}{} ", view.title.trim_end(), page.count_label(), view.context);
     if page.rows.is_empty() {
         draw_message(frame, area, title, view.empty, view.focused);
@@ -166,6 +173,15 @@ pub(super) fn draw<T>(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: R
         .iter()
         .map(|column| Constraint::Length(column.width))
         .collect::<Vec<_>>();
+    let inner = Block::default().borders(Borders::ALL).inner(area);
+    let column_areas = Layout::horizontal(widths.clone()).spacing(1).split(inner);
+    let rows = page.rows.iter().map(|row| {
+        Row::new(view.columns.iter().enumerate().map(|(index, column)| {
+            let cell_width = column_areas.get(index).map_or(column.width, |rect| rect.width);
+            Cell::from(ratatui::text::Line::from(format_cell(row, index, cell_width)).alignment(column.alignment))
+                .style((view.style)(row, index))
+        }))
+    });
     let headings = view.columns.iter().enumerate().map(|(index, column)| {
         Cell::from(
             ratatui::text::Line::from(table_ui::sort_heading(
@@ -180,7 +196,7 @@ pub(super) fn draw<T>(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: R
     if let Some(detail) = view.detail {
         block = block.title_bottom(format!(" {detail} "));
     }
-    let table = Table::new(rows, widths.clone())
+    let table = Table::new(rows, widths)
         .header(Row::new(headings).style(Style::default().add_modifier(Modifier::BOLD)))
         .block(block)
         .row_highlight_style(table_ui::selection_style(view.focused));
@@ -189,8 +205,7 @@ pub(super) fn draw<T>(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: R
     let mut state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, area, &mut state);
     mouse.register(area, 1, page.offset + state.offset(), page.offset + page.rows.len(), view.target);
-    let inner = Block::default().borders(Borders::ALL).inner(area);
-    for (area, column) in Layout::horizontal(widths).spacing(1).split(inner).iter().zip(view.columns) {
+    for (area, column) in column_areas.iter().zip(view.columns) {
         if column.sortable {
             // #[gamma::skip(literal.int_increment, reason = "A two-row header overlaps the first data row, whose earlier mouse registration wins.")]
             let header_height = 1;

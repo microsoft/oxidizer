@@ -48,10 +48,10 @@ expression: buffer_text(&terminal)
 │Runtime tasks     : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
 │I/O               : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
 │Cache             : off; backtraces off; sample 1/1 (100%)                              ││                                                                                        │
-│Memory / thread   : 18.00 MiB                                                           ││                                                                                        │
+│Memory / thread   : 19.00 MiB                                                           ││                                                                                        │
 │Captured statistics                                                                     ││                                                                                        │
 │Captured threads  : 2                                                                   ││                                                                                        │
-│Estimated memory  : 36.00 MiB                                                           ││                                                                                        │
+│Estimated memory  : 38.00 MiB                                                           ││                                                                                        │
 │Source accepted   : 10                                                                  ││                                                                                        │
 │Allocator retained: 4                                                                   ││                                                                                        │
 │Source overwritten: 1                                                                   ││                                                                                        │

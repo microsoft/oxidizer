@@ -362,6 +362,7 @@ version = "0.3.0"
 dependencies = [
  "arty",
  "derive_more",
+ "performables",
  "static_assertions",
  "testing_aids",
  "thread_aware",
@@ -5409,7 +5410,9 @@ dependencies = [
 name = "seismograph_runtime"
 version = "0.6.0"
 dependencies = [
+ "postcard",
  "seismograph",
+ "serde",
 ]
 
 [[package]]

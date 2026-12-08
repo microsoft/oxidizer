@@ -22,9 +22,11 @@
 //! # Usage
 //!
 //! ```sh
-//! seismograph monitor                      # open the live terminal UI
-//! seismograph view capture.seismograph     # open a saved snapshot in the UI
-//! seismograph hotspot capture.seismograph  # write a Markdown hotspot report
+//! seismograph monitor                            # open the live terminal UI
+//! seismograph view capture.seismograph           # open a saved snapshot in the UI
+//! seismograph list                               # list processes with live monitors
+//! seismograph capture timed 1234 --duration 10s  # capture a timed snapshot
+//! seismograph hotspot capture.seismograph        # write a Markdown hotspot report
 //! ```
 //!
 //! # Human vs AI Analysis
@@ -71,6 +73,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Controls recording and snapshots for one process.
+    Capture(commands::capture::VerbArgs),
+    /// Lists applications with a live Seismograph monitor.
+    List(commands::list::VerbArgs),
     /// Opens the live application monitor.
     #[cfg(any(test, feature = "monitor"))]
     Monitor(commands::monitor::VerbArgs),
@@ -118,6 +124,8 @@ fn exit_code(result: Result<(), Box<dyn std::error::Error>>, program: &str) -> u
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
+        Command::Capture(args) => commands::capture::verb(args).map_err(Into::into),
+        Command::List(args) => commands::list::verb(args),
         #[cfg(any(test, feature = "monitor"))]
         Command::Monitor(args) => commands::monitor::verb(args).map_err(Into::into),
         #[cfg(any(test, feature = "monitor"))]
@@ -158,6 +166,112 @@ mod tests {
                 .unwrap();
             assert_eq!(error.kind(), expected, "{args:?}");
         }
+    }
+
+    #[test]
+    fn capture_supports_separate_and_timed_lifecycle_commands() {
+        let error = Cli::try_parse_from(["seismograph", "capture"]).err().unwrap();
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand);
+        let cli = Cli::try_parse_from([
+            "seismograph",
+            "capture",
+            "timed",
+            "42",
+            "--duration",
+            "10s",
+            "--output",
+            "captures/runtime",
+            "--profile",
+            "runtime-tasks",
+        ])
+        .unwrap();
+        let super::Command::Capture(args) = cli.command else {
+            panic!("expected capture command");
+        };
+        let crate::commands::capture::Command::Timed(args) = args.command else {
+            panic!("expected timed capture command");
+        };
+        assert_eq!(args.process_id, 42);
+        assert_eq!(args.duration, "10s".parse().unwrap());
+        assert_eq!(args.output.as_deref(), Some(std::path::Path::new("captures/runtime.seismograph")));
+        assert_eq!(
+            args.profile,
+            crate::commands::capture::ProfileArgs {
+                preset: Some(crate::commands::capture::ProfileArg::RuntimeTasks),
+                profile_file: None,
+            }
+        );
+
+        let cli = Cli::try_parse_from(["seismograph", "capture", "start", "42", "--profile-file", "runtime-io.json"]).unwrap();
+        let super::Command::Capture(args) = cli.command else {
+            panic!("expected capture command");
+        };
+        let crate::commands::capture::Command::Start(args) = args.command else {
+            panic!("expected start capture command");
+        };
+        assert_eq!(args.profile.profile_file.as_deref(), Some(std::path::Path::new("runtime-io.json")));
+        Cli::try_parse_from([
+            "seismograph",
+            "capture",
+            "start",
+            "42",
+            "--profile",
+            "full",
+            "--profile-file",
+            "runtime-io.json",
+        ])
+        .err()
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt as _;
+
+            let raw = OsStr::from_bytes(b"captures/raw-\xff");
+            let expected = std::path::PathBuf::from(OsStr::from_bytes(b"captures/raw-\xff.seismograph"));
+            let snapshot_cli = Cli::try_parse_from([
+                OsStr::new("seismograph"),
+                OsStr::new("capture"),
+                OsStr::new("snapshot"),
+                OsStr::new("42"),
+                OsStr::new("--output"),
+                raw,
+            ])
+            .unwrap();
+            let super::Command::Capture(args) = snapshot_cli.command else {
+                panic!("expected capture command");
+            };
+            let crate::commands::capture::Command::Snapshot(args) = args.command else {
+                panic!("expected snapshot capture command");
+            };
+            assert_eq!(args.output.as_deref(), Some(expected.as_path()));
+
+            let timed_cli = Cli::try_parse_from([
+                OsStr::new("seismograph"),
+                OsStr::new("capture"),
+                OsStr::new("timed"),
+                OsStr::new("42"),
+                OsStr::new("--duration"),
+                OsStr::new("10s"),
+                OsStr::new("--output"),
+                raw,
+            ])
+            .unwrap();
+            let super::Command::Capture(args) = timed_cli.command else {
+                panic!("expected capture command");
+            };
+            let crate::commands::capture::Command::Timed(args) = args.command else {
+                panic!("expected timed capture command");
+            };
+            assert_eq!(args.output.as_deref(), Some(expected.as_path()));
+        }
+    }
+
+    #[test]
+    fn list_accepts_no_arguments() {
+        let cli = Cli::try_parse_from(["seismograph", "list"]).unwrap();
+        assert!(matches!(cli.command, super::Command::List(_)));
     }
 
     #[test]
