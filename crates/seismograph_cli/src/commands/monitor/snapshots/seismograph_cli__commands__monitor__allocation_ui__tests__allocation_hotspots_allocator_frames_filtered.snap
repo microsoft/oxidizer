@@ -12,8 +12,8 @@ expression: "render(Some(&snapshot), None, AREAS, view(events))"
 │                                                                                                            │
 └ Unmatched retained allocations are not proven live allocations or leaks, even with zero overwrites ────────┘
 ┌ Stack Trace · application frames · No application frames after filtering ──────────────────────────────────┐
+│Location: not captured                                                                                      │
 │  0  No application frames after filtering                                                                  │
-│                                                                                                            │
 │                                                                                                            │
 │                                                                                                            │
 │                                                                                                            │

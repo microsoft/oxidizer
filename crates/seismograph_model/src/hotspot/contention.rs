@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
+use seismograph::Location;
 use seismograph::recorder::event::EventPayload;
 use seismograph::recorder::thread::ThreadId;
 
@@ -49,6 +50,9 @@ impl Analysis for ContentionAnalysis {
             } else {
                 group.missing += 1;
             }
+            if let Some(location) = event.location() {
+                *group.locations.entry(location.clone()).or_default() += 1;
+            }
         }
         let frames = Frames::new(model.capture().symbols());
         groups
@@ -65,6 +69,7 @@ struct ContentionGroup {
     objects: HashSet<u64>,
     threads: HashSet<ThreadId>,
     stacks: BTreeMap<StackId, u64>,
+    locations: BTreeMap<Location, u64>,
     missing: u64,
 }
 
@@ -77,6 +82,9 @@ impl ContentionGroup {
             let location = frames.application(model.capture().stack(id)?, StackKind::Contention)?;
             Some((location, id.clone(), count))
         });
+        let mut locations = self.locations.into_iter().collect::<Vec<_>>();
+        locations.sort_by_key(|(_, count)| Reverse(*count));
+        let recorded_site = locations.into_iter().next();
         let mut evidence = format!(
             "Contention events: {}; distinct recorded objects: {}; threads: {}; events without stacks: {}.",
             format_count(self.events),
@@ -84,6 +92,17 @@ impl ContentionGroup {
             self.threads.len(),
             format_count(self.missing)
         );
+        let operation_advice = match operation {
+            Operation::ChannelSendContention => {
+                "Measure how long sends wait here. If consumers cannot keep up, increase consumer throughput. Test a larger buffer only for short bursts."
+            }
+            Operation::OnceContention => {
+                "Time the initialization that callers wait for. If it delays requests, test initializing the value before accepting traffic."
+            }
+            _ => {
+                "Measure how long callers wait for this lock. Move unrelated work outside the locked section and compare wait time under the same load."
+            }
+        };
         let (location, source, next_step) = if let Some((location, id, count)) = site {
             write!(
                 evidence,
@@ -91,20 +110,14 @@ impl ContentionGroup {
                 format_count(*count)
             )
             .expect("formatting into a String cannot fail");
+            (location, Some(FindingSource::Stack(id)), operation_advice)
+        } else if let Some((location, count)) = recorded_site {
+            write!(evidence, " Events at the busiest recorded location: {}.", format_count(count))
+                .expect("formatting into a String cannot fail");
             (
-                location,
-                Some(FindingSource::Stack(id)),
-                match operation {
-                    Operation::ChannelSendContention => {
-                        "Measure how long sends wait here. If consumers cannot keep up, increase consumer throughput. Test a larger buffer only for short bursts."
-                    }
-                    Operation::OnceContention => {
-                        "Time the initialization that callers wait for. If it delays requests, test initializing the value before accepting traffic."
-                    }
-                    _ => {
-                        "Measure how long callers wait for this lock. Move unrelated work outside the locked section and compare wait time under the same load."
-                    }
-                },
+                location.to_string(),
+                stacks.into_iter().next().map(|(id, _)| FindingSource::Stack(id)),
+                operation_advice,
             )
         } else {
             (

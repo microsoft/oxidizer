@@ -13,7 +13,9 @@ use seismograph_model::{StackId, primitives};
 
 use super::app::{PrimitiveFocus, PrimitiveHotspotSort, PrimitiveTypeSort, PrimitiveViewState};
 use super::data::{AllocationStackFilter, CapturedSnapshot, PrimitiveSort};
-use super::formatting::{family_label, format_count, primitive_operation_label};
+use super::formatting::{
+    LOCATION_UNAVAILABLE, family_label, format_count, format_location, format_location_tail, primitive_operation_label,
+};
 use super::grid::{self, Column, Grid, Page, Presentation, Source};
 use super::mouse::{ListTarget, MouseRows};
 use super::table_ui;
@@ -60,6 +62,7 @@ struct OperationRow {
 
 struct HotspotRow {
     stack_id: Option<StackId>,
+    recorded_location: Option<String>,
     events: u64,
     location: String,
 }
@@ -84,19 +87,22 @@ pub(super) fn selected_frames(snapshot: &CapturedSnapshot, selected: Option<&Sta
     })
 }
 
-fn first_location(snapshot: &CapturedSnapshot, stack_id: Option<&StackId>, filter: AllocationStackFilter) -> String {
-    let Ok(detail) = selected_frames(snapshot, stack_id, false) else {
-        return "No application frames after filtering".into();
-    };
-    detail.frames(filter).first().cloned().unwrap_or_else(|| {
-        // #[gamma::skip(cond.always_true, tag = "unreachable", reason = "Every Some stack ID comes from this snapshot's primitive hotspots and therefore resolves to a nonempty captured stack before this fallback.")]
-        if stack_id.is_none() {
-            "Backtraces disabled".into()
-        } else {
-            // #[gamma::skip(literal.str_to_empty, literal.str_to_xyzzy, tag = "unreachable", reason = "Every Some stack ID comes from this snapshot's primitive hotspots and therefore resolves to a nonempty captured stack before this fallback.")]
-            "No application frames after filtering".into()
-        }
-    })
+fn first_location(
+    snapshot: &CapturedSnapshot,
+    recorded_location: Option<&str>,
+    stack_id: Option<&StackId>,
+    filter: AllocationStackFilter,
+) -> String {
+    if let Some(location) = recorded_location {
+        return location.to_owned();
+    }
+    if stack_id.is_none() {
+        return LOCATION_UNAVAILABLE.to_owned();
+    }
+    selected_frames(snapshot, stack_id, false)
+        .ok()
+        .and_then(|detail| detail.frames(filter).first().cloned())
+        .unwrap_or_else(|| "No application frames after filtering".into())
 }
 
 fn type_sort(view: PrimitiveViewState) -> usize {
@@ -502,10 +508,20 @@ fn draw_capture(
             operation
                 .hotspots()
                 .iter()
-                .map(|hotspot| HotspotRow {
-                    stack_id: hotspot.stack_id(),
-                    events: hotspot.events(),
-                    location: first_location(snapshot, hotspot.stack_id().as_ref(), view.stack_filter),
+                .map(|hotspot| {
+                    let recorded_location = hotspot.location().map(ToString::to_string);
+                    let location = first_location(
+                        snapshot,
+                        recorded_location.as_deref(),
+                        hotspot.stack_id().as_ref(),
+                        view.stack_filter,
+                    );
+                    HotspotRow {
+                        stack_id: hotspot.stack_id(),
+                        recorded_location,
+                        events: hotspot.events(),
+                        location,
+                    }
                 })
                 .collect()
         },
@@ -513,7 +529,7 @@ fn draw_capture(
         view.hotspot_selected,
     );
     let columns = hotspot_columns(areas[2].width);
-    grid::draw(
+    grid::draw_formatted(
         frame,
         mouse,
         areas[2],
@@ -531,6 +547,14 @@ fn draw_capture(
             focused: view.focus == PrimitiveFocus::Hotspots,
             target: ListTarget::PrimitiveHotspots,
             style: |_, _| Style::default(),
+        },
+        |row, index, width| {
+            // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "Column 0 formats event counts that never exceed its 12-cell width, so tail-truncating column 0 returns the same string.")]
+            if index == 1 && row.recorded_location.is_some() {
+                format_location_tail(&row.location, width)
+            } else {
+                (columns[index].format)(row)
+            }
         },
     );
     // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Drawing a stack into an empty rectangle is a visual no-op; eagerly filling its private detail cache does not change later output.")]
@@ -570,19 +594,23 @@ fn draw_stack(
         .expect("a selected stack initializes its detail cache")
         .1
         .frames(view.stack_filter);
-    let visible = usize::from(area.height.saturating_sub(2));
-    let scroll = view.stack_scroll.min(stack.len().saturating_sub(visible));
-    let lines = if stack.is_empty() {
-        vec![Line::from("Backtraces were not captured for this hotspot.")]
+    let mut all_lines = vec![Line::from(format!(
+        "Location: {}",
+        format_location(hotspot.recorded_location.as_deref())
+    ))];
+    if stack.is_empty() {
+        all_lines.push(Line::from("Backtraces were not captured for this hotspot."));
     } else {
-        stack
-            .iter()
-            .enumerate()
-            .skip(scroll)
-            .take(visible)
-            .map(|(index, frame)| Line::from(format!("{index:>3}  {frame}")))
-            .collect()
-    };
+        all_lines.extend(
+            stack
+                .iter()
+                .enumerate()
+                .map(|(index, frame)| Line::from(format!("{index:>3}  {frame}"))),
+        );
+    }
+    let visible = usize::from(area.height.saturating_sub(2));
+    let scroll = view.stack_scroll.min(all_lines.len().saturating_sub(visible));
+    let lines: Vec<_> = all_lines.into_iter().skip(scroll).take(visible).collect();
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
@@ -593,7 +621,7 @@ fn draw_stack(
                     } else {
                         "all frames"
                     },
-                    stack.first().map_or("Backtraces disabled", String::as_str)
+                    hotspot.location
                 ))
                 .borders(Borders::ALL),
         ),
@@ -928,11 +956,13 @@ mod tests {
 
         let first = HotspotRow {
             stack_id: None,
+            recorded_location: None,
             events: 1,
             location: "a.rs".into(),
         };
         let second = HotspotRow {
             stack_id: None,
+            recorded_location: None,
             events: 2,
             location: "b.rs".into(),
         };
@@ -1080,12 +1110,20 @@ mod tests {
         assert_eq!(allocation.application[0], "performables::instrument (instrument.rs:1)");
         assert_eq!(allocation.application.len(), 5);
         assert_eq!(
-            first_location(&snapshot, Some(&stack_id), AllocationStackFilter::Application),
+            first_location(&snapshot, None, Some(&stack_id), AllocationStackFilter::Application),
             "app::first (alpha.rs:10)"
         );
         assert_eq!(
-            first_location(&snapshot, Some(&stack_id), AllocationStackFilter::All),
+            first_location(&snapshot, None, Some(&stack_id), AllocationStackFilter::All),
             "performables::instrument (instrument.rs:1)"
+        );
+        assert_eq!(
+            first_location(&snapshot, Some("src/call.rs:5:1"), None, AllocationStackFilter::Application),
+            "src/call.rs:5:1"
+        );
+        assert_eq!(
+            first_location(&snapshot, None, None, AllocationStackFilter::Application),
+            "not captured"
         );
 
         snapshot.filter_index = None;
@@ -1094,7 +1132,7 @@ mod tests {
         };
         assert_eq!(error, "This snapshot has no capture model.");
         assert_eq!(
-            first_location(&snapshot, Some(&stack_id), AllocationStackFilter::Application),
+            first_location(&snapshot, None, Some(&stack_id), AllocationStackFilter::Application),
             "No application frames after filtering"
         );
     }
@@ -1212,10 +1250,20 @@ mod tests {
         let rows = operation
             .hotspots()
             .iter()
-            .map(|hotspot| HotspotRow {
-                stack_id: hotspot.stack_id(),
-                events: hotspot.events(),
-                location: first_location(&snapshot, hotspot.stack_id().as_ref(), AllocationStackFilter::Application),
+            .map(|hotspot| {
+                let recorded_location = hotspot.location().map(ToString::to_string);
+                let location = first_location(
+                    &snapshot,
+                    recorded_location.as_deref(),
+                    hotspot.stack_id().as_ref(),
+                    AllocationStackFilter::Application,
+                );
+                HotspotRow {
+                    stack_id: hotspot.stack_id(),
+                    recorded_location,
+                    events: hotspot.events(),
+                    location,
+                }
             })
             .collect::<Vec<_>>();
         let long = rows.iter().find(|row| row.events == 2).unwrap();
@@ -1234,6 +1282,26 @@ mod tests {
                 .unwrap();
             insta::assert_snapshot!(name, buffer_text(&terminal));
         }
+        // Verify scroll clamps to all_lines.len() - (area.height - 2), keeping the last frame visible.
+        terminal
+            .draw(|frame| {
+                draw_stack(
+                    frame,
+                    area,
+                    &snapshot,
+                    &mut cached,
+                    Some(long),
+                    PrimitiveViewState {
+                        stack_scroll: usize::MAX,
+                        ..view()
+                    },
+                )
+                .unwrap();
+            })
+            .unwrap();
+        let bottom = buffer_text(&terminal);
+        assert!(bottom.contains("app::third (alpha.rs:30)"), "{bottom}");
+        assert!(bottom.contains("app::fourth (alpha.rs:40)"), "{bottom}");
     }
 
     #[test]
@@ -1254,6 +1322,7 @@ mod tests {
             .find_map(|hotspot| {
                 hotspot.stack_id().map(|stack_id| HotspotRow {
                     stack_id: Some(stack_id),
+                    recorded_location: None,
                     events: hotspot.events(),
                     location: String::new(),
                 })
@@ -1278,5 +1347,84 @@ mod tests {
         for area in areas {
             assert_eq!(terminal.backend().buffer()[(area.x, area.y)].style().fg, Some(Color::DarkGray));
         }
+    }
+
+    #[test]
+    fn primitive_hotspots_group_and_display_recorded_locations_without_backtraces() {
+        let mut decoded = DecodedSnapshot::new();
+        decoded.events = Events::new().total_events(3).events(vec![
+            event(1, 1, EventKind::MutexContention, 10, &[]).location(seismograph::Location::new("src/lock_a.rs", 10, 5)),
+            event(1, 2, EventKind::MutexContention, 10, &[]).location(seismograph::Location::new("src/lock_a.rs", 10, 5)),
+            event(2, 1, EventKind::MutexContention, 20, &[]).location(seismograph::Location::new("src/lock_b.rs", 20, 9)),
+        ]);
+        let snapshot = super::super::snapshot::prepare(decoded).unwrap();
+        let areas = [
+            Rect::new(0, 0, 100, 5),
+            Rect::new(0, 5, 100, 5),
+            Rect::new(0, 10, 100, 6),
+            Rect::new(0, 16, 100, 6),
+        ];
+        let rendered = render(
+            areas,
+            Some(&snapshot),
+            None,
+            PrimitiveViewState {
+                hotspot_descending: true,
+                ..view()
+            },
+        );
+        assert!(rendered.contains("src/lock_a.rs:10:5"));
+        assert!(rendered.contains("src/lock_b.rs:20:9"));
+        assert!(rendered.contains("Location: src/lock_a.rs:10:5"));
+    }
+
+    #[test]
+    fn primitive_hotspots_preserve_tail_for_long_shared_prefix_locations() {
+        let first = "crates/my_service/src/handlers/orders/checkout.rs:42:9";
+        let second = "crates/my_service/src/handlers/orders/checkout.rs:108:15";
+        let long_stack_symbol = "very_long_crate::deeply::nested::module::handler_name (handler.rs:77)";
+        let mut decoded = DecodedSnapshot::new();
+        decoded.events = Events::new().total_events(4).events(vec![
+            event(1, 1, EventKind::MutexContention, 10, &[]).location(seismograph::Location::new(
+                "crates/my_service/src/handlers/orders/checkout.rs",
+                42,
+                9,
+            )),
+            event(1, 2, EventKind::MutexContention, 10, &[]).location(seismograph::Location::new(
+                "crates/my_service/src/handlers/orders/checkout.rs",
+                42,
+                9,
+            )),
+            event(2, 1, EventKind::MutexContention, 20, &[]).location(seismograph::Location::new(
+                "crates/my_service/src/handlers/orders/checkout.rs",
+                108,
+                15,
+            )),
+            event(3, 1, EventKind::MutexContention, 30, &[0x1000]),
+        ]);
+        decoded.symbols = vec![Symbol::new(Address::new(0x1000)).name(long_stack_symbol)];
+        let snapshot = super::super::snapshot::prepare(decoded).unwrap();
+        let areas = [
+            Rect::new(0, 0, 80, 5),
+            Rect::new(0, 5, 80, 5),
+            Rect::new(0, 10, 45, 7),
+            Rect::new(0, 17, 80, 6),
+        ];
+        let rendered = render(
+            areas,
+            Some(&snapshot),
+            None,
+            PrimitiveViewState {
+                hotspot_descending: true,
+                ..view()
+            },
+        );
+        assert!(rendered.contains("…dl"));
+        assert!(rendered.contains("checkout.rs:42:9"));
+        assert!(rendered.contains("checkout.rs:108:15"));
+        assert!(rendered.contains("very_long_crate::"));
+        assert!(!rendered.contains("…(handler.rs:77)"));
+        assert!(rendered.contains(&format!("Location: {first}")));
+        assert!(!rendered.contains(&format!("Location: {second}")));
     }
 }

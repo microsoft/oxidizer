@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use seismograph::Location;
 use seismograph::recorder::Policies;
 use seismograph::recorder::event::{Address, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
@@ -39,6 +40,7 @@ pub(crate) struct CompactEvent {
     pub(crate) kind: EventKind,
     pub(crate) payload: EventPayload,
     pub(crate) stack: Option<StackId>,
+    pub(crate) location: Option<Location>,
 }
 
 impl Capture {

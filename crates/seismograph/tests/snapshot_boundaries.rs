@@ -8,7 +8,7 @@ use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, SourceData, SourceId, SourceSnapshot, decode};
 use serde::Serialize;
 
-const FORMAT_VERSION: u16 = 13;
+const FORMAT_VERSION: u16 = 14;
 
 #[derive(Serialize)]
 struct WireSnapshot {
@@ -17,9 +17,17 @@ struct WireSnapshot {
     recording: [WirePolicy; 6],
     threads: Vec<WireThread>,
     stacks: Vec<Vec<u64>>,
+    locations: Vec<WireLocation>,
     events: Vec<WireEvent>,
     sources: Vec<WireSource>,
     symbols: Vec<WireSymbol>,
+}
+
+#[derive(Serialize)]
+struct WireLocation {
+    file: String,
+    line: u32,
+    column: u32,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -44,6 +52,7 @@ struct WireEvent {
     timestamp: u64,
     kind: u8,
     stack_id: u32,
+    location_id: u32,
     payload: WirePayload,
 }
 
@@ -90,6 +99,7 @@ fn empty_wire() -> WireSnapshot {
         }; 6],
         threads: Vec::new(),
         stacks: Vec::new(),
+        locations: Vec::new(),
         events: Vec::new(),
         sources: Vec::new(),
         symbols: Vec::new(),
@@ -155,12 +165,18 @@ fn independent_postcard_fixture_preserves_threads_sources_and_stacks() {
             name: "worker".into(),
         }],
         stacks: vec![vec![11, 12]],
+        locations: vec![WireLocation {
+            file: "src/worker.rs".into(),
+            line: 21,
+            column: 5,
+        }],
         events: vec![WireEvent {
             thread_id: 7,
             sequence: 9,
             timestamp: 10,
             kind: 3,
             stack_id: 1,
+            location_id: 1,
             payload: WirePayload::Object(17),
         }],
         sources: vec![WireSource {
@@ -186,7 +202,8 @@ fn independent_postcard_fixture_preserves_threads_sources_and_stacks() {
                         EventPayload::Object(ObjectId::new(17)),
                     )
                     .timestamp(EventTimestamp::from_ticks(10))
-                    .call_stack(vec![Address::new(11), Address::new(12)]),
+                    .call_stack(vec![Address::new(11), Address::new(12)])
+                    .location(seismograph::Location::new("src/worker.rs", 21, 5)),
                 ]),
         )
         .sources(vec![SourceSnapshot::new(SourceId::new(14), "source", 1).data([15, 16])]);
@@ -203,6 +220,7 @@ fn decoder_rejects_payloads_that_do_not_match_the_event_kind() {
         timestamp: 1,
         kind: 3,
         stack_id: 0,
+        location_id: 0,
         payload: WirePayload::Object(17),
     });
     decode(&encoded(&wire)).unwrap();
@@ -239,6 +257,7 @@ fn object_payload_round_trips_zero_and_maximum_values() {
             timestamp: 1,
             kind: 3,
             stack_id: 0,
+            location_id: 0,
             payload: WirePayload::Object(value),
         });
         let mut expected = empty_snapshot();

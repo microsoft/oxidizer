@@ -5409,7 +5409,9 @@ dependencies = [
 name = "seismograph_runtime"
 version = "0.6.0"
 dependencies = [
+ "postcard",
  "seismograph",
+ "serde",
 ]
 
 [[package]]

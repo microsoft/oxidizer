@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Style};
+use ratatui::text::Line;
 use seismograph::recorder::io::{IoOutcome, IoResourceId};
 use seismograph_model::Label;
 use seismograph_model::io::Resource;
 
 use super::app::{IoFocus, IoOperationSort, IoResourceSort, IoViewState};
 use super::data::CapturedSnapshot;
-use super::formatting::{format_bytes, format_count, format_runtime_duration};
+use super::formatting::{format_bytes, format_count, format_location, format_location_tail, format_runtime_duration};
 use super::grid::{self, Column, Grid, Presentation, Source};
 use super::mouse::{ListTarget, MouseRows};
 use super::table_ui;
@@ -51,6 +52,7 @@ struct OperationRow {
     buffer_len: u64,
     buffer_spans: u32,
     resource_kind_label: &'static str,
+    location: Option<String>,
 }
 
 fn label(value: &impl Label) -> &'static str {
@@ -390,6 +392,7 @@ fn draw_operations(
                     buffer_len: operation.buffer_len(),
                     buffer_spans: operation.buffer_span_count(),
                     resource_kind_label: label(&operation.resource_kind()),
+                    location: operation.location().map(ToString::to_string),
                 })
                 .collect()
         },
@@ -399,13 +402,18 @@ fn draw_operations(
     let detail = operations
         .selected(view.operation_selected)
         .map(|row| {
-            format!(
-                "buffer {} · {} across {} span(s) · resource {}",
+            let suffix = format!(
+                " · buffer {} · {} across {} span(s) · resource {}",
                 row.buffer.map_or_else(|| "-".into(), |id| format!("#{id}")),
                 format_bytes(row.buffer_len),
                 format_count(u64::from(row.buffer_spans)),
                 row.resource_kind_label
-            )
+            );
+            let location = format_location(row.location.as_deref());
+            let available = area.width.saturating_sub(4);
+            let fixed_width = u16::try_from(Line::from("Location: ").width() + Line::from(suffix.as_str()).width()).unwrap_or(u16::MAX);
+            let max_width = available.saturating_sub(fixed_width).max(1);
+            format!("Location: {}{suffix}", format_location_tail(&location, max_width))
         })
         .unwrap_or_default();
     grid::draw(
@@ -493,6 +501,7 @@ mod tests {
             buffer_len: id * 20,
             buffer_spans: u32::try_from(id).unwrap(),
             resource_kind_label: if id == 1 { "File" } else { "TcpStream" },
+            location: None,
         }
     }
 
@@ -851,5 +860,57 @@ mod tests {
         );
         assert_eq!(total(&snapshot, IoFocus::Resources), 2);
         assert_eq!(total(&snapshot, IoFocus::Operations), 0);
+    }
+
+    #[test]
+    fn io_long_operation_location_preserves_tail_and_buffer_details() {
+        let mut decoded = DecodedSnapshot::new();
+        let long_path = "crates/my_service/src/storage/engine/wal/segment_writer.rs";
+        let make_event = |sequence, ticks, kind, outcome, completed| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                EventPayload::Io(
+                    IoEvent::new(
+                        IoOperationId::from_raw(1).unwrap(),
+                        IoResourceId::from_raw(10).unwrap(),
+                        IoResourceKind::File,
+                        outcome,
+                    )
+                    .buffer_id(BufferId::from_raw(7).unwrap())
+                    .requested_bytes(4_096)
+                    .completed_bytes(completed)
+                    .buffer_len(4_096)
+                    .buffer_span_count(2),
+                ),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+            .location(seismograph::Location::new(long_path, 215, 13))
+        };
+        decoded.events = Events::new().total_events(2).events(vec![
+            make_event(1, 10, EventKind::IoWriteStarted, IoOutcome::Pending, 0),
+            make_event(2, 20, EventKind::IoWriteFinished, IoOutcome::Success, 4_096),
+        ]);
+        let snapshot = super::super::snapshot::prepare(decoded).unwrap();
+        let rendered = render(
+            [Rect::new(0, 0, 100, 5), Rect::new(0, 5, 100, 6)],
+            Some(&snapshot),
+            None,
+            view(IoResourceSort::Resource, IoOperationSort::Operation),
+        );
+        assert!(rendered.contains("…/wal/segment_writer.rs:215:13"), "{rendered}");
+        assert!(
+            rendered.contains("buffer #7 · 4.00 KiB across 2 span(s) · resource File"),
+            "{rendered}"
+        );
+
+        let narrow = render(
+            [Rect::new(0, 0, 50, 5), Rect::new(0, 5, 50, 6)],
+            Some(&snapshot),
+            None,
+            view(IoResourceSort::Resource, IoOperationSort::Operation),
+        );
+        assert!(narrow.contains("Location: … · buffer #7"), "{narrow}");
     }
 }

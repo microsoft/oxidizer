@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use seismograph::Location;
 use seismograph::recorder::event::{EventPayload, ObjectId};
 use seismograph::recorder::thread::ThreadId;
 
@@ -71,9 +72,10 @@ pub struct OperationGroup {
     hotspots: Box<[Hotspot]>,
 }
 
-/// One exact raw stack group for an operation.
+/// One exact raw stack and source-location group for an operation.
 pub struct Hotspot {
     stack_id: Option<StackId>,
+    location: Option<Location>,
     events: u64,
 }
 
@@ -83,6 +85,7 @@ pub(crate) struct Fact {
     pub(crate) operation: Operation,
     pub(crate) object_id: ObjectId,
     pub(crate) stack_id: Option<StackId>,
+    pub(crate) location: Option<Location>,
 }
 
 pub(crate) struct Builder {
@@ -108,6 +111,7 @@ impl Builder {
                     operation,
                     object_id,
                     stack_id: event.stack.clone(),
+                    location: event.location.clone(),
                 })
             })
             .collect::<Vec<_>>();
@@ -197,14 +201,18 @@ fn operation_group(operation: Operation, facts: &[&Fact]) -> Option<OperationGro
     if facts.is_empty() {
         return None;
     }
-    let mut by_stack = BTreeMap::<Option<StackId>, u64>::new();
+    let mut by_site = BTreeMap::<(Option<StackId>, Option<Location>), u64>::new();
     for fact in &facts {
-        let count = by_stack.entry(fact.stack_id.clone()).or_default();
+        let count = by_site.entry((fact.stack_id.clone(), fact.location.clone())).or_default();
         *count = count.saturating_add(1);
     }
-    let hotspots = by_stack
+    let hotspots = by_site
         .into_iter()
-        .map(|(stack_id, events)| Hotspot { stack_id, events })
+        .map(|((stack_id, location), events)| Hotspot {
+            stack_id,
+            location,
+            events,
+        })
         .collect::<Vec<_>>()
         .into_boxed_slice();
     Some(OperationGroup {
@@ -310,6 +318,12 @@ impl Hotspot {
         self.stack_id.clone()
     }
 
+    /// Returns the recorded source location for this group, when captured.
+    #[must_use]
+    pub fn location(&self) -> Option<&Location> {
+        self.location.as_ref()
+    }
+
     /// Returns retained event occurrences.
     #[must_use]
     pub const fn events(&self) -> u64 {
@@ -345,6 +359,7 @@ impl std::fmt::Debug for Hotspot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Hotspot")
             .field("stack_id", &self.stack_id)
+            .field("location", &self.location)
             .field("events", &self.events)
             .finish()
     }
@@ -369,12 +384,14 @@ mod tests {
                 operation: Operation::MutexContention,
                 object_id: ObjectId::new(1),
                 stack_id: Some(stack.clone()),
+                location: None,
             },
             Fact {
                 thread_id: ThreadId::new(2),
                 operation: Operation::MutexContention,
                 object_id: ObjectId::new(1),
                 stack_id: Some(stack),
+                location: None,
             },
         ];
         let refs = facts.iter().collect::<Vec<_>>();

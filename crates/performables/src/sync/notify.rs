@@ -232,8 +232,13 @@ impl<M: Mode> Notify<M> {
         M::notify_state(&self.raw)
     }
 
+    #[track_caller]
     fn record(&self, kind: EventKind) {
         telemetry::record(kind, from_ref(self).cast::<()>());
+    }
+
+    fn record_at(&self, kind: EventKind, location: &'static std::panic::Location<'static>) {
+        telemetry::record_at(kind, from_ref(self).cast::<()>(), location);
     }
 
     /// Delivers to one registered waiter or retains one permit for a later wait.
@@ -241,6 +246,7 @@ impl<M: Mode> Notify<M> {
     /// Calling this method never waits for the consumer to run. Registered waits
     /// are selected in registration order; task scheduling can change return order.
     #[inline]
+    #[track_caller]
     pub fn notify_one(&self) {
         self.record(EventKind::NotifySignal);
         self.state().notify_one();
@@ -250,6 +256,7 @@ impl<M: Mode> Notify<M> {
     ///
     /// A notification already assigned to another waiter cannot be taken.
     #[must_use]
+    #[track_caller]
     pub fn try_wait(&self) -> bool {
         if self.state().try_take() {
             self.record(EventKind::NotifyAccess);
@@ -273,9 +280,10 @@ impl<M: Mode> Notify<M> {
     ///
     /// On an executor thread, use [`Notify::wait_async`] instead to avoid blocking
     /// tasks needed to produce the notification.
+    #[track_caller]
     pub fn wait(&self) {
         if !self.try_wait() {
-            self.wait_contended(None);
+            self.wait_contended(None, std::panic::Location::caller());
         }
     }
 
@@ -286,10 +294,13 @@ impl<M: Mode> Notify<M> {
     /// it is passed to another waiter or retained. The timeout remains finite
     /// even when its duration cannot be added to an [`std::time::Instant`].
     #[must_use]
+    #[track_caller]
     pub fn wait_timeout(&self, timeout: Duration) -> bool {
-        self.wait_timeout_with(timeout, |deadline| self.wait_contended(deadline))
+        let location = std::panic::Location::caller();
+        self.wait_timeout_with(timeout, |deadline| self.wait_contended(deadline, location))
     }
 
+    #[track_caller]
     fn wait_timeout_with(&self, timeout: Duration, wait: impl FnOnce(Option<Timeout>) -> bool) -> bool {
         if self.try_wait() {
             true
@@ -306,8 +317,8 @@ impl<M: Mode> Notify<M> {
 
     // #[gamma::skip(parameter.default_shadow, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
     #[cold]
-    fn wait_contended(&self, deadline: Option<Timeout>) -> bool {
-        self.wait_contended_with(deadline, Timeout::elapsed, |remaining| {
+    fn wait_contended(&self, deadline: Option<Timeout>, location: &'static std::panic::Location<'static>) -> bool {
+        self.wait_contended_with(deadline, location, Timeout::elapsed, |remaining| {
             #[cfg(test)]
             if crate::sync::effects::injected_park() {
                 return;
@@ -322,6 +333,7 @@ impl<M: Mode> Notify<M> {
     fn wait_contended_with(
         &self,
         deadline: Option<Timeout>,
+        location: &'static std::panic::Location<'static>,
         mut elapsed: impl FnMut(&Timeout) -> Duration,
         mut park: impl FnMut(Option<Duration>),
     ) -> bool {
@@ -336,14 +348,14 @@ impl<M: Mode> Notify<M> {
             state: self.state(),
             waiter,
         };
-        self.record(EventKind::NotifyContention);
+        self.record_at(EventKind::NotifyContention, location);
         // #[gamma::skip(bool_expr.negate, tag = "equivalent", reason = "Every loop exit returns from the enclosing function, so negating the loop result can never run.")]
         loop {
             if registration.waiter.notified.load(Ordering::Acquire) {
                 // Successful consumption disarms cancellation's notification handoff.
                 registration.waiter.notified.store(false, Ordering::Relaxed);
                 drop(registration);
-                self.record(EventKind::NotifyAccess);
+                self.record_at(EventKind::NotifyAccess, location);
                 return true;
             }
             if let Some(deadline) = deadline {
@@ -382,12 +394,14 @@ impl Notify<Async> {
     /// notify.wait_async().await;
     /// # }
     /// ```
+    #[track_caller]
     pub fn wait_async(&self) -> NotifyWait<'_> {
         NotifyWait {
             notify: self,
             waiter: None,
             received: false,
             completed: false,
+            location: std::panic::Location::caller(),
         }
     }
 }
@@ -400,6 +414,7 @@ pub struct NotifyWait<'a> {
     waiter: Option<Arc<Waiter>>,
     received: bool,
     completed: bool,
+    location: &'static std::panic::Location<'static>,
 }
 
 impl NotifyWait<'_> {
@@ -435,7 +450,7 @@ impl NotifyWait<'_> {
         });
         self.notify.state().enqueue(&waiter);
         self.waiter = Some(waiter);
-        self.notify.record(EventKind::NotifyContention);
+        self.notify.record_at(EventKind::NotifyContention, self.location);
     }
 }
 
@@ -449,14 +464,14 @@ impl Future for NotifyWait<'_> {
         }
         if self.enable() {
             self.completed = true;
-            self.notify.record(EventKind::NotifyAccess);
+            self.notify.record_at(EventKind::NotifyAccess, self.location);
             return Poll::Ready(());
         }
         let waiter = self.waiter.as_ref().expect("enable either receives or registers this wait");
         waiter.register(cx.waker());
         if waiter.notified.load(Ordering::Acquire) {
             self.completed = true;
-            self.notify.record(EventKind::NotifyAccess);
+            self.notify.record_at(EventKind::NotifyAccess, self.location);
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -497,6 +512,7 @@ mod tests {
         let parks = Cell::new(0);
         assert!(notify.wait_contended_with(
             None,
+            std::panic::Location::caller(),
             |_| panic!("an indefinite wait must not sample a timeout"),
             |_| {
                 parks.set(parks.get() + 1);
@@ -508,6 +524,7 @@ mod tests {
         assert!(!notify.try_wait());
         assert!(!notify.wait_contended_with(
             Some(Timeout::new(Duration::ZERO)),
+            std::panic::Location::caller(),
             |_| Duration::ZERO,
             |_| panic!("an expired wait must not park"),
         ));
@@ -587,6 +604,7 @@ mod tests {
         let mut parks = 0;
         let received = notify.wait_contended_with(
             None,
+            std::panic::Location::caller(),
             |_| panic!("an unbounded wait does not sample elapsed time"),
             |remaining| {
                 assert!(remaining.is_none());
@@ -644,6 +662,7 @@ mod tests {
         let mut parked = 0;
         assert!(notify.wait_contended_with(
             None,
+            std::panic::Location::caller(),
             |_| panic!("an untimed wait must not query elapsed time"),
             |remaining| {
                 assert!(remaining.is_none());
@@ -725,6 +744,7 @@ mod tests {
             let parks = Cell::new(0);
             assert!(!notify.wait_contended_with(
                 Some(Timeout::new(duration)),
+                std::panic::Location::caller(),
                 |_| elapsed.get(),
                 |remaining| {
                     assert_eq!(notify.state().queue.get().unwrap().lock().len(), 1);
@@ -748,6 +768,7 @@ mod tests {
         let mut waits = Vec::new();
         assert!(!notify.wait_contended_with(
             Some(Timeout::new(Duration::from_millis(10))),
+            std::panic::Location::caller(),
             |_| elapsed.next().unwrap(),
             |remaining| {
                 assert_eq!(notify.state().queue.get().unwrap().lock().len(), 1);

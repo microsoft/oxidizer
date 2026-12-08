@@ -56,14 +56,14 @@ impl Analysis for RuntimeAnalysis {
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 enum Site<'a> {
-    Location(&'a str, u32, u32),
+    Location(&'a seismograph::Location),
     Task(u64, u64),
 }
 
 impl<'a> Site<'a> {
     fn of(task: &'a Task) -> Self {
         match task.location() {
-            Some(site) => Self::Location(site.file(), site.line(), site.column()),
+            Some(location) => Self::Location(location),
             None => Self::Task(task.key().runtime_id().get(), task.key().task_id().get()),
         }
     }
@@ -72,7 +72,7 @@ impl<'a> Site<'a> {
 impl std::fmt::Display for Site<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Location(file, line, column) => write!(f, "{file}:{line}:{column}"),
+            Self::Location(location) => std::fmt::Display::fmt(location, f),
             Self::Task(runtime, task) => write!(f, "runtime #{runtime} task #{task}"),
         }
     }

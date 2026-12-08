@@ -24,7 +24,6 @@ pub(super) struct DurationSummary {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct AsynchronousTaskGroupSummary {
-    pub(super) type_descriptor_id: Option<u64>,
     pub(super) location: Option<String>,
     pub(super) body_size_bytes: Option<u64>,
     pub(super) outcomes: TaskOutcomeSummary,
@@ -37,7 +36,6 @@ pub(super) struct AsynchronousTaskGroupSummary {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BlockingTaskGroupSummary {
-    pub(super) type_descriptor_id: Option<u64>,
     pub(super) location: Option<String>,
     pub(super) body_size_bytes: Option<u64>,
     pub(super) outcomes: TaskOutcomeSummary,
@@ -84,7 +82,6 @@ pub(super) struct RuntimeTaskSummary {
     pub(super) task_id: u64,
     pub(super) runtime_id: u64,
     pub(super) parent_id: Option<u64>,
-    pub(super) type_descriptor_id: Option<u64>,
     pub(super) future_size_bytes: Option<u64>,
     pub(super) operations: u64,
     pub(super) state: String,

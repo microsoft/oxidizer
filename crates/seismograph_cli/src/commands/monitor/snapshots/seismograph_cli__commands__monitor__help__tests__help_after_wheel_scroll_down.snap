@@ -26,10 +26,10 @@ expression: "render(&app, 100, 30)"
 │    leaks, even with zero overwrites.                                                             │
 │                                                                                                  │
 │  * Location                                                                                      │
-│    First displayed frame. Stack Trace shows this group's captured call stack.                    │
+│    Recorded source location, first displayed stack frame, or 'not captured'. Stack Trace shows   │
+│    the recorded location and captured call stack.                                                │
 │                                                                                                  │
 │  * All-class source accepted / overwritten                                                       │
 │    Source counts spanning event classes, not allocation populations.                             │
-│                                                                                                  │
-└ F1/Esc/q close | Up/Down PgUp/PgDn Home/End | 2-27 / 104 ────────────────────────────────────────┘
+└ F1/Esc/q close | Up/Down PgUp/PgDn Home/End | 2-27 / 105 ────────────────────────────────────────┘
  F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

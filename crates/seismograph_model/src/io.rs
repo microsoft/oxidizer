@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use seismograph::Location;
 use seismograph::recorder::event::{EventKind, EventPayload, EventSequence, EventTimestamp};
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
 use seismograph::recorder::thread::ThreadId;
@@ -83,6 +84,7 @@ pub struct Operation {
     started_at: Option<EventTimestamp>,
     finished_at: Option<EventTimestamp>,
     stack_id: Option<StackId>,
+    location: Option<Location>,
 }
 
 pub(crate) struct Builder {
@@ -350,6 +352,12 @@ impl Operation {
     pub fn stack_id(&self) -> Option<StackId> {
         self.stack_id.clone()
     }
+
+    /// Returns the recorded source location from the last retained event, when captured.
+    #[must_use]
+    pub fn location(&self) -> Option<&Location> {
+        self.location.as_ref()
+    }
 }
 
 impl Builder {
@@ -527,6 +535,7 @@ impl OperationBuilder {
             started_at: self.started_at,
             finished_at: self.finished_at,
             stack_id: last.stack.clone(),
+            location: last.location.clone(),
         }
     }
 }
@@ -595,6 +604,7 @@ mod tests {
             kind: EventKind::CacheHit,
             payload: EventPayload::Object(ObjectId::new(1)),
             stack: None,
+            location: None,
         };
         let mut resource = ResourceBuilder::default();
         resource.record(0, &event, &payload);

@@ -19,6 +19,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::Location;
 use crate::system::SystemSlice;
 
 #[cfg(any(test, feature = "serde"))]
@@ -769,11 +770,8 @@ fn try_record_enabled(class: EventClass, event: impl FnOnce() -> Option<Record>,
         return None;
     }
     let record = event()?;
-    if record.class() != class {
-        return None;
-    }
     // #[gamma::skip(expr.decrement, expr.increment, reason = "this policy was checked enabled, so its low byte is 1 or 3; adding or subtracting one cannot change the denominator stored above bit 7, and decode_sampling ignores the low byte")]
-    if !decode_sampling(policy).includes(record.sampling_object_id()) {
+    if record.class() != class || !decode_sampling(policy).includes(record.sampling_object_id()) {
         return None;
     }
     let capacity = EVENT_CAPACITY.load(Ordering::Relaxed);
@@ -790,7 +788,7 @@ fn record_enabled_with_recorder(
     recorder: Option<*const ThreadRecorder>,
     session: u64,
     class: EventClass,
-    record: Record,
+    mut record: Record,
     policy: u64,
     capacity: u64,
 ) -> bool {
@@ -808,7 +806,8 @@ fn record_enabled_with_recorder(
         return false;
     }
     let (frames, frame_count) = capture_frames_with(record.backtrace, policy, capture_stack);
-    recorder.record(session, decode_capacity(capacity), record, frames, frame_count)
+    let location = record.location.take();
+    recorder.record(session, decode_capacity(capacity), &record, location, frames, frame_count)
 }
 
 fn backtrace_capture_enabled(policy: EventBacktraceCapture, runtime_policy: u64) -> bool {
@@ -1098,7 +1097,8 @@ impl ThreadRecorder {
         &self,
         session: u64,
         capacity: EventBufferCapacity,
-        record: Record,
+        record: &Record,
+        location: Option<Location>,
         frames: [u64; MAX_STACK_FRAMES],
         frame_count: u8,
     ) -> bool {
@@ -1121,14 +1121,15 @@ impl ThreadRecorder {
         };
         // SAFETY: the slot lock provides exclusive access to its payload.
         unsafe {
-            slot.data.get().write(EventData {
+            *slot.data.get() = EventData {
                 sequence: index as u64 + 1,
                 timestamp: record.timestamp,
                 kind: record.kind,
                 payload: record.payload,
+                location,
                 frame_count,
                 frames,
-            });
+            };
         }
         true
     }
@@ -1182,8 +1183,8 @@ impl ThreadRecorder {
             let slot = &ring.slots[index & ring.mask];
             let _slot = slot.lock_until(deadline)?;
             // SAFETY: the slot lock prevents the writer from modifying the
-            // payload while it is copied.
-            let data = unsafe { *slot.data.get() };
+            // payload while it is read.
+            let data = unsafe { &*slot.data.get() };
             if data.sequence == index as u64 + 1 {
                 events.push(Event {
                     thread_id: self.thread_id,
@@ -1192,6 +1193,7 @@ impl ThreadRecorder {
                     kind: data.kind,
                     payload: data.payload,
                     call_stack: captured_addresses(data.frames, data.frame_count),
+                    location: data.location.clone(),
                 });
             }
         }
@@ -1221,12 +1223,13 @@ impl ThreadRecorder {
         let replacement = Ring::new(capacity);
         // SAFETY: the owning writer is the only caller that replaces a live
         // ring, and ring_lock excludes snapshots and retirement.
-        let previous = unsafe { (&mut *self.ring.get()).replace(replacement) };
+        unsafe {
+            *self.ring.get() = Some(replacement);
+        }
         self.reset_counts();
         self.activity_session.store(session, Ordering::Release);
         self.session.store(session, Ordering::Release);
         self.ring_capacity.store(capacity.get(), Ordering::Release);
-        drop(previous);
         true
     }
 
@@ -1297,8 +1300,9 @@ impl ThreadRecorder {
         self.ring_capacity.store(0, Ordering::Release);
         // SAFETY: the caller holds ring_lock, excluding snapshots, resizing,
         // and retirement from accessing the ring concurrently.
-        let ring = unsafe { (&mut *self.ring.get()).take() };
-        drop(ring);
+        unsafe {
+            *self.ring.get() = None;
+        }
     }
 
     fn reset_counts(&self) {
@@ -1483,12 +1487,12 @@ impl Drop for SlotLock<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
 struct EventData {
     sequence: u64,
     timestamp: event::EventTimestamp,
     kind: EventKind,
     payload: EventPayload,
+    location: Option<Location>,
     frame_count: u8,
     frames: [u64; MAX_STACK_FRAMES],
 }
@@ -1499,6 +1503,7 @@ impl EventData {
         timestamp: event::EventTimestamp::from_ticks(0),
         kind: EventKind::ArcDeref,
         payload: EventPayload::Object(ObjectId::new(0)),
+        location: None,
         frame_count: 0,
         frames: [0; MAX_STACK_FRAMES],
     };
@@ -1973,7 +1978,6 @@ const UNIX_STACK_SKIP: usize = 4;
 
 #[cfg(all(any(target_os = "linux", target_os = "macos"), not(miri)))]
 fn capture_platform_stack(frames: &mut [u64]) -> usize {
-    // #[gamma::skip(literal.int_increment, reason = "backtrace writes each reported frame and the unreported suffix is never read")]
     let mut addresses = [0usize; MAX_STACK_FRAMES + UNIX_STACK_SKIP];
     let capacity = i32::try_from(addresses.len()).expect("the fixed frame buffer fits in i32");
     // SAFETY: addresses contains capacity writable pointer-sized elements.
@@ -2318,7 +2322,8 @@ mod tests {
             assert!(recorder.record(
                 1,
                 capacity,
-                Record::object(EventKind::ArcCreate, ObjectId::new(id)),
+                &Record::object(EventKind::ArcCreate, ObjectId::new(id)),
+                None,
                 [0; MAX_STACK_FRAMES],
                 0
             ));
@@ -2591,13 +2596,8 @@ mod tests {
             &IO_POLICY,
             &CACHE_POLICY,
         ];
-        let words = [2, 3, 5, 7, 11, 13].map(|sampling| {
-            encode_policy(RecordingPolicy {
-                enabled: true,
-                capture_backtraces: false,
-                event_sampling: EventSampling::one_in(sampling).unwrap(),
-            })
-        });
+        let words = [2, 3, 5, 7, 11, 13]
+            .map(|sampling| encode_policy(RecordingPolicy::enabled().event_sampling(EventSampling::one_in(sampling).unwrap())));
         for (disposition, active) in [
             (crate::snapshot::EventBufferDisposition::Stop, 0),
             (crate::snapshot::EventBufferDisposition::Stop, 1),
@@ -2756,14 +2756,7 @@ mod tests {
     fn disabled_runtime_policy_prevents_even_explicit_backtrace_capture() {
         let _test = TEST_LOCK.lock().unwrap();
         let _restore = RecorderPolicyRestore::capture();
-        RUNTIME_TASK_POLICY.store(
-            encode_policy(RecordingPolicy {
-                enabled: false,
-                capture_backtraces: true,
-                event_sampling: EventSampling::ALL,
-            }),
-            Ordering::Release,
-        );
+        RUNTIME_TASK_POLICY.store(encode_policy(RecordingPolicy::new().capture_backtraces(true)), Ordering::Release);
         for policy in [
             EventBacktraceCapture::Always,
             EventBacktraceCapture::Configured,
@@ -3462,9 +3455,9 @@ mod tests {
         let recorder = ThreadRecorder::new();
         let capacity = EventBufferCapacity::new(64);
         let event = Record::object(EventKind::MutexAccess, ObjectId::new(1));
-        assert!(recorder.record(1, capacity, event, [0; MAX_STACK_FRAMES], 0));
+        assert!(recorder.record(1, capacity, &event, None, [0; MAX_STACK_FRAMES], 0));
         let ring = recorder.ring_lock();
-        let accepted = recorder.record(2, capacity, event, [0; MAX_STACK_FRAMES], 0);
+        let accepted = recorder.record(2, capacity, &event, None, [0; MAX_STACK_FRAMES], 0);
         drop(ring);
         let captured = recorder.snapshot();
         assert_eq!(
@@ -3487,11 +3480,11 @@ mod tests {
                 .event_capacity_per_thread(EventBufferCapacity::new(64)),
         );
         let event = Record::object(EventKind::MutexAccess, ObjectId::new(1));
-        try_record(EventClass::General, || Some(event)).unwrap();
+        try_record(EventClass::General, || Some(event.clone())).unwrap();
         // SAFETY: this thread owns the process-lifetime recorder and its writer context.
         let recorder = unsafe { &*local_recorder() };
         let slot = recorder.ring().unwrap().slots[1].lock_until(wait_deadline()).unwrap();
-        let accepted = try_record(EventClass::General, || Some(event)).is_some();
+        let accepted = try_record(EventClass::General, || Some(event.clone())).is_some();
         drop(slot);
         let writer_active = recorder.writer_active.load(Ordering::Acquire);
         let resumed = try_record(EventClass::General, || Some(event)).is_some();
@@ -3517,7 +3510,8 @@ mod tests {
         assert!(recorder.record(
             1,
             capacity,
-            Record::object(EventKind::MutexAccess, ObjectId::new(1)),
+            &Record::object(EventKind::MutexAccess, ObjectId::new(1)),
+            None,
             [0; MAX_STACK_FRAMES],
             0
         ));
@@ -3598,7 +3592,7 @@ mod tests {
         let expected = timeout_configuration();
         configure(expected);
         let event = Record::object(EventKind::MutexAccess, ObjectId::new(1));
-        let session = try_record(EventClass::General, || Some(event)).unwrap();
+        let session = try_record(EventClass::General, || Some(event.clone())).unwrap();
         // SAFETY: this thread owns the process-lifetime recorder.
         let recorder = unsafe { &*local_recorder() };
         let ring = recorder.ring_lock();
@@ -4058,14 +4052,7 @@ mod tests {
             Some(Record::runtime(
                 EventTimestamp::from_ticks(1),
                 EventKind::TaskSpawned,
-                runtime::RuntimeEvent {
-                    runtime_id: runtime::RuntimeId::from_raw(1).unwrap(),
-                    type_id: runtime::TypeDescriptorId::from_raw(11),
-                    subject_id: 1,
-                    related_id: 0,
-                    value_0: 0,
-                    value_1: 0,
-                },
+                runtime::RuntimeEvent::new(runtime::RuntimeId::from_raw(1).unwrap()).subject_id(1),
                 EventBacktraceCapture::Never,
             ))
         });
@@ -4074,14 +4061,7 @@ mod tests {
                 Some(Record::runtime(
                     EventTimestamp::from_ticks(2),
                     EventKind::TaskSpawned,
-                    runtime::RuntimeEvent {
-                        runtime_id: runtime::RuntimeId::from_raw(1).unwrap(),
-                        type_id: runtime::TypeDescriptorId::from_raw(12),
-                        subject_id: 2,
-                        related_id: 0,
-                        value_0: 0,
-                        value_1: 0,
-                    },
+                    runtime::RuntimeEvent::new(runtime::RuntimeId::from_raw(1).unwrap()).subject_id(2),
                     EventBacktraceCapture::Never,
                 ))
             })
@@ -4143,14 +4123,7 @@ mod tests {
             Some(Record::runtime(
                 event::EventTimestamp::now(),
                 EventKind::TaskPollStarted,
-                runtime::RuntimeEvent {
-                    runtime_id,
-                    type_id: runtime::TypeDescriptorId::from_raw(11),
-                    subject_id: 1,
-                    related_id: 0,
-                    value_0: 0,
-                    value_1: 0,
-                },
+                runtime::RuntimeEvent::new(runtime_id).subject_id(1),
                 EventBacktraceCapture::Never,
             ))
         });
@@ -4158,14 +4131,7 @@ mod tests {
             Some(Record::runtime(
                 event::EventTimestamp::now(),
                 EventKind::TaskSpawned,
-                runtime::RuntimeEvent {
-                    runtime_id,
-                    type_id: runtime::TypeDescriptorId::from_raw(12),
-                    subject_id: 2,
-                    related_id: 0,
-                    value_0: 0,
-                    value_1: 0,
-                },
+                runtime::RuntimeEvent::new(runtime_id).subject_id(2),
                 EventBacktraceCapture::Always,
             ))
         });
@@ -4385,14 +4351,7 @@ mod tests {
                 Some(Record::runtime(
                     EventTimestamp::from_ticks(subject_id),
                     EventKind::TaskSpawned,
-                    runtime::RuntimeEvent {
-                        runtime_id: runtime::RuntimeId::from_raw(1).unwrap(),
-                        type_id: runtime::TypeDescriptorId::from_raw(subject_id + 10),
-                        subject_id,
-                        related_id: 0,
-                        value_0: 0,
-                        value_1: 0,
-                    },
+                    runtime::RuntimeEvent::new(runtime::RuntimeId::from_raw(1).unwrap()).subject_id(subject_id),
                     EventBacktraceCapture::Never,
                 ))
             });
@@ -4879,11 +4838,11 @@ mod tests {
         let _test = TEST_LOCK.lock().unwrap();
         let _ = local_recorder();
         let previous_general_policy = LAST_GENERAL_POLICY.swap(
-            encode_policy(Policy {
-                enabled: true,
-                capture_backtraces: true,
-                event_sampling: EventSampling::one_in(3).unwrap(),
-            }),
+            encode_policy(
+                Policy::enabled()
+                    .capture_backtraces(true)
+                    .event_sampling(EventSampling::one_in(3).unwrap()),
+            ),
             Ordering::AcqRel,
         );
         let statistics = statistics();
@@ -5107,7 +5066,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             let mut started_sender = Some(started_sender);
             while worker_running.load(Ordering::Relaxed) {
-                record_enabled(session, EventClass::ArcDereference, event, policy, encoded_capacity);
+                record_enabled(session, EventClass::ArcDereference, event.clone(), policy, encoded_capacity);
                 if let Some(sender) = started_sender.take() {
                     sender.send(()).unwrap();
                 }

@@ -3,36 +3,26 @@
 
 //! Runtime registration, lifecycle events, and snapshot collection.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU64;
-use std::panic::Location;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 use seismograph::recorder::event::{BacktraceCapture, EventClass, EventKind, EventTimestamp, Record};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, TypeDescriptorId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId};
 use seismograph::recorder::{is_enabled, without_recording};
 
-use crate::snapshot::{Runtime as RuntimeSnapshot, RuntimeState, Snapshot, TaskLocation};
+use crate::snapshot::{Runtime as RuntimeSnapshot, RuntimeState, Snapshot};
 use crate::{TaskIdentity, asynchronous, blocking, snapshot};
-
-const MAX_CACHED_TASK_LOCATIONS: usize = 4096;
 
 static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
 static REGISTRY: Mutex<Vec<Arc<RuntimeControl>>> = Mutex::new(Vec::new());
-static TASK_LOCATIONS: RwLock<BTreeMap<TypeDescriptorId, &'static Location<'static>>> = RwLock::new(BTreeMap::new());
 static SOURCE: seismograph::snapshot::Source = seismograph::snapshot::Source::new(
     snapshot::source::ID,
     snapshot::source::NAME,
     snapshot::source::SCHEMA_VERSION,
     capture_source,
 );
-
-thread_local! {
-    static REGISTERED_TASK_LOCATIONS: RefCell<HashSet<(RuntimeId, TypeDescriptorId)>> = RefCell::new(HashSet::new());
-}
 
 /// Body size and parent attached to a task spawn event.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -92,6 +82,7 @@ impl RuntimeBuilder {
     ///
     /// Panics if process runtime identities are exhausted.
     #[must_use]
+    #[track_caller]
     pub fn build(self) -> Runtime {
         Runtime {
             owner: Arc::new(RuntimeOwner {
@@ -151,9 +142,7 @@ impl Runtime {
         if !self.is_recording() {
             return None;
         }
-        let task = asynchronous::Task::new(self.id(), identity);
-        self.register_task_identity(identity);
-        Some(task)
+        Some(asynchronous::Task::new(self.id(), identity))
     }
 
     /// Creates a blocking task lifecycle handle.
@@ -163,22 +152,14 @@ impl Runtime {
         if !self.is_recording() {
             return None;
         }
-        let task = blocking::Task::new(self.id(), identity);
-        self.register_task_identity(identity);
-        Some(task)
-    }
-
-    pub(crate) fn register_task_identity(&self, identity: TaskIdentity) {
-        if self.is_registered() {
-            self.owner.handle.register_task_identity(identity);
-        }
+        Some(blocking::Task::new(self.id(), identity))
     }
 
     pub(crate) fn is_registered(&self) -> bool {
         self.owner.handle.control.registered
     }
 
-    /// Captures the runtime and its task locations.
+    /// Captures the runtime's current snapshot state.
     #[must_use]
     pub fn capture(&self) -> RuntimeSnapshot {
         self.owner.handle.capture()
@@ -186,34 +167,40 @@ impl Runtime {
 
     /// Records that the current thread started runtime work.
     #[inline]
+    #[track_caller]
     pub fn thread_started(&self) {
         self.owner.handle.thread_event(EventKind::WorkerStarted);
     }
 
     /// Records that the current thread stopped runtime work.
     #[inline]
+    #[track_caller]
     pub fn thread_stopped(&self) {
         self.owner.handle.thread_event(EventKind::WorkerStopped);
     }
 
     /// Records that the current runtime thread entered a parked state.
     #[inline]
+    #[track_caller]
     pub fn thread_parked(&self) {
         self.owner.handle.thread_event(EventKind::WorkerParked);
     }
 
     /// Records that the current runtime thread left a parked state.
     #[inline]
+    #[track_caller]
     pub fn thread_unparked(&self) {
         self.owner.handle.thread_event(EventKind::WorkerUnparked);
     }
 
     /// Marks the runtime as stopping.
+    #[track_caller]
     pub fn stopping(&self) {
         self.owner.handle.stopping();
     }
 
     /// Stops the runtime.
+    #[track_caller]
     pub fn stop(&self) {
         self.owner.handle.stopped();
     }
@@ -235,39 +222,20 @@ impl RuntimeHandle {
         self.control.id
     }
 
-    fn register_task_identity(&self, identity: TaskIdentity) {
-        let key = (self.control.id, identity.descriptor());
-        // #[gamma::skip(cond.always_false, literal.bool_flip, tag = "equivalent", reason = "Skipping or falling through the thread-local cache still inserts idempotently into the authoritative location maps.")]
-        if REGISTERED_TASK_LOCATIONS
-            .try_with(|cache| cache.borrow().contains(&key))
-            .unwrap_or(false)
-        {
-            return;
-        }
-        without_recording(|| {
-            register_task_location(&TASK_LOCATIONS, identity);
-            register_task_location(&self.control.task_locations, identity);
-            // #[gamma::skip(stmt.delete_assign, stmt.delete_call, call.replace_with_default, call_result.default, expr.decrement, expr.increment, tag = "equivalent", reason = "Updating or tuning the thread-local lock-avoidance cache only changes whether later spawns re-read the authoritative maps.")]
-            _ = REGISTERED_TASK_LOCATIONS.try_with(|cache| {
-                cache_task_location(&mut cache.borrow_mut(), key, MAX_CACHED_TASK_LOCATIONS);
-            });
-        });
-    }
-
     fn capture(&self) -> RuntimeSnapshot {
         without_recording(|| snapshot_runtime(&self.control))
     }
 
+    #[track_caller]
     fn thread_event(&self, kind: EventKind) {
-        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "record_with returns unit; default_after preserves all emitted events and its unit result.")]
         record_with(&self.control, EventTimestamp::now, kind, 0, 0, 0, 0, BacktraceCapture::Never);
     }
 
+    #[track_caller]
     fn stopping(&self) {
-        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "stopping_with returns unit; default_after preserves the state transition and emitted event.")]
+        let location = std::panic::Location::caller();
         stopping_with(&self.control.state, || {
-            // #[gamma::skip(call_result.default, tag = "equivalent", reason = "record_with returns unit; default_after preserves all emitted events and its unit result.")]
-            record_with(
+            record_with_location(
                 &self.control,
                 EventTimestamp::now,
                 EventKind::RuntimeStopping,
@@ -276,16 +244,17 @@ impl RuntimeHandle {
                 0,
                 0,
                 BacktraceCapture::Configured,
+                location,
             );
         });
     }
 
+    #[track_caller]
     fn stopped(&self) {
         let at = EventTimestamp::now();
         if !self.retire_at(at) {
             return;
         }
-        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "record_with returns unit; default_after preserves all emitted events and its unit result.")]
         record_with(
             &self.control,
             || at,
@@ -317,6 +286,7 @@ pub(crate) fn allocate_task_id() -> TaskId {
     TaskId::from_raw(next_id(&NEXT_TASK_ID).get()).expect("task identity counters start at one")
 }
 
+#[track_caller]
 fn build_runtime(metadata: RuntimeBuilder) -> RuntimeHandle {
     let control = without_recording(|| {
         if metadata.registered {
@@ -328,7 +298,6 @@ fn build_runtime(metadata: RuntimeBuilder) -> RuntimeHandle {
             created_at: EventTimestamp::now(),
             retired_at: AtomicU64::new(0),
             state: AtomicU8::new(RuntimeState::Running.wire_value()),
-            task_locations: RwLock::new(BTreeMap::new()),
             registered: metadata.registered,
         });
         if control.registered {
@@ -338,7 +307,6 @@ fn build_runtime(metadata: RuntimeBuilder) -> RuntimeHandle {
     });
     // #[gamma::skip(cond.always_true, reason = "record_with independently rejects an unregistered control, so calling it for a disabled runtime has no effect")]
     if control.registered {
-        // #[gamma::skip(call_result.default, tag = "equivalent", reason = "record_with returns unit; default_after preserves all emitted events and its unit result.")]
         record_with(
             &control,
             || control.created_at,
@@ -360,7 +328,6 @@ struct RuntimeControl {
     created_at: EventTimestamp,
     retired_at: AtomicU64,
     state: AtomicU8,
-    task_locations: RwLock<BTreeMap<TypeDescriptorId, &'static Location<'static>>>,
     registered: bool,
 }
 
@@ -373,15 +340,6 @@ fn snapshot_runtime(runtime: &Arc<RuntimeControl>) -> RuntimeSnapshot {
         state,
         created_at: runtime.created_at,
         retired_at: (state == RuntimeState::Stopped).then(|| EventTimestamp::from_ticks(runtime.retired_at.load(Ordering::Acquire))),
-        task_locations: read(&runtime.task_locations)
-            .iter()
-            .map(|(type_descriptor, location)| TaskLocation {
-                type_descriptor: *type_descriptor,
-                file: location.file().into(),
-                line: location.line(),
-                column: location.column(),
-            })
-            .collect(),
     }
 }
 
@@ -389,21 +347,12 @@ fn capture_source(_context: seismograph::snapshot::SnapshotContext<'_>) -> Resul
     let runtimes = lock(&REGISTRY).clone();
     let snapshot = Snapshot {
         runtimes: runtimes.iter().map(snapshot_runtime).collect(),
-        task_locations: read(&TASK_LOCATIONS)
-            .iter()
-            .map(|(type_descriptor, location)| TaskLocation {
-                type_descriptor: *type_descriptor,
-                file: location.file().into(),
-                line: location.line(),
-                column: location.column(),
-            })
-            .collect(),
     };
     encode_source_with(
         &snapshot,
         snapshot::encoded_len,
         seismograph::snapshot::SourceData::zeroed,
-        snapshot::encode,
+        snapshot::encode_into,
     )
 }
 
@@ -420,6 +369,7 @@ fn encode_source_with(
 }
 
 #[inline]
+#[track_caller]
 #[expect(
     clippy::too_many_arguments,
     reason = "runtime events have a fixed identity, timestamp, and numeric payload"
@@ -434,20 +384,52 @@ fn record_with(
     value_1: u64,
     backtrace: BacktraceCapture,
 ) {
+    record_with_location(
+        control,
+        timestamp,
+        kind,
+        subject,
+        related,
+        value_0,
+        value_1,
+        backtrace,
+        std::panic::Location::caller(),
+    );
+}
+
+#[inline]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "runtime events have a fixed identity, timestamp, location, and numeric payload"
+)]
+fn record_with_location(
+    control: &RuntimeControl,
+    timestamp: impl FnOnce() -> EventTimestamp,
+    kind: EventKind,
+    subject: u64,
+    related: u64,
+    value_0: u64,
+    value_1: u64,
+    backtrace: BacktraceCapture,
+    location: &'static std::panic::Location<'static>,
+) {
     if !control.registered {
         return;
     }
     seismograph::record(EventClass::RuntimeTask, || {
-        Some(Record::runtime(
-            timestamp(),
-            kind,
-            RuntimeEvent::new(control.id)
-                .subject_id(subject)
-                .related_id(related)
-                .value_0(value_0)
-                .value_1(value_1),
-            backtrace,
-        ))
+        Some(
+            Record::runtime(
+                timestamp(),
+                kind,
+                RuntimeEvent::new(control.id)
+                    .subject_id(subject)
+                    .related_id(related)
+                    .value_0(value_0)
+                    .value_1(value_1),
+                backtrace,
+            )
+            .location(location),
+        )
     });
 }
 
@@ -480,51 +462,13 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().expect("diagnostic state is never locked across user callbacks")
 }
 
-fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
-    lock.read().expect("diagnostic state is never locked across user callbacks")
-}
-
-fn register_task_location(locations: &RwLock<BTreeMap<TypeDescriptorId, &'static Location<'static>>>, identity: TaskIdentity) {
-    // #[gamma::skip(cond.always_false, reason = "BTreeMap::entry().or_insert_with preserves the existing location when this lock-avoidance precheck is skipped")]
-    if read(locations).contains_key(&identity.descriptor()) {
-        return;
-    }
-    locations
-        .write()
-        .expect("diagnostic state is never locked across user callbacks")
-        .entry(identity.descriptor())
-        .or_insert_with(|| identity.location());
-}
-
-fn cache_task_location(cache: &mut HashSet<(RuntimeId, TypeDescriptorId)>, key: (RuntimeId, TypeDescriptorId), max_entries: usize) {
-    if cache.len() >= max_entries {
-        cache.clear();
-    }
-    cache.insert(key);
-}
-
 #[cfg(test)]
 mod tests {
+    use std::panic::Location;
+
     use super::*;
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn task_location_cache_clears_when_full_and_retains_latest_key() {
-        let runtime = RuntimeId::from_raw(1).unwrap();
-        let first = (runtime, TypeDescriptorId::from_raw(1).unwrap());
-        let second = (runtime, TypeDescriptorId::from_raw(2).unwrap());
-        let third = (runtime, TypeDescriptorId::from_raw(3).unwrap());
-        let mut cache = HashSet::new();
-
-        cache_task_location(&mut cache, first, 2);
-        cache_task_location(&mut cache, second, 2);
-        assert_eq!(cache.len(), 2);
-
-        cache_task_location(&mut cache, third, 2);
-        assert_eq!(cache.len(), 1);
-        assert!(cache.contains(&third));
-    }
 
     #[test]
     fn duration_nanos_saturates_backwards_time() {
@@ -559,8 +503,6 @@ mod tests {
         assert!(!runtime.is_recording());
         assert!(runtime.async_task(identity).is_none());
         assert!(runtime.blocking_task(identity).is_none());
-        runtime.register_task_identity(identity);
-        assert!(runtime.capture().task_locations.is_empty());
     }
 
     #[test]
@@ -577,7 +519,6 @@ mod tests {
             created_at: EventTimestamp::from_ticks(1),
             retired_at: AtomicU64::new(0),
             state: AtomicU8::new(RuntimeState::Running.wire_value()),
-            task_locations: RwLock::new(BTreeMap::new()),
             registered: true,
         };
 
@@ -684,19 +625,14 @@ mod tests {
     }
 
     #[test]
-    fn stopped_runtime_leaves_the_registry_and_keeps_process_locations() {
+    fn stopped_runtime_leaves_the_registry() {
         let _test = TEST_LOCK.lock().unwrap();
         let runtime = Runtime::builder("retired-source").build();
         let control = Arc::clone(&runtime.owner.handle.control);
-        let identity = TaskIdentity::from_location(Location::caller());
-        let descriptor = identity.descriptor();
-        let location = identity.location();
-        runtime.owner.handle.register_task_identity(identity);
 
         drop(runtime);
 
         assert!(!lock(&REGISTRY).iter().any(|runtime| Arc::ptr_eq(runtime, &control)));
-        assert_eq!(read(&TASK_LOCATIONS).get(&descriptor), Some(&location));
     }
 
     #[test]
@@ -724,7 +660,6 @@ mod tests {
             created_at: EventTimestamp::from_ticks(1),
             retired_at: AtomicU64::new(0),
             state: AtomicU8::new(RuntimeState::Running.wire_value()),
-            task_locations: RwLock::new(BTreeMap::new()),
             registered: false,
         };
         let timestamp_calls = std::cell::Cell::new(0);

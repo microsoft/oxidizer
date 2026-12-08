@@ -13,7 +13,7 @@ use seismograph_model::allocations::{Hotspot, Model as AllocationModel, Record};
 
 use super::app::AllocationViewState;
 use super::data::{self, AllocationSort, AllocationStackFilter, CapturedSnapshot};
-use super::formatting::{format_bytes, format_count};
+use super::formatting::{LOCATION_UNAVAILABLE, format_bytes, format_count, format_location, format_location_tail};
 use super::grid::{self, Column, Grid, Presentation, Source};
 use super::mouse::{ListTarget, MouseRows};
 use super::primitive_ui::{self, StackDetail};
@@ -28,6 +28,7 @@ pub(super) struct Queries {
 
 struct RecordRow {
     stack_id: Option<StackId>,
+    location: Option<String>,
     ordinal: u64,
     operation: &'static str,
     correlation: &'static str,
@@ -46,6 +47,7 @@ struct RecordRow {
 
 struct HotspotRow {
     stack_id: Option<StackId>,
+    recorded_location: Option<String>,
     allocations: u64,
     allocated: u64,
     average: u64,
@@ -77,6 +79,7 @@ impl RecordRow {
             .get();
         Self {
             stack_id: record.stack_id(),
+            location: record.location().map(ToString::to_string),
             ordinal: record.event_id().get(),
             operation,
             correlation,
@@ -107,6 +110,7 @@ impl RecordRow {
 
     fn details(&self) -> Vec<String> {
         let mut lines = vec![
+            format!("Location: {}", format_location(self.location.as_deref())),
             format!(
                 "Operation: {} · actor recorder thread {} ({}) · sequence {}",
                 self.operation, self.actor_thread, self.actor_name, self.sequence
@@ -136,8 +140,11 @@ impl RecordRow {
 impl HotspotRow {
     fn new(snapshot: &CapturedSnapshot, hotspot: &Hotspot, filter: AllocationStackFilter) -> Self {
         let allocations = hotspot.allocations();
+        let recorded_location = hotspot.location().map(ToString::to_string);
+        let location = first_location(snapshot, recorded_location.as_deref(), hotspot.stack_id().as_ref(), filter, true);
         Self {
             stack_id: hotspot.stack_id(),
+            recorded_location,
             allocations,
             allocated: hotspot.allocated_bytes(),
             // #[gamma::skip(literal.int_decrement, tag = "equivalent", reason = "Every hotspot is created from at least one allocation, so max(0) and max(1) have the same nonzero divisor.")]
@@ -145,17 +152,26 @@ impl HotspotRow {
             maximum: hotspot.maximum_bytes(),
             unmatched: hotspot.live_allocations(),
             unmatched_bytes: hotspot.live_bytes(),
-            location: first_location(snapshot, hotspot.stack_id().as_ref(), filter, true),
+            location,
         }
     }
 }
 
-fn first_location(snapshot: &CapturedSnapshot, stack_id: Option<&StackId>, filter: AllocationStackFilter, allocation: bool) -> String {
+fn first_location(
+    snapshot: &CapturedSnapshot,
+    recorded_location: Option<&str>,
+    stack_id: Option<&StackId>,
+    filter: AllocationStackFilter,
+    allocation: bool,
+) -> String {
+    if let Some(location) = recorded_location {
+        return location.to_owned();
+    }
     let Some(stack_id) = stack_id else {
-        return "Backtraces disabled".into();
+        return LOCATION_UNAVAILABLE.to_owned();
     };
     let Some(addresses) = snapshot.model().capture().stack(stack_id) else {
-        return "Backtraces disabled".into();
+        return LOCATION_UNAVAILABLE.to_owned();
     };
     let Some(index) = snapshot.filter_index.as_ref() else {
         return "No application frames after filtering".into();
@@ -187,6 +203,7 @@ fn compare_hotspots(left: &HotspotRow, right: &HotspotRow, view: AllocationViewS
         .then_with(|| directed(left.allocated.cmp(&right.allocated), view.descending))
         .then_with(|| directed(left.allocations.cmp(&right.allocations), view.descending))
         .then_with(|| left.stack_id.cmp(&right.stack_id))
+        .then_with(|| left.location.cmp(&right.location))
 }
 
 fn hotspot_columns(width: u16) -> Vec<Column<HotspotRow>> {
@@ -354,7 +371,21 @@ fn draw_capture(
             view.selected,
         );
         let columns = hotspot_columns(areas[0].width);
-        grid::draw(frame, mouse, areas[0], &page, presentation(snapshot, &columns, view));
+        grid::draw_formatted(
+            frame,
+            mouse,
+            areas[0],
+            &page,
+            presentation(snapshot, &columns, view),
+            |row, index, width| {
+                // #[gamma::skip(logical.and_remove_left, tag = "equivalent", reason = "Metric columns 0..6 never exceed their fixed widths, so tail-truncating them returns the same string.")]
+                if index == 6 && row.recorded_location.is_some() {
+                    format_location_tail(&row.location, width)
+                } else {
+                    (columns[index].format)(row)
+                }
+            },
+        );
         if !areas[1].is_empty() {
             draw_hotspot_detail(frame, areas[1], snapshot, page.selected(view.selected), detail, view)?;
         }
@@ -461,20 +492,16 @@ fn draw_hotspot_detail(
         return Ok(());
     };
     let frames = detail(snapshot, cached, row.stack_id.as_ref(), true)?.frames(view.stack_filter);
+    let mut all_lines = vec![format!("Location: {}", format_location(row.recorded_location.as_deref()))];
+    if frames.is_empty() {
+        all_lines.push("Backtraces were not captured for this hotspot.".into());
+    } else {
+        all_lines.extend(frames.iter().enumerate().map(|(index, frame)| format!("{index:>3}  {frame}")));
+    }
     // #[gamma::skip(literal.int_decrement, tag = "equivalent", reason = "The bordered paragraph clips any extra selected row to the same inner height.")]
     let visible = usize::from(area.height.saturating_sub(2));
-    let scroll = view.stack_scroll.min(frames.len().saturating_sub(visible));
-    let lines = if frames.is_empty() {
-        vec!["Backtraces were not captured for this hotspot.".into()]
-    } else {
-        frames
-            .iter()
-            .enumerate()
-            .skip(scroll)
-            .take(visible)
-            .map(|(index, frame)| format!("{index:>3}  {frame}"))
-            .collect()
-    };
+    let scroll = view.stack_scroll.min(all_lines.len().saturating_sub(visible));
+    let lines: Vec<_> = all_lines.into_iter().skip(scroll).take(visible).collect();
     frame.render_widget(
         ratatui::widgets::Paragraph::new(lines.join("\n")).block(
             Block::default()
@@ -485,7 +512,7 @@ fn draw_hotspot_detail(
                     } else {
                         "all frames"
                     },
-                    frames.first().map_or("Backtraces disabled", String::as_str)
+                    row.location
                 ))
                 .borders(Borders::ALL),
         ),
@@ -730,6 +757,7 @@ mod tests {
     fn hotspot_row(values: [u64; 6]) -> HotspotRow {
         HotspotRow {
             stack_id: None,
+            recorded_location: None,
             allocations: values[0],
             allocated: values[1],
             average: values[2],
@@ -773,29 +801,39 @@ mod tests {
         let stack_id = snapshot.model().allocations().hotspots()[0].stack_id();
 
         assert_eq!(
-            first_location(&snapshot, stack_id.as_ref(), AllocationStackFilter::Application, true),
+            first_location(&snapshot, None, stack_id.as_ref(), AllocationStackFilter::Application, true),
             "No application frames after filtering"
         );
         assert_eq!(
-            first_location(&snapshot, stack_id.as_ref(), AllocationStackFilter::Application, false),
+            first_location(&snapshot, None, stack_id.as_ref(), AllocationStackFilter::Application, false),
             "rallocator::internal (allocation.rs:7)"
         );
         assert_eq!(
-            first_location(&snapshot, None, AllocationStackFilter::Application, true),
-            "Backtraces disabled"
+            first_location(&snapshot, None, None, AllocationStackFilter::Application, true),
+            "not captured"
+        );
+        assert_eq!(
+            first_location(&snapshot, Some("src/app.rs:12:5"), None, AllocationStackFilter::Application, true),
+            "src/app.rs:12:5"
         );
 
         let mut snapshot_without_index = snapshot;
         snapshot_without_index.filter_index = None;
         assert_eq!(
-            first_location(&snapshot_without_index, stack_id.as_ref(), AllocationStackFilter::Application, true),
+            first_location(
+                &snapshot_without_index,
+                None,
+                stack_id.as_ref(),
+                AllocationStackFilter::Application,
+                true
+            ),
             "No application frames after filtering"
         );
 
         let empty = prepared_snapshot(Vec::new(), Vec::new());
         assert_eq!(
-            first_location(&empty, stack_id.as_ref(), AllocationStackFilter::Application, true,),
-            "Backtraces disabled"
+            first_location(&empty, None, stack_id.as_ref(), AllocationStackFilter::Application, true),
+            "not captured"
         );
     }
 
@@ -1021,5 +1059,76 @@ mod tests {
         }));
 
         insta::assert_snapshot!("allocation_poisoned_cache", render(Some(&snapshot), None, AREAS, view(false)));
+    }
+
+    #[test]
+    fn allocation_views_render_recorded_locations_without_backtraces() {
+        let mut record_event = Event::new(
+            ThreadId::new(11),
+            EventSequence::new(1),
+            EventKind::Allocation,
+            allocation(1, 22, 0x1000, 64),
+        )
+        .timestamp(EventTimestamp::from_ticks(1))
+        .location(seismograph::Location::new("src/alloc.rs", 30, 7));
+        record_event.call_stack.clear();
+        let snapshot = prepared_snapshot(vec![record_event], Vec::new());
+
+        let hotspots = render(Some(&snapshot), None, AREAS, view(false));
+        assert!(hotspots.contains("src/alloc.rs:30:7"));
+        assert!(hotspots.contains("Location: src/alloc.rs:30:7"));
+
+        let records = render(Some(&snapshot), None, AREAS, view(true));
+        assert!(records.contains("Location: src/alloc.rs:30:7"));
+
+        let long_path = "crates/my_service/src/allocators/pools/slab_buffer.rs";
+        let long_alloc = Event::new(
+            ThreadId::new(1),
+            EventSequence::new(1),
+            EventKind::Allocation,
+            EventPayload::Allocation(
+                Allocation::new(
+                    AllocationId::new(1),
+                    EventThreadId::new(1),
+                    HeapId::new(1),
+                    HeapKind::General,
+                    Address::new(0x2000),
+                )
+                .size(4096)
+                .alignment(8),
+            ),
+        )
+        .timestamp(EventTimestamp::from_ticks(1))
+        .location(seismograph::Location::new(long_path, 91, 5));
+        let stack_only = Event::new(
+            ThreadId::new(1),
+            EventSequence::new(2),
+            EventKind::Allocation,
+            EventPayload::Allocation(
+                Allocation::new(
+                    AllocationId::new(2),
+                    EventThreadId::new(1),
+                    HeapId::new(1),
+                    HeapKind::General,
+                    Address::new(0x4000),
+                )
+                .size(2048)
+                .alignment(8),
+            ),
+        )
+        .timestamp(EventTimestamp::from_ticks(2))
+        .call_stack(vec![Address::new(0x3000)]);
+        let narrow_snapshot = prepared_snapshot(
+            vec![long_alloc, stack_only],
+            vec![Symbol::new(Address::new(0x3000)).name("long_crate::module::allocate_block (block.rs:14)")],
+        );
+        let narrow = render(
+            Some(&narrow_snapshot),
+            None,
+            [Rect::new(0, 0, 108, 6), Rect::new(0, 6, 108, 6)],
+            view(false),
+        );
+        assert!(narrow.contains("…pools/slab_buffer.rs:91:5"), "{narrow}");
+        assert!(narrow.contains("long_crate::module::alloca"), "{narrow}");
     }
 }

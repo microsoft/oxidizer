@@ -25,7 +25,10 @@ impl Analysis for AllocationAnalysis {
                     return None;
                 }
                 let stack = stack_id.as_ref().and_then(|id| model.capture().stack(id));
-                let location = stack.and_then(|stack| frames.application(stack, StackKind::Allocation));
+                let location = hotspot
+                    .location()
+                    .map(ToString::to_string)
+                    .or_else(|| stack.and_then(|stack| frames.application(stack, StackKind::Allocation)));
                 let (title, advice) = if large && churn {
                     (
                         "Large repeated allocations",

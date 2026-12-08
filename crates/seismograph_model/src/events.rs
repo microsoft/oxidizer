@@ -9,6 +9,7 @@ use std::slice;
 use std::sync::Arc;
 use std::time::Instant;
 
+use seismograph::Location;
 use seismograph::recorder::event::{Address, EventKind, EventPayload, EventSequence, EventTimestamp};
 use seismograph::recorder::thread::ThreadId;
 
@@ -415,6 +416,12 @@ impl<'a> EventRef<'a> {
             .and_then(|index| self.storage.stacks.get(index))
             .map(AsRef::as_ref)
     }
+
+    /// Returns the source location attached to this event, when retained.
+    #[must_use]
+    pub fn location(&self) -> Option<&'a Location> {
+        self.event.location.as_ref()
+    }
 }
 
 impl EventRange<'_> {
@@ -459,6 +466,7 @@ impl std::fmt::Debug for EventRef<'_> {
             .field("kind", &self.event.kind)
             .field("payload", &self.event.payload)
             .field("stack", &self.event.stack)
+            .field("location", &self.event.location)
             .finish()
     }
 }

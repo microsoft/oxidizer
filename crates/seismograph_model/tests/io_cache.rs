@@ -242,9 +242,10 @@ fn io_reassignment_keeps_the_failed_finish_on_its_original_resource() {
 
 #[test]
 fn io_last_failure_uses_chronology_instead_of_source_order() {
+    let location = seismograph::Location::new("src/io.rs", 25, 4);
     let mut newer = io_event(EventKind::IoReadFinished, 1, 1, 100, 1);
     io_payload(&mut newer).unwrap().outcome = IoOutcome::Error;
-    let mut older = io_event(EventKind::IoWriteFinished, 1, 1, 50, 1);
+    let mut older = io_event(EventKind::IoWriteFinished, 1, 1, 50, 1).location(location.clone());
     older.sequence = EventSequence::new(2);
     io_payload(&mut older).unwrap().outcome = IoOutcome::Error;
     let model = Model::from_snapshot({
@@ -257,6 +258,10 @@ fn io_last_failure_uses_chronology_instead_of_source_order() {
         value
     })
     .unwrap();
+    assert_eq!(
+        model.io().operation(IoOperationId::from_raw(1).unwrap()).unwrap().location(),
+        Some(&location)
+    );
     let resource = model.io().get(IoResourceId::from_raw(1).unwrap()).unwrap();
 
     let failure = resource.last_failure_event_id().unwrap();

@@ -48,7 +48,7 @@ expression: rendered
 │Runtime tasks     : custom; backtraces off; sample 1/1 (100%)                           ││                                                                                        │
 │I/O               : custom; backtraces off; sample 1/1 (100%)                           ││                                                                                        │
 │Cache             : custom; backtraces off; sample 1/1 (100%)                           ││                                                                                        │
-│Memory / thread   : 18.00 MiB                                                           ││                                                                                        │
+│Memory / thread   : 19.00 MiB                                                           ││                                                                                        │
 │Statistics                                                                              ││                                                                                        │
 │Recorder threads  : 2                                                                   ││                                                                                        │
 │Telemetry memory  : 4.00 KiB                                                            ││                                                                                        │

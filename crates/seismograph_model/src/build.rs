@@ -261,6 +261,7 @@ impl BuildContext {
             kind: event.kind,
             payload: event.payload,
             stack,
+            location: event.location,
         });
         Ok(observation)
     }

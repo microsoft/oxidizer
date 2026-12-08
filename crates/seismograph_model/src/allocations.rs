@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use seismograph::Location;
 use seismograph::recorder::alloc::{Allocation, AllocationId, HeapId, HeapKind, Reallocation};
 use seismograph::recorder::event::{Address, EventKind, EventPayload, EventSequence};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
@@ -115,6 +116,7 @@ pub struct Record {
     allocation_recorded: bool,
     deallocated: bool,
     stack_id: Option<StackId>,
+    location: Option<Location>,
     heap_id: HeapId,
     heap_kind: HeapKind,
     freed_after_heap_release: bool,
@@ -131,9 +133,10 @@ pub struct Lifetime {
     records: Box<[Arc<Record>]>,
 }
 
-/// Allocation-origin records grouped by one exact raw stack identity.
+/// Allocation-origin records grouped by one exact raw stack and source location.
 pub struct Hotspot {
     stack_id: Option<StackId>,
+    location: Option<Location>,
     allocations: u64,
     allocated_bytes: u64,
     maximum_bytes: u64,
@@ -177,6 +180,7 @@ struct ProjectedRecord {
     alignment: u64,
     previous_size: Option<u64>,
     stack_id: Option<StackId>,
+    location: Option<Location>,
     heap_id: HeapId,
     heap_kind: HeapKind,
     freed_after_heap_release: bool,
@@ -284,6 +288,7 @@ impl Builder {
                 alignment: input.allocation.alignment,
                 previous_size: input.resize.map(|resize| resize.old_size),
                 stack_id: event.stack.clone(),
+                location: event.location.clone(),
                 heap_id: input.allocation.heap_id,
                 heap_kind: input.allocation.heap_kind,
                 freed_after_heap_release: input.allocation.freed_after_heap_release,
@@ -455,16 +460,19 @@ fn summary(records: &[Arc<Record>], lifetimes: &[Lifetime]) -> Summary {
 }
 
 fn hotspots(records: &[Arc<Record>]) -> Box<[Hotspot]> {
-    let mut groups = BTreeMap::<Option<StackId>, Hotspot>::new();
+    let mut groups = BTreeMap::<(Option<StackId>, Option<Location>), Hotspot>::new();
     for record in records.iter().filter(|record| record.operation == Operation::Allocation) {
-        let group = groups.entry(record.stack_id.clone()).or_insert_with(|| Hotspot {
-            stack_id: record.stack_id.clone(),
-            allocations: 0,
-            allocated_bytes: 0,
-            maximum_bytes: 0,
-            live_allocations: 0,
-            live_bytes: 0,
-        });
+        let group = groups
+            .entry((record.stack_id.clone(), record.location.clone()))
+            .or_insert_with(|| Hotspot {
+                stack_id: record.stack_id.clone(),
+                location: record.location.clone(),
+                allocations: 0,
+                allocated_bytes: 0,
+                maximum_bytes: 0,
+                live_allocations: 0,
+                live_bytes: 0,
+            });
         group.allocations = group.allocations.saturating_add(1);
         group.allocated_bytes = group.allocated_bytes.saturating_add(record.size);
         group.maximum_bytes = group.maximum_bytes.max(record.size);
@@ -543,6 +551,7 @@ impl Model {
                 allocation_recorded: lifetime.allocation_recorded,
                 deallocated: lifetime.deallocated,
                 stack_id: projected.stack_id,
+                location: projected.location,
                 heap_id: projected.heap_id,
                 heap_kind: projected.heap_kind,
                 freed_after_heap_release: projected.freed_after_heap_release,
@@ -724,6 +733,12 @@ impl Record {
         self.stack_id.clone()
     }
 
+    /// Returns the recorded source location, when captured.
+    #[must_use]
+    pub fn location(&self) -> Option<&Location> {
+        self.location.as_ref()
+    }
+
     /// Returns the allocator heap identity.
     #[must_use]
     pub const fn heap_id(&self) -> HeapId {
@@ -792,6 +807,12 @@ impl Hotspot {
     #[must_use]
     pub fn stack_id(&self) -> Option<StackId> {
         self.stack_id.clone()
+    }
+
+    /// Returns the recorded source location for this group, when captured.
+    #[must_use]
+    pub fn location(&self) -> Option<&Location> {
+        self.location.as_ref()
     }
 
     /// Returns allocation origins in this group.
@@ -917,6 +938,7 @@ mod tests {
             allocation_recorded: operation == Operation::Allocation,
             deallocated,
             stack_id: None,
+            location: None,
             heap_id: HeapId::new(1),
             heap_kind: HeapKind::General,
             freed_after_heap_release: false,

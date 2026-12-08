@@ -15,7 +15,7 @@ Runtime: runtime #1 (#1) | Async workers | Blocking workers
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Blocking Task Types · #1 · 1-1 of 1 · 1 spawned · 0 unclassified ────────────────────────────────────────────────────┐
 │Location                                    Closure B    Total     Live      Runs▼    Max queue     Max exec          │
-│#17                                                 -        1        0          1            -          1ns          │
+│src/task_17.rs:17:1                                 -        1        0          1            -          1ns          │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

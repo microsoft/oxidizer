@@ -13,8 +13,8 @@ expression: "render(areas, Some(&snapshot), None, view())"
 │Contention                                2            2            2            2                │
 │Acquisition                               1            1            1            1                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ Stack Trace · application frames · Backtraces disabled ──────────────────────────────────────────┐
-│Backtraces were not captured for this hotspot.                                                    │
-│                                                                                                  │
+┌ Stack Trace · application frames · app::lock (worker.rs:12) ─────────────────────────────────────┐
+│Location: not captured                                                                            │
+│  0  app::lock (worker.rs:12)                                                                     │
 │                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -31,5 +31,5 @@ expression: "render_sized(&app, 100, 30)"
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-└ buffer #3 · 10.00 KiB across 3 span(s) · resource File ──────────────────────────────────────────┘
+└ Location: not captured · buffer #3 · 10.00 KiB across 3 span(s) · resource File ─────────────────┘
  F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

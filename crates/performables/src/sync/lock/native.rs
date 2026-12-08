@@ -4,6 +4,7 @@
 use super::*;
 
 impl<T: ?Sized> RwLock<T, Sync> {
+    #[track_caller]
     pub(in crate::sync) fn read_result_native(&self) -> Result<RwLockReadGuard<'_, T>, Error<RwLockReadGuard<'_, T>>> {
         let raw = if let Some(raw) = self.raw.inner.try_read() {
             raw
@@ -14,11 +15,13 @@ impl<T: ?Sized> RwLock<T, Sync> {
     }
 
     #[cold]
+    #[track_caller]
     fn read_contended_native(&self) -> hal::ReadGuard<'_> {
         self.record(EventKind::RwLockReadContention);
         self.raw.inner.read()
     }
 
+    #[track_caller]
     pub(in crate::sync) fn try_read_result_native(&self) -> Result<Option<RwLockReadGuard<'_, T>>, Error<RwLockReadGuard<'_, T>>> {
         if let Some(raw) = self.raw.inner.try_read() {
             self.acquired_read_native(raw).map(Some)
@@ -28,6 +31,7 @@ impl<T: ?Sized> RwLock<T, Sync> {
         }
     }
 
+    #[track_caller]
     fn acquired_read_native<'a>(&'a self, raw: hal::ReadGuard<'a>) -> Result<RwLockReadGuard<'a, T>, Error<RwLockReadGuard<'a, T>>> {
         let guard = RwLockReadGuard {
             lock: self,
@@ -43,6 +47,7 @@ impl<T: ?Sized> RwLock<T, Sync> {
         }
     }
 
+    #[track_caller]
     pub(in crate::sync) fn write_result_native(&self) -> Result<RwLockWriteGuard<'_, T>, Error<RwLockWriteGuard<'_, T>>> {
         let raw = if let Some(raw) = self.raw.inner.try_write() {
             raw
@@ -53,11 +58,13 @@ impl<T: ?Sized> RwLock<T, Sync> {
     }
 
     #[cold]
+    #[track_caller]
     fn write_contended_native(&self) -> hal::WriteGuard<'_> {
         self.record(EventKind::RwLockWriteContention);
         self.raw.inner.write()
     }
 
+    #[track_caller]
     pub(in crate::sync) fn try_write_result_native(&self) -> Result<Option<RwLockWriteGuard<'_, T>>, Error<RwLockWriteGuard<'_, T>>> {
         if let Some(raw) = self.raw.inner.try_write() {
             self.acquired_write_native(raw).map(Some)
@@ -67,6 +74,7 @@ impl<T: ?Sized> RwLock<T, Sync> {
         }
     }
 
+    #[track_caller]
     fn acquired_write_native<'a>(&'a self, raw: hal::WriteGuard<'a>) -> Result<RwLockWriteGuard<'a, T>, Error<RwLockWriteGuard<'a, T>>> {
         let guard = RwLockWriteGuard {
             lock: self,
@@ -87,6 +95,7 @@ impl<T: ?Sized> RwLock<T, Sync> {
         self.raw.inner.is_poisoned()
     }
 
+    #[track_caller]
     pub(in crate::sync) fn clear_poison_native(&self) {
         if self.raw.inner.clear_poison() {
             self.record(EventKind::LockPoisonCleared);

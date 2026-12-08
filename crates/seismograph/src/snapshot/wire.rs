@@ -12,15 +12,15 @@ use foldhash::{HashMap, HashMapExt};
 use serde::{Deserialize, Serialize};
 
 use super::{DecodedSnapshot, SourceId, SourceSnapshot, Symbol};
-use crate::Error;
 use crate::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 use crate::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use crate::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use crate::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
+use crate::recorder::runtime::{RuntimeEvent, RuntimeId};
 use crate::recorder::thread::{ThreadId, ThreadLog};
 use crate::recorder::{EventSampling, MAX_STACK_FRAMES, Policies, Policy};
+use crate::{Error, Location};
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct WireSnapshot<'a> {
@@ -30,11 +30,21 @@ pub(super) struct WireSnapshot<'a> {
     #[serde(borrow)]
     threads: Vec<WireThread<'a>>,
     stacks: Vec<Vec<u64>>,
+    #[serde(borrow)]
+    locations: Vec<WireLocation<'a>>,
     events: Vec<WireEvent>,
     #[serde(borrow)]
     sources: Vec<WireSource<'a>>,
     #[serde(borrow)]
     symbols: Vec<WireSymbol<'a>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct WireLocation<'a> {
+    #[serde(borrow)]
+    file: Cow<'a, str>,
+    line: u32,
+    column: u32,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -60,6 +70,7 @@ struct WireEvent {
     timestamp: u64,
     kind: u8,
     stack_id: u32,
+    location_id: u32,
     payload: WirePayload,
 }
 
@@ -82,7 +93,6 @@ enum WirePayload {
     },
     Runtime {
         runtime_id: u64,
-        type_id: Option<u64>,
         subject_id: u64,
         related_id: u64,
         value_0: u64,
@@ -147,6 +157,9 @@ pub(super) fn from_snapshot(snapshot: &DecodedSnapshot) -> Result<WireSnapshot<'
 
     let mut stacks = Vec::new();
     let mut stack_ids = HashMap::new();
+    let mut locations = Vec::new();
+    let mut location_by_ptr = HashMap::<usize, u32>::new();
+    let mut location_by_key = HashMap::<(&str, u32, u32), u32>::new();
     let mut events = Vec::with_capacity(snapshot.events.events.len());
     for event in &snapshot.events.events {
         if !event.payload.is_valid_for(event.kind) || event.call_stack.len() > MAX_STACK_FRAMES {
@@ -166,12 +179,17 @@ pub(super) fn from_snapshot(snapshot: &DecodedSnapshot) -> Result<WireSnapshot<'
                 }
             }
         };
+        let location_id = match &event.location {
+            None => 0,
+            Some(location) => intern_location(location, &mut locations, &mut location_by_ptr, &mut location_by_key)?,
+        };
         events.push(WireEvent {
             thread_id: event.thread_id.get(),
             sequence: event.sequence.get(),
             timestamp: event.timestamp.ticks(),
             kind: event.kind.wire_value(),
             stack_id,
+            location_id,
             payload: WirePayload::from(event.payload),
         });
     }
@@ -228,10 +246,51 @@ pub(super) fn from_snapshot(snapshot: &DecodedSnapshot) -> Result<WireSnapshot<'
             })
             .collect(),
         stacks,
+        locations,
         events,
         sources,
         symbols,
     })
+}
+
+fn intern_location<'a>(
+    location: &'a Location,
+    locations: &mut Vec<WireLocation<'a>>,
+    by_ptr: &mut HashMap<usize, u32>,
+    by_key: &mut HashMap<(&'a str, u32, u32), u32>,
+) -> Result<u32, Error> {
+    if let Some(addr) = location.static_addr() {
+        if let Some(&id) = by_ptr.get(&addr) {
+            return Ok(id);
+        }
+        let id = intern_location_by_key(location, locations, by_key)?;
+        // #[gamma::skip(stmt.delete_call, tag = "equivalent", reason = "by_ptr is a pointer-identity memoization cache over by_key; skipping insertion falls back to by_key and yields the exact same deduplicated IDs.")]
+        by_ptr.insert(addr, id);
+        return Ok(id);
+    }
+    intern_location_by_key(location, locations, by_key)
+}
+
+fn intern_location_by_key<'a>(
+    location: &'a Location,
+    locations: &mut Vec<WireLocation<'a>>,
+    by_key: &mut HashMap<(&'a str, u32, u32), u32>,
+) -> Result<u32, Error> {
+    let key = (location.file(), location.line(), location.column());
+    match by_key.entry(key) {
+        Entry::Occupied(entry) => Ok(*entry.get()),
+        Entry::Vacant(entry) => {
+            // #[gamma::skip(try.propagate_to_unwrap, reason = "A Vec cannot contain enough unique locations to reach either overflow without first exhausting memory.")]
+            let id = wire_count(locations.len().checked_add(1).ok_or_else(Error::allocation_failed)?)?;
+            locations.push(WireLocation {
+                file: Cow::Borrowed(key.0),
+                line: key.1,
+                column: key.2,
+            });
+            entry.insert(id);
+            Ok(id)
+        }
+    }
 }
 
 pub(super) fn into_snapshot(wire: WireSnapshot<'_>) -> Result<DecodedSnapshot, Error> {
@@ -239,6 +298,8 @@ pub(super) fn into_snapshot(wire: WireSnapshot<'_>) -> Result<DecodedSnapshot, E
     validate_count(wire.threads.len())?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; decoding more than u32::MAX stacks requires prohibitive memory.")]
     validate_count(wire.stacks.len())?;
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; decoding more than u32::MAX locations requires prohibitive memory.")]
+    validate_count(wire.locations.len())?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; decoding more than u32::MAX events requires prohibitive memory.")]
     validate_count(wire.events.len())?;
     // #[gamma::skip(try.propagate_to_unwrap, reason = "The count validator has direct u32 boundary tests; decoding more than u32::MAX sources requires prohibitive memory.")]
@@ -261,7 +322,8 @@ pub(super) fn into_snapshot(wire: WireSnapshot<'_>) -> Result<DecodedSnapshot, E
     };
 
     let stacks = decode_stacks(wire.stacks)?;
-    let events = decode_events(wire.events, &stacks)?;
+    let locations = decode_locations(wire.locations);
+    let events = decode_events(wire.events, &stacks, &locations)?;
     let sources = decode_sources(wire.sources)?;
     let symbols = decode_symbols(wire.symbols)?;
     let (threads, total_events, lost_events) = decode_threads(wire.threads)?;
@@ -293,7 +355,14 @@ fn decode_stacks(stacks: Vec<Vec<u64>>) -> Result<Vec<Vec<Address>>, Error> {
         .collect()
 }
 
-fn decode_events(events: Vec<WireEvent>, stacks: &[Vec<Address>]) -> Result<Vec<Event>, Error> {
+fn decode_locations(locations: Vec<WireLocation<'_>>) -> Vec<Location> {
+    locations
+        .into_iter()
+        .map(|location| Location::new(location.file.as_ref(), location.line, location.column))
+        .collect()
+}
+
+fn decode_events(events: Vec<WireEvent>, stacks: &[Vec<Address>], locations: &[Location]) -> Result<Vec<Event>, Error> {
     events
         .into_iter()
         .map(|event| {
@@ -310,6 +379,16 @@ fn decode_events(events: Vec<WireEvent>, stacks: &[Vec<Address>]) -> Result<Vec<
                     .ok_or_else(Error::invalid_format)?
                     .clone(),
             };
+            let location = match event.location_id {
+                0 => None,
+                id => Some(
+                    locations
+                        // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "A nonzero u32 location ID always converts to usize on every supported 32-bit and 64-bit target.")]
+                        .get(usize::try_from(id - 1).map_err(|_error| Error::invalid_format())?)
+                        .ok_or_else(Error::invalid_format)?
+                        .clone(),
+                ),
+            };
             Ok(Event {
                 thread_id: ThreadId::new(event.thread_id),
                 sequence: EventSequence::new(event.sequence),
@@ -317,6 +396,7 @@ fn decode_events(events: Vec<WireEvent>, stacks: &[Vec<Address>]) -> Result<Vec<
                 kind,
                 payload,
                 call_stack,
+                location,
             })
         })
         .collect()
@@ -424,7 +504,6 @@ impl From<EventPayload> for WirePayload {
             },
             EventPayload::Runtime(value) => Self::Runtime {
                 runtime_id: value.runtime_id.get(),
-                type_id: value.type_id.map(TypeDescriptorId::get),
                 subject_id: value.subject_id,
                 related_id: value.related_id,
                 value_0: value.value_0,
@@ -486,17 +565,12 @@ impl TryFrom<WirePayload> for EventPayload {
             })),
             WirePayload::Runtime {
                 runtime_id,
-                type_id,
                 subject_id,
                 related_id,
                 value_0,
                 value_1,
             } => Ok(Self::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(runtime_id).ok_or_else(Error::invalid_format)?,
-                type_id: match type_id {
-                    Some(type_id) => Some(TypeDescriptorId::from_raw(type_id).ok_or_else(Error::invalid_format)?),
-                    None => None,
-                },
                 subject_id,
                 related_id,
                 value_0,
@@ -584,6 +658,14 @@ impl WireSnapshot<'_> {
     pub(super) fn event_stack_ids(&self) -> Vec<u32> {
         self.events.iter().map(|event| event.stack_id).collect()
     }
+
+    pub(super) fn location_count(&self) -> usize {
+        self.locations.len()
+    }
+
+    pub(super) fn event_location_ids(&self) -> Vec<u32> {
+        self.events.iter().map(|event| event.location_id).collect()
+    }
 }
 
 #[cfg(test)]
@@ -601,6 +683,7 @@ mod tests {
                     kind,
                     payload,
                     call_stack: vec![Address::new(17)],
+                    location: None,
                 }],
                 ..Events::default()
             },
@@ -622,6 +705,10 @@ mod tests {
 
         let mut wire = from_snapshot(&snapshot).unwrap();
         wire.events[0].stack_id = 2;
+        into_snapshot(wire).unwrap_err();
+
+        let mut wire = from_snapshot(&snapshot).unwrap();
+        wire.events[0].location_id = 1;
         into_snapshot(wire).unwrap_err();
 
         let mut wire = from_snapshot(&snapshot).unwrap();
@@ -785,7 +872,6 @@ mod tests {
         let runtime = snapshot_with_event(
             EventPayload::Runtime(RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                type_id: None,
                 subject_id: 2,
                 related_id: 3,
                 value_0: 4,
@@ -846,24 +932,6 @@ mod tests {
 
     #[test]
     fn optional_identifiers_reject_explicit_zero_values() {
-        let runtime = snapshot_with_event(
-            EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                type_id: None,
-                subject_id: 2,
-                related_id: 3,
-                value_0: 4,
-                value_1: 5,
-            }),
-            EventKind::TaskSpawned,
-        );
-        let mut wire = from_snapshot(&runtime).unwrap();
-        let WirePayload::Runtime { type_id, .. } = &mut wire.events[0].payload else {
-            panic!("runtime event must retain its payload");
-        };
-        *type_id = Some(0);
-        into_snapshot(wire).unwrap_err();
-
         let io = snapshot_with_event(
             EventPayload::Io(IoEvent {
                 operation_id: IoOperationId::from_raw(1).unwrap(),

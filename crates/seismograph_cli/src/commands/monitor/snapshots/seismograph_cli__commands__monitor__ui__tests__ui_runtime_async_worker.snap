@@ -9,27 +9,27 @@ expression: render(&app)
 Runtime: runtime #1 (#1) | Async workers | Blocking workers                                                 ┌ Async Worker Activity ───────────────────────────────────────────────┐
 ┌ Async Workers · 1-1 of 1 · 0 live tasks ─────────────────────────────────────────────────────────────────┐│Thread       : -                                                      │
 │Thread▲            State    ypes Tasks  Polls   Max poll  Avg delay  Max delay                            ││Current task : -                                                      │
-│#1                 Unknown     1     1      0          -          -          -                            ││Park events  : 0                                                      │
+│#1                 Unknown     1     1      0          -      100ns      100ns                            ││Park events  : 0                                                      │
 │                                                                                                          ││Unpark events: 0                                                      │
 │                                                                                                          │└──────────────────────────────────────────────────────────────────────┘
 │                                                                                                          │┌ Poll duration ───────────────────┐┌ Poll delay ──────────────────────┐
-│                                                                                                          ││No completed duration samples.    ││No completed duration samples.    │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-│                                                                                                          ││                                  ││                                  │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────┘└ n=0 · min - · mean - · max - ────┘└ n=0 · min - · mean - · max - ────┘
+│                                                                                                          ││No completed duration samples.    ││█████                             │
+│                                                                                                          ││                                  ││█████                             │
+│                                                                                                          ││                                  ││█████                             │
+│                                                                                                          ││                                  ││█████                             │
+│                                                                                                          ││                                  ││█████                             │
+│                                                                                                          ││                                  ││█████                             │
+│                                                                                                          ││                                  ││█████                             │
+│                                                                                                          ││                                  ││█████                             │
+│                                                                                                          ││                                  ││█████                             │
+│                                                                                                          ││                                  ││█████                             │
+│                                                                                                          ││                                  ││█████                             │
+│                                                                                                          ││                                  ││██1██                             │
+│                                                                                                          ││                                  ││100ns                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────┘└ n=0 · min - · mean - · max - ────┘└ n1 100ns/100ns/100ns ────────────┘
 ┌ Async Task Types · #1 · 1-1 of 1 · 1 spawned ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │Location                                     Future B    Total     Live     Polls▼    Avg delay    Max delay     Avg poll     Max poll                                            │
-│#11                                                 -        1        0          0            -            -            -            -                                            │
+│not captured                                       11        1        0          0        100ns        100ns            -            -                                            │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │
