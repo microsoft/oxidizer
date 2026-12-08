@@ -21,6 +21,8 @@ use observed_arty::ObservedExt as _;
 #[derive(Enrichment)]
 struct RequestContext {
     #[dimension(log = "request.id")]
+    // The example uses the synthetic constant "request-42". Classify values
+    // that can contain user data instead of marking them unredacted.
     #[unredacted]
     request_id: &'static str,
 }
@@ -38,7 +40,7 @@ impl EventProcessor for PrintingProcessor {
 
     fn process(&self, event: &EventView<'_>) {
         let mut enrichment_names = Vec::new();
-        let _ = event.visit_enrichments(&mut |description, _get_value| {
+        _ = event.visit_enrichments(&mut |description, _get_value| {
             enrichment_names.push(description.field_name());
             ControlFlow::Continue(())
         });

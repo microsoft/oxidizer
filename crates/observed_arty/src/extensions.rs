@@ -3,7 +3,7 @@
 
 use std::task::Poll;
 
-use arty::runtime::hook::{Error, HookFn, TaskObserver, TaskSpawn};
+use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn};
 use arty::runtime::{RuntimeBuilder, RuntimeControl};
 use observed::Sink;
 use observed::context::{Transfer, TransferGuard};
@@ -14,6 +14,10 @@ use thread_aware::ThreadAware;
 /// Its private fields let later releases add configuration without changing
 /// [`ObservedExt::enable_observed`].
 ///
+/// Pass this configuration, a [`Sink`], or a `&Sink` to
+/// [`ObservedExt::enable_observed`]. The borrowed form clones the sink handle
+/// internally.
+///
 /// Clone this value when another owner needs it. It intentionally does not
 /// implement `Copy`, so later configuration fields do not inherit implicit
 /// copying without an explicit API decision.
@@ -23,7 +27,7 @@ pub struct ObservedOptions {
 }
 
 impl ObservedOptions {
-    /// Creates configuration for `sink`.
+    /// Selects the sink that supplies enrichment for covered async tasks.
     #[must_use]
     pub const fn new(sink: Sink) -> Self {
         Self { sink }
@@ -90,16 +94,22 @@ impl ObservedExt for &RuntimeControl {
 }
 
 fn task_spawn(options: ObservedOptions) -> HookFn<TaskSpawn, ObservedOptions> {
-    HookFn::<TaskSpawn, _>::new(options, capture_enrichment)
+    HookFn::<TaskSpawn, _>::new(options, |event, options| {
+        // Arty moves the captured transfer to the target worker, then creates the
+        // observer there. The thread-bound observer stays on that worker.
+        event.observe_with(options.sink.transfer_context(), ObservedTask::new);
+        Ok(())
+    })
 }
 
-fn capture_enrichment(event: &mut TaskSpawn, options: &ObservedOptions) -> Result<(), Error> {
-    event.observe_with(options.sink.transfer_context(), ObservedTask::new);
-    Ok(())
-}
-
+/// Keeps the task snapshot across polls and restores worker context after each poll.
+///
+/// See the Arty adapter rationale in `observed/DESIGN.md`.
 struct ObservedTask {
+    /// Captures the submitting thread's enrichment for this task.
     transfer: Transfer,
+    /// Holds the worker's prior context only during a poll. Created on the
+    /// target worker because restoring thread-local context is thread-affine.
     guard: Option<TransferGuard>,
 }
 
@@ -140,6 +150,7 @@ mod tests {
     #[global_allocator]
     static ALLOCATOR: Allocator<System> = Allocator::system();
 
+    // An arbitrary inexpensive workload that exercises repeated polls.
     const MEASURED_POLLS: usize = 1_000;
 
     #[test]

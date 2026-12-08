@@ -3,9 +3,10 @@
 
 //! Compares Arty task spawning with Observed disabled and enabled.
 //!
-//! Runtime setup and warm-up are outside measurement. Each workload measures
-//! 4096 tasks. The local workload spawns and awaits sequential children on one
-//! worker. The remote workload submits 64 batches of 64 tasks to four workers.
+//! Runtime setup and warm-up are outside measurement. Workload and Criterion
+//! sampling settings follow `arty_spawn_allocations` for comparison.
+//! The local workload awaits sequential children on one worker. The remote
+//! workload submits batches across several workers.
 //! Use Criterion for the wall-clock comparison. Native probes include
 //! multithreaded scheduler activity, so their instruction counts are not
 //! isolated task-spawn costs.
@@ -48,11 +49,21 @@ impl Workload {
     }
 }
 
-#[derive(Debug)]
+/// Retains the runtime and per-batch storage across measured calls.
 struct Case {
     runtime: Runtime,
+    /// Preallocated before measurement, then cleared and reused per remote batch.
     handles: Vec<JoinHandle<()>>,
     workload: Workload,
+}
+
+impl std::fmt::Debug for Case {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Case")
+            .field("workload", &self.workload)
+            .field("handles", &self.handles.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Case {
