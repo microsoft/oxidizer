@@ -713,7 +713,7 @@ selects it and the client applies the options with
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbjnPB2dqfMiobKgH-yrgsRM0bH0nTEWEFWeEb9Z1V2ibxmaVhZIeCZWJ5dGVzZjEuMTIuMYJoYnl0ZXNidWZmMC4xNS4wgmVmZXRjaGYwLjIyLjCCb2h0dHBfZXh0ZW5zaW9uc2YwLjE2LjCCZ2xheWVyZWRmMC4zLjEwgmhzZWF0YmVsdGYwLjEzLjCCbXRlbXBsYXRlZF91cmllMC43LjI
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbw1OXuGgssbsbCbsA0KhADugb64rfl7LUF9IbDa87pp_6XWJhZIaCaGJ5dGVzYnVmZjAuMTUuMIJlZmV0Y2hmMC4yMi4wgm9odHRwX2V4dGVuc2lvbnNmMC4xNi4wgmdsYXllcmVkZjAuMy4xMIJoc2VhdGJlbHRmMC4xMy4wgm10ZW1wbGF0ZWRfdXJpZTAuNy4y
  [__link0]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient
  [__link1]: https://docs.rs/http_extensions/0.16.0/http_extensions/?search=RequestHandler
  [__link10]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient::post
@@ -774,9 +774,9 @@ This crate was developed as part of <a href="https://github.com/microsoft/oxidiz
  [__link60]: https://docs.rs/bytesbuf/0.15.0/bytesbuf/?search=BytesView
  [__link61]: https://docs.rs/bytes
  [__link62]: https://docs.rs/bytesbuf/0.15.0/bytesbuf/?search=BytesView
- [__link63]: https://docs.rs/bytes/1.12.1/bytes/?search=Buf
+ [__link63]: https://docs.rs/bytes/latest/bytes/trait.Buf.html
  [__link64]: https://docs.rs/bytesbuf/0.15.0/bytesbuf/?search=BytesBuf
- [__link65]: https://docs.rs/bytes/1.12.1/bytes/?search=BufMut
+ [__link65]: https://docs.rs/bytes/latest/bytes/trait.BufMut.html
  [__link66]: https://docs.rs/bytesbuf/0.15.0/bytesbuf/?search=BytesView
  [__link67]: https://docs.rs/fetch/0.22.0/fetch/?search=HttpClient
  [__link68]: https://docs.rs/templated_uri/0.7.2/templated_uri/?search=Uri
