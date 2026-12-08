@@ -14,8 +14,8 @@ use std::borrow::BorrowMut;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use arty::runtime::Runtime;
-use arty::runtime::policy::{MonitorPolicy, WorkersPolicy};
+use arty::runtime::policy::MonitorPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 use arty::task::JoinHandle;
 use criterion::{BenchmarkId, Criterion, Throughput};
 use metabench::benchmark;
@@ -58,7 +58,7 @@ struct Case {
 impl Case {
     fn new(workload: Workload, observed_enabled: bool) -> Self {
         let builder = Runtime::builder()
-            .workers(WorkersPolicy::exactly(workload.workers()))
+            .thread_pool(ThreadPool::new().async_workers(workload.workers()))
             .monitor(MonitorPolicy::disabled());
         let runtime = if observed_enabled {
             builder.enable_observed(Sink::builder("observed_arty_task_spawn").build()).build()

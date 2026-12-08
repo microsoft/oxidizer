@@ -11,8 +11,7 @@
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use arty::runtime::Runtime;
-use arty::runtime::policy::WorkersPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 use observed::enrichment::EnrichFutureExt as _;
 use observed::metadata::EventDescription;
 use observed::processing::{EventProcessor, EventView};
@@ -54,7 +53,7 @@ impl EventProcessor for PrintingProcessor {
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let sink = Sink::builder("example").processors(vec![Arc::new(PrintingProcessor)]).build();
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(2))
+        .thread_pool(ThreadPool::new().async_workers(2))
         .enable_observed(&sink)
         .build()?;
 

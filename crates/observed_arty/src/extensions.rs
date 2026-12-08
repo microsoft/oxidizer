@@ -3,7 +3,7 @@
 
 use std::task::Poll;
 
-use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn};
+use arty::runtime::hook::{Error, HookFn, TaskObserver, TaskSpawn};
 use arty::runtime::{RuntimeBuilder, RuntimeControl};
 use observed::Sink;
 use observed::context::{Transfer, TransferGuard};
@@ -90,11 +90,12 @@ impl ObservedExt for &RuntimeControl {
 }
 
 fn task_spawn(options: ObservedOptions) -> HookFn<TaskSpawn, ObservedOptions> {
-    HookFn::new(options, capture_enrichment)
+    HookFn::<TaskSpawn, _>::new(options, capture_enrichment)
 }
 
-fn capture_enrichment(event: &mut TaskSpawn, options: &ObservedOptions) {
+fn capture_enrichment(event: &mut TaskSpawn, options: &ObservedOptions) -> Result<(), Error> {
     event.observe_with(options.sink.transfer_context(), ObservedTask::new);
+    Ok(())
 }
 
 struct ObservedTask {

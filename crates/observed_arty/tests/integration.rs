@@ -13,9 +13,8 @@ use std::task::Poll;
 use std::thread::ThreadId;
 
 use arty::core::{Thread, ThreadAware};
-use arty::runtime::Runtime;
 use arty::runtime::hook::{HookFn, TaskObserver, TaskSpawn};
-use arty::runtime::policy::WorkersPolicy;
+use arty::runtime::{Runtime, ThreadPool};
 use observed::context::{Transfer, TransferGuard};
 use observed::enrichment::{EnrichFnExt, EnrichFutureExt, Enrichment, EnrichmentEntry};
 use observed::metadata::EventDescription;
@@ -128,10 +127,11 @@ impl TaskObserver for RestorationProbe {
 }
 
 fn restoration_probe(factory: RestorationProbeFactory) -> HookFn<TaskSpawn, RestorationProbeFactory> {
-    HookFn::new(factory, |event, factory| {
+    HookFn::<TaskSpawn, _>::new(factory, |event, factory| {
         if active_keys(&factory.sink) == ["parent"] {
             event.observe_with(factory.clone(), RestorationProbe::new);
         }
+        Ok(())
     })
 }
 
@@ -151,7 +151,7 @@ fn builder_transfers_nested_enrichment_to_another_worker_and_restores_context() 
     let observations = RestorationLog::default();
     let worker_context = (|| sink.transfer_context()).enrich(&sink, Layer("worker", 0))();
     let runtime = Runtime::builder()
-        .workers(WorkersPolicy::exactly(2))
+        .thread_pool(ThreadPool::new().async_workers(2))
         .on(restoration_probe(RestorationProbeFactory {
             sink: sink.clone(),
             worker_context,
@@ -241,7 +241,7 @@ fn external_submission_transfers_enrichment_and_preserves_caller_context() {
 #[test]
 fn runtime_control_enables_transfer_for_later_local_tasks() {
     let sink = sink();
-    let runtime = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+    let runtime = Runtime::builder().thread_pool(ThreadPool::new().async_workers(1)).build().unwrap();
 
     runtime
         .scheduler()
