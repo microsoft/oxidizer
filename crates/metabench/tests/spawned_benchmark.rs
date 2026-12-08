@@ -65,15 +65,8 @@ fn cargo() -> Command {
         "CARGO_CRITERION_PORT",
         "GUNGRAUN_HOME",
         "GUNGRAUN_SAVE_SUMMARY",
-        // When the outer test binary itself runs under `cargo careful`, these
-        // variables carry a `--sysroot` pointing at careful's custom std
-        // (built without embedded LTO bitcode). The nested `cargo run`
-        // spawned here builds the `bench` profile, which enables `lto =
-        // "fat"`; linking that profile against the careful sysroot fails
-        // with "failed to get bitcode from object file for LTO" because that
-        // std was never built with bitcode embedding. The nested build is
-        // unrelated to the outer test's own careful checks, so strip these
-        // to make it use the ambient toolchain's ordinary std instead.
+        // Fixture processes use the ambient toolchain, not cargo careful's
+        // instrumented sysroot or the outer coverage build's flags.
         "RUSTFLAGS",
         "RUSTDOCFLAGS",
         "CARGO_ENCODED_RUSTFLAGS",
@@ -90,23 +83,7 @@ fn cargo() -> Command {
 }
 
 fn run(arguments: &[&str]) -> Output {
-    with_cargo_lock(|| {
-        cargo()
-            .args([
-                "run",
-                "--quiet",
-                "-p",
-                "metabench",
-                "--profile",
-                "bench",
-                "--example",
-                "metabench_basic",
-                "--",
-            ])
-            .args(arguments)
-            .output()
-            .unwrap()
-    })
+    with_cargo_lock(|| benchmark_command("metabench_basic", &[]).args(arguments).output().unwrap())
 }
 
 fn run_target(target: &str, arguments: &[&std::ffi::OsStr]) -> Output {
@@ -118,8 +95,7 @@ fn run_target_unlocked(target: &str, arguments: &[&std::ffi::OsStr]) -> Output {
 }
 
 fn benchmark_command(target: &str, arguments: &[&std::ffi::OsStr]) -> Command {
-    let mut command = cargo();
-    command.args(["run", "--quiet", "-p", "metabench", "--profile", "bench", "--example", target, "--"]);
+    let mut command = example_command(&build_example(target));
     command.args(arguments);
     command
 }
@@ -282,23 +258,9 @@ exit "$status"
         std::iter::once(directory.path().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
     )
     .unwrap();
-    let output = cargo()
+    let output = benchmark_command("metabench_basic", &[])
         .env("PATH", path)
-        .args([
-            "run",
-            "--quiet",
-            "-p",
-            "metabench",
-            "--profile",
-            "bench",
-            "--example",
-            "metabench_basic",
-            "--",
-            "--perf",
-            "--show-engine-output",
-            "--no-baseline",
-            "--export-json",
-        ])
+        .args(["--perf", "--show-engine-output", "--no-baseline", "--export-json"])
         .arg(&json)
         .arg("--export-md")
         .arg(&markdown)
@@ -329,38 +291,7 @@ fn fake_vtune_directory() -> &'static Path {
 
     DIRECTORY.get_or_init(|| {
         let _guard = CARGO_SUBPROCESS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let build_output = cargo()
-            .args([
-                "build",
-                "--quiet",
-                "-p",
-                "metabench",
-                "--profile",
-                "bench",
-                "--example",
-                "fake_vtune",
-                "--message-format=json",
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            build_output.status.success(),
-            "failed to build the fake vtune fixture; stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&build_output.stdout),
-            String::from_utf8_lossy(&build_output.stderr)
-        );
-        // Locate the built executable through cargo's JSON build log rather
-        // than assuming a directory layout for the `bench` profile (custom
-        // profiles may or may not share the built-in `release` directory).
-        let built = String::from_utf8_lossy(&build_output.stdout)
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .find_map(|message| {
-                (message["reason"] == "compiler-artifact" && message["target"]["name"] == "fake_vtune")
-                    .then(|| message["executable"].as_str().map(PathBuf::from))
-                    .flatten()
-            })
-            .expect("cargo build --message-format=json always reports the built example's executable path");
+        let built = build_example("fake_vtune");
         let directory = tempfile::tempdir().unwrap().keep();
         let vtune_path = directory.join(if cfg!(windows) { "vtune.exe" } else { "vtune" });
         std::fs::copy(&built, &vtune_path).unwrap();
@@ -380,7 +311,7 @@ fn fake_vtune_directory() -> &'static Path {
 ///
 /// This guard only covers the vtune tests added alongside it; it is not a
 /// claim that the rest of this file (`run`/`run_target`'s unconditional
-/// `--example metabench_basic`/`--example parameterized` invocations) can run from a
+/// `metabench_basic`/`parameterized` fixture builds) can run from a
 /// published tarball. Those tests have depended on unpackaged examples since
 /// before this fixture existed, and fixing that pre-existing, file-wide gap
 /// is a separate concern from hardening the new vtune coverage this guard
@@ -445,19 +376,10 @@ fn vtune_measures_exact_workload_and_writes_metrics() {
     // of the full `-collect-with runsa [<forwarded args>] --start-paused
     // -result-dir <dir>` collection-launch shape (not just the trailing `--`)
     // with a non-empty forwarded-argument list in the middle of it.
-    let output = cargo()
+    let output = benchmark_command("metabench_basic", &[])
         .env("PATH", path)
         .env("VTUNE_TEST_COMMAND_LOG", &command_log)
         .args([
-            "run",
-            "--quiet",
-            "-p",
-            "metabench",
-            "--profile",
-            "bench",
-            "--example",
-            "metabench_basic",
-            "--",
             "--vtune",
             "--show-engine-output",
             "--no-baseline",
@@ -521,22 +443,9 @@ fn vtune_suppresses_report_output_without_show_engine_output() {
     // Deliberately omits `--show-engine-output`: both vtune commands' own
     // stdout/stderr must be suppressed, distinguishing each `!show_output`
     // guard in `launch_vtune_worker` from its negation.
-    let output = cargo()
+    let output = benchmark_command("metabench_basic", &[])
         .env("PATH", path)
-        .args([
-            "run",
-            "--quiet",
-            "-p",
-            "metabench",
-            "--profile",
-            "bench",
-            "--example",
-            "metabench_basic",
-            "--",
-            "--vtune",
-            "--no-baseline",
-            "--export-json",
-        ])
+        .args(["--vtune", "--no-baseline", "--export-json"])
         .arg(&json)
         .output()
         .unwrap();
@@ -568,23 +477,10 @@ fn vtune_command_failure_surfaces_vtune_control_error() {
     // Fails the `-command resume` call `vtune::begin` makes from inside the
     // worker, so the worker should surface `Error::VtuneControl` instead of
     // silently measuring nothing.
-    let output = cargo()
+    let output = benchmark_command("metabench_basic", &[])
         .env("PATH", path)
         .env("FAKE_VTUNE_FAIL_COMMAND", "resume")
-        .args([
-            "run",
-            "--quiet",
-            "-p",
-            "metabench",
-            "--profile",
-            "bench",
-            "--example",
-            "metabench_basic",
-            "--",
-            "--vtune",
-            "--show-engine-output",
-            "--no-baseline",
-        ])
+        .args(["--vtune", "--show-engine-output", "--no-baseline"])
         .output()
         .unwrap();
     assert!(!output.status.success(), "expected the failed vtune resume to fail the run");
@@ -604,23 +500,10 @@ fn vtune_pause_failure_surfaces_vtune_control_error() {
     // `Guard::drop` makes at the end of the measured workload fails. This
     // exercises `Guard::drop`'s own error-recording path rather than
     // `begin`'s.
-    let output = cargo()
+    let output = benchmark_command("metabench_basic", &[])
         .env("PATH", path)
         .env("FAKE_VTUNE_FAIL_COMMAND", "pause")
-        .args([
-            "run",
-            "--quiet",
-            "-p",
-            "metabench",
-            "--profile",
-            "bench",
-            "--example",
-            "metabench_basic",
-            "--",
-            "--vtune",
-            "--show-engine-output",
-            "--no-baseline",
-        ])
+        .args(["--vtune", "--show-engine-output", "--no-baseline"])
         .output()
         .unwrap();
     assert!(!output.status.success(), "expected the failed vtune pause to fail the run");
@@ -739,21 +622,9 @@ fn setup_calls_do_not_steal_filtered_allocation_measurements() {
 #[test]
 fn criterion_worker_bypasses_allocation_tracking() {
     with_cargo_lock(|| {
-        let output = cargo()
+        let output = benchmark_command("measurement_boundaries", &[])
             .env("METABENCH_TEST_REQUIRE_UNTRACKED", "1")
-            .args([
-                "run",
-                "--quiet",
-                "-p",
-                "metabench",
-                "--profile",
-                "bench",
-                "--example",
-                "measurement_boundaries",
-                "--",
-                "--criterion",
-                "--list",
-            ])
+            .args(["--criterion", "--list"])
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -780,21 +651,9 @@ fn native_probe_cases_reuse_iterators_conditionals_and_lifecycle_hooks() {
         let directory = tempfile::tempdir().unwrap();
         let json = directory.path().join("report.json");
         let lifecycle = directory.path().join("lifecycle.txt");
-        let output = cargo()
+        let output = benchmark_command("native_probe_contracts", &[])
             .env("METABENCH_TEST_LIFECYCLE", &lifecycle)
-            .args([
-                "run",
-                "--quiet",
-                "-p",
-                "metabench",
-                "--profile",
-                "bench",
-                "--example",
-                "native_probe_contracts",
-                "--",
-                "--allocations",
-                "--export-json",
-            ])
+            .args(["--allocations", "--export-json"])
             .arg(&json)
             .output()
             .unwrap();
@@ -853,22 +712,13 @@ fn native_vtune_orders_collection_and_teardown_on_success_and_unwind() {
             std::fs::write(&events, b"").unwrap();
             std::fs::write(&json, b"complete existing JSON report").unwrap();
             std::fs::write(&markdown, b"complete existing Markdown report").unwrap();
-            let mut command = cargo();
+            let mut command = benchmark_command("native_probe_contracts", &[]);
             command
                 .env("PATH", &path)
                 .env("METABENCH_TEST_LIFECYCLE", &events)
                 .env("VTUNE_TEST_COMMAND_LOG", &events)
                 .env("METABENCH_TEST_ORDERING", "1")
                 .args([
-                    "run",
-                    "--quiet",
-                    "-p",
-                    "metabench",
-                    "--profile",
-                    "bench",
-                    "--example",
-                    "native_probe_contracts",
-                    "--",
                     "--vtune",
                     "--criterion-arg=contracts/iterator/conditional",
                     "--criterion-arg=--exact",
@@ -975,7 +825,7 @@ fn native_workers_ignore_foreign_collector_environment() {
             let json = directory.path().join("report.json");
             let commands = directory.path().join("vtune-commands.log");
             std::fs::write(&commands, b"").unwrap();
-            let mut command = cargo();
+            let mut command = benchmark_command("native_probe_contracts", &[]);
             command
                 .env("PATH", &path)
                 .env("VTUNE_TEST_COMMAND_LOG", &commands)
@@ -985,15 +835,6 @@ fn native_workers_ignore_foreign_collector_environment() {
                 .env("METABENCH_INTERNAL_ALLOCATION_ARTIFACT", &foreign_allocations)
                 .env("METABENCH_INTERNAL_ALLOCATION_IDENTITY", "foreign/identity")
                 .args([
-                    "run",
-                    "--quiet",
-                    "-p",
-                    "metabench",
-                    "--profile",
-                    "bench",
-                    "--example",
-                    "native_probe_contracts",
-                    "--",
                     "--criterion-arg=contracts/iterator/conditional",
                     "--criterion-arg=--exact",
                     "--no-baseline",
@@ -1111,16 +952,40 @@ fn bounded_output(command: &Command) -> Output {
     bounded.output().unwrap()
 }
 
-#[cfg(target_os = "linux")]
 fn build_example(target: &str) -> PathBuf {
+    static DIRECTORY: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let root = cargo_target().join("metabench-fixtures");
+    std::fs::create_dir_all(&root).unwrap();
+    // Nextest starts a process per test. Share only within its unique run;
+    // libtest instead uses one temporary directory for the whole test binary.
+    let directory = std::env::var_os("NEXTEST_RUN_ID").map_or_else(
+        || DIRECTORY.get_or_init(|| tempfile::tempdir_in(&root).unwrap()).path().to_owned(),
+        |run_id| root.join(run_id),
+    );
+    std::fs::create_dir_all(&directory).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("build.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let executable = directory.join(format!("{target}{}", std::env::consts::EXE_SUFFIX));
+    if executable.try_exists().unwrap() {
+        return executable;
+    }
+
+    // These tests check protocols, not benchmark speed. Avoid the bench profile's fat LTO.
     let build = cargo()
         .args([
             "build",
+            "--locked",
             "--quiet",
             "-p",
             "metabench",
             "--profile",
-            "bench",
+            "dev",
             "--example",
             target,
             "--message-format=json",
@@ -1128,18 +993,22 @@ fn build_example(target: &str) -> PathBuf {
         .output()
         .unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
-    String::from_utf8_lossy(&build.stdout)
+    let built = String::from_utf8_lossy(&build.stdout)
         .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find_map(|message| {
             (message["reason"] == "compiler-artifact" && message["target"]["name"] == target)
                 .then(|| message["executable"].as_str().map(PathBuf::from))
                 .flatten()
         })
-        .unwrap()
+        .unwrap();
+    // Keep a stable binary even if another run rebuilds the shared Cargo target.
+    let temporary = executable.with_extension("building");
+    std::fs::copy(built, &temporary).unwrap();
+    std::fs::rename(temporary, &executable).unwrap();
+    executable
 }
 
-#[cfg(target_os = "linux")]
 fn example_command(executable: &Path) -> Command {
     let mut command = Command::new(executable);
     for (name, value) in cargo().get_envs() {
@@ -1293,22 +1162,9 @@ fn smoke_and_empty_measurements_preserve_existing_reports() {
 #[test]
 fn failed_native_setup_retains_worker_diagnostics() {
     with_cargo_lock(|| {
-        let output = cargo()
+        let output = benchmark_command("measurement_boundaries", &[])
             .env("METABENCH_TEST_FAIL_SETUP", "1")
-            .args([
-                "run",
-                "--quiet",
-                "-p",
-                "metabench",
-                "--profile",
-                "bench",
-                "--example",
-                "measurement_boundaries",
-                "--",
-                "--allocations",
-                "--criterion-arg=small",
-                "--no-output",
-            ])
+            .args(["--allocations", "--criterion-arg=small", "--no-output"])
             .output()
             .unwrap();
         assert!(!output.status.success());
@@ -1350,24 +1206,9 @@ fn timed_out_worker_reports_captured_diagnostics_and_preserves_baseline() {
         let directory = tempfile::tempdir().unwrap();
         let json = directory.path().join("report.json");
         std::fs::write(&json, b"existing baseline").unwrap();
-        let output = cargo()
+        let output = benchmark_command("measurement_boundaries", &[])
             .env("METABENCH_TEST_TIMEOUT", "1")
-            .args([
-                "run",
-                "--quiet",
-                "-p",
-                "metabench",
-                "--profile",
-                "bench",
-                "--example",
-                "measurement_boundaries",
-                "--",
-                "--allocations",
-                "--criterion-arg=small",
-                "--timeout",
-                "2s",
-                "--export-json",
-            ])
+            .args(["--allocations", "--criterion-arg=small", "--timeout", "2s", "--export-json"])
             .arg(&json)
             .output()
             .unwrap();
