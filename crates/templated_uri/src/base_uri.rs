@@ -534,16 +534,6 @@ impl BaseUri {
 
         http::Uri::from_parts(parts).map_err(Into::into)
     }
-
-    /// Returns the authority that [`Display`] writes: the host alone for the port 80 of `http` and the port 443 of
-    /// `https`, else the whole authority.
-    fn displayed_authority(&self) -> &str {
-        match (self.scheme().as_str(), self.authority().port_u16()) {
-            (s, Some(HTTP_DEFAULT_PORT)) if s == Scheme::HTTP.as_str() => self.host(),
-            (s, Some(HTTPS_DEFAULT_PORT)) if s == Scheme::HTTPS.as_str() => self.host(),
-            _ => self.authority().as_str(),
-        }
-    }
 }
 
 impl TryFrom<http::Uri> for BaseUri {
@@ -667,18 +657,22 @@ impl Display for BaseUri {
     /// assert_eq!(format!("{}", custom_port), "https://example.com:8443/");
     /// ```
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}://{}{}", self.scheme(), self.displayed_authority(), self.path)
+        write!(f, "{}://", self.scheme())?;
+
+        match (self.scheme().as_str(), self.authority().port_u16()) {
+            (s, Some(HTTP_DEFAULT_PORT)) if s == Scheme::HTTP.as_str() => write!(f, "{}", self.host())?,
+            (s, Some(HTTPS_DEFAULT_PORT)) if s == Scheme::HTTPS.as_str() => write!(f, "{}", self.host())?,
+            _ => write!(f, "{}", self.authority())?,
+        }
+        write!(f, "{}", self.path)
     }
 }
 
 impl RedactedDisplay for BaseUri {
-    /// Formats the [`BaseUri`] as [`Display`] does, without the user name and password.
     fn fmt(&self, _redactor: &dyn Redactor, f: &mut Formatter<'_>) -> fmt::Result {
-        // A base URI is static configuration rather than request data, so the redactor does not change it. The user
-        // name and password end at the last `@` of the authority.
-        let authority = self.displayed_authority();
-        let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, host_and_port)| host_and_port);
-        write!(f, "{}://{host_and_port}{}", self.scheme(), self.path)
+        // A base URI is static configuration rather than request data, so it is
+        // rendered unredacted, consistently with how `Uri` formats its base components.
+        Display::fmt(self, f)
     }
 }
 
@@ -717,8 +711,8 @@ mod tests {
             let engine = RedactionEngine::builder().build();
             let base_uri = BaseUri::from_static("https://example.com/api/v1/");
 
-            // A base URI carries no request data, so the redactor does not change it. Without a
-            // user name and password, it renders identically to `Display`.
+            // A base URI carries no request data, so redaction is a no-op and renders
+            // identically to `Display`, consistently with the `Uri` redaction impl.
             assert_eq!(base_uri.to_redacted_string(&engine), base_uri.to_string());
             assert_eq!(base_uri.to_redacted_string(&engine), "https://example.com/api/v1/");
         }

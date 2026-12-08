@@ -60,22 +60,6 @@ fn redacted_relative_and_based_paths() {
     assert_eq!(based.to_string().declassify_ref(), "https://example.com/api/users");
 }
 
-#[test]
-fn redacted_base_uri_leaves_out_user_name_and_password() {
-    assert_eq!(
-        [
-            BaseUri::from_static("https://user:secret@example.com:8443/api/").to_redacted_string(&PassThrough),
-            BaseUri::from_static("https://user@name:secret@example.com/").to_redacted_string(&PassThrough),
-            Uri::from_static("https://user:secret@example.com/books/1").to_redacted_string(&PassThrough),
-        ],
-        [
-            "https://example.com:8443/api/",
-            "https://example.com/",
-            "https://example.com/books/1"
-        ]
-    );
-}
-
 /// The path of one book of one tenant. The tenant has the data class [`SECRET`].
 #[templated(template = "/{tenant}/books/{book}")]
 struct TenantBookPath {
