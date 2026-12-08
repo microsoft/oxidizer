@@ -13,10 +13,11 @@ use enactor::{
     Actor, ActorExit, ActorId, ActorRef, ActorSystem, AskError, CompletionTimeoutError, Context, NoStream, Reply, SpawnedActor, TellError,
     TimerHandle, TryTellError, WithStream,
 };
+use performables::sync::channel;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
 struct Reset {
-    ack: oneshot::Sender<()>,
+    ack: channel::OneshotSender<()>,
 }
 
 enum Message {
@@ -59,7 +60,7 @@ async fn basic_ping_pong(cx: arty::task::Context) {
     let reply: String = pong.ask(Message::Ping).await.expect("ping failed");
     assert_eq!(reply, "pong #1");
 
-    let (reset_tx, reset_rx) = oneshot::channel();
+    let (reset_tx, reset_rx) = channel::oneshot();
     enactor::tell!(pong, Message::Reset(Reset { ack: reset_tx }))
         .await
         .expect("reset tell failed");
@@ -83,22 +84,22 @@ async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
         "pong #3"
     );
 
-    let (reset_tx, reset_rx) = oneshot::channel();
+    let (reset_tx, reset_rx) = channel::oneshot();
     pong.tell(Message::Reset(Reset { ack: reset_tx })).await.unwrap();
     reset_rx.await.unwrap();
     assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #1");
 
-    let (reset_tx, reset_rx) = oneshot::channel();
+    let (reset_tx, reset_rx) = channel::oneshot();
     assert!(pong.tell_owned(Message::Reset(Reset { ack: reset_tx })).await.is_ok());
     reset_rx.await.unwrap();
     assert_eq!(pong.ask(Message::Ping).await.unwrap(), "pong #1");
 
-    let (ack, received) = oneshot::channel();
+    let (ack, received) = channel::oneshot();
     let returned = pong.ask_with(Reset { ack }, Message::RoundTrip).await.unwrap();
     returned.ack.send(()).unwrap();
     received.await.unwrap();
 
-    let (ack, received) = oneshot::channel();
+    let (ack, received) = channel::oneshot();
     let returned = pong
         .ask_with_timeout(Reset { ack }, cx.clock(), Duration::from_secs(5), Message::RoundTrip)
         .await
@@ -115,7 +116,7 @@ async fn retained_handle_forwards_messaging(cx: arty::task::Context) {
     pong.tell(Message::Cancel(Reply::channel().0)).await.unwrap_err();
     let error = pong.ask(Message::Ping).await.unwrap_err();
     assert!(error.is_closed());
-    let (ack, _received) = oneshot::channel();
+    let (ack, _received) = channel::oneshot();
     let error = pong.ask_with(Reset { ack }, Message::RoundTrip).await.err().unwrap();
     assert!(error.is_closed());
     pong.stop().await.unwrap_err();
@@ -152,11 +153,32 @@ assert_not_impl_any!(WithStream<u32>: Sync, UnwindSafe, RefUnwindSafe);
 
 fn assert_send<T: Send>(_: &T) {}
 
+#[test]
+fn reply_returns_the_unsent_answer_when_the_receiver_is_dropped() {
+    let (reply, answer) = Reply::channel();
+    drop(answer);
+
+    let error = reply.send(String::from("answer")).unwrap_err();
+
+    assert!(error.is_closed());
+    assert_eq!(error.into_inner(), "answer");
+}
+
+#[test]
+fn dropped_reply_reports_cancellation_to_the_receiver() {
+    let (reply, answer) = Reply::<()>::channel();
+    drop(reply);
+
+    let error = futures::executor::block_on(answer).unwrap_err();
+
+    assert!(error.is_closed());
+}
+
 #[arty::test]
 async fn handle_futures_can_move_between_threads(cx: arty::task::Context) {
     let pong = ActorSystem::new(&cx).builder().spawn(PongActor { count: 0 });
     let actor = pong.actor();
-    let (ack, _acked) = oneshot::channel();
+    let (ack, _acked) = channel::oneshot();
 
     // Each future is only created, never polled, so nothing is sent.
     assert_send(&actor.tell(Message::Cancel(Reply::channel().0)));
@@ -175,7 +197,7 @@ async fn handle_futures_can_move_between_threads(cx: arty::task::Context) {
 #[arty::test]
 async fn ask_takes_a_closure_that_captures_data(cx: arty::task::Context) {
     let pong = ActorSystem::new(&cx).builder().spawn(PongActor { count: 0 });
-    let (ack, acked) = oneshot::channel();
+    let (ack, acked) = channel::oneshot();
     let reset = Reset { ack };
 
     let echoed = pong.ask(move |reply| Message::RoundTrip(reset, reply)).await.unwrap();
@@ -189,7 +211,7 @@ struct Opaque;
 
 /// Sends the debug output of its context to the test when it starts.
 struct PrintContext {
-    printed: Option<oneshot::Sender<String>>,
+    printed: Option<channel::OneshotSender<String>>,
 }
 
 impl Actor for PrintContext {
@@ -206,7 +228,7 @@ impl Actor for PrintContext {
 
 #[arty::test]
 async fn handles_print_without_debug_on_the_message(cx: arty::task::Context) {
-    let (printed_tx, printed) = oneshot::channel();
+    let (printed_tx, printed) = channel::oneshot();
     let spawned = ActorSystem::new(&cx).builder().spawn(PrintContext { printed: Some(printed_tx) });
     let id = spawned.id();
     let ctx = printed.await.unwrap();
@@ -297,7 +319,7 @@ async fn hash_set_keeps_one_handle_per_actor(cx: arty::task::Context) {
 #[arty::test]
 async fn ask_macro_accepts_a_borrowed_handle(cx: arty::task::Context) {
     let spawned = ActorSystem::new(&cx).builder().spawn(PongActor { count: 0 });
-    let (ack, _ack_rx) = oneshot::channel();
+    let (ack, _ack_rx) = channel::oneshot();
 
     let ping = enactor::ask!(spawned.actor(), Message::Ping).await.unwrap();
     let returned = enactor::ask!(spawned.actor(), Message::RoundTrip(Reset { ack })).await;

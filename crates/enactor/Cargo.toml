@@ -36,7 +36,8 @@ allowed_external_types = [
     "arty::task::context::Context",
     "futures_core::stream::Stream",
     "ohno::*",
-    "oneshot::*",
+    "performables::error::Error",
+    "performables::sync::channel::OneshotReceiver",
     "thread_aware_core::thread::Thread",
     "thread_aware_core::thread_aware::ThreadAware",
     "tick::clock::Clock",
@@ -49,7 +50,6 @@ all-features = true
 arty = { workspace = true, features = ["rt"] }
 futures = { workspace = true, features = ["std"] }
 ohno = { workspace = true }
-oneshot = { workspace = true, features = ["std", "async"] }
 performables = { workspace = true }
 thread_aware = { workspace = true, features = ["std", "derive"] }
 tick = { workspace = true }

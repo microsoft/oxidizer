@@ -10,7 +10,7 @@ use ratatui::widgets::{Row, Table, TableState};
 
 use super::super::app::{RuntimeDetailMode, RuntimeViewState, TaskPollSort};
 use super::super::data::RuntimeTaskSummary;
-use super::super::formatting::format_runtime_duration;
+use super::super::formatting::{LOCATION_UNAVAILABLE, format_location, format_runtime_duration};
 use super::super::mouse::{ListTarget, MouseRows};
 use super::super::runtime::RuntimeTaskKind;
 use super::super::table_ui;
@@ -73,7 +73,11 @@ pub(super) fn draw_resizable(
 }
 
 fn detail_lines(task: &RuntimeTaskSummary, ancestors: &[RuntimeTaskSummary]) -> Vec<Line<'static>> {
-    let mut lines = vec![statistics_heading("Spawn hierarchy")];
+    let mut lines = vec![
+        statistics_heading("Location"),
+        Line::from(format!("  {}", format_location(task.location.as_deref()))),
+        statistics_heading("Spawn hierarchy"),
+    ];
     lines.extend(spawn_hierarchy(task, ancestors).into_iter().map(Line::from));
     if task.kind == RuntimeTaskKind::Blocking {
         lines.push(statistics_heading("Lifecycle"));
@@ -192,14 +196,9 @@ fn spawn_hierarchy(task: &RuntimeTaskSummary, ancestors: &[RuntimeTaskSummary]) 
 }
 
 fn task_location(task: &RuntimeTaskSummary) -> String {
-    task.location.clone().unwrap_or_else(|| {
-        task.spawn_stack.first().cloned().unwrap_or_else(|| {
-            task.type_descriptor_id.map_or_else(
-                || "location not retained".into(),
-                |descriptor| format!("descriptor #{descriptor}; location not retained"),
-            )
-        })
-    })
+    task.location
+        .clone()
+        .unwrap_or_else(|| task.spawn_stack.first().cloned().unwrap_or_else(|| LOCATION_UNAVAILABLE.into()))
 }
 
 fn duration(value: Option<std::time::Duration>) -> String {
@@ -268,10 +267,7 @@ mod tests {
                 spawn_stack: vec!["parent::spawn".into(), "older::frame".into()],
                 ..task(2, 7, Some(1), RuntimeTaskKind::Asynchronous)
             },
-            RuntimeTaskSummary {
-                type_descriptor_id: Some(9),
-                ..task(1, 7, None, RuntimeTaskKind::Asynchronous)
-            },
+            task(1, 7, None, RuntimeTaskKind::Asynchronous),
         ];
 
         (selected, ancestors)

@@ -13,7 +13,7 @@ use std::time::Duration;
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, Context};
 use futures::poll;
-use oneshot::{Receiver, Sender, channel as oneshot_channel};
+use performables::sync::channel;
 
 /// Upper bound for completion waits that are expected to succeed.
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -23,12 +23,12 @@ fn completion_timeout() -> Duration {
 }
 
 struct Block {
-    started: Sender<()>,
-    release: Receiver<()>,
+    started: channel::OneshotSender<()>,
+    release: channel::OneshotReceiver<()>,
 }
 
 struct Ack {
-    ack: Sender<()>,
+    ack: channel::OneshotSender<()>,
 }
 
 enum LifecycleMessage {
@@ -40,7 +40,7 @@ enum LifecycleMessage {
 
 #[derive(Default)]
 struct LifecycleActor {
-    dropped: Option<Sender<()>>,
+    dropped: Option<channel::OneshotSender<()>>,
 }
 
 impl Drop for LifecycleActor {
@@ -78,9 +78,9 @@ fn spawn_lifecycle_actor_with_capacity(system: &ActorSystem, capacity: NonZeroUs
     system.builder().capacity(capacity).spawn(LifecycleActor::default()).into()
 }
 
-async fn block_lifecycle_actor(actor: &ActorRef<LifecycleMessage>) -> Sender<()> {
-    let (started_tx, started_rx) = oneshot_channel();
-    let (release_tx, release_rx) = oneshot_channel();
+async fn block_lifecycle_actor(actor: &ActorRef<LifecycleMessage>) -> channel::OneshotSender<()> {
+    let (started_tx, started_rx) = channel::oneshot();
+    let (release_tx, release_rx) = channel::oneshot();
     actor
         .tell(LifecycleMessage::Block(Block {
             started: started_tx,
@@ -94,11 +94,11 @@ async fn block_lifecycle_actor(actor: &ActorRef<LifecycleMessage>) -> Sender<()>
     release_tx
 }
 
-async fn buffer_lifecycle_messages(actor: &ActorRef<LifecycleMessage>, count: usize) -> Vec<Receiver<()>> {
+async fn buffer_lifecycle_messages(actor: &ActorRef<LifecycleMessage>, count: usize) -> Vec<channel::OneshotReceiver<()>> {
     let mut buffered = Vec::with_capacity(count);
 
     for _ in 0..count {
-        let (ack_tx, ack_rx) = oneshot_channel();
+        let (ack_tx, ack_rx) = channel::oneshot();
         actor
             .tell(LifecycleMessage::Ack(Ack { ack: ack_tx }))
             .await
@@ -114,8 +114,8 @@ async fn stop_skips_buffered_messages(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let actor = spawn_lifecycle_actor(&system);
 
-    let (started_tx, started_rx) = oneshot_channel();
-    let (release_tx, release_rx) = oneshot_channel();
+    let (started_tx, started_rx) = channel::oneshot();
+    let (release_tx, release_rx) = channel::oneshot();
     actor
         .tell(LifecycleMessage::Block(Block {
             started: started_tx,
@@ -126,7 +126,7 @@ async fn stop_skips_buffered_messages(cx: TaskContext) {
 
     started_rx.await.expect("actor never started blocking message");
 
-    let (queued_tx, queued_rx) = oneshot_channel();
+    let (queued_tx, queued_rx) = channel::oneshot();
     actor
         .tell(LifecycleMessage::Ack(Ack { ack: queued_tx }))
         .await
@@ -135,7 +135,7 @@ async fn stop_skips_buffered_messages(cx: TaskContext) {
     actor.stop().await.expect("stop failed");
     release_tx.send(()).expect("release should succeed");
 
-    let (late_tx, _late_rx) = oneshot_channel();
+    let (late_tx, _late_rx) = channel::oneshot();
     actor
         .tell(LifecycleMessage::Ack(Ack { ack: late_tx }))
         .await
@@ -150,13 +150,13 @@ async fn drain_processes_buffered_messages(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let actor = spawn_lifecycle_actor(&system);
 
-    let (first_tx, first_rx) = oneshot_channel();
+    let (first_tx, first_rx) = channel::oneshot();
     actor
         .tell(LifecycleMessage::Ack(Ack { ack: first_tx }))
         .await
         .expect("failed to queue first message");
 
-    let (second_tx, second_rx) = oneshot_channel();
+    let (second_tx, second_rx) = channel::oneshot();
     actor
         .tell(LifecycleMessage::Ack(Ack { ack: second_tx }))
         .await
@@ -167,7 +167,7 @@ async fn drain_processes_buffered_messages(cx: TaskContext) {
     first_rx.await.expect("first buffered message was not drained");
     second_rx.await.expect("second buffered message was not drained");
 
-    let (late_tx, _late_rx) = oneshot_channel();
+    let (late_tx, _late_rx) = channel::oneshot();
     actor
         .tell(LifecycleMessage::Ack(Ack { ack: late_tx }))
         .await
@@ -182,7 +182,7 @@ async fn explicit_capacity_applies_backpressure(cx: TaskContext) {
     let actor = spawn_lifecycle_actor_with_capacity(&system, NonZeroUsize::new(CAPACITY).unwrap());
     let release_tx = block_lifecycle_actor(&actor).await;
     let buffered = buffer_lifecycle_messages(&actor, CAPACITY).await;
-    let (backpressured_tx, backpressured_rx) = oneshot_channel();
+    let (backpressured_tx, backpressured_rx) = channel::oneshot();
     let mut backpressured = pin!(actor.tell(LifecycleMessage::Ack(Ack { ack: backpressured_tx })));
 
     assert!(matches!(poll!(&mut backpressured), Poll::Pending));
@@ -202,7 +202,7 @@ async fn explicit_capacity_applies_backpressure(cx: TaskContext) {
 #[arty::test]
 async fn completion_waits_for_handler_exit_after_stop(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let (dropped, mut actor_dropped) = oneshot_channel();
+    let (dropped, mut actor_dropped) = channel::oneshot();
     let spawned = system.builder().spawn(LifecycleActor { dropped: Some(dropped) });
     let release = block_lifecycle_actor(spawned.actor()).await;
     let mut buffered = buffer_lifecycle_messages(spawned.actor(), 1).await;
@@ -258,7 +258,7 @@ async fn completion_waits_for_buffered_messages_after_drain(cx: TaskContext) {
 #[arty::test]
 async fn completion_observes_stream_actor_self_stop(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let (dropped, mut actor_dropped) = oneshot_channel();
+    let (dropped, mut actor_dropped) = channel::oneshot();
     let spawned = system
         .builder()
         .stream(futures::stream::iter([LifecycleMessage::Stop]))
@@ -294,7 +294,7 @@ async fn completion_reports_an_actor_panic(cx: TaskContext) {
 #[arty::test]
 async fn completion_timeout_preserves_task_and_independent_waiter(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let (dropped, mut actor_dropped) = oneshot_channel();
+    let (dropped, mut actor_dropped) = channel::oneshot();
     let spawned = system.builder().spawn(LifecycleActor { dropped: Some(dropped) });
     let release = block_lifecycle_actor(spawned.actor()).await;
     let observer = spawned.clone();
@@ -378,15 +378,15 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let spawned = system.builder().capacity(NonZeroUsize::MIN).spawn(LifecycleActor::default());
     let release = block_lifecycle_actor(spawned.actor()).await;
-    let (accepted, handled) = oneshot_channel();
+    let (accepted, handled) = channel::oneshot();
     spawned.try_tell(LifecycleMessage::Ack(Ack { ack: accepted })).unwrap();
 
-    let (original, received) = oneshot_channel();
+    let (original, received) = channel::oneshot();
     let full = spawned.try_tell(LifecycleMessage::Ack(Ack { ack: original })).unwrap_err();
     assert!(full.is_full(), "a full inbox reports that it is full");
     let mut pending = pin!(spawned.tell_owned(full.into_message()));
     assert!(poll!(&mut pending).is_pending());
-    let (waiting, delivered) = oneshot_channel();
+    let (waiting, delivered) = channel::oneshot();
     let mut pending_tell = pin!(spawned.tell(LifecycleMessage::Ack(Ack { ack: waiting })));
     assert!(poll!(&mut pending_tell).is_pending());
     release.send(()).unwrap();
@@ -398,7 +398,7 @@ async fn retained_handle_returns_unadmitted_messages(cx: TaskContext) {
 
     spawned.drain().await.unwrap();
     spawned.wait_for_completion(cx.clock(), completion_timeout()).await.unwrap();
-    let (original, received) = oneshot_channel();
+    let (original, received) = channel::oneshot();
     let message = spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: original })).await.unwrap_err();
     let closed = spawned.try_tell(message).unwrap_err();
     assert!(closed.is_closed(), "a closed inbox reports that it is closed");
@@ -414,9 +414,9 @@ async fn stop_returns_a_waiting_tell_owned_message_while_the_handler_runs(cx: Ta
     let system = ActorSystem::new(&cx);
     let spawned = system.builder().capacity(NonZeroUsize::MIN).spawn(LifecycleActor::default());
     let release = block_lifecycle_actor(spawned.actor()).await;
-    let (queued, _queued_rx) = oneshot_channel();
+    let (queued, _queued_rx) = channel::oneshot();
     spawned.try_tell(LifecycleMessage::Ack(Ack { ack: queued })).unwrap();
-    let (waiting, waiting_rx) = oneshot_channel();
+    let (waiting, waiting_rx) = channel::oneshot();
     let mut pending = pin!(spawned.tell_owned(LifecycleMessage::Ack(Ack { ack: waiting })));
     assert!(poll!(&mut pending).is_pending());
 
@@ -431,7 +431,7 @@ async fn stop_returns_a_waiting_tell_owned_message_while_the_handler_runs(cx: Ta
     release.send(()).unwrap();
 }
 
-struct Gated(Option<(Sender<()>, Receiver<()>)>);
+struct Gated(Option<(channel::OneshotSender<()>, channel::OneshotReceiver<()>)>);
 
 impl Actor for Gated {
     type Message = usize;
@@ -449,8 +449,8 @@ impl Actor for Gated {
 async fn mailbox_capacity(spawn: impl FnOnce(Gated) -> ActorRef<usize>) -> usize {
     const MAX_PROBES: usize = 1024;
 
-    let (started, ready) = oneshot_channel();
-    let (release, gate) = oneshot_channel();
+    let (started, ready) = channel::oneshot();
+    let (release, gate) = channel::oneshot();
     let actor = spawn(Gated(Some((started, gate))));
     actor.tell(0).await.expect("the new actor accepts its first message");
     ready.await.expect("the actor starts the first message");
@@ -512,7 +512,7 @@ async fn drain_spam_preserves_buffered_messages(cx: TaskContext) {
         ack.await.expect("buffered message was not drained after control spam");
     }
 
-    let (late_tx, _late_rx) = oneshot_channel();
+    let (late_tx, _late_rx) = channel::oneshot();
     actor
         .tell(LifecycleMessage::Ack(Ack { ack: late_tx }))
         .await
@@ -536,7 +536,7 @@ async fn stop_spam_drops_buffered_messages(cx: TaskContext) {
 
     release_tx.send(()).expect("release should succeed");
 
-    let (late_tx, _late_rx) = oneshot_channel();
+    let (late_tx, _late_rx) = channel::oneshot();
     actor
         .tell(LifecycleMessage::Ack(Ack { ack: late_tx }))
         .await

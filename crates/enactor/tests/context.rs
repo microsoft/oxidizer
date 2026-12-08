@@ -7,13 +7,14 @@ use std::thread::{self, ThreadId};
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
+use performables::sync::channel;
 
 struct Ack {
-    ack: oneshot::Sender<()>,
+    ack: channel::OneshotSender<()>,
 }
 
 struct SelfStop {
-    ack: oneshot::Sender<()>,
+    ack: channel::OneshotSender<()>,
 }
 
 enum ContextMessage {
@@ -39,9 +40,9 @@ impl Actor for ContextActor {
     }
 }
 
-struct Schedule(oneshot::Sender<()>);
+struct Schedule(channel::OneshotSender<()>);
 
-struct Emit(oneshot::Sender<()>);
+struct Emit(channel::OneshotSender<()>);
 
 enum ContextHandleMessage {
     Schedule(Schedule),
@@ -73,7 +74,7 @@ async fn actor_context_can_stop_actor(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let actor: ActorRef<ContextMessage> = system.spawn(ContextActor);
 
-    let (stop_ack_tx, stop_ack_rx) = oneshot::channel();
+    let (stop_ack_tx, stop_ack_rx) = channel::oneshot();
 
     actor
         .tell(ContextMessage::RequestStop(SelfStop { ack: stop_ack_tx }))
@@ -82,7 +83,7 @@ async fn actor_context_can_stop_actor(cx: TaskContext) {
 
     stop_ack_rx.await.expect("actor should process the stop-requesting turn");
 
-    let (late_tx, _late_rx) = oneshot::channel();
+    let (late_tx, _late_rx) = channel::oneshot();
     actor
         .tell(ContextMessage::Ack(Ack { ack: late_tx }))
         .await
@@ -93,7 +94,7 @@ async fn actor_context_can_stop_actor(cx: TaskContext) {
 async fn test_context_can_send_to_self(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let actor: ActorRef<ContextHandleMessage> = system.spawn(ContextHandleActor);
-    let (ack_tx, ack_rx) = oneshot::channel();
+    let (ack_tx, ack_rx) = channel::oneshot();
 
     actor
         .tell(ContextHandleMessage::Schedule(Schedule(ack_tx)))

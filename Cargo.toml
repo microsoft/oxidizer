@@ -220,7 +220,6 @@ observed_utils = { path = "crates/observed_utils", default-features = false, ver
 # Use published ohno intentionally so unreleased local changes stay isolated from workspace consumers.
 ohno = { default-features = false, version = "0.5.4" }
 once_cell = { version = "1.21.3", default-features = false }
-oneshot = { version = "0.1.13", default-features = false }
 opentelemetry = { version = "0.33.0", default-features = false }
 opentelemetry_sdk = { version = "0.33.0", default-features = false }
 opool = { version = "0.2.0", default-features = false }
@@ -324,8 +323,8 @@ uniflight = { path = "crates/uniflight", default-features = false, version = "0.
 ustr = { version = "1.1.0", default-features = false }
 uuid = { version = "1.21.0", default-features = false }
 widestring = { version = "1.2.1", default-features = false }
-windows = { version = "0.62.2", default-features = false }
-windows-sys = { version = "0.61.2", default-features = false }
+windows = { version = "0.101.0", default-features = false }
+windows-sys = { version = "0.101.0", default-features = false }
 wiremock = { version = "0.6.5", default-features = false }
 xxhash-rust = { version = "0.8.15", default-features = false }
 zerocopy = { version = "0.8.26", default-features = false }

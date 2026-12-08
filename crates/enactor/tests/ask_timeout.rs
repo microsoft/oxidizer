@@ -10,20 +10,21 @@ use std::time::Duration;
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorRef, ActorSystem, Context, Reply};
 use futures::poll;
-use oneshot::{Receiver, Sender, channel as oneshot_channel};
+use performables::sync::channel;
 use tick::{Clock, ClockControl};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 struct Gate {
-    started: Sender<()>,
-    release: Receiver<()>,
+    started: channel::OneshotSender<()>,
+    release: channel::OneshotReceiver<()>,
 }
 
 enum Request {
     Echo(u32, Reply<u32>),
     Ping(Reply<()>),
     Hold(Reply<u32>),
+    Cancel(Reply<u32>),
     Block(Gate),
 }
 
@@ -44,6 +45,7 @@ impl Actor for Responder {
                 let _ = reply.send(());
             }
             Request::Hold(reply) => self.held.push(reply),
+            Request::Cancel(reply) => drop(reply),
             Request::Block(gate) => {
                 let _ = gate.started.send(());
                 let _ = gate.release.await;
@@ -62,9 +64,9 @@ fn rushing_clock() -> Clock {
     ClockControl::new().auto_advance_timers(true).to_clock()
 }
 
-async fn block(actor: &ActorRef<Request>) -> Sender<()> {
-    let (started, started_rx) = oneshot_channel();
-    let (release, release_rx) = oneshot_channel();
+async fn block(actor: &ActorRef<Request>) -> channel::OneshotSender<()> {
+    let (started, started_rx) = channel::oneshot();
+    let (release, release_rx) = channel::oneshot();
     actor
         .tell(Request::Block(Gate {
             started,
@@ -83,6 +85,15 @@ async fn reply_before_the_deadline_is_returned(cx: TaskContext) {
     let value = actor.ask_with_timeout(7, &frozen_clock(), TIMEOUT, Request::Echo).await.unwrap();
 
     assert_eq!(value, 7);
+}
+
+#[arty::test]
+async fn dropped_reply_before_the_deadline_is_canceled(cx: TaskContext) {
+    let actor: ActorRef<Request> = ActorSystem::new(&cx).spawn(Responder::default());
+
+    let error = actor.ask_timeout(&frozen_clock(), TIMEOUT, Request::Cancel).await.unwrap_err();
+
+    assert_eq!((error.is_canceled(), error.is_timeout(), error.is_closed()), (true, false, false));
 }
 
 #[arty::test]

@@ -14,9 +14,10 @@ use std::time::Duration;
 
 use futures::TryFutureExt;
 use futures::future::{Either, select};
+use performables::sync::channel;
 use tick::Clock;
 
-use crate::error::AskTimeoutError;
+use crate::error::{AskTimeoutError, CanceledError};
 use crate::inbox::{Sender, Signal, TrySendError};
 use crate::{ActorId, AskError, Message, Reply, TellError};
 
@@ -300,10 +301,12 @@ where
     }
 
     /// Sends `message`, then waits for `answer`.
-    fn ask_message<R>(&self, message: M, answer: oneshot::Receiver<R>) -> impl Future<Output = Result<R, AskError>> {
+    fn ask_message<R>(&self, message: M, answer: channel::OneshotReceiver<R>) -> impl Future<Output = Result<R, AskError>> {
         // Chain the futures instead of awaiting them in an `async fn`, which
         // would keep another copy of the message in its own state.
-        self.tell(message).err_into().and_then(|()| answer.err_into())
+        self.tell(message)
+            .err_into()
+            .and_then(|()| answer.map_err(|error| CanceledError::caused_by(error).into()))
     }
 
     /// Sends a request like [`ask`](Self::ask), and waits at most `timeout`.
@@ -407,7 +410,7 @@ where
     async fn ask_message_timeout<R>(
         &self,
         message: M,
-        answer: oneshot::Receiver<R>,
+        answer: channel::OneshotReceiver<R>,
         clock: &Clock,
         timeout: Duration,
     ) -> Result<R, AskError> {
@@ -429,7 +432,7 @@ where
             Either::Left(((), _)) | Either::Right((None, _)) => return Err(AskTimeoutError::new(timeout).into()),
         }
         match select(answer, deadline).await {
-            Either::Left((answer, _deadline)) => answer.map_err(AskError::from),
+            Either::Left((answer, _deadline)) => answer.map_err(|error| CanceledError::caused_by(error).into()),
             Either::Right((_elapsed, _answer)) => Err(AskTimeoutError::new(timeout).into()),
         }
     }

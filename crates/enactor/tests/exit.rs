@@ -13,7 +13,6 @@ use std::time::Duration;
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorSystem, Context};
-use oneshot::{Receiver, Sender, channel as oneshot_channel};
 use performables::sync::channel;
 use thread_aware::unaware;
 
@@ -30,9 +29,9 @@ enum Command {
     StopThenDrain,
     Panic,
     /// Reports that the handler runs, then waits until the test releases it.
-    Wait(Sender<()>, Receiver<()>),
+    Wait(channel::OneshotSender<()>, channel::OneshotReceiver<()>),
     /// Works like `Wait`, then panics.
-    WaitThenPanic(Sender<()>, Receiver<()>),
+    WaitThenPanic(channel::OneshotSender<()>, channel::OneshotReceiver<()>),
 }
 
 struct ExitActor;
@@ -78,9 +77,9 @@ impl Wake for WakeFlag {
 
 /// Returns a `Wait` command, a receiver that completes when its handler runs,
 /// and a sender that releases the handler.
-fn wait_command() -> (Command, Receiver<()>, Sender<()>) {
-    let (entered, entered_rx) = oneshot_channel();
-    let (release, release_rx) = oneshot_channel();
+fn wait_command() -> (Command, channel::OneshotReceiver<()>, channel::OneshotSender<()>) {
+    let (entered, entered_rx) = channel::oneshot();
+    let (release, release_rx) = channel::oneshot();
     (Command::Wait(entered, release_rx), entered_rx, release)
 }
 
@@ -157,8 +156,8 @@ async fn context_stop_drops_the_messages_after_it(cx: TaskContext) {
 #[arty::test(panic = ignore)]
 async fn end_of_the_actor_wakes_a_send_that_waits_for_space(cx: TaskContext) {
     let spawned = ActorSystem::new(&cx).builder().capacity(NonZeroUsize::MIN).spawn(ExitActor);
-    let (entered_tx, entered) = oneshot_channel();
-    let (release, release_rx) = oneshot_channel();
+    let (entered_tx, entered) = channel::oneshot();
+    let (release, release_rx) = channel::oneshot();
     spawned.actor().tell(Command::WaitThenPanic(entered_tx, release_rx)).await.unwrap();
     entered.await.unwrap();
     // The mailbox holds one message, so this message fills it until the actor ends.

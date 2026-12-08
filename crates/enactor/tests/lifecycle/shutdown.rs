@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorSystem, Context};
+use performables::sync::channel;
 
 use crate::lifecycle::{Ack, LifecycleMessage, completion_timeout};
 
 struct OwnedShutdown {
-    entered: Option<oneshot::Sender<()>>,
-    release: Option<oneshot::Receiver<()>>,
+    entered: Option<channel::OneshotSender<()>>,
+    release: Option<channel::OneshotReceiver<()>>,
 }
 
 impl Actor for OwnedShutdown {
@@ -54,13 +55,13 @@ enum Shutdown {
 async fn completion_waits_for_owned_shutdown_after_stop_drain_and_context_stop(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     for shutdown in [Shutdown::Stop, Shutdown::Drain, Shutdown::SelfStop] {
-        let (entered, observed) = oneshot::channel();
-        let (release, wait) = oneshot::channel();
+        let (entered, observed) = channel::oneshot();
+        let (release, wait) = channel::oneshot();
         let actor = system.builder().spawn(OwnedShutdown {
             entered: Some(entered),
             release: Some(wait),
         });
-        let (ack, done) = oneshot::channel();
+        let (ack, done) = channel::oneshot();
         actor.tell(LifecycleMessage::Ack(Ack { ack })).await.unwrap();
         done.await.unwrap();
 

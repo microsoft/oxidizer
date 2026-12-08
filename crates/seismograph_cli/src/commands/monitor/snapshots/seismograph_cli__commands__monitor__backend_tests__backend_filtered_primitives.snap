@@ -1,6 +1,6 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/backend_tests.rs
-expression: first
+expression: "render(&app, 180, 60)"
 ---
 180x60
 ┌ filtered.seismograph · offline · read-only ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
@@ -26,8 +26,8 @@ expression: first
 │                                                                                                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Hotspots · 1-1 of 1 ──────────────────────────────────────────────────────────┐┌ Stack Trace · application frames · app::work ───────────────────────────────────────────────────┐
-│     Events▼ Location                                                          ││  0  app::work                                                                                   │
-│           1 app::work                                                         ││                                                                                                 │
+│     Events▼ Location                                                          ││Location: not captured                                                                           │
+│           1 app::work                                                         ││  0  app::work                                                                                   │
 │                                                                               ││                                                                                                 │
 │                                                                               ││                                                                                                 │
 │                                                                               ││                                                                                                 │

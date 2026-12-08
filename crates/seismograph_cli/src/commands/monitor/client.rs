@@ -2,23 +2,30 @@
 // Licensed under the MIT License.
 
 #[cfg(test)]
-use std::fs;
-use std::io::{self, Read, Write};
+use std::io;
+#[cfg(test)]
+use std::io::Write as _;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use seismograph_protocol::io::MonitorIo;
-use seismograph_protocol::message::{RecorderActivity, RecordingConfiguration, Request, Response, SnapshotOptions};
+#[cfg(test)]
+use seismograph_protocol::message::{RecorderActivity, Request, Response};
+use seismograph_protocol::message::{RecordingConfiguration, SnapshotOptions};
 use seismograph_protocol::monitor::MonitorDescriptor;
+#[cfg(test)]
 use seismograph_protocol::transport::Connection;
-use seismograph_protocol::{read_control_response, read_response, write_request};
+#[cfg(test)]
+use seismograph_protocol::{read_control_response, write_request};
 
+use super::super::control;
+#[cfg(test)]
+use super::super::control::TimedConnection as ClientConnection;
 use super::Error;
 use super::app::Instance;
 use super::live_activity::RecorderUpdate;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
-const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(super) struct Discovery {
@@ -36,88 +43,28 @@ impl From<Vec<Instance>> for Discovery {
 }
 
 pub(super) fn discover(io: &MonitorIo) -> Result<Discovery, Error> {
-    let directories = seismograph_protocol::discovery::directories(io).map_err(Error::Protocol)?;
-    let mut discovery = Discovery::default();
-    for directory in directories {
-        match directory {
-            Ok(directory) => discover_directory(io, &directory, &mut discovery),
-            Err(error) => discovery.warnings.push(error.to_string()),
-        }
-    }
-    sort_instances(&mut discovery.instances);
-    Ok(discovery)
+    Ok(with_server_versions(io, control::discover(io)?))
 }
 
-#[cfg(test)]
-fn discover_in(io: &MonitorIo, directory: &std::path::Path) -> Result<Discovery, Error> {
-    let owner = io.current_owner().map_err(Error::Io)?;
-    let directory = match seismograph_protocol::discovery::Directory::open(io, directory, &owner) {
-        Ok(directory) => directory,
-        Err(seismograph_protocol::Error::Registry { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            return Ok(Discovery::default());
-        }
-        Err(error) => return Err(Error::Protocol(error)),
+fn with_server_versions(io: &MonitorIo, shared: control::Discovery) -> Discovery {
+    let mut discovery = Discovery {
+        warnings: shared.warnings,
+        ..Discovery::default()
     };
-    let mut discovery = Discovery::default();
-    discover_directory(io, &directory, &mut discovery);
-    sort_instances(&mut discovery.instances);
-    Ok(discovery)
-}
-
-fn discover_directory(io: &MonitorIo, directory: &seismograph_protocol::discovery::Directory, discovery: &mut Discovery) {
-    let descriptors = match directory.descriptors() {
-        Ok(descriptors) => descriptors,
-        Err(error) => {
-            discovery.warnings.push(error.to_string());
-            return;
-        }
-    };
-    for descriptor in descriptors {
-        let descriptor = match descriptor {
-            Ok(descriptor) => descriptor,
-            Err(error) => {
-                discovery.warnings.push(error.to_string());
-                continue;
-            }
-        };
-        let recording = match handshake(io, &descriptor) {
-            Ok(recording) => recording,
-            Err(Error::Io(error)) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => continue,
+    for monitor in shared.monitors {
+        let descriptor = monitor.descriptor;
+        match server_version(io, &descriptor) {
+            Ok(server_version) => discovery.instances.push(Instance {
+                descriptor,
+                recording: monitor.recording,
+                server_version: Some(server_version),
+            }),
             Err(error) => {
                 discovery.warnings.push(format!("{}: {error}", descriptor.endpoint));
-                continue;
             }
-        };
-        let server_version = match server_version(io, &descriptor) {
-            Ok(version) => version,
-            Err(error) => {
-                discovery.warnings.push(format!("{}: {error}", descriptor.endpoint));
-                continue;
-            }
-        };
-        discovery.instances.push(Instance {
-            descriptor,
-            recording,
-            server_version: Some(server_version),
-        });
+        }
     }
-}
-
-fn sort_instances(instances: &mut [Instance]) {
-    instances.sort_by(|left, right| {
-        (
-            &left.descriptor.owner,
-            &left.descriptor.name,
-            &left.descriptor.instance,
-            left.descriptor.process_id,
-        )
-            .cmp(&(
-                &right.descriptor.owner,
-                &right.descriptor.name,
-                &right.descriptor.instance,
-                right.descriptor.process_id,
-            ))
-    });
+    discovery
 }
 
 pub(super) fn set_recording(
@@ -125,50 +72,23 @@ pub(super) fn set_recording(
     descriptor: &MonitorDescriptor,
     configuration: RecordingConfiguration,
 ) -> Result<RecordingConfiguration, Error> {
-    match command(io, descriptor, &Request::SetRecording(configuration))? {
-        Response::Acknowledged => {}
-        _ => return Err(Error::UnexpectedResponse),
-    }
-    handshake(io, descriptor)
+    control::set_recording(io, descriptor, configuration).map_err(Into::into)
 }
 
 pub(super) fn capture_snapshot(io: &MonitorIo, descriptor: &MonitorDescriptor, options: SnapshotOptions) -> Result<Vec<u8>, Error> {
-    match command(io, descriptor, &Request::CaptureSnapshot(options))? {
-        Response::Snapshot(bytes) => Ok(bytes),
-        _ => Err(Error::UnexpectedResponse),
-    }
+    control::capture_snapshot(io, descriptor, options).map_err(Into::into)
 }
 
 pub(super) fn capture_snapshot_and_stop(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<Vec<u8>, Error> {
-    match command(io, descriptor, &Request::CaptureSnapshotAndStop)? {
-        Response::Snapshot(bytes) => Ok(bytes),
-        _ => Err(Error::UnexpectedResponse),
-    }
+    control::capture_snapshot_and_stop(io, descriptor).map_err(Into::into)
 }
 
 pub(super) fn clear_event_buffers(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<(), Error> {
-    match command(io, descriptor, &Request::ClearEventBuffers)? {
-        Response::Acknowledged => Ok(()),
-        _ => Err(Error::UnexpectedResponse),
-    }
+    control::clear_event_buffers(io, descriptor).map_err(Into::into)
 }
 
-// #[gamma::skip(all, reason = "This private recorder-activity request combines protocol I/O, stream closure, and a follow-up handshake; interaction tests cover the complete result")]
 pub(super) fn recorder_activity(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<RecorderUpdate, Error> {
-    let mut stream = connected_stream(io, descriptor)?;
-    write_request(&mut stream, 2, &Request::ReadRecorderActivity).map_err(Error::Protocol)?;
-    let mut activity = read_recorder_activity(&mut stream)?;
-    stream.close().map_err(Error::Io)?;
-    activity.statistics.recording = handshake(io, descriptor)?;
-    Ok(activity)
-}
-
-fn read_recorder_activity(stream: &mut ClientConnection) -> Result<RecorderActivity, Error> {
-    match read_response(stream).map_err(Error::Protocol)? {
-        (2, Response::RecorderActivity(activity)) => Ok(activity),
-        (2, Response::Error(message)) => Err(Error::Remote(message)),
-        _ => Err(Error::UnexpectedResponse),
-    }
+    control::recorder_activity(io, descriptor).map_err(Into::into)
 }
 
 pub(super) fn save_snapshot(io: &MonitorIo, descriptor: &MonitorDescriptor, bytes: &[u8]) -> Result<PathBuf, Error> {
@@ -187,165 +107,18 @@ fn save_snapshot_to(
         .duration_since(UNIX_EPOCH)
         .map_err(|error| Error::Clock(error.to_string()))?
         .as_nanos();
-    let name = sanitize(&descriptor.name);
+    let name = control::sanitize_file_name_component(&descriptor.name);
     let path = directory.join(format!("{name}-{}-{timestamp}.seismograph", descriptor.process_id));
     io.write_snapshot(&path, bytes).map_err(Error::Io)?;
     Ok(path)
 }
 
 pub(super) fn handshake(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<RecordingConfiguration, Error> {
-    let mut stream = connect(io, descriptor)?;
-    write_request(&mut stream, 1, &Request::Hello).map_err(Error::Protocol)?;
-    let response = match read_control_response(&mut stream).map_err(Error::Protocol)? {
-        (1, Response::Hello { instance_id, recording }) if instance_id == descriptor.instance_id => Ok(recording),
-        (_, Response::Error(message)) => Err(Error::Remote(message)),
-        _ => Err(Error::UnexpectedResponse),
-    };
-    let close = stream.close().map_err(Error::Io);
-    match response {
-        Ok(recording) => close.map(|()| recording),
-        Err(error) => Err(error),
-    }
+    control::handshake(io, descriptor).map_err(Into::into)
 }
 
 fn server_version(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<String, Error> {
-    let mut stream = connected_stream(io, descriptor)?;
-    write_request(&mut stream, 2, &Request::ReadServerVersion).map_err(Error::Protocol)?;
-    let response = read_server_version(&mut stream);
-    let close = stream.close().map_err(Error::Io);
-    match response {
-        Ok(version) => close.map(|()| version),
-        Err(error) => Err(error),
-    }
-}
-
-fn read_server_version(stream: &mut ClientConnection) -> Result<String, Error> {
-    match read_control_response(stream).map_err(Error::Protocol)? {
-        (2, Response::ServerVersion(version)) => Ok(version),
-        (2, Response::Error(message)) => Err(Error::Remote(message)),
-        _ => Err(Error::UnexpectedResponse),
-    }
-}
-
-fn connect(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<ClientConnection, Error> {
-    let stream = Connection::connect(io, descriptor, CONNECT_TIMEOUT).map_err(Error::Io)?;
-    ClientConnection::new(io, stream).map_err(Error::Io)
-}
-
-// #[gamma::skip(all, reason = "This private request-response adapter is covered by protocol interaction tests; exhaustive mutation assertions would mirror framing and response dispatch")]
-fn command(io: &MonitorIo, descriptor: &MonitorDescriptor, request: &Request) -> Result<Response, Error> {
-    let mut stream = connected_stream(io, descriptor)?;
-    write_request(&mut stream, 2, request).map_err(Error::Protocol)?;
-    let snapshot = matches!(request, Request::CaptureSnapshot(_) | Request::CaptureSnapshotAndStop);
-    if snapshot {
-        stream.set_read_timeout(None).map_err(Error::Io)?;
-    }
-    let (request_id, response) = if snapshot {
-        read_response(&mut stream)
-    } else {
-        read_control_response(&mut stream)
-    }
-    .map_err(Error::Protocol)?;
-    if request_id != 2 {
-        return Err(Error::UnexpectedResponse);
-    }
-    stream.close().map_err(Error::Io)?;
-    match response {
-        Response::Error(message) => Err(Error::Remote(message)),
-        response => Ok(response),
-    }
-}
-
-fn connected_stream(io: &MonitorIo, descriptor: &MonitorDescriptor) -> Result<ClientConnection, Error> {
-    let mut stream = connect(io, descriptor)?;
-    write_request(&mut stream, 1, &Request::Hello).map_err(Error::Protocol)?;
-    match read_control_response(&mut stream).map_err(Error::Protocol)? {
-        (1, Response::Hello { instance_id, .. }) if instance_id == descriptor.instance_id => {}
-        (_, Response::Error(message)) => return Err(Error::Remote(message)),
-        _ => return Err(Error::UnexpectedResponse),
-    }
-    Ok(stream)
-}
-
-struct ClientConnection {
-    io: MonitorIo,
-    stream: Connection,
-    deadline: Option<Instant>,
-}
-
-impl ClientConnection {
-    fn new(io: &MonitorIo, stream: Connection) -> io::Result<Self> {
-        let mut connection = Self {
-            io: io.clone(),
-            stream,
-            deadline: None,
-        };
-        connection.set_read_timeout(Some(IO_TIMEOUT))?;
-        // #[gamma::skip(option.some_to_none, tag = "equivalent", reason = "Every write replaces this initial transport timeout with the remaining deadline before writing any bytes.")]
-        connection.stream.set_write_timeout(Some(IO_TIMEOUT))?;
-        Ok(connection)
-    }
-
-    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
-        let deadline = timeout
-            .map(|timeout| {
-                self.io
-                    .instant()
-                    .checked_add(timeout)
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "monitor response deadline is too large"))
-            })
-            .transpose()?;
-        self.stream.set_read_timeout(timeout)?;
-        self.deadline = deadline;
-        Ok(())
-    }
-
-    fn remaining(&self) -> io::Result<Option<Duration>> {
-        self.deadline
-            .map(|deadline| {
-                deadline
-                    .checked_duration_since(self.io.instant())
-                    .filter(|remaining| !remaining.is_zero())
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "monitor response timed out"))
-            })
-            .transpose()
-    }
-
-    fn close(&self) -> io::Result<()> {
-        self.stream.close()
-    }
-}
-
-impl Read for ClientConnection {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(self.remaining()?)?;
-        self.stream.read(bytes)
-    }
-}
-
-impl Write for ClientConnection {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(self.remaining()?)?;
-        self.stream.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
-    }
-}
-
-fn sanitize(value: &str) -> String {
-    let value: String = value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    if value.is_empty() { "seismograph".into() } else { value }
+    control::server_version(io, descriptor).map_err(Into::into)
 }
 
 #[cfg(test)]
@@ -354,125 +127,90 @@ mod io_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::thread;
 
+    use seismograph_protocol::discovery::Directory;
+    use seismograph_protocol::io::{IoOperation, MonitorIoControl};
     use seismograph_protocol::message::{EventBufferDisposition, RecorderStatistics, RecordingPolicy};
-    use seismograph_protocol::monitor::InstanceId;
-    use seismograph_protocol::{read_request, write_response};
+    use seismograph_protocol::monitor::{InstanceId, MonitorEndpoint};
+    use seismograph_protocol::transport::Listener;
+    use seismograph_protocol::write_response;
 
     use super::*;
+    use crate::commands::test_support::{accept_bounded, read_request_bounded, serve_script};
 
-    static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
-    type ScriptedServer = (MonitorDescriptor, mpsc::Receiver<Vec<(u64, Request)>>, thread::JoinHandle<()>);
+    type ScriptedServer = (
+        MonitorIo,
+        MonitorDescriptor,
+        mpsc::Receiver<Vec<(u64, Request)>>,
+        thread::JoinHandle<()>,
+    );
 
-    fn connected_pair() -> (ClientConnection, Connection) {
-        let (client, server) = seismograph_protocol::testing::connected_pair();
-        let client = ClientConnection::new(&MonitorIo::new_native(), client).unwrap();
-        assert!(
-            client.remaining().unwrap().is_some(),
-            "native client fixtures require a finite response deadline"
-        );
-        (client, server)
+    fn serve_raw_after_hello(
+        expected: Request,
+        action: impl FnOnce(&MonitorIoControl, Connection) + Send + 'static,
+    ) -> (MonitorIo, MonitorDescriptor, thread::JoinHandle<()>) {
+        let (io, control) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        let descriptor = descriptor_in(&directory, "worker", InstanceId::from_bytes([1; 16]));
+        let listener = Listener::bind(&io, &descriptor).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let reply = hello(RecordingConfiguration::default());
+        let worker = thread::spawn(move || {
+            let mut connection = accept_bounded(&listener);
+            assert_eq!(read_request_bounded(&connection).unwrap(), (1, Request::Hello));
+            write_response(&mut connection, 1, &reply).unwrap();
+            assert_eq!(read_request_bounded(&connection).unwrap(), (2, expected));
+            action(&control, connection);
+        });
+        (io, descriptor, worker)
     }
 
-    fn test_descriptor() -> MonitorDescriptor {
-        MonitorDescriptor {
-            name: "worker west/europe".into(),
-            instance: Some("test".into()),
-            process_id: 42,
-            instance_id: InstanceId::from_bytes([1; 16]),
-
-            owner: seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-
-            endpoint: seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-                &std::env::temp_dir(),
-                &seismograph_protocol::monitor::MonitorOwner::current().unwrap(),
-                42,
-                InstanceId::from_bytes([1; 16]),
-            ),
+    fn wait_for_client_read(control: &MonitorIoControl) {
+        let waits = || {
+            control
+                .operations()
+                .iter()
+                .filter(|operation| **operation == IoOperation::Wait)
+                .count()
+        };
+        let before = waits();
+        control.advance_time(Duration::ZERO);
+        let watchdog = Instant::now() + Duration::from_secs(5);
+        while waits() <= before {
+            assert!(Instant::now() < watchdog, "client did not block on its response read");
+            thread::yield_now();
         }
     }
 
-    fn directory(name: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join(format!(
-            "client-unit-{name}-{}-{}",
-            std::process::id(),
-            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-        ))
+    fn descriptor_in(directory: &Directory, name: &str, instance_id: InstanceId) -> MonitorDescriptor {
+        let owner = directory.owner().clone();
+        MonitorDescriptor {
+            name: name.into(),
+            instance: Some("test".into()),
+            process_id: 42,
+            instance_id,
+            endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, 42, instance_id),
+            owner,
+        }
     }
 
     fn serve(conversations: Vec<Vec<(u64, Response)>>) -> ScriptedServer {
-        serve_on_listener(conversations, false, seismograph_protocol::testing::listener())
+        scripted_server(conversations, false)
     }
 
     fn serve_closing_after_handshake(conversations: Vec<Vec<(u64, Response)>>) -> ScriptedServer {
-        serve_on_listener(conversations, true, seismograph_protocol::testing::listener())
+        scripted_server(conversations, true)
     }
 
-    #[cfg_attr(coverage_nightly, coverage(off))] // Defensive test-server failures are not product behavior.
-    fn serve_on_listener(
-        conversations: Vec<Vec<(u64, Response)>>,
-        close_after_handshake: bool,
-        listener: seismograph_protocol::transport::Listener,
-    ) -> ScriptedServer {
-        listener.set_nonblocking(true).unwrap();
-        let mut descriptor = listener.descriptor().clone();
-        descriptor.name = "worker".into();
-        let instance_id = descriptor.instance_id;
-        let (sender, receiver) = mpsc::channel();
-        let worker = thread::spawn(move || {
-            let mut requests = Vec::new();
-            for conversation in conversations {
-                let closes_on_request = close_after_handshake
-                    && conversation
-                        .last()
-                        .is_some_and(|(_, response)| matches!(response, Response::Hello { .. }));
-                let deadline = Instant::now() + Duration::from_secs(2);
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok(stream) => break Some(stream),
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
-                            thread::sleep(Duration::from_millis(5));
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => break None,
-                        Err(error) => panic!("test server accept failed: {error}"),
-                    }
-                };
-                let Some(mut stream) = stream.take() else {
-                    break;
-                };
-                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-                for (response_id, mut response) in conversation {
-                    let Ok(request) = read_request(&mut stream) else {
-                        break;
-                    };
-                    requests.push(request);
-                    if let Response::Hello {
-                        instance_id: response_instance,
-                        ..
-                    } = &mut response
-                        && *response_instance == InstanceId::from_bytes([1; 16])
-                    {
-                        *response_instance = instance_id;
-                    }
-                    write_response(&mut stream, response_id, &response).unwrap();
-                }
-                if closes_on_request {
-                    let request = read_request(&mut stream).unwrap();
-                    assert_eq!(request.0, 2);
-                    requests.push(request);
-                }
-                if !closes_on_request {
-                    let mut trailing = Vec::new();
-                    stream.read_to_end(&mut trailing).unwrap();
-                    assert!(trailing.is_empty());
-                }
-            }
-            sender.send(requests).unwrap();
-        });
-        (descriptor, receiver, worker)
+    fn scripted_server(conversations: Vec<Vec<(u64, Response)>>, disconnect: bool) -> ScriptedServer {
+        let (io, _) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        let descriptor = descriptor_in(&directory, "worker", InstanceId::from_bytes([1; 16]));
+        let listener = Listener::bind(&io, &descriptor).unwrap();
+        let (requests, worker) = serve_script(listener, conversations, disconnect);
+        (io, descriptor, requests, worker)
     }
 
     #[test]
@@ -481,12 +219,12 @@ mod tests {
             instance_id: InstanceId::from_bytes([1; 16]),
             recording: RecordingConfiguration::default(),
         };
-        let (descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, requests, worker) = serve(vec![
             vec![(1, hello.clone()), (2, Response::Snapshot(vec![42]))],
             vec![(1, hello), (2, Response::Acknowledged)],
         ]);
-        assert_eq!(capture_snapshot_and_stop(&MonitorIo::new_native(), &descriptor).unwrap(), vec![42]);
-        clear_event_buffers(&MonitorIo::new_native(), &descriptor).unwrap();
+        assert_eq!(capture_snapshot_and_stop(&io, &descriptor).unwrap(), vec![42]);
+        clear_event_buffers(&io, &descriptor).unwrap();
         let requests = requests.recv_timeout(Duration::from_secs(3)).unwrap();
         worker.join().unwrap();
         assert_eq!(
@@ -506,9 +244,9 @@ mod tests {
             instance_id: InstanceId::from_bytes([1; 16]),
             recording: RecordingConfiguration::default(),
         };
-        let (descriptor, requests, worker) = serve_closing_after_handshake(vec![vec![(1, hello.clone())], vec![(1, hello)]]);
-        let stop = capture_snapshot_and_stop(&MonitorIo::new_native(), &descriptor).unwrap_err();
-        let clear = clear_event_buffers(&MonitorIo::new_native(), &descriptor).unwrap_err();
+        let (io, descriptor, requests, worker) = serve_closing_after_handshake(vec![vec![(1, hello.clone())], vec![(1, hello)]]);
+        let stop = capture_snapshot_and_stop(&io, &descriptor).unwrap_err();
+        let clear = clear_event_buffers(&io, &descriptor).unwrap_err();
         let requests = requests.recv_timeout(Duration::from_secs(3)).unwrap();
         worker.join().unwrap();
         assert!(matches!(stop, Error::Protocol(_)));
@@ -524,26 +262,23 @@ mod tests {
             instance_id: InstanceId::from_bytes([1; 16]),
             recording: RecordingConfiguration::default(),
         };
-        let (descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, requests, worker) = serve(vec![
             vec![(1, hello.clone()), (2, Response::Acknowledged)],
             vec![(1, hello), (2, Response::Snapshot(Vec::new()))],
         ]);
 
         assert!(matches!(
-            capture_snapshot_and_stop(&MonitorIo::new_native(), &descriptor),
+            capture_snapshot_and_stop(&io, &descriptor),
             Err(Error::UnexpectedResponse)
         ));
-        assert!(matches!(
-            clear_event_buffers(&MonitorIo::new_native(), &descriptor),
-            Err(Error::UnexpectedResponse)
-        ));
+        assert!(matches!(clear_event_buffers(&io, &descriptor), Err(Error::UnexpectedResponse)));
         requests.recv_timeout(Duration::from_secs(3)).unwrap();
         worker.join().unwrap();
     }
 
     #[test]
     fn continue_uses_the_retain_request() {
-        let (descriptor, requests, worker) = serve(vec![vec![
+        let (io, descriptor, requests, worker) = serve(vec![vec![
             (
                 1,
                 Response::Hello {
@@ -553,31 +288,23 @@ mod tests {
             ),
             (2, Response::Snapshot(vec![7])),
         ]]);
-        assert_eq!(
-            capture_snapshot(&MonitorIo::new_native(), &descriptor, SnapshotOptions::default()).unwrap(),
-            vec![7]
-        );
+        assert_eq!(capture_snapshot(&io, &descriptor, SnapshotOptions::default()).unwrap(), vec![7]);
         let requests = requests.recv_timeout(Duration::from_secs(3)).unwrap();
         worker.join().unwrap();
         assert_eq!(requests[1], (2, Request::CaptureSnapshot(SnapshotOptions::default())));
     }
 
-    fn hello(descriptor: &MonitorDescriptor, recording: RecordingConfiguration) -> Response {
+    fn hello(recording: RecordingConfiguration) -> Response {
         Response::Hello {
-            instance_id: descriptor.instance_id,
+            instance_id: InstanceId::from_bytes([1; 16]),
             recording,
         }
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn version_query_rejects_missing_remote_and_unexpected_responses() {
-        let (descriptor, requests, worker) =
-            serve_closing_after_handshake(vec![vec![(1, hello(&test_descriptor(), RecordingConfiguration::default()))]]);
-        assert!(matches!(
-            server_version(&MonitorIo::new_native(), &descriptor),
-            Err(Error::Protocol(_))
-        ));
+        let (io, descriptor, requests, worker) = serve_closing_after_handshake(vec![vec![(1, hello(RecordingConfiguration::default()))]]);
+        assert!(matches!(server_version(&io, &descriptor), Err(Error::Protocol(_))));
         assert_eq!(requests.recv().unwrap()[1], (2, Request::ReadServerVersion));
         worker.join().unwrap();
 
@@ -594,21 +321,14 @@ mod tests {
             ),
             (2, Response::Acknowledged, "monitor returned an unexpected response"),
         ] {
-            let (descriptor, requests, worker) = serve(vec![vec![
-                (1, hello(&test_descriptor(), RecordingConfiguration::default())),
-                (id, response),
-            ]]);
-            assert_eq!(
-                server_version(&MonitorIo::new_native(), &descriptor).unwrap_err().to_string(),
-                expected
-            );
+            let (io, descriptor, requests, worker) = serve(vec![vec![(1, hello(RecordingConfiguration::default())), (id, response)]]);
+            assert_eq!(server_version(&io, &descriptor).unwrap_err().to_string(), expected);
             requests.recv().unwrap();
             worker.join().unwrap();
         }
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn version_query_does_not_hide_partial_frames_malformed_payloads_or_timeouts() {
         for bytes in [b"SGMP".to_vec(), {
             let mut bytes = Vec::new();
@@ -617,25 +337,28 @@ mod tests {
             bytes[20] = 0xff;
             bytes
         }] {
-            let (mut client, server) = connected_pair();
-
-            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut server = server;
-            server.write_all(&bytes).unwrap();
-            drop(server);
-            assert!(matches!(read_server_version(&mut client), Err(Error::Protocol(_))));
+            let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadServerVersion, move |_, mut server| {
+                server.write_all(&bytes).unwrap();
+            });
+            assert!(matches!(server_version(&io, &descriptor), Err(Error::Protocol(_))));
+            worker.join().unwrap();
         }
-        let (mut client, _server) = connected_pair();
-        client.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadServerVersion, move |control, _server| {
+            wait_for_client_read(control);
+            control.advance_time(Duration::from_secs(10));
+            let _ = done_rx.recv_timeout(Duration::from_secs(1));
+        });
 
         assert!(matches!(
-            read_server_version(&mut client),
+            server_version(&io, &descriptor),
             Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
         ));
+        let _ = done_tx.send(());
+        worker.join().unwrap();
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn live_activity_uses_detailed_counts_and_authoritative_configuration() {
         use seismograph_protocol::message::{EventClassCounts, ThreadRecorderStatistics};
         let activity = RecorderActivity {
@@ -664,14 +387,11 @@ mod tests {
         };
         let mut recording = RecordingConfiguration::default();
         recording.runtime_tasks.enabled = true;
-        let (descriptor, requests, worker) = serve(vec![
-            vec![
-                (1, hello(&test_descriptor(), recording)),
-                (2, Response::RecorderActivity(activity.clone())),
-            ],
-            vec![(1, hello(&test_descriptor(), recording))],
+        let (io, descriptor, requests, worker) = serve(vec![
+            vec![(1, hello(recording)), (2, Response::RecorderActivity(activity.clone()))],
+            vec![(1, hello(recording))],
         ]);
-        let actual = recorder_activity(&MonitorIo::new_native(), &descriptor).unwrap();
+        let actual = recorder_activity(&io, &descriptor).unwrap();
         let observed = requests.recv().unwrap();
         worker.join().unwrap();
         let mut expected = activity;
@@ -682,14 +402,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn closed_activity_response_is_an_error_without_a_statistics_fallback() {
         let recording = RecordingConfiguration::default();
-        let (descriptor, requests, worker) = serve_closing_after_handshake(vec![vec![(1, hello(&test_descriptor(), recording))]]);
-        assert!(matches!(
-            recorder_activity(&MonitorIo::new_native(), &descriptor),
-            Err(Error::Protocol(_))
-        ));
+        let (io, descriptor, requests, worker) = serve_closing_after_handshake(vec![vec![(1, hello(recording))]]);
+        assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::Protocol(_))));
         let observed = requests.recv().unwrap();
         worker.join().unwrap();
         assert_eq!(
@@ -709,7 +425,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn live_activity_does_not_hide_truncated_responses_timeouts_or_remote_errors() {
         for bytes in [b"SGMP".to_vec(), {
             let mut bytes = Vec::new();
@@ -717,82 +432,71 @@ mod tests {
             bytes.pop();
             bytes
         }] {
-            let (mut client, server) = connected_pair();
-
-            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut server = server;
-            server.write_all(&bytes).unwrap();
-            drop(server);
-            assert!(matches!(read_recorder_activity(&mut client), Err(Error::Protocol(_))));
+            let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadRecorderActivity, move |_, mut server| {
+                server.write_all(&bytes).unwrap();
+            });
+            assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::Protocol(_))));
+            worker.join().unwrap();
         }
-        let (mut client, _server) = connected_pair();
-        client.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
-        assert!(matches!(read_recorder_activity(&mut client), Err(Error::Protocol(_))));
-        let (mut client, mut server) = connected_pair();
-        write_response(&mut server, 2, &Response::Error("busy".into())).unwrap();
-        assert!(matches!(read_recorder_activity(&mut client), Err(Error::Remote(message)) if message == "busy"));
+        let (done_tx, done_rx) = mpsc::channel();
+        let (io, descriptor, worker) = serve_raw_after_hello(Request::ReadRecorderActivity, move |control, _server| {
+            wait_for_client_read(control);
+            control.advance_time(Duration::from_secs(10));
+            let _ = done_rx.recv_timeout(Duration::from_secs(1));
+        });
+        assert!(matches!(
+            recorder_activity(&io, &descriptor),
+            Err(Error::Protocol(seismograph_protocol::Error::Io(error))) if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
+        ));
+        let _ = done_tx.send(());
+        worker.join().unwrap();
 
-        let (mut client, server) = connected_pair();
+        let (io, descriptor, requests, worker) = serve(vec![vec![
+            (1, hello(RecordingConfiguration::default())),
+            (2, Response::Error("busy".into())),
+        ]]);
+        assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::Remote(message)) if message == "busy"));
+        requests.recv().unwrap();
+        worker.join().unwrap();
 
-        let mut server = server;
-        write_response(&mut server, 3, &Response::Acknowledged).unwrap();
-        assert!(matches!(read_recorder_activity(&mut client), Err(Error::UnexpectedResponse)));
+        let (io, descriptor, requests, worker) = serve(vec![vec![
+            (1, hello(RecordingConfiguration::default())),
+            (3, Response::Acknowledged),
+        ]]);
+        assert!(matches!(recorder_activity(&io, &descriptor), Err(Error::UnexpectedResponse)));
+        requests.recv().unwrap();
+        worker.join().unwrap();
     }
 
-    #[test]
-    fn snapshot_file_names_replace_unsupported_characters_and_use_a_fallback_when_empty() {
-        assert_eq!(
-            [sanitize("worker west/europe"), sanitize("")],
-            ["worker-west-europe", "seismograph"]
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access and native local IPC")]
-    fn discover_finds_a_published_monitor() {
-        let name = format!(
-            "client-discovery-{}-{}",
-            std::process::id(),
-            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-        );
-        let directory = seismograph_protocol::testing::Directory::new();
-        let listener =
-            seismograph_protocol::transport::Listener::bind(&seismograph_protocol::io::MonitorIo::new_native(), &directory.descriptor())
-                .unwrap();
-        let (mut descriptor, requests, worker) = serve_on_listener(
+    fn publish_with_version(
+        io: &MonitorIo,
+        directory: &Directory,
+        descriptor: &MonitorDescriptor,
+        version: &str,
+    ) -> (mpsc::Receiver<Vec<(u64, Request)>>, thread::JoinHandle<()>) {
+        io.publish_descriptor(directory, descriptor).unwrap();
+        let listener = Listener::bind(io, descriptor).unwrap();
+        let reply = crate::commands::test_support::hello(descriptor, RecordingConfiguration::default());
+        serve_script(
+            listener,
             vec![
-                vec![(1, hello(&test_descriptor(), RecordingConfiguration::default()))],
-                vec![
-                    (1, hello(&test_descriptor(), RecordingConfiguration::default())),
-                    (2, Response::ServerVersion("12.34.56-rc.7".into())),
-                ],
+                vec![(1, reply.clone())],
+                vec![(1, reply), (2, Response::ServerVersion(version.into()))],
             ],
             false,
-            listener,
-        );
-        descriptor.name.clone_from(&name);
-        let descriptor_path = directory.path().join(descriptor.file_name());
-        descriptor
-            .write_file(&seismograph_protocol::io::MonitorIo::new_native(), &descriptor_path)
-            .unwrap();
-        let mut unavailable = test_descriptor();
-        unavailable.name = format!("{name}-unavailable");
-        unavailable.process_id = 43;
-        unavailable.instance_id = InstanceId::from_bytes([3; 16]);
-        unavailable.endpoint = seismograph_protocol::monitor::MonitorEndpoint::for_instance(
-            directory.path(),
-            &unavailable.owner,
-            unavailable.process_id,
-            unavailable.instance_id,
-        );
-        unavailable
-            .write_file(
-                &seismograph_protocol::io::MonitorIo::new_native(),
-                directory.path().join(unavailable.file_name()),
-            )
-            .unwrap();
+        )
+    }
 
-        let instances = discover_in(&MonitorIo::new_native(), directory.path()).unwrap();
+    #[test]
+    fn discover_finds_a_published_monitor() {
+        let (io, _) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        let descriptor = descriptor_in(&directory, "worker", InstanceId::from_bytes([1; 16]));
+        let (requests, worker) = publish_with_version(&io, &directory, &descriptor, "12.34.56-rc.7");
+        let unavailable = descriptor_in(&directory, "unavailable", InstanceId::from_bytes([3; 16]));
+        io.publish_descriptor(&directory, &unavailable).unwrap();
+
+        let instances = discover(&io).unwrap();
 
         assert_eq!(
             instances
@@ -800,14 +504,13 @@ mod tests {
                 .iter()
                 .map(|instance| (instance.descriptor.name.as_str(), instance.server_version.as_deref()))
                 .collect::<Vec<_>>(),
-            [(name.as_str(), Some("12.34.56-rc.7"))]
+            [("worker", Some("12.34.56-rc.7"))]
         );
         requests.recv().unwrap();
         worker.join().unwrap();
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn handshake_reads_the_complete_recording_state() {
         let mut recording = RecordingConfiguration::default();
         recording.allocations.enabled = true;
@@ -817,9 +520,9 @@ mod tests {
             sampling_one_in: 8,
         };
         recording.cache = cache;
-        let (descriptor, requests, worker) = serve(vec![vec![(1, hello(&test_descriptor(), recording))]]);
+        let (io, descriptor, requests, worker) = serve(vec![vec![(1, hello(recording))]]);
         // The scripted response needs the listener's instance identity, not its port.
-        let result = handshake(&MonitorIo::new_native(), &descriptor).unwrap();
+        let result = handshake(&io, &descriptor).unwrap();
         let requests = requests.recv().unwrap();
         worker.join().unwrap();
 
@@ -827,7 +530,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn handshake_rejects_remote_wrong_identity_and_unexpected_responses() {
         let cases = [
             Response::Error("denied".into()),
@@ -838,8 +540,8 @@ mod tests {
             Response::Acknowledged,
         ];
         let actual = cases.map(|response| {
-            let (descriptor, requests, worker) = serve(vec![vec![(1, response)]]);
-            let error = handshake(&MonitorIo::new_native(), &descriptor).unwrap_err().to_string();
+            let (io, descriptor, requests, worker) = serve(vec![vec![(1, response)]]);
+            let error = handshake(&io, &descriptor).unwrap_err().to_string();
             requests.recv().unwrap();
             worker.join().unwrap();
             error
@@ -856,7 +558,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn set_recording_sends_all_policies_in_one_request_and_reads_authoritative_state() {
         let mut configuration = RecordingConfiguration::default();
         configuration.allocations.enabled = true;
@@ -867,15 +568,12 @@ mod tests {
         };
         let mut authoritative = configuration;
         authoritative.event_capacity_per_thread = 1_024;
-        let (descriptor, requests, worker) = serve(vec![
-            vec![
-                (1, hello(&test_descriptor(), RecordingConfiguration::default())),
-                (2, Response::Acknowledged),
-            ],
-            vec![(1, hello(&test_descriptor(), authoritative))],
+        let (io, descriptor, requests, worker) = serve(vec![
+            vec![(1, hello(RecordingConfiguration::default())), (2, Response::Acknowledged)],
+            vec![(1, hello(authoritative))],
         ]);
 
-        let actual = set_recording(&MonitorIo::new_native(), &descriptor, configuration).unwrap();
+        let actual = set_recording(&io, &descriptor, configuration).unwrap();
         let requests = requests.recv().unwrap();
         worker.join().unwrap();
         assert_eq!(actual, authoritative);
@@ -891,18 +589,15 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn set_recording_reports_rejection_without_a_readback() {
-        let (descriptor, requests, worker) = serve(vec![vec![
-            (1, hello(&test_descriptor(), RecordingConfiguration::default())),
+        let (io, descriptor, requests, worker) = serve(vec![vec![
+            (1, hello(RecordingConfiguration::default())),
             (2, Response::Error("configuration rejected".into())),
         ]]);
         let mut configuration = RecordingConfiguration::default();
         configuration.cache.enabled = true;
 
-        let error = set_recording(&MonitorIo::new_native(), &descriptor, configuration)
-            .unwrap_err()
-            .to_string();
+        let error = set_recording(&io, &descriptor, configuration).unwrap_err().to_string();
         let observed = requests.recv().unwrap();
         worker.join().unwrap();
 
@@ -913,12 +608,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn handshake_does_not_hide_remote_errors_or_wrong_response_ids() {
         for (response_id, response, expected) in [
             (
                 2,
-                hello(&test_descriptor(), RecordingConfiguration::default()),
+                hello(RecordingConfiguration::default()),
                 "monitor returned an unexpected response",
             ),
             (
@@ -928,8 +622,8 @@ mod tests {
             ),
             (1, Response::Acknowledged, "monitor returned an unexpected response"),
         ] {
-            let (descriptor, requests, worker) = serve(vec![vec![(response_id, response)]]);
-            let error = handshake(&MonitorIo::new_native(), &descriptor).unwrap_err().to_string();
+            let (io, descriptor, requests, worker) = serve(vec![vec![(response_id, response)]]);
+            let error = handshake(&io, &descriptor).unwrap_err().to_string();
             requests.recv().unwrap();
             worker.join().unwrap();
             assert_eq!(error, expected);
@@ -937,17 +631,11 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn unexpected_recording_write_response_is_not_reported_as_success() {
         let configuration = RecordingConfiguration::default();
-        let (descriptor, requests, worker) = serve(vec![vec![
-            (1, hello(&test_descriptor(), configuration)),
-            (2, Response::Snapshot(Vec::new())),
-        ]]);
+        let (io, descriptor, requests, worker) = serve(vec![vec![(1, hello(configuration)), (2, Response::Snapshot(Vec::new()))]]);
 
-        let error = set_recording(&MonitorIo::new_native(), &descriptor, configuration)
-            .unwrap_err()
-            .to_string();
+        let error = set_recording(&io, &descriptor, configuration).unwrap_err().to_string();
         requests.recv().unwrap();
         worker.join().unwrap();
 
@@ -955,17 +643,14 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn successful_write_requires_complete_configuration_readback() {
         let configuration = RecordingConfiguration::default();
-        let (descriptor, requests, worker) = serve(vec![
-            vec![(1, hello(&test_descriptor(), configuration)), (2, Response::Acknowledged)],
+        let (io, descriptor, requests, worker) = serve(vec![
+            vec![(1, hello(configuration)), (2, Response::Acknowledged)],
             vec![(1, Response::Acknowledged)],
         ]);
 
-        let error = set_recording(&MonitorIo::new_native(), &descriptor, configuration)
-            .unwrap_err()
-            .to_string();
+        let error = set_recording(&io, &descriptor, configuration).unwrap_err().to_string();
         requests.recv().unwrap();
         worker.join().unwrap();
 
@@ -973,16 +658,15 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn snapshot_and_activity_commands_return_complete_payloads() {
         let options = SnapshotOptions {
             event_buffers: EventBufferDisposition::Release,
         };
-        let (descriptor, requests, worker) = serve(vec![vec![
-            (1, hello(&test_descriptor(), RecordingConfiguration::default())),
+        let (io, descriptor, requests, worker) = serve(vec![vec![
+            (1, hello(RecordingConfiguration::default())),
             (2, Response::Snapshot(vec![1, 2, 3])),
         ]]);
-        let bytes = capture_snapshot(&MonitorIo::new_native(), &descriptor, options).unwrap();
+        let bytes = capture_snapshot(&io, &descriptor, options).unwrap();
         let snapshot_requests = requests.recv().unwrap();
         worker.join().unwrap();
 
@@ -1003,9 +687,9 @@ mod tests {
             allocated_bytes: 7,
             recording: RecordingConfiguration::default(),
         };
-        let (descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, requests, worker) = serve(vec![
             vec![
-                (1, hello(&test_descriptor(), RecordingConfiguration::default())),
+                (1, hello(RecordingConfiguration::default())),
                 (
                     2,
                     Response::RecorderActivity(RecorderActivity {
@@ -1014,9 +698,9 @@ mod tests {
                     }),
                 ),
             ],
-            vec![(1, hello(&test_descriptor(), recording))],
+            vec![(1, hello(recording))],
         ]);
-        let actual_statistics = recorder_activity(&MonitorIo::new_native(), &descriptor).unwrap().statistics;
+        let actual_statistics = recorder_activity(&io, &descriptor).unwrap().statistics;
         let statistics = RecorderStatistics { recording, ..statistics };
         let statistics_requests = requests.recv().unwrap();
         worker.join().unwrap();
@@ -1038,7 +722,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn statistics_use_live_policy_instead_of_retained_session_policy() {
         let mut retained_recording = RecordingConfiguration::default();
         retained_recording.runtime_tasks.enabled = true;
@@ -1050,9 +733,9 @@ mod tests {
             ..RecorderStatistics::default()
         };
         let current = RecordingConfiguration::default();
-        let (descriptor, requests, worker) = serve(vec![
+        let (io, descriptor, requests, worker) = serve(vec![
             vec![
-                (1, hello(&test_descriptor(), current)),
+                (1, hello(current)),
                 (
                     2,
                     Response::RecorderActivity(RecorderActivity {
@@ -1061,10 +744,10 @@ mod tests {
                     }),
                 ),
             ],
-            vec![(1, hello(&test_descriptor(), current))],
+            vec![(1, hello(current))],
         ]);
 
-        let actual = recorder_activity(&MonitorIo::new_native(), &descriptor).unwrap().statistics;
+        let actual = recorder_activity(&io, &descriptor).unwrap().statistics;
         requests.recv().unwrap();
         worker.join().unwrap();
 
@@ -1078,7 +761,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires native local IPC")]
     fn command_rejects_wrong_ids_remote_errors_and_unexpected_payloads() {
         let cases = [
             (3, Response::Acknowledged, "monitor returned an unexpected response"),
@@ -1086,11 +768,9 @@ mod tests {
         ];
         let expected = cases.each_ref().map(|(_, _, expected)| (*expected).to_owned());
         let actual = cases.map(|(response_id, response, _)| {
-            let (descriptor, requests, worker) = serve(vec![vec![
-                (1, hello(&test_descriptor(), RecordingConfiguration::default())),
-                (response_id, response),
-            ]]);
-            let error = command(&MonitorIo::new_native(), &descriptor, &Request::ReadRecorderStatistics)
+            let (io, descriptor, requests, worker) =
+                serve(vec![vec![(1, hello(RecordingConfiguration::default())), (response_id, response)]]);
+            let error = control::command(&io, &descriptor, &Request::ReadRecorderStatistics)
                 .unwrap_err()
                 .to_string();
             requests.recv().unwrap();
@@ -1108,8 +788,8 @@ mod tests {
             Response::Error("hello failed".into()),
         ];
         let actual = handshakes.map(|response| {
-            let (descriptor, requests, worker) = serve(vec![vec![(1, response)]]);
-            let error = command(&MonitorIo::new_native(), &descriptor, &Request::ReadRecorderStatistics)
+            let (io, descriptor, requests, worker) = serve(vec![vec![(1, response)]]);
+            let error = control::command(&io, &descriptor, &Request::ReadRecorderStatistics)
                 .unwrap_err()
                 .to_string();
             requests.recv().unwrap();
@@ -1126,57 +806,25 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access and native local IPC")]
     fn discover_filters_files_and_sorts_reachable_monitors() {
-        let directory = seismograph_protocol::testing::Directory::new();
-        fs::write(directory.path().join("ignored.txt"), b"not a descriptor").unwrap();
-        let malformed = directory.descriptor();
-        let malformed_path = directory.path().join(malformed.file_name());
-        malformed
-            .write_file(&seismograph_protocol::io::MonitorIo::new_native(), &malformed_path)
-            .unwrap();
-        fs::write(&malformed_path, b"invalid descriptor").unwrap();
-
-        let second_listener =
-            seismograph_protocol::transport::Listener::bind(&seismograph_protocol::io::MonitorIo::new_native(), &directory.descriptor())
-                .unwrap();
-        let (mut second, second_requests, second_worker) = serve_on_listener(
-            vec![
-                vec![(1, hello(&test_descriptor(), RecordingConfiguration::default()))],
-                vec![
-                    (1, hello(&test_descriptor(), RecordingConfiguration::default())),
-                    (2, Response::ServerVersion("current".into())),
-                ],
-            ],
-            false,
-            second_listener,
+        let (io, files) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        files.put_file(
+            &directory.path().join("ignored.txt"),
+            directory.owner().clone(),
+            b"not a descriptor".to_vec(),
         );
-        second.name = "zeta".into();
-        let second_path = directory.path().join(second.file_name());
-        second
-            .write_file(&seismograph_protocol::io::MonitorIo::new_native(), &second_path)
-            .unwrap();
-        let first_listener =
-            seismograph_protocol::transport::Listener::bind(&seismograph_protocol::io::MonitorIo::new_native(), &directory.descriptor())
-                .unwrap();
-        let (mut first, first_requests, first_worker) = serve_on_listener(
-            vec![
-                vec![(1, hello(&test_descriptor(), RecordingConfiguration::default()))],
-                vec![
-                    (1, hello(&test_descriptor(), RecordingConfiguration::default())),
-                    (2, Response::ServerVersion("current".into())),
-                ],
-            ],
-            false,
-            first_listener,
+        files.put_file(
+            &directory.path().join("bad.monitor"),
+            directory.owner().clone(),
+            b"invalid descriptor".to_vec(),
         );
-        first.name = "alpha".into();
-        let first_path = directory.path().join(first.file_name());
-        first
-            .write_file(&seismograph_protocol::io::MonitorIo::new_native(), &first_path)
-            .unwrap();
+        let second = descriptor_in(&directory, "zeta", InstanceId::from_bytes([1; 16]));
+        let (second_requests, second_worker) = publish_with_version(&io, &directory, &second, "current");
+        let first = descriptor_in(&directory, "alpha", InstanceId::from_bytes([2; 16]));
+        let (first_requests, first_worker) = publish_with_version(&io, &directory, &first, "current");
 
-        let instances = discover_in(&MonitorIo::new_native(), directory.path()).unwrap();
+        let instances = discover(&io).unwrap();
         first_requests.recv().unwrap();
         second_requests.recv().unwrap();
         first_worker.join().unwrap();
@@ -1202,26 +850,16 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "requires filesystem access")]
-    fn discover_handles_missing_directories_and_snapshot_saves_exact_bytes() {
-        let missing = directory("missing");
-        assert!(discover_in(&MonitorIo::new_native(), &missing).unwrap().instances.is_empty());
-        let directory = seismograph_protocol::testing::Directory::new();
-        let regular_file = directory.path().join("not-a-directory");
-        fs::write(&regular_file, []).unwrap();
-        assert!(matches!(
-            discover_in(&MonitorIo::new_native(), &regular_file),
-            Err(Error::Protocol(seismograph_protocol::Error::Registry { .. }))
-        ));
-        let descriptor = test_descriptor();
+    fn snapshot_saves_exact_bytes_to_selected_directory() {
+        let (io, files) = MonitorIo::new_mocked();
+        let directory = Directory::current(&io).unwrap();
+        let descriptor = descriptor_in(&directory, "worker west/europe", InstanceId::from_bytes([1; 16]));
 
-        let io = MonitorIo::new_native();
         let path = save_snapshot_to(&io, directory.path(), &descriptor, &[1, 2, 3], io.system_time()).unwrap();
-        let contents = fs::read(&path).unwrap();
+        let contents = files.file_bytes(&path).unwrap();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let current_directory_path = save_snapshot(&MonitorIo::new_native(), &descriptor, &[4, 5, 6]).unwrap();
-        let current_directory_contents = fs::read(&current_directory_path).unwrap();
-        fs::remove_file(current_directory_path).unwrap();
+        let current_directory_path = save_snapshot(&io, &descriptor, &[4, 5, 6]).unwrap();
+        let current_directory_contents = files.file_bytes(&current_directory_path).unwrap();
 
         assert_eq!(
             (

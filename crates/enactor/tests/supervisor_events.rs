@@ -62,7 +62,7 @@ enum Job {
 #[derive(Default)]
 struct Child {
     /// Gets a value when `on_start` runs.
-    started: Option<oneshot::Sender<()>>,
+    started: Option<channel::OneshotSender<()>>,
     /// Gets each value that the child records.
     handled: Option<channel::Sender<u32>>,
     /// Makes `on_start` panic.
@@ -95,7 +95,7 @@ impl Actor for Child {
 /// A message to [`GatedReporter`].
 enum Gated {
     /// Reports that the supervisor handles it, then waits until the test opens the gate.
-    Hold(oneshot::Sender<()>, oneshot::Receiver<()>),
+    Hold(channel::OneshotSender<()>, channel::OneshotReceiver<()>),
     Report(Report),
 }
 
@@ -242,13 +242,13 @@ async fn started_waits_for_space_in_the_supervisor_mailbox(cx: TaskContext) {
         .capacity(NonZeroUsize::MIN)
         .spawn(GatedReporter { reports: reports_tx });
     // The supervisor reads nothing more until the test opens the gate.
-    let (held_tx, held) = oneshot::channel();
-    let (open_tx, open) = oneshot::channel::<()>();
+    let (held_tx, held) = channel::oneshot();
+    let (open_tx, open) = channel::oneshot::<()>();
     supervisor.try_tell(Gated::Hold(held_tx, open)).unwrap();
     held.await.unwrap();
     // This note fills the supervisor mailbox.
     supervisor.try_tell(Gated::Report(Report::Note)).unwrap();
-    let (started_tx, started) = oneshot::channel();
+    let (started_tx, started) = channel::oneshot();
     let (handled_tx, handled) = channel::unbounded();
     let child = system
         .builder()

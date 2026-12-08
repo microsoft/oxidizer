@@ -54,7 +54,7 @@ impl Actor for Worker {
 
 /// A supervisor message that sends a value when it is dropped.
 struct Tracked {
-    dropped: Option<oneshot::Sender<()>>,
+    dropped: Option<channel::OneshotSender<()>>,
 }
 
 impl Drop for Tracked {
@@ -183,7 +183,7 @@ async fn closed_supervisor_drops_the_notice(cx: TaskContext) {
     supervisor.actor().stop().await.unwrap();
     assert_eq!(supervisor.exit().await, ActorExit::Stopped);
     let worker = system.builder().spawn(Worker);
-    let (dropped, notice_dropped) = oneshot::channel();
+    let (dropped, notice_dropped) = channel::oneshot();
     system.monitor(&worker, supervisor.actor(), move |_exit| Tracked { dropped: Some(dropped) });
 
     worker.actor().stop().await.unwrap();

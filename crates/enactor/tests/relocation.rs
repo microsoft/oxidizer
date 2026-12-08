@@ -31,10 +31,10 @@ impl ThreadAware for Probe {
 type Seen = (Relocations, ThreadId);
 
 /// The data of [`make_probed`]: a probe, and a channel that gets what `make` saw.
-type ProbeData = (Probe, Unaware<oneshot::Sender<Seen>>);
+type ProbeData = (Probe, Unaware<channel::OneshotSender<Seen>>);
 
-fn probe_data() -> (ProbeData, oneshot::Receiver<Seen>) {
-    let (seen_tx, seen) = oneshot::channel();
+fn probe_data() -> (ProbeData, channel::OneshotReceiver<Seen>) {
+    let (seen_tx, seen) = channel::oneshot();
     ((Probe::default(), unaware(seen_tx)), seen)
 }
 
@@ -74,7 +74,11 @@ impl Actor for Parent {
 
 /// The data of [`make_with_worker_state`]: state that belongs to a worker,
 /// and a channel that gets what `make` saw.
-type WorkerStateData = (TaskContext, ActorSystem, Unaware<oneshot::Sender<(Thread, ActorRef<ThreadOf>)>>);
+type WorkerStateData = (
+    TaskContext,
+    ActorSystem,
+    Unaware<channel::OneshotSender<(Thread, ActorRef<ThreadOf>)>>,
+);
 
 /// Sends the worker of the task context, and a child that the system
 /// spawns, to the test. Then creates the actor.
@@ -152,7 +156,7 @@ async fn context_system_of_an_actor_on_another_worker_spawns_children_there(cx: 
 async fn task_context_and_system_in_the_data_arrive_bound_to_the_worker_of_the_actor(cx: TaskContext) {
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
     let system = ActorSystem::new(&cx);
-    let (seen_tx, seen) = oneshot::channel();
+    let (seen_tx, seen) = channel::oneshot();
 
     let _actor = system
         .builder()

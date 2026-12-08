@@ -159,7 +159,7 @@ enum Turn {
     /// From a timer. The handler of the first one starts the second timer.
     Timer(u32),
     /// From the mailbox. The handler waits until the test sends on the channel.
-    Hold(u32, oneshot::Receiver<()>),
+    Hold(u32, channel::OneshotReceiver<()>),
     Sync(Reply<()>),
 }
 
@@ -209,7 +209,7 @@ async fn timer_started_before_a_mailbox_message_starts_at_that_receive(cx: TaskC
     // The actor ran `on_start` and waits for a message, so the delay of the first timer has started.
     actor.ask(Turn::Sync).await.unwrap();
     control.advance(Duration::from_secs(1));
-    let (release_tx, release) = oneshot::channel::<()>();
+    let (release_tx, release) = channel::oneshot::<()>();
     actor.tell(Turn::Hold(100, release)).await.unwrap();
     let first = within_turns(events.recv_async()).await.unwrap();
     let second = within_turns(events.recv_async()).await.unwrap();
@@ -372,7 +372,7 @@ async fn drain_ends_the_timers(cx: TaskContext, control: ClockControl) {
 
 /// Starts an interval in `on_start` whose message factory holds a sender.
 struct IntervalOwner {
-    factory_alive: Option<oneshot::Sender<()>>,
+    factory_alive: Option<channel::OneshotSender<()>>,
 }
 
 impl Actor for IntervalOwner {
@@ -392,7 +392,7 @@ impl Actor for IntervalOwner {
 #[arty::test]
 async fn ended_actor_drops_its_timers(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let (factory_alive, factory_dropped) = oneshot::channel::<()>();
+    let (factory_alive, factory_dropped) = channel::oneshot::<()>();
     let actor = system.builder().spawn(IntervalOwner {
         factory_alive: Some(factory_alive),
     });

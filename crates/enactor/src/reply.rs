@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use oneshot::{Receiver, SendError, Sender, channel as reply_channel};
+use performables::sync::channel;
 
 /// Sends one answer back to the caller of an ask.
 ///
@@ -35,7 +35,7 @@ use oneshot::{Receiver, SendError, Sender, channel as reply_channel};
 ///     }
 /// }
 /// ```
-pub struct Reply<T>(Sender<T>);
+pub struct Reply<T>(channel::OneshotSender<T>);
 
 /// Prints no value, so the answer type needs no `Debug` impl.
 impl<T> fmt::Debug for Reply<T> {
@@ -54,22 +54,23 @@ impl<T> Reply<T> {
     /// # Examples
     ///
     /// ```
-    /// # use enactor::{ActorRef, AskError, Reply};
+    /// # use enactor::{ActorRef, Reply};
     /// enum Message {
     ///     Snapshot(Reply<Vec<u8>>),
     /// }
     ///
     /// // Send the request now, and read the answer after other work.
-    /// async fn snapshot(store: &ActorRef<Message>) -> Result<Vec<u8>, AskError> {
+    /// async fn snapshot(
+    ///     store: &ActorRef<Message>,
+    /// ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
     ///     let (reply, answer) = Reply::channel();
     ///     store.tell(Message::Snapshot(reply)).await?;
     ///     // ... other work ...
     ///     Ok(answer.await?)
     /// }
     /// ```
-    #[must_use]
-    pub fn channel() -> (Self, Receiver<T>) {
-        let (tx, rx) = reply_channel();
+    pub fn channel() -> (Self, channel::OneshotReceiver<T>) {
+        let (tx, rx) = channel::oneshot();
         (Self(tx), rx)
     }
 
@@ -77,10 +78,10 @@ impl<T> Reply<T> {
     ///
     /// # Errors
     ///
-    /// Returns the value inside [`oneshot::SendError`] if the caller no longer
+    /// Returns the value inside [`performables::Error`] if the caller no longer
     /// waits, for example because its ask timed out. Most handlers ignore this
     /// error.
-    pub fn send(self, value: T) -> Result<(), SendError<T>> {
+    pub fn send(self, value: T) -> Result<(), performables::Error<T>> {
         self.0.send(value)
     }
 }

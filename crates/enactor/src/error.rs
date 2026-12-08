@@ -50,7 +50,6 @@ impl<T> From<ChannelSendError<T>> for TellError {
 
 /// The actor dropped the reply channel before sending a response.
 #[ohno::error]
-#[from(oneshot::RecvError)]
 #[display("actor dropped the reply channel before sending a response")]
 pub(crate) struct CanceledError;
 
@@ -137,12 +136,5 @@ impl AskError {
     #[must_use]
     pub fn is_timeout(&self) -> bool {
         self.kind == AskErrorKind::Timeout
-    }
-}
-
-impl From<oneshot::RecvError> for AskError {
-    #[track_caller]
-    fn from(error: oneshot::RecvError) -> Self {
-        Self::from(CanceledError::from(error))
     }
 }

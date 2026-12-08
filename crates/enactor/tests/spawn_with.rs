@@ -84,7 +84,7 @@ async fn spawn_with_runs_an_actor_that_is_not_send(cx: TaskContext) {
 #[arty::test(workers = 2)]
 async fn make_runs_on_the_worker_that_the_builder_sets(cx: TaskContext) {
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let (seen_tx, seen) = oneshot::channel();
+    let (seen_tx, seen) = channel::oneshot();
 
     let spawned = ActorSystem::new(&cx)
         .builder()

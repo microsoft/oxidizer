@@ -14,11 +14,11 @@ use seismograph_model::filter::{Filter, Match, RuntimeStackMode, StackProvenance
 use seismograph_model::operations::Operation;
 use seismograph_model::runtime::TaskKey;
 use seismograph_model::task_history::HistoryId;
-use seismograph_model::{EventCollection, EventId, EventRef, ObjectIdentity};
+use seismograph_model::{CallSite, EventCollection, EventId, EventRef, ObjectIdentity};
 
 use super::app::{RuntimeDetailMode, RuntimeViewState, TaskEventsViewState};
 use super::data::CapturedSnapshot;
-use super::formatting::{format_runtime_duration, identity_note, operation_label};
+use super::formatting::{format_location, format_location_tail, format_runtime_duration, identity_note, operation_label};
 use super::grid::{self, Column, Page, Presentation};
 use super::mouse::{ListTarget, MouseRows};
 use super::runtime::RuntimeTaskSummary;
@@ -39,6 +39,7 @@ struct OccurrenceRow {
     operation: Operation,
     object: u64,
     elapsed_ns: Option<u64>,
+    call_site: CallSite,
 }
 
 fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentity, start: u64) -> Vec<OccurrenceRow> {
@@ -58,15 +59,21 @@ fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentit
                 }
                 // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "Every occurrence event identity is copied from this immutable capture's event collection.")]
                 let event = capture.events().get(occurrence.event_id())?;
-                Some((event.timestamp().ticks(), event.sequence(), occurrence, group.operation()))
+                Some((
+                    event.timestamp().ticks(),
+                    event.sequence(),
+                    event.call_site().clone(),
+                    occurrence,
+                    group.operation(),
+                ))
             })
         })
         .collect::<Vec<_>>();
-    occurrences.sort_unstable_by_key(|(time, sequence, occurrence, _)| (*time, *sequence, occurrence.event_id()));
+    occurrences.sort_unstable_by_key(|(time, sequence, _, occurrence, _)| (*time, *sequence, occurrence.event_id()));
     let mut previous = start;
     occurrences
         .into_iter()
-        .map(|(time, _, occurrence, operation)| {
+        .map(|(time, _, call_site, occurrence, operation)| {
             let elapsed_ns = time
                 .checked_sub(previous)
                 .filter(|_| capture.clock() == EventClock::ProcessMonotonic);
@@ -80,6 +87,7 @@ fn poll_rows(model: &seismograph_model::Model, task: &TaskKey, poll: PollIdentit
                     ObjectIdentity::Address(id) => id.get(),
                 },
                 elapsed_ns,
+                call_site,
             }
         })
         .collect()
@@ -183,8 +191,18 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
             format: |row: &OccurrenceRow| format!("0x{:x}", row.object),
             target: ListTarget::TaskOperations,
         },
+        Column {
+            heading: "Location",
+            // #[gamma::skip(literal.int_decrement, literal.int_increment, literal.int_to_one, literal.int_to_zero, tag = "non-contractual", reason = "Minimum column width floor when the poll-operations panel is narrower than the preceding fixed columns; Ratatui clamps column constraints to the panel inner width.")]
+            width: area.width.saturating_sub(62).max(12),
+            alignment: Alignment::Left,
+            // #[gamma::skip(literal.bool_flip, tag = "equivalent", reason = "Every poll-operation column is deliberately nonsortable and sort is fixed at column 0, so column 3 never displays a sort indicator.")]
+            sortable: false,
+            format: |row: &OccurrenceRow| format_location(row.call_site.location()),
+            target: ListTarget::TaskOperations,
+        },
     ];
-    grid::draw(
+    grid::draw_formatted(
         frame,
         mouse,
         area,
@@ -209,6 +227,13 @@ fn draw_operations(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect
                     Style::default()
                 }
             },
+        },
+        |row, index, width| {
+            if index == 3 {
+                format_location_tail(&format_location(row.call_site.location()), usize::from(width))
+            } else {
+                (columns[index].format)(row)
+            }
         },
     );
 }
@@ -257,6 +282,7 @@ fn presented_event(snapshot: &CapturedSnapshot, selected: &OccurrenceRow) -> Opt
     Some(TaskEvent {
         kind: event.kind(),
         detail: detail(&event),
+        location: event.call_site().location().map(ToString::to_string),
         relative_stack_known: application.len() != complete.len(),
         identity_note: identity_note(history.family()),
         application_frames: format_frames(snapshot.model().capture(), application),
@@ -704,7 +730,7 @@ mod tests {
         render(&mut terminal, &app, &task);
         insta::assert_snapshot!("poll_panels_operations_focused", buffer_text(&terminal));
         assert_eq!(terminal.backend().buffer()[(0, 1)].style().fg, Some(Color::Cyan));
-        assert_eq!(snapshot.ui.task_history.lock().unwrap().stack_scroll_limit, 2);
+        assert_eq!(snapshot.ui.task_history.lock().unwrap().stack_scroll_limit, 3);
 
         let press = |app: &mut App, key, modifiers| handle_key(key, modifiers, &mut app.runtime_view.events, &snapshot);
         assert!(press(&mut app, KeyCode::Down, KeyModifiers::SHIFT));
@@ -982,5 +1008,82 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         insta::assert_snapshot!("poll_event_payload_details", details);
+    }
+
+    #[test]
+    fn poll_operations_render_recorded_location_and_placeholder() {
+        let runtime_event = |sequence, ticks, kind| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(1),
+            )
+            .timestamp(EventTimestamp::from_ticks(ticks))
+        };
+        let mut decoded = DecodedSnapshot::new();
+        decoded.events = Events::new()
+            .clock(EventClock::ProcessMonotonic)
+            .recording(Policies::new().general_events(Policy::enabled()).runtime_tasks(Policy::enabled()))
+            .events(vec![
+                runtime_event(1, 100, EventKind::TaskPollStarted),
+                Event::new(ThreadId::new(1), EventSequence::new(2), EventKind::MutexAccess, ObjectId::new(0x11))
+                    .timestamp(EventTimestamp::from_ticks(110))
+                    .location(seismograph::Location::new("src/worker.rs", 88, 13)),
+                Event::new(
+                    ThreadId::new(1),
+                    EventSequence::new(3),
+                    EventKind::MutexRelease,
+                    ObjectId::new(0x11),
+                )
+                .timestamp(EventTimestamp::from_ticks(120)),
+                runtime_event(4, 130, EventKind::TaskPollFinished),
+            ]);
+        let snapshot = super::super::snapshot::prepare(decoded).unwrap();
+        let task = task_summary(&[(
+            100,
+            130,
+            PollIdentity {
+                thread_id: 1,
+                finish_sequence: 4,
+            },
+        )]);
+        let mut view = RuntimeViewState::new();
+        view.detail_mode = RuntimeDetailMode::Events;
+        view.selected_poll = Some((1, 1, 0));
+        let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        let mouse = MouseRows::default();
+        draw_task(&mut terminal, &mouse, &snapshot, &task, view);
+        insta::assert_snapshot!("poll_operations_recorded_location", buffer_text(&terminal));
+
+        view.events.event_selected = 1;
+        draw_task(&mut terminal, &mouse, &snapshot, &task, view);
+        insta::assert_snapshot!("poll_operations_unlocated_selected", buffer_text(&terminal));
+
+        let long_path = "crates/my_service/src/handlers/checkout/lock_guard.rs";
+        let mut long_decoded = DecodedSnapshot::new();
+        long_decoded.events = Events::new()
+            .clock(EventClock::ProcessMonotonic)
+            .recording(Policies::new().general_events(Policy::enabled()).runtime_tasks(Policy::enabled()))
+            .events(vec![
+                runtime_event(1, 100, EventKind::TaskPollStarted),
+                Event::new(ThreadId::new(1), EventSequence::new(2), EventKind::MutexAccess, ObjectId::new(0x11))
+                    .timestamp(EventTimestamp::from_ticks(110))
+                    .location(seismograph::Location::new(long_path, 77, 5)),
+                runtime_event(3, 130, EventKind::TaskPollFinished),
+            ]);
+        let long_snapshot = super::super::snapshot::prepare(long_decoded).unwrap();
+        let long_task = task_summary(&[(
+            100,
+            130,
+            PollIdentity {
+                thread_id: 1,
+                finish_sequence: 3,
+            },
+        )]);
+        view.events.event_selected = 0;
+        let mut narrow = Terminal::new(TestBackend::new(82, 12)).unwrap();
+        draw_task(&mut narrow, &mouse, &long_snapshot, &long_task, view);
+        insta::assert_snapshot!("poll_operations_long_location", buffer_text(&narrow));
     }
 }

@@ -9,7 +9,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Bar, BarChart, BarGroup, Paragraph, Wrap};
 
 use super::super::app::GroupHistogram;
-use super::super::formatting::{format_count, format_histogram_durations, format_runtime_duration};
+use super::super::formatting::{format_count, format_histogram_durations, format_location, format_runtime_duration};
 use super::super::runtime::{AsynchronousTaskGroupSummary, BlockingTaskGroupSummary};
 use super::super::runtime_timeline::{median_nanos, populated_histogram};
 use super::super::table_ui;
@@ -32,10 +32,7 @@ pub(in crate::commands::monitor) fn draw_async_statistics(
     };
     let lines = vec![
         statistics_heading("Location"),
-        Line::from(format!(
-            "  {}",
-            task_type_location(group.location.as_deref(), group.type_descriptor_id)
-        )),
+        Line::from(format!("  {}", format_location(group.location.as_deref()))),
         statistics_heading("Outcomes"),
         Line::from(format!("Succeeded: {}", format_count(group.outcomes.completed))),
         Line::from(format!("Canceled: {}", format_count(group.outcomes.canceled))),
@@ -68,10 +65,7 @@ pub(in crate::commands::monitor) fn draw_blocking_statistics(
     };
     let mut lines = vec![
         statistics_heading("Location"),
-        Line::from(format!(
-            "  {}",
-            task_type_location(group.location.as_deref(), group.type_descriptor_id)
-        )),
+        Line::from(format!("  {}", format_location(group.location.as_deref()))),
         statistics_heading("Outcomes"),
         Line::from(format!("Succeeded: {}", format_count(group.outcomes.completed))),
         Line::from(format!("Canceled: {}", format_count(group.outcomes.canceled))),
@@ -84,13 +78,6 @@ pub(in crate::commands::monitor) fn draw_blocking_statistics(
     lines.extend(sample_details("Queue time", &group.queue_samples));
     let chart = draw_summary(frame, area, lines, " Task Type Details ".into(), focused, scroll);
     draw_histogram(frame, chart, label, samples);
-}
-
-fn task_type_location(location: Option<&str>, descriptor: Option<u64>) -> String {
-    location.map_or_else(
-        || descriptor.map_or_else(|| "not retained".into(), |descriptor| format!("descriptor #{descriptor}")),
-        str::to_owned,
-    )
 }
 
 pub(super) fn statistics_heading(label: impl Into<String>) -> Line<'static> {
@@ -278,7 +265,6 @@ mod tests {
     fn async_group_details_render_completed_samples_and_location_fallbacks() {
         let mut group = AsynchronousTaskGroupSummary {
             location: Some("src/tasks.rs:42:5".into()),
-            type_descriptor_id: Some(8),
             outcomes: super::super::super::runtime::TaskOutcomeSummary {
                 tasks: 10,
                 completed: 7,
@@ -299,7 +285,6 @@ mod tests {
         insta::assert_snapshot!("async_group_completed_samples", buffer_text(&terminal));
 
         group.location = None;
-        group.type_descriptor_id = None;
         terminal
             .draw(|frame| draw_async_statistics(frame, frame.area(), Some(&group), true, 0))
             .unwrap();

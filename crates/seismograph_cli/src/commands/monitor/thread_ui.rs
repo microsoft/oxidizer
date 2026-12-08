@@ -6,14 +6,12 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Color, Style};
 use seismograph::recorder::thread::ThreadId;
 use seismograph_model::operations::{Family, Operation};
 use seismograph_model::threads::{self, Participant, Thread};
-use seismograph_model::{ObjectIdentity, StackId};
+use seismograph_model::{CallSite, ObjectIdentity};
 
 use super::app::{ThreadFocus, ThreadListSort, ThreadObjectSort, ThreadOperationSort, ThreadParticipantSort, ThreadViewState};
 use super::data::CapturedSnapshot;
@@ -41,8 +39,8 @@ struct DetailKey {
 }
 
 struct InteractionStacks {
-    own: Option<(u64, StackDetail)>,
-    related: Option<(u64, StackDetail)>,
+    own: Option<(u64, CallSite, StackDetail)>,
+    related: Option<(u64, CallSite, StackDetail)>,
 }
 
 struct ThreadRow {
@@ -720,13 +718,13 @@ fn draw_empty_dependents(frame: &mut ratatui::Frame<'_>, areas: &[Rect; 5], leve
     }
 }
 
-fn top_stack(groups: &[seismograph_model::threads::StackGroup]) -> Option<(u64, Option<StackId>)> {
+fn top_call_site(groups: &[seismograph_model::threads::StackGroup]) -> Option<(u64, CallSite)> {
     let maximum = groups.iter().map(seismograph_model::threads::StackGroup::events).max()?;
     groups
         .iter()
         .filter(|group| group.events() == maximum)
-        .min_by_key(|group| group.stack_id())
-        .map(|group| (group.events(), group.stack_id()))
+        .min_by_key(|group| group.call_site())
+        .map(|group| (group.events(), group.call_site().clone()))
 }
 
 fn draw_selected_stacks(
@@ -741,17 +739,20 @@ fn draw_selected_stacks(
     // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Reloading the same selected object's immutable stack details changes only cache work, not rendered content.")]
     if queries.detail.as_ref().is_none_or(|(cached, _)| cached != &key) {
         let allocation = matches!(key.object, ObjectIdentity::Allocation(_));
-        let load = |group: Option<(u64, Option<StackId>)>| {
+        let load = |group: Option<(u64, CallSite)>| {
             group
-                .map(|(events, stack)| primitive_ui::selected_frames(snapshot, stack.as_ref(), allocation).map(|detail| (events, detail)))
+                .map(|(events, call_site)| {
+                    primitive_ui::selected_frames(snapshot, call_site.stack_id().as_ref(), allocation)
+                        .map(|detail| (events, call_site, detail))
+                })
                 .transpose()
         };
         queries.detail = Some((
             key,
             InteractionStacks {
-                own: load(top_stack(object.own_stacks()))?,
+                own: load(top_call_site(object.own_stacks()))?,
                 // #[gamma::skip(try.propagate_to_unwrap, tag = "unreachable", reason = "After the selected-thread stack loaded from this snapshot's filter index, loading the related stack from the same immutable index cannot newly fail.")]
-                related: load(top_stack(object.related_stacks()))?,
+                related: load(top_call_site(object.related_stacks()))?,
             },
         ));
     }
@@ -765,41 +766,24 @@ fn draw_selected_stacks(
 }
 
 fn draw_stacks(frame: &mut ratatui::Frame<'_>, area: Rect, stacks: &InteractionStacks, object: u64, view: ThreadViewState) {
-    let mut lines = Vec::new();
-    for (label, stack) in [
-        ("Selected thread operation", &stacks.own),
-        ("Related thread operation", &stacks.related),
-    ] {
-        if !lines.is_empty() {
-            lines.push(Line::from(""));
-        }
-        let count = stack.as_ref().map_or(0, |(count, _)| *count);
-        lines.push(Line::from(Span::styled(
-            format!("{label} · {} event(s)", format_count(count)),
-            Style::default().add_modifier(Modifier::BOLD),
-        )));
-        let frames = stack.as_ref().map_or(&[][..], |(_, detail)| detail.frames(view.stack_filter));
-        if frames.is_empty() {
-            lines.push(Line::from("  Backtraces were not captured."));
-        } else {
-            lines.extend(
-                frames
-                    .iter()
-                    .enumerate()
-                    .map(|(index, frame)| Line::from(format!("  {index:>3}  {frame}"))),
-            );
-        }
-    }
-    let visible = usize::from(area.height.saturating_sub(2));
-    let scroll = view.stack_scroll.min(lines.len().saturating_sub(visible));
-    frame.render_widget(
-        Paragraph::new(lines.into_iter().skip(scroll).take(visible).collect::<Vec<_>>()).block(
-            Block::default()
-                .title(format!(" Stack Trace · object 0x{object:016x} "))
-                .borders(Borders::ALL),
-        ),
-        area,
-    );
+    // #[gamma::skip(literal.int_decrement, literal.int_increment, tag = "equivalent", reason = "The repeated Fill weight applies equally to both panes, so every uniform weight produces the same 50/50 split.")]
+    let [own_area, related_area] = Layout::vertical([Constraint::Fill(1); 2]).areas(area);
+    let draw_pane = |frame: &mut ratatui::Frame<'_>, pane: Rect, label: &str, stack: &Option<(u64, CallSite, StackDetail)>| {
+        let count = stack.as_ref().map_or(0, |(count, _, _)| *count);
+        let location = stack.as_ref().and_then(|(_, call_site, _)| call_site.location());
+        let frames = stack.as_ref().map_or(&[][..], |(_, _, detail)| detail.frames(view.stack_filter));
+        primitive_ui::draw_stack_trace(
+            frame,
+            pane,
+            format!(" {label} · {} event(s) · 0x{object:x} ", format_count(count)),
+            location,
+            frames,
+            "Backtraces were not captured.",
+            view.stack_scroll,
+        );
+    };
+    draw_pane(frame, own_area, "Selected thread", &stacks.own);
+    draw_pane(frame, related_area, "Related thread", &stacks.related);
 }
 
 #[cfg(test)]
@@ -1437,15 +1421,15 @@ mod tests {
             .iter()
             .find(|object| object.identity() == &ObjectIdentity::Address(ObjectId::new(7)))
             .unwrap();
-        assert_eq!(top_stack(&[]), None);
-        let (events, stack_id) = top_stack(object.own_stacks()).unwrap();
+        assert_eq!(top_call_site(&[]), None);
+        let (events, call_site) = top_call_site(object.own_stacks()).unwrap();
         assert_eq!(events, 2);
-        let stack_id = stack_id.unwrap();
+        let stack_id = call_site.stack_id().unwrap();
         assert_eq!(snapshot.model().capture().stack(&stack_id).unwrap(), [Address::new(0x2000)]);
 
         let detail = primitive_ui::selected_frames(&snapshot, Some(&stack_id), false).unwrap();
         let stacks = InteractionStacks {
-            own: Some((events, detail)),
+            own: Some((events, call_site, detail)),
             related: None,
         };
         let mut terminal = Terminal::new(TestBackend::new(80, 6)).unwrap();
@@ -1462,5 +1446,23 @@ mod tests {
     fn thread_unavailable_message_fills_all_panels() {
         let areas = [0, 4, 8, 12, 16].map(|y| Rect::new(0, y, 80, 4));
         insta::assert_snapshot!("thread_unavailable", render(areas, None, Some("capture failed"), view()));
+    }
+
+    #[test]
+    fn thread_stacks_display_recorded_location_from_call_site() {
+        let detail = primitive_ui::selected_frames(&empty_snapshot(), None, false).unwrap();
+        let stacks = InteractionStacks {
+            own: Some((
+                3,
+                CallSite::from_location(seismograph::Location::new("src/shared.rs", 14, 5)),
+                detail,
+            )),
+            related: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 60, 10), &stacks, 7, view()))
+            .unwrap();
+        insta::assert_snapshot!("thread_stacks_recorded_location", buffer_text(&terminal));
     }
 }

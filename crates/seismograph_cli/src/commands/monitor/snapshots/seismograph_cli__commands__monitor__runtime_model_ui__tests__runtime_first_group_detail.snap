@@ -19,8 +19,8 @@ Runtime: runtime #1 (#1) [1/2] · [/] select | Async workers | Blocking w┌ Asy
 └──────────────────────────────────────────────────────────────────────┘└ n3 0ns/1ns/2ns ──────┘└ n3 1ns/1ns/1ns ──────┘
 ┌ Async Task Types · #1 · 1-2 of 2 · 3 spawned ────────────────────────────────────────────────────────────────────────┐
 │Location                                     Future B   Total▼     Live      Polls     Max poll                       │
-│#17                                                32        2        2          2          1ns                       │
-│#19                                                16        1        1          1          2ns                       │
+│src/task_17.rs:17:1                                32        2        2          2          1ns                       │
+│src/task_19.rs:19:1                                16        1        1          1          2ns                       │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -29,7 +29,7 @@ Runtime: runtime #1 (#1) [1/2] · [/] select | Async workers | Blocking w┌ Asy
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Tasks · 1-2 of 2 ──────────────────────────────────────────────┐┌ Task Type Details ─────────────────────────────────┐
 │Task▲    State           Ops        Polls     Max poll          ││Location                                            │
-│#1       Waiting           0            1          1ns          ││  descriptor #17                                    │
+│#1       Waiting           0            1          1ns          ││  src/task_17.rs:17:1                               │
 │#4       Waiting           0            1          0ns          ││Outcomes                                            │
 │                                                                │└ line 1/6 ──────────────────────────────────────────┘
 │                                                                │┌ Poll duration ──────────┐┌ Poll delay ─────────────┐
