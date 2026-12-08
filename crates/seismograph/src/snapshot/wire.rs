@@ -731,22 +731,24 @@ mod tests {
             into_snapshot(wire).unwrap_err();
         }
 
-        let mut wire = from_snapshot(&snapshot).unwrap();
-        wire.threads = vec![
-            WireThread {
-                id: 1,
-                total_events: u64::MAX,
-                lost_events: u64::MAX,
-                name: Cow::Borrowed("first"),
-            },
-            WireThread {
-                id: 2,
-                total_events: 1,
-                lost_events: 1,
-                name: Cow::Borrowed("second"),
-            },
-        ];
-        into_snapshot(wire).unwrap_err();
+        for (total_events, lost_events) in [(u64::MAX, 0), (0, u64::MAX)] {
+            let mut wire = from_snapshot(&snapshot).unwrap();
+            wire.threads = vec![
+                WireThread {
+                    id: 1,
+                    total_events,
+                    lost_events,
+                    name: Cow::Borrowed("first"),
+                },
+                WireThread {
+                    id: 2,
+                    total_events: u64::from(total_events != 0),
+                    lost_events: u64::from(lost_events != 0),
+                    name: Cow::Borrowed("second"),
+                },
+            ];
+            into_snapshot(wire).unwrap_err();
+        }
     }
 
     #[test]
