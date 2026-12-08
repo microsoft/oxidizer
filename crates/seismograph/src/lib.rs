@@ -109,6 +109,7 @@ enum ErrorKind {
     },
     DuplicateSource(snapshot::SourceId),
     InvalidFormat,
+    SnapshotEncodingFailed,
     WriteFile {
         path: PathBuf,
         source: std::io::Error,
@@ -133,6 +134,12 @@ impl Error {
     pub(crate) const fn invalid_format() -> Self {
         Self {
             kind: ErrorKind::InvalidFormat,
+        }
+    }
+
+    pub(crate) const fn snapshot_encoding_failed() -> Self {
+        Self {
+            kind: ErrorKind::SnapshotEncodingFailed,
         }
     }
 
@@ -182,6 +189,7 @@ impl fmt::Display for Error {
                 write!(f, "seismograph source {} was registered more than once", source.get())
             }
             ErrorKind::InvalidFormat => f.write_str("the seismograph snapshot is malformed or unsupported"),
+            ErrorKind::SnapshotEncodingFailed => f.write_str("the seismograph snapshot could not be encoded"),
             ErrorKind::WriteFile { path, source } => {
                 write!(f, "failed to write seismograph snapshot to {}: {source}", path.display())
             }
@@ -253,6 +261,11 @@ mod tests {
             (
                 Error::duplicate_source(source_id),
                 "seismograph source 7 was registered more than once".to_owned(),
+                false,
+            ),
+            (
+                Error::snapshot_encoding_failed(),
+                "the seismograph snapshot could not be encoded".to_owned(),
                 false,
             ),
             (

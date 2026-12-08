@@ -11,7 +11,7 @@ use crate::runtime::error::Error;
 use crate::runtime::handle::Runtime;
 use crate::runtime::monitoring::Monitoring;
 use crate::runtime::shutdown::Shutdown;
-use crate::runtime::threads::{BlockingSetup, SharedPool, WorkerServices};
+use crate::runtime::thread::{BlockingSetup, SharedPool, WorkerServices};
 
 pub(crate) fn build(config: RuntimeConfig, clock: &InactiveClock) -> Result<Runtime, Error> {
     config.name.validate()?;
@@ -78,20 +78,20 @@ mod tests {
 
     use super::*;
     use crate::runtime::policy::MonitorPolicy;
-    use crate::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
+    use crate::runtime::thread::{self, BlockingTask, Pool, Registry, RemoteRequest, RemoteTask};
 
     /// Records whether the runtime started it.
     struct Started(Arc<AtomicBool>);
 
     impl Pool for Started {
-        fn start(&self, _: &ThreadRegistry) -> Result<(), ThreadError> {
+        fn start(&self, _: &Registry) -> Result<(), thread::Error> {
             self.0.store(true, Ordering::SeqCst);
             Ok(())
         }
 
         fn submit_remote(&self, _task: RemoteTask) {}
 
-        fn request_remote(&self, _request: &WorkRequest<'_>) -> Option<RemoteTask> {
+        fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
             None
         }
 

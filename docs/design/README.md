@@ -48,17 +48,11 @@ The timeout covers each `cargo run` invocation, including any package-specific
 rebuild or Cargo lock wait. It is not a runtime-only limit.
 The PR workflow also uses the unmodified Anvil template.
 
-The scheduled runtime-analysis group retains two linked repository overrides.
-It sets `cfg(anvil_miri_exhaustive)` for all four Miri profiles.
-This preserves exhaustive scheduled probes while PR Miri uses reduced inputs.
-Anvil 0.29.6 cannot express this setting through repository configuration.
-The wrapper in `.anvil/groups.just` delegates to the generated group helper.
-The dispatch in `.anvil/github/actions/run-group/action.yml` calls this public
-wrapper for scheduled runtime analysis instead of bypassing it.
-Other scheduled groups keep the generated private dispatch.
-The `http_headers_simd` build script declares this flag for lint checks.
-The declaration remains active when CI overrides `RUSTFLAGS`.
-Remove both overrides when Anvil supports this setting.
+The scheduled runtime-analysis group and hosted dispatch use unmodified Anvil
+templates. PR and scheduled Miri use the same bounded test inputs and
+test-level exclusions. Scheduled validation still runs all four Miri profiles
+across the whole workspace. Native tests and `cargo careful` retain exhaustive
+input combinations. There is no separate exhaustive Miri flag or wrapper.
 
 Anvil does not install `cargo-semver-checks`.
 The repository release planner still requires this tool to classify API changes.
@@ -215,9 +209,9 @@ Review hangs against the actual Gamma finding before adding a suppression.
 
 Under Miri, `http_headers` samples repetitive generated inputs and byte
 substitutions while retaining fixed regressions and numeric and vector
-boundaries. Large WebSocket admission-limit cases retain the actual byte,
-line, and item limits and both ownership paths, without repeating every
-source representation and decoding mode. Native test runs keep the full
+boundaries. Large WebSocket admission-limit cases run natively and under
+`cargo careful` with the actual byte, line, and item limits and both ownership
+paths. Compact parser cases remain under Miri. Native test runs keep the full
 input corpora and source/mode combinations.
 
 Credential zeroization checks use smaller heap-backed buffers under Miri,
@@ -225,11 +219,11 @@ preserving base64 padding shapes, allocation growth, reuse, and full wipe
 assertions. Differential checks compare complete errors without repeatedly
 formatting them.
 
-The SIMD crate also reduces repeated byte-class combinations under Miri:
-public scanner checks retain every byte in every lane at 33 bytes, and
-byte-class boundaries at every other tested length. Direct architecture
-checks keep their full byte/lane matrices. Range grammar enumeration keeps
-short inputs and two-specification forms; fixed longer regressions remain.
+The SIMD crate also reduces repeated byte-class combinations under Miri.
+Compact library tests retain byte classes, vector boundaries, scanner states,
+and backend paths. Repeated byte/lane mutation sweeps run natively and under
+`cargo careful`, not Miri. Range grammar enumeration keeps short inputs and
+two-specification forms. Fixed longer regressions remain.
 Allocation-counter concurrency tests keep all four threads with fewer
 updates per thread. Native runs retain the exhaustive input corpora.
 

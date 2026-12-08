@@ -345,6 +345,10 @@ fn bounded_opaque_single_value_does_not_treat_delimiters_as_list_items() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "real 64-KiB source limits are runtime stress covered natively and by cargo careful; compact source validation remains interpreted"
+)]
 fn raw_borrowed_sources_obey_aggregate_byte_and_line_boundaries() {
     let first = vec![b'a'; 32_768];
     let mut second = vec![b'b'; 32_768];
@@ -405,6 +409,10 @@ fn admission_limits_do_not_reclassify_invalid_field_bytes() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "real 1,024-item list limits are runtime stress covered natively and by cargo careful; compact source validation remains interpreted"
+)]
 fn delimited_iteration_distinguishes_item_admission_from_quote_errors() {
     for (tail, kind, index) in [
         ("tail", DecodeErrorKind::SourceLimitExceeded, None),

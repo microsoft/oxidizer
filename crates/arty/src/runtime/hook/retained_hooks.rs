@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 
-use super::{ErasedHookFn, HookRegistration, TaskObservers, TaskSpawn, WorkerRun};
-use crate::runtime::threads::ThreadError;
+use super::{ErasedHookFn, Error, HookRegistration, TaskObservers, TaskSpawn, WorkerRun};
 
 pub(crate) struct ClearedHooks {
     _task_spawn: Arc<Vec<Arc<ErasedHookFn<TaskSpawn>>>>,
@@ -74,7 +73,7 @@ impl RetainedHooks {
     }
 
     /// Runs the `TaskSpawn` hooks until one of them returns an error.
-    pub(crate) fn execute_task_spawn(&self, create_event: impl FnOnce() -> TaskSpawn) -> Result<Option<TaskObservers>, ThreadError> {
+    pub(crate) fn execute_task_spawn(&self, create_event: impl FnOnce() -> TaskSpawn) -> Result<Option<TaskObservers>, Error> {
         let hooks = self.task_spawn.load();
         if hooks.is_empty() {
             return Ok(None);

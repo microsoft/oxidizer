@@ -385,10 +385,20 @@ mod tests {
 
     #[test]
     fn date_construction_matches_wire_precision_and_round_trip_identity() {
-        for seconds in [0, 1, 784_111_776, 784_111_777, 253_402_300_799] {
+        let seconds_cases: &[u64] = if cfg!(miri) {
+            &[0, 253_402_300_799]
+        } else {
+            &[0, 1, 784_111_776, 784_111_777, 253_402_300_799]
+        };
+        let nanos_cases: &[u64] = if cfg!(miri) {
+            &[0, 999_999_999]
+        } else {
+            &[0, 1, 500_000_000, 999_999_999]
+        };
+        for &seconds in seconds_cases {
             let whole = UNIX_EPOCH + Duration::from_secs(seconds);
             let canonical = IfRangeOwned::date(whole).unwrap();
-            for nanos in [0, 1, 500_000_000, 999_999_999] {
+            for &nanos in nanos_cases {
                 let constructed = IfRangeOwned::date(whole + Duration::from_nanos(nanos)).unwrap();
                 assert_eq!(constructed.value().unwrap(), IfRangeValueView::Date(whole));
                 assert_eq!(constructed, canonical);

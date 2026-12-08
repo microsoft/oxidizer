@@ -14,7 +14,7 @@ use crate::runtime::config::RuntimeName;
 use crate::runtime::dispatch::{DispatcherClient, DispatcherCore, WorkerEndpoint};
 use crate::runtime::monitoring::LateWorkers;
 use crate::runtime::shutdown::Shutdown;
-use crate::runtime::threads::{BlockingTask, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
+use crate::runtime::thread::{self, BlockingTask, Registry, RemoteRequest, RemoteTask};
 use crate::runtime::worker::asynchronous::{CommandSender, command_channel};
 use crate::runtime::worker::blocking::{Pool, Worker};
 
@@ -55,8 +55,8 @@ impl JobQueue {
 /// A thread pool that starts no thread, keeps placed tasks in a [`JobQueue`], and runs blocking functions inline.
 pub(crate) struct QueuePool(pub(crate) std::sync::Arc<JobQueue>);
 
-impl crate::runtime::threads::Pool for QueuePool {
-    fn start(&self, _registry: &ThreadRegistry) -> Result<(), ThreadError> {
+impl thread::Pool for QueuePool {
+    fn start(&self, _registry: &Registry) -> Result<(), thread::Error> {
         Ok(())
     }
 
@@ -64,7 +64,7 @@ impl crate::runtime::threads::Pool for QueuePool {
         self.0.submit_remote(task);
     }
 
-    fn request_remote(&self, _request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, _request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.0.next()
     }
 

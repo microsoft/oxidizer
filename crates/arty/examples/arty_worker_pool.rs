@@ -6,19 +6,18 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::task::Waker;
-use std::thread;
 
 use arty::runtime::Runtime;
-use arty::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
+use arty::runtime::thread::{self, BlockingTask, Pool, Registry, RemoteRequest, RemoteTask};
 
 /// Runs all placed tasks on one async worker, and each blocking function on a new thread.
 #[derive(Default)]
 struct OneWorker(Mutex<(VecDeque<RemoteTask>, Option<Waker>)>);
 
 impl Pool for OneWorker {
-    fn start(&self, registry: &ThreadRegistry) -> Result<(), ThreadError> {
+    fn start(&self, registry: &Registry) -> Result<(), thread::Error> {
         let registry = registry.clone();
-        thread::spawn(move || {
+        std::thread::spawn(move || {
             // A runtime that stops before the thread attaches rejects the thread.
             if let Ok(worker) = registry.attach_worker() {
                 worker.run();
@@ -35,14 +34,14 @@ impl Pool for OneWorker {
         }
     }
 
-    fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         let (tasks, waker) = &mut *self.0.lock().expect("no thread panics while it holds the lock");
         *waker = Some(request.waker().clone());
         tasks.pop_front()
     }
 
     fn execute_blocking(&self, task: BlockingTask) {
-        thread::spawn(move || task.run());
+        std::thread::spawn(move || task.run());
     }
 }
 

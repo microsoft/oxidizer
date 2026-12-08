@@ -15,7 +15,7 @@ use std::task::{Context, Poll};
 
 use arty::runtime::hook::TaskPanic;
 use arty::runtime::policy::MonitorPolicy;
-use arty::runtime::threads::{BlockingTask, Pool as _};
+use arty::runtime::thread::{BlockingTask, Pool as _};
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::{JoinError, JoinHandle};
 use seismograph::recorder::event::{Event, EventKind};

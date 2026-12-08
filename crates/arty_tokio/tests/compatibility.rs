@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::task::Poll;
 use std::time::Duration;
 
-use arty::runtime::threads::ThreadRegistry;
+use arty::runtime::thread::Registry;
 use arty::runtime::{Runtime, ThreadPool};
 use arty::task::Context;
 use arty_tokio::TokioCompatExt as _;
@@ -237,7 +237,7 @@ fn a_thread_that_attaches_again_uses_the_tokio_runtime_of_its_new_arty_runtime()
 
 /// Runs a worker of `registry` on this thread. Its task returns the current Tokio
 /// runtime, and then stops the Arty runtime, so that `run` returns.
-fn run_until_its_task_stops_the_runtime(registry: &ThreadRegistry) -> tokio::runtime::Id {
+fn run_until_its_task_stops_the_runtime(registry: &Registry) -> tokio::runtime::Id {
     let worker = registry.attach_worker().unwrap();
     let (id_tx, id) = mpsc::channel();
     drop(worker.context().scheduler().spawn(move |cx| async move {

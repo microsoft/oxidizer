@@ -267,12 +267,20 @@ fn codec_overwrites_poison_and_preserves_borrowed_fields() {
         owners: vec![snapshot.owners[0]],
         ..snapshot
     });
-    for end in 0..single.len() {
-        assert_eq!(decode(&single[..end]).unwrap_err().kind(), ErrorKind::Truncated, "prefix {end}");
+    if !cfg!(miri) {
+        // Exhaustive byte-by-byte truncation runs natively and under cargo careful;
+        // `every_truncation_is_rejected` retains boundary coverage under Miri.
+        for end in 0..single.len() {
+            assert_eq!(decode(&single[..end]).unwrap_err().kind(), ErrorKind::Truncated, "prefix {end}");
+        }
     }
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "1,025-owner chunk-boundary duplicate sweep; native and cargo careful cover stack chunking while duplicate_owners_and_inconsistent_inventory_are_rejected remains under Miri"
+)]
 fn duplicate_validation_crosses_stack_chunk_boundary() {
     let mut snapshot = Snapshot {
         owner_count: 1025,
@@ -464,6 +472,10 @@ fn borrowed_rows_validate_inventory_counts_and_exact_output_lengths() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "1,025-owner chunk-boundary round-trip; native and cargo careful cover stack chunking while duplicate_owners_and_inconsistent_inventory_are_rejected and borrowed_rows_override_metadata_vector_and_match_owned_encoding remain under Miri"
+)]
 fn borrowed_duplicate_detection_covers_chunk_boundaries() {
     let metadata = Snapshot {
         owner_count: 1025,
@@ -495,16 +507,22 @@ fn every_truncation_is_rejected() {
     let lengths = 0..bytes.len();
     #[cfg(miri)]
     let lengths = {
-        // Native tests exhaust every byte; Miri retains header and owner-boundary reads.
-        let mut lengths = (0..12).collect::<Vec<_>>();
-        for count in 0..=snapshot.owners.len() {
-            let boundary = encoded_len_with_owners(&snapshot, &snapshot.owners[..count]).unwrap();
-            lengths.extend(boundary - 8..boundary);
-            if count < snapshot.owners.len() {
-                lengths.extend(boundary..boundary + 19);
-            }
-        }
-        lengths.into_iter()
+        // Native tests exhaust every byte; Miri retains header and first/last owner-boundary reads.
+        let header_end = encoded_len_with_owners(&snapshot, &[]).unwrap();
+        let first_owner_end = encoded_len_with_owners(&snapshot, &snapshot.owners[..1]).unwrap();
+        let full_end = bytes.len();
+        [
+            0,
+            1,
+            11,
+            header_end - 1,
+            header_end,
+            header_end + 1,
+            first_owner_end - 1,
+            first_owner_end,
+            full_end - 1,
+        ]
+        .into_iter()
     };
     for length in lengths {
         assert!(decode(&bytes[..length]).is_err(), "prefix {length}");

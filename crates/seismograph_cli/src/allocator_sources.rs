@@ -228,7 +228,7 @@ mod tests {
             assert_eq!(valid.sources, sources);
             sources[1].id = sources[0].id;
 
-            let container = seismograph::snapshot::decode(&fixture::container(&sources)).unwrap_err();
+            let container = fixture::try_container(&sources).unwrap_err();
             let preparation = decode(&sources).unwrap_err();
             assert!(matches!(
                 (&preparation, backend),

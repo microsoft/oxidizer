@@ -273,6 +273,10 @@ fn check_allocation_hint_boundary<const N: usize>() {
 
 #[cfg(all(feature = "stats", feature = "utf16"))]
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "checks stats byte-rounding arithmetic across 40 sizes x 32 families; the same allocation families run under Miri in all_slice_paths_keep_values_lengths_and_ownership and tests/arena.rs"
+)]
 fn allocation_hint_routing_and_word_rounding_boundaries() {
     check_allocation_hint_boundary::<28>();
     check_allocation_hint_boundary::<29>();
@@ -501,8 +505,14 @@ fn allocator_failures_do_not_panic_or_run_initializers() {
 #[test]
 fn all_slice_paths_keep_values_lengths_and_ownership() {
     let tracker = common::SendTrackingAllocator::new();
-    let largest = if cfg!(miri) { 1025 } else { 20_000 };
-    for len in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 257, largest] {
+    let lengths: &[usize] = if cfg!(miri) {
+        // Under Miri, lower max_normal_alloc to 4096 so len=1025 (4100 B) hits
+        // the same oversized-chunk path as len=20_000 (80 KiB) natively.
+        &[0, 1, 2, 7, 16, 1025]
+    } else {
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 257, 20_000]
+    };
+    for &len in lengths {
         let arena = if cfg!(miri) {
             Arena::builder_in(tracker.clone()).max_normal_alloc(4096).build()
         } else {
@@ -585,10 +595,15 @@ fn partial_slice_initialization_drops_only_completed_values() {
 
 #[test]
 fn zeroed_and_uninitialized_storage() {
-    let arena = Arena::new();
+    let arena = if cfg!(miri) {
+        Arena::builder().max_normal_alloc(4096).build()
+    } else {
+        Arena::new()
+    };
     let mut scalar = arena.alloc_uninit::<u64>();
     assert_eq!(*scalar.write(0x1234_5678_9abc_def0), 0x1234_5678_9abc_def0);
-    for len in [0, 1, 7, 9000] {
+    let lengths: &[usize] = if cfg!(miri) { &[0, 1, 7, 513] } else { &[0, 1, 7, 9000] };
+    for &len in lengths {
         let refs = arena.alloc_zeroed_slice::<u64>(len);
         let boxed = arena.alloc_zeroed_slice_box::<u64>(len);
         let arc = arena.alloc_zeroed_slice_arc::<u64>(len);
@@ -877,8 +892,13 @@ fn cache_reset_relocation_and_oversized_accounting() {
 #[test]
 fn dst_metadata_layouts_and_lifetimes() {
     let tracker = common::SendTrackingAllocator::new();
-    for len in [0, 1, 3, 8192] {
-        let arena = Arena::new_in(tracker.clone());
+    let lengths: &[usize] = if cfg!(miri) { &[0, 1, 3, 513] } else { &[0, 1, 3, 8192] };
+    for &len in lengths {
+        let arena = if cfg!(miri) {
+            Arena::builder_in(tracker.clone()).max_normal_alloc(4096).build()
+        } else {
+            Arena::new_in(tracker.clone())
+        };
         let source: Vec<u64> = (0..len).map(|index| u64::try_from(index + 17).unwrap()).collect();
         let layout = Layout::array::<u64>(len).unwrap();
         let initialize = |ptr: *mut [u64]| {

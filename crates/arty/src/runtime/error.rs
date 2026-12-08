@@ -12,15 +12,10 @@ use crate::runtime::shutdown::Shutdown;
 
 /// An error while creating, running, or stopping a runtime.
 ///
-/// It reports invalid runtime configuration, a rejected `block_on` call, an error of a hook
-/// callback, or a failure of a worker or of an I/O driver during startup or normal operation. I/O
-/// driver shutdown failures are not returned. If
-/// [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on) fails because a task
-/// panicked or was cancelled, the source is a [`JoinError`](crate::task::JoinError). Awaiting a
-/// task returns its `JoinError` directly.
-///
-/// Use [`Display`] and [`StdError::source`] for details. Do not identify failures while creating a
-/// runtime by their messages or source types.
+/// Use [`Display`] and [`source`](StdError::source) for failure details. When
+/// [`RuntimeScheduler`](crate::task::RuntimeScheduler) fails in
+/// [`block_on`](crate::task::RuntimeScheduler::block_on) because a task panicked or was cancelled,
+/// the source is a [`JoinError`](crate::task::JoinError).
 #[derive(Debug)]
 pub struct Error {
     source: Box<dyn StdError + Send + Sync>,

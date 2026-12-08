@@ -9,7 +9,7 @@ use arty_executor::discard_task_panic_payload;
 use thread_aware::Thread;
 
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
-use crate::runtime::threads::PoolContext;
+use crate::runtime::thread::PoolContext;
 use crate::task::preparation::BlockingJob as QueuedBody;
 
 thread_local! {
@@ -17,12 +17,10 @@ thread_local! {
     static RUNNING_TASKS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// One function from `spawn_blocking`, with the channel to its `JoinHandle`.
+/// A blocking function submitted through `spawn_blocking`.
 ///
-/// A [`Pool`](crate::runtime::threads::Pool) receives the task, and calls [`run`](Self::run) on the
-/// thread that must run the function. The task is `Send`. Dropping it without running it cancels it.
-/// If the function owns the last [`Runtime`](crate::runtime::Runtime), the drop stops the runtime as
-/// a running function would.
+/// A [`Pool`](crate::runtime::thread::Pool) receives the task and calls [`run`](Self::run) on a
+/// thread. Dropping the task without calling `run` cancels it.
 pub struct BlockingTask {
     /// The function, until `run` or `into_parts` takes it.
     body: Option<QueuedBody>,
@@ -43,39 +41,20 @@ impl BlockingTask {
         }
     }
 
-    /// Returns the async worker that submitted this task.
+    /// Returns the async worker associated with the submitting scheduler, if any.
     ///
-    /// A task from [`Scheduler::spawn_blocking`](crate::task::Scheduler::spawn_blocking) names the
-    /// worker of that scheduler, also when another thread calls the scheduler. A task from
-    /// [`RuntimeScheduler::spawn_blocking`](crate::task::RuntimeScheduler::spawn_blocking) has no
-    /// worker. A pool can use the worker to select a queue, for example one queue for each worker or
-    /// for each [NUMA node](Thread::numa_node).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use std::collections::HashMap;
-    /// # use arty::core::Thread;
-    /// # use arty::runtime::threads::BlockingTask;
-    /// fn enqueue(queues: &mut HashMap<Option<Thread>, Vec<BlockingTask>>, task: BlockingTask) {
-    ///     queues.entry(task.worker().cloned()).or_default().push(task);
-    /// }
-    /// ```
+    /// Returns `Some` when submitted through [`Scheduler`](crate::task::Scheduler), and `None` when
+    /// submitted through [`RuntimeScheduler`](crate::task::RuntimeScheduler).
     #[must_use]
     #[inline]
     pub fn worker(&self) -> Option<&Thread> {
         self.worker.as_ref()
     }
 
-    /// Runs the function on the calling thread and sends its result to the `JoinHandle`.
+    /// Runs the blocking function on the calling thread.
     ///
-    /// Arty catches a panic of the function, and the `JoinHandle` returns it. After runtime shutdown
-    /// started, `run` drops the function without calling it, and the `JoinHandle` reports shutdown.
-    /// While the function runs, [`RuntimeScheduler::block_on`](crate::task::RuntimeScheduler::block_on)
-    /// rejects calls on this thread.
-    ///
-    /// With monitoring on, Arty records the function, and the thread appears as a blocking worker of
-    /// the runtime from its first function until the thread exits.
+    /// Arty catches panics from the function and sends the outcome to its `JoinHandle`. If runtime
+    /// shutdown started, this method drops the function without running it.
     pub fn run(mut self) {
         if matches!(self.shutdown.state(), ShutdownState::Started) {
             // Dropping the task cancels the function.

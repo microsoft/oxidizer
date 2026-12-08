@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 
 use crate::runtime::monitoring::{LateWorkers, PoolMonitoring};
-use crate::runtime::threads::{BlockingTask, Pool, RemoteTask, ThreadError, ThreadRegistry, WorkRequest};
+use crate::runtime::thread::{BlockingTask, Error, Pool, Registry, RemoteRequest, RemoteTask};
 
 /// The thread pool of a runtime, shared by everything that reaches the pool.
 ///
@@ -66,7 +66,7 @@ impl SharedPool {
     }
 
     /// Starts the pool's async workers. The runtime calls this once, before it returns from `build`.
-    pub(crate) fn start(&self, registry: &ThreadRegistry) -> Result<(), ThreadError> {
+    pub(crate) fn start(&self, registry: &Registry) -> Result<(), Error> {
         // A full reference, so that a long start does not hold a guard of the swap.
         self.pool.load_full().map_or(Ok(()), |pool| pool.0.start(registry))
     }
@@ -88,7 +88,7 @@ impl SharedPool {
     }
 
     /// Asks the pool for the next task of a worker. After the release, the pool has none.
-    pub(crate) fn request_remote(&self, request: &WorkRequest<'_>) -> Option<RemoteTask> {
+    pub(crate) fn request_remote(&self, request: &RemoteRequest<'_>) -> Option<RemoteTask> {
         self.pool.load().as_ref().and_then(|pool| pool.0.request_remote(request))
     }
 
