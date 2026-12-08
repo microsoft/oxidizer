@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Data Privacy Macros Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/data_privacy_macros/logo.png" alt="Data Privacy Macros Logo" width="96">
 
 # Data Privacy Macros
 

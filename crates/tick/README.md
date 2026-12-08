@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Tick Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/tick/logo.png" alt="Tick Logo" width="96">
 
 # Tick
 
@@ -272,7 +272,7 @@ show more uses of these types.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/tick">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbDiMAK2cRq_MbyZcVrgKf53gbMuzJwvcqqq0b_xW_a7pSGOBhZIKCbHRocmVhZF9hd2FyZWYwLjEyLjOCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbDiMAK2cRq_MbyZcVrgKf53gbMuzJwvcqqq0b_xW_a7pSGOBhZIKCbHRocmVhZF9hd2FyZWYwLjEyLjOCZHRpY2tmMC4xMC4w
  [__link0]: https://docs.rs/tick/0.10.0/tick/runtime/index.html
  [__link1]: https://docs.rs/tick/0.10.0/tick/?search=ClockControl
  [__link10]: https://docs.rs/tick/0.10.0/tick/?search=Error

@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Rest Over Grpc Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/rest_over_grpc/logo.png" alt="Rest Over Grpc Logo" width="96">
 
 # Rest Over Grpc
 
@@ -233,7 +233,7 @@ as an Axum fallback service.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/rest_over_grpc">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb0gNZS9ZRZXUbzHkst6844QsbNSx6Zzh4_wobdFDeeMI0szthZIOCZ2xheWVyZWRmMC4zLjEwgm5yZXN0X292ZXJfZ3JwY2UwLjMuMoNtdG93ZXItc2VydmljZWUwLjMuM210b3dlcl9zZXJ2aWNl
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQb0gNZS9ZRZXUbzHkst6844QsbNSx6Zzh4_wobdFDeeMI0szthZIOCZ2xheWVyZWRmMC4zLjEwgm5yZXN0X292ZXJfZ3JwY2UwLjMuMoNtdG93ZXItc2VydmljZWUwLjMuM210b3dlcl9zZXJ2aWNl
  [__link0]: https://docs.rs/rest_over_grpc/0.3.2/rest_over_grpc/?search=handling::Status
  [__link1]: https://docs.rs/rest_over_grpc/0.3.2/rest_over_grpc/?search=serving::RestService::new
  [__link10]: https://docs.rs/rest_over_grpc/0.3.2/rest_over_grpc/?search=transcoding::Transcode::try_transcode

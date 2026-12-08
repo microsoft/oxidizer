@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Compressors Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/compressors/logo.png" alt="Compressors Logo" width="96">
 
 # Compressors
 
@@ -195,7 +195,7 @@ See [`documentation`][__link19] for the longer form guides.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/compressors">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbVgAQTz8Pow4bTv1BigtOEpYbDQDBiSEoMUsb1ZiCH73NLEphZIKCaGJ5dGVzYnVmZjAuMTUuMIJrY29tcHJlc3NvcnNlMC42LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbVgAQTz8Pow4bTv1BigtOEpYbDQDBiSEoMUsb1ZiCH73NLEphZIKCaGJ5dGVzYnVmZjAuMTUuMIJrY29tcHJlc3NvcnNlMC42LjA
  [__link0]: https://crates.io/crates/bytesbuf/0.15.0
  [__link1]: https://docs.rs/compressors/0.6.0/compressors/?search=Result
  [__link10]: https://docs.rs/compressors/0.6.0/compressors/?search=format

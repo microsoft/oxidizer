@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Arty Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/arty/logo.png" alt="Arty Logo" width="96">
 
 # Arty
 
@@ -75,7 +75,7 @@ await child tasks before you return. Use [`Scheduler`][__link8] to
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbz5_SynxBCFIb7MtnrL32aygbKj8txR2aWb8bg_DuZynng0RhZIKCZGFydHllMC43LjCCa2FydHlfbWFjcm9zZTAuNy4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbz5_SynxBCFIb7MtnrL32aygbKj8txR2aWb8bg_DuZynng0RhZIKCZGFydHllMC43LjCCa2FydHlfbWFjcm9zZTAuNy4w
  [__link0]: https://docs.rs/arty/0.7.0/arty/?search=runtime::thread::Pool
  [__link1]: https://docs.rs/arty/0.7.0/arty/?search=runtime::hook
  [__link10]: https://docs.rs/arty/0.7.0/arty/runtime/index.html

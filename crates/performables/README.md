@@ -47,7 +47,7 @@ See [`arc`][__link4] and [`sync`][__link5] for the available types and their ful
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/performables">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbjoywrf8x380bBFqvc_ICHowbdAdclot_xZUbyJH0yhPbYTxhZIKCbHBlcmZvcm1hYmxlc2UwLjUuMIJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbjoywrf8x380bBFqvc_ICHowbdAdclot_xZUbyJH0yhPbYTxhZIKCbHBlcmZvcm1hYmxlc2UwLjUuMIJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjQ
  [__link0]: https://docs.rs/performables/0.5.0/performables/?search=arc::Arc
  [__link1]: https://docs.rs/performables/0.5.0/performables/?search=arc::PerThread
  [__link2]: https://docs.rs/performables/0.5.0/performables/?search=arc::PerNuma

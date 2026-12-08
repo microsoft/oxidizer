@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Observed Destination Core Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/observed_destination_core/logo.png" alt="Observed Destination Core Logo" width="96">
 
 # Observed Destination Core
 
@@ -119,7 +119,7 @@ assert!(!exporter.get_finished_metrics()?.is_empty());
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_destination_core">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbTEcA9cGK8xMbYhsfVUSWFyIbE65TR71UOiAbEkLLat3GMb5hZIGCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9jb3JlZjAuMjkuMw
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbTEcA9cGK8xMbYhsfVUSWFyIbE65TR71UOiAbEkLLat3GMb5hZIGCeBlvYnNlcnZlZF9kZXN0aW5hdGlvbl9jb3JlZjAuMjkuMw
  [__link0]: https://docs.rs/observed_destination_core/0.29.3/observed_destination_core/trait.LogDestination.html
  [__link1]: https://docs.rs/observed_destination_core/0.29.3/observed_destination_core/trait.MetricDestination.html
  [__link2]: https://docs.rs/observed_destination_core/0.29.3/observed_destination_core/?search=FlushableMetricsProvider

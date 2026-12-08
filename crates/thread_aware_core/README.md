@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Thread Aware Core Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/thread_aware_core/logo.png" alt="Thread Aware Core Logo" width="96">
 
 # Thread Aware Core
 
@@ -126,7 +126,7 @@ Without `std`, the crate needs `alloc` and pointer-width atomics.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/thread_aware_core">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbrnOdj5SUkXAb8NyCbnmNwPwbGIl3BbkoElwbABFoXGU-0wxhZIGCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS40
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbrnOdj5SUkXAb8NyCbnmNwPwbGIl3BbkoElwbABFoXGU-0wxhZIGCcXRocmVhZF9hd2FyZV9jb3JlZTAuMS40
  [__link0]: https://docs.rs/thread_aware_core/0.1.4/thread_aware_core/?search=ThreadAware
  [__link1]: https://docs.rs/thread_aware_core/0.1.4/thread_aware_core/?search=Thread
  [__link10]: https://docs.rs/thread_aware_core/0.1.4/thread_aware_core/?search=ThreadAware

@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Observed Utils Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/observed_utils/logo.png" alt="Observed Utils Logo" width="96">
 
 # Observed Utils
 
@@ -40,7 +40,7 @@ This crate is less stable than `observed` itself and may have breaking changes.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/observed_utils">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbRrqGsb3cxdEbOysBQ_WLZMwbnd9RXJQ5msMbnMdmNajwvJBhZIOCaG9ic2VydmVkZjAuMzEuMIJub2JzZXJ2ZWRfdXRpbHNlMC43LjCCbW9wZW50ZWxlbWV0cnlmMC4zMy4x
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbRrqGsb3cxdEbOysBQ_WLZMwbnd9RXJQ5msMbnMdmNajwvJBhZIOCaG9ic2VydmVkZjAuMzEuMIJub2JzZXJ2ZWRfdXRpbHNlMC43LjCCbW9wZW50ZWxlbWV0cnlmMC4zMy4x
  [__link0]: https://crates.io/crates/observed/0.31.0
  [__link1]: https://docs.rs/observed_utils/0.7.0/observed_utils/?search=any_value_of
  [__link2]: https://docs.rs/observed_utils/0.7.0/observed_utils/?search=otel_value_of

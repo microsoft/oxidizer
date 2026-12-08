@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Cachet Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/cachet/logo.png" alt="Cachet Logo" width="96">
 
 # Cachet
 
@@ -282,7 +282,7 @@ See the `telemetry_accumulator` example for a DashMap-based accumulation pattern
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/cachet">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbTjWo0xpf7OYbkpwviPpNV78bzj9mZ2fmh80bW4ErbgerQOZhZIiCaGJ5dGVzYnVmZjAuMTUuMIJmY2FjaGV0ZjAuMTkuMIJtY2FjaGV0X21lbW9yeWYwLjEwLjCCbmNhY2hldF9zZXJ2aWNlZTAuNi4ygmtjYWNoZXRfdGllcmUwLjYuMoJkdGlja2YwLjEwLjCCZ3RyYWNpbmdmMC4xLjQ0gml1bmlmbGlnaHRmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbTjWo0xpf7OYbkpwviPpNV78bzj9mZ2fmh80bW4ErbgerQOZhZIiCaGJ5dGVzYnVmZjAuMTUuMIJmY2FjaGV0ZjAuMTkuMIJtY2FjaGV0X21lbW9yeWYwLjEwLjCCbmNhY2hldF9zZXJ2aWNlZTAuNi4ygmtjYWNoZXRfdGllcmUwLjYuMoJkdGlja2YwLjEwLjCCZ3RyYWNpbmdmMC4xLjQ0gml1bmlmbGlnaHRmMC4xMC4w
  [__link0]: https://docs.rs/cachet/0.19.0/cachet/?search=TimeToRefresh
  [__link1]: https://crates.io/crates/uniflight/0.10.0
  [__link10]: https://docs.rs/cachet_tier/0.6.2/cachet_tier/?search=CacheTier

@@ -70,7 +70,7 @@ assert_eq!(future.as_mut().unwrap_ready(), 7);
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/future_assert">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbXCfThO0eQtobW-gS-4GpQlYbqF46ZsRLdNYbNFjyr3R6OgphZIGCbWZ1dHVyZV9hc3NlcnRlMC4xLjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQbXCfThO0eQtobW-gS-4GpQlYbqF46ZsRLdNYbNFjyr3R6OgphZIGCbWZ1dHVyZV9hc3NlcnRlMC4xLjA
  [__link0]: https://docs.rs/future_assert/0.1.0/future_assert/trait.FutureTestExt.html
  [__link1]: https://docs.rs/future_assert/0.1.0/future_assert/fn.poll_once.html
  [__link2]: https://docs.rs/future_assert/0.1.0/future_assert/trait.FutureTestExt.html

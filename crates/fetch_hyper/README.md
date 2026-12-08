@@ -1,5 +1,5 @@
 <div align="center">
- <img src="https://raw.githubusercontent.com/microsoft/oxidizer/refs/heads/main/logo.svg" alt="Fetch Hyper Logo" width="96">
+ <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/fetch_hyper/logo.png" alt="Fetch Hyper Logo" width="96">
 
 # Fetch Hyper
 
@@ -39,7 +39,7 @@ The runtime is supplied by the caller via an [`anyspawn::Spawner`][__link6].
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_hyper">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQb1PafKPRqQnMbycEo89Tdc1Ibs7VR1QL49eUbNVExL_GkLMNhZISCaGFueXNwYXduZjAuMTIuMIJrZmV0Y2hfaHlwZXJmMC4xMy4wgm1mZXRjaF9vcHRpb25zZTAuMi42gm9odHRwX2V4dGVuc2lvbnNmMC4xNi4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQb8bF3UKsX8aobYl52SBWntesbTwFgtHUrOdgbtQ14xc3JbPJhYvRhcoQb1PafKPRqQnMbycEo89Tdc1Ibs7VR1QL49eUbNVExL_GkLMNhZISCaGFueXNwYXduZjAuMTIuMIJrZmV0Y2hfaHlwZXJmMC4xMy4wgm1mZXRjaF9vcHRpb25zZTAuMi42gm9odHRwX2V4dGVuc2lvbnNmMC4xNi4w
  [__link0]: https://docs.rs/fetch_hyper/0.13.0/fetch_hyper/?search=HyperTransportBuilder
  [__link1]: https://docs.rs/fetch_hyper/0.13.0/fetch_hyper/?search=Connect
  [__link2]: https://docs.rs/fetch_options/0.2.6/fetch_options/?search=TransportOptions
