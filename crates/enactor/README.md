@@ -265,9 +265,10 @@ ends when the closure returns.
 
 ```rust
 use enactor::{ActorRef, ActorSystem, Context, Inbox};
+use performables::sync::channel;
 
 let system = ActorSystem::new(&cx);
-let (sum_tx, sum_rx) = oneshot::channel();
+let (sum_tx, sum_rx) = channel::oneshot();
 
 // This actor adds the first three numbers it gets, then ends.
 let adder: ActorRef<u32> = system.spawn_with(async move |inbox: &mut Inbox<u32>, _ctx: &Context<u32>| {
@@ -316,7 +317,7 @@ clock, and the test moves timers forward with `ClockControl::advance`.
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/enactor">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbjhj9h304flwbFmDD5L8LArkb45QmBCUN0YsbqSKmCxGF9RFhZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbMjU7t8PiyAkbPVGyWsK5Y90bsEvAKsqRuHQbwjkF9sE0gb1hZIOCZGFydHllMC43LjCCZ2VuYWN0b3JlMC4xLjCCZHRpY2tmMC4xMC4w
  [__link0]: https://crates.io/crates/arty/0.7.0
  [__link1]: https://docs.rs/enactor/0.1.0/enactor/?search=Actor
  [__link10]: https://docs.rs/enactor/0.1.0/enactor/?search=Inbox

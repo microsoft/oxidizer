@@ -4,13 +4,14 @@
 //! Tell-driven counter updates.
 
 use enactor::{Actor, ActorRef, ActorSystem, Context};
+use performables::sync::channel;
 
 struct Increment {
     by: u64,
 }
 
 struct Snapshot {
-    reply: oneshot::Sender<u64>,
+    reply: channel::OneshotSender<u64>,
 }
 
 enum CounterMessage {
@@ -50,7 +51,7 @@ async fn main(cx: arty::task::Context) {
         .await
         .expect("second tell failed");
 
-    let (snapshot_tx, snapshot_rx) = oneshot::channel();
+    let (snapshot_tx, snapshot_rx) = channel::oneshot();
     counter
         .tell(CounterMessage::Snapshot(Snapshot { reply: snapshot_tx }))
         .await

@@ -9,6 +9,7 @@ use std::time::Duration;
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context, Inbox, Reply, TimerHandle};
 use futures::poll;
+use performables::sync::channel;
 use tick::ClockControl;
 
 use crate::support::within_turns;
@@ -129,8 +130,8 @@ async fn timer_message_comes_before_waiting_mailbox_messages(cx: TaskContext, co
 
 #[arty::test]
 async fn timer_with_an_earlier_deadline_wakes_a_waiting_actor(cx: TaskContext, control: ClockControl) {
-    let (waiting_tx, waiting) = oneshot::channel();
-    let (first_tx, first) = oneshot::channel();
+    let (waiting_tx, waiting) = channel::oneshot();
+    let (first_tx, first) = channel::oneshot();
     let _actor = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
         ctx.start_timer(Duration::from_secs(5), 5);
         // This receive waits for the 5 second timer.
@@ -149,7 +150,7 @@ async fn timer_with_an_earlier_deadline_wakes_a_waiting_actor(cx: TaskContext, c
 
 #[arty::test]
 async fn interval_keeps_sending_while_the_mailbox_stays_empty(cx: TaskContext, control: ClockControl) {
-    let (started_tx, started) = oneshot::channel();
+    let (started_tx, started) = channel::oneshot();
     let (ticks_tx, ticks) = flume::unbounded();
     let _actor = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
         let mut count = 0;
@@ -174,10 +175,10 @@ async fn interval_keeps_sending_while_the_mailbox_stays_empty(cx: TaskContext, c
 
 #[arty::test]
 async fn timer_started_before_a_mailbox_message_starts_at_that_receive(cx: TaskContext, control: ClockControl) {
-    let (started_tx, started) = oneshot::channel();
-    let (first_two_tx, first_two) = oneshot::channel();
-    let (release_tx, release) = oneshot::channel::<()>();
-    let (third_tx, third) = oneshot::channel();
+    let (started_tx, started) = channel::oneshot();
+    let (first_two_tx, first_two) = channel::oneshot();
+    let (release_tx, release) = channel::oneshot::<()>();
+    let (third_tx, third) = channel::oneshot();
     let actor = ActorSystem::new(&cx).spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
         ctx.start_timer(Duration::from_secs(1), 1);
         let _ = started_tx.send(());
@@ -353,8 +354,8 @@ async fn drain_ends_the_timers(cx: TaskContext, control: ClockControl) {
 #[arty::test]
 async fn receive_loop_gets_timer_messages_first(cx: TaskContext, control: ClockControl) {
     let system = ActorSystem::new(&cx);
-    let (waiting_tx, waiting) = oneshot::channel();
-    let (first_two_tx, first_two) = oneshot::channel();
+    let (waiting_tx, waiting) = channel::oneshot();
+    let (first_two_tx, first_two) = channel::oneshot();
     let actor = system.spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
         // The timer continues after its handle is dropped.
         ctx.start_timer(Duration::from_secs(1), 7);
@@ -375,7 +376,7 @@ async fn receive_loop_gets_timer_messages_first(cx: TaskContext, control: ClockC
 #[arty::test]
 async fn ended_actor_drops_its_timers(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
-    let (factory_alive, factory_dropped) = oneshot::channel::<()>();
+    let (factory_alive, factory_dropped) = channel::oneshot::<()>();
     let actor = system
         .builder()
         .spawn_with(async move |inbox: &mut Inbox<u32>, ctx: &Context<u32>| {
