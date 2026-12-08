@@ -260,6 +260,7 @@ fn generated(descriptor: &[u8], options: &DescriptorOptions) -> (String, String)
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn descriptor_annotations_types_comments_and_prefixes() {
     let descriptor = descriptor(&annotation(2, "/v/{book_id}", "nested", "result_code"), false, false);
     let (transcoder, service) = generated(&descriptor, &DescriptorOptions::new().package(".demo").package(".other"));
@@ -299,6 +300,7 @@ fn descriptor_annotations_types_comments_and_prefixes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn descriptor_errors_and_body_defaults() {
     for (rule, client, detail) in [
         (annotation(2, "/v/{missing}", "", ""), false, "missing"),
@@ -360,6 +362,7 @@ fn descriptor_errors_and_body_defaults() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn descriptor_methods_additional_bindings_and_streaming() {
     for (index, method) in [(2, "GET"), (3, "PUT"), (4, "POST"), (5, "DELETE"), (6, "PATCH")] {
         let rule = [
@@ -391,6 +394,7 @@ fn descriptor_methods_additional_bindings_and_streaming() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn descriptor_pattern_priority_is_not_reversed_for_non_oneof_extensions() {
     let rule = [
         annotation(2, "/first", "", ""),
@@ -409,6 +413,7 @@ fn descriptor_pattern_priority_is_not_reversed_for_non_oneof_extensions() {
 
 #[cfg(feature = "build-openapi")]
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists() {
     use rest_over_grpc::build::OpenApiInfo;
 
@@ -480,6 +485,7 @@ fn openapi_well_known_queries_keep_scalar_and_array_shapes_without_message_lists
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn manual_generation_options_and_alias_capture_groups() {
     let template = |path: &'static str| PathTemplate::parse(path, Grammar::default()).unwrap();
     let binding = Binding::new(HttpMethod::PUT, template("/alias/{other}"))
@@ -520,6 +526,7 @@ fn manual_generation_options_and_alias_capture_groups() {
 
 #[cfg(feature = "build-openapi")]
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn openapi_paths_filters_recursive_schema_and_streaming() {
     use rest_over_grpc::build::OpenApiInfo;
     let rule = [
@@ -580,6 +587,7 @@ fn openapi_paths_filters_recursive_schema_and_streaming() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn service_paths_stream_docs_and_empty_generics() {
     let (empty, outputs) = Generator::new().generate().unwrap();
     assert!(outputs.is_empty());
@@ -682,6 +690,7 @@ fn service_paths_stream_docs_and_empty_generics() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn descriptor_missing_docs_and_rooted_extern_paths() {
     let rule = annotation(2, "/v/{book_id}", "", "");
     let descriptor = descriptor_with_comments(&rule, false, false, false);
@@ -706,6 +715,7 @@ fn descriptor_missing_docs_and_rooted_extern_paths() {
 
 #[cfg(feature = "build-openapi")]
 #[test]
+#[cfg_attr(miri, ignore = "safe build-time code generation is covered natively and by cargo careful")]
 fn openapi_capture_affixes_and_explicit_absent_extensions() {
     use rest_over_grpc::build::OpenApiInfo;
     let rule = [

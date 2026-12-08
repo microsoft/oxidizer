@@ -52,6 +52,16 @@ continue to exercise the unsafe implementation or dependency path they cover.
 The native and `cargo careful` suites remain authoritative for the excluded
 stress breadth.
 
+The `multitude` slice-ownership matrix uses a 4-KiB normal-allocation limit
+under Miri. Its largest input still crosses that limit. The separate
+chunk-boundary tests retain allocations over 64 KiB.
+The `http_headers` authorization matrix keeps lengths around block boundaries
+and checks each invalid-byte position at those lengths. Its quality matrix
+keeps zero, one, decimal-width changes, trailing-zero forms, and midpoint
+neighbors. Native tests and `cargo careful` retain every original input.
+The `rest_over_grpc` descriptor-building integration tests check safe build-time
+code generation. They run natively and under `cargo careful`, not Miri.
+
 A crate does not become dispensable merely because its own source forbids
 `unsafe`. Consumer tests remain under Miri when they provide a distinct route
 into an unsafe dependency, such as typed header parsing entering SIMD scanners.

@@ -157,6 +157,9 @@ fn encoded_values_extend_empty_and_nonempty_and_hash_contents() {
 #[test]
 fn authorization_validates_every_token_block_and_base64_padding() {
     for length in 1..=96 {
+        if cfg!(miri) && ![1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96].contains(&length) {
+            continue;
+        }
         let token = "a".repeat(length);
         let wire = format!("Bearer  {token}");
         let source = source::<Authorization<Bearer>>(&[&wire]);
@@ -478,6 +481,9 @@ fn etags_compare_strength_and_scan_every_chunk() {
 #[test]
 fn quality_hashing_and_builder_lengths_cover_every_thousandth() {
     for thousandths in 0..=1000 {
+        if cfg!(miri) && ![0, 1, 9, 10, 11, 99, 100, 101, 109, 110, 111, 499, 500, 501, 990, 999, 1000].contains(&thousandths) {
+            continue;
+        }
         let quality = Quality::from_thousandths(thousandths).unwrap();
         let expected = if thousandths == 1000 {
             "1".to_owned()

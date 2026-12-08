@@ -501,8 +501,13 @@ fn allocator_failures_do_not_panic_or_run_initializers() {
 #[test]
 fn all_slice_paths_keep_values_lengths_and_ownership() {
     let tracker = common::SendTrackingAllocator::new();
-    for len in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 257, 20_000] {
-        let arena = Arena::new_in(tracker.clone());
+    let largest = if cfg!(miri) { 1025 } else { 20_000 };
+    for len in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 257, largest] {
+        let arena = if cfg!(miri) {
+            Arena::builder_in(tracker.clone()).max_normal_alloc(4096).build()
+        } else {
+            Arena::new_in(tracker.clone())
+        };
         let expected: Vec<u32> = (0..len).map(|index| u32::try_from(index * 7 + 3).unwrap()).collect();
         assert_eq!(&*arena.alloc_slice_copy(&expected), &expected);
         assert_eq!(&*arena.alloc_slice_clone(&expected), &expected);
