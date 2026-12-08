@@ -26,6 +26,38 @@ fn duration(value: Option<u64>) -> String {
     value.map_or_else(|| "-".into(), format_runtime_duration)
 }
 
+fn format_average_tenth(total: u128, count: u64) -> String {
+    let divisor = u128::from(count);
+    let tenths = (total.saturating_mul(10).saturating_add(divisor / 2)) / divisor;
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+fn average_cycle(worker: &RuntimeWorkerSummary) -> String {
+    let cycles = &worker.cycles;
+    if cycles.cycles == 0 {
+        return "-".into();
+    }
+    let average = cycles.duration.mean.map(|mean| u64::try_from(mean.as_nanos()).unwrap_or(u64::MAX));
+    let label = if cycles.cycles == 1 { "cycle" } else { "cycles" };
+    format!("{} ({} {label})", duration(average), format_count(cycles.cycles))
+}
+
+fn average_cycle_tasks(worker: &RuntimeWorkerSummary) -> String {
+    let cycles = &worker.cycles;
+    if cycles.cycles == 0 {
+        return "-".into();
+    }
+    let new_total = u128::from(cycles.new_tasks.total);
+    let woken_total = u128::from(cycles.woken_tasks.total);
+    let total = new_total.saturating_add(woken_total);
+    format!(
+        "{} ({} new, {} woken)",
+        format_average_tenth(total, cycles.cycles),
+        format_average_tenth(new_total, cycles.cycles),
+        format_average_tenth(woken_total, cycles.cycles),
+    )
+}
+
 pub(in crate::commands::monitor) fn draw_worker_activity(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -44,7 +76,7 @@ pub(in crate::commands::monitor) fn draw_worker_activity(
         return;
     };
     if focus == RuntimeWorkersFocus::Asynchronous {
-        let [summary, chart] = Layout::vertical([Constraint::Length(6), Constraint::Min(0)]).areas(area);
+        let [summary, chart] = Layout::vertical([Constraint::Length(8), Constraint::Min(0)]).areas(area);
         let lines = vec![
             Line::from(format!("Thread: {}", worker_thread(worker))),
             Line::from(format!(
@@ -53,6 +85,8 @@ pub(in crate::commands::monitor) fn draw_worker_activity(
             )),
             Line::from(format!("Park events: {}", format_count(worker.park_events))),
             Line::from(format!("Unpark events: {}", format_count(worker.unpark_events))),
+            Line::from(format!("Avg cycle: {}", average_cycle(worker))),
+            Line::from(format!("Avg cycle tasks: {}", average_cycle_tasks(worker))),
         ];
         frame.render_widget(
             Paragraph::new(aligned_details(lines)).block(table_ui::focused_block(title, false)),

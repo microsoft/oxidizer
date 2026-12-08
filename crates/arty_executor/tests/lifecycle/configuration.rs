@@ -145,6 +145,52 @@ fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
 }
 
 #[test]
+fn executor_reports_new_and_woken_task_counts_for_each_cycle() {
+    let mut executor = ExecutorBuilder::new().build();
+
+    let wakers = Rc::new(RefCell::new(Vec::<std::task::Waker>::new()));
+    let finish = Rc::new(Cell::new(false));
+    for _ in 0..2 {
+        let wakers = Rc::clone(&wakers);
+        let finish = Rc::clone(&finish);
+        executor
+            .tasks()
+            .task(
+                TaskIdentity::from_location(std::panic::Location::caller()),
+                poll_fn(move |cx| {
+                    if finish.get() {
+                        Poll::Ready(())
+                    } else {
+                        wakers.borrow_mut().push(cx.waker().clone());
+                        Poll::Pending
+                    }
+                }),
+            )
+            .register(DiscardCompletion);
+    }
+
+    // Cycle 1: 2 new tasks, 0 woken tasks.
+    let first = executor.execute_cycle();
+    assert_eq!((first.new_tasks(), first.woken_tasks()), (2, 0));
+
+    // Cycle 2: 1 new task + 2 woken tasks.
+    finish.set(true);
+    for waker in wakers.borrow_mut().drain(..) {
+        waker.wake();
+    }
+    executor
+        .tasks()
+        .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::ready(()))
+        .register(DiscardCompletion);
+    let second = executor.execute_cycle();
+    assert_eq!((second.new_tasks(), second.woken_tasks()), (1, 2));
+
+    // Cycle 3: empty cycle (0 new, 0 woken).
+    let third = executor.execute_cycle();
+    assert_eq!((third.new_tasks(), third.woken_tasks()), (0, 0));
+}
+
+#[test]
 fn executor_monitoring_stays_inert_while_recording_is_off() {
     let _recording = RECORDING.lock().unwrap();
     seismograph::recorder(seismograph::recorder::Configuration::default());

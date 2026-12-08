@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use seismograph::recorder::event::{Event, EventKind, EventTimestamp};
 use seismograph::recorder::{Configuration, Policy};
 use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
-use seismograph_runtime::{Runtime, TaskIdentity, TaskOutcome, TaskProperties};
+use seismograph_runtime::{CycleProperties, Runtime, TaskIdentity, TaskOutcome, TaskProperties};
 
 static RECORDING: Mutex<()> = Mutex::new(());
 
@@ -566,6 +566,44 @@ fn runtime_thread_events_use_the_current_recorder_thread() {
             .runtime()
             .is_some_and(|payload| payload.subject_id == 0 && payload.related_id == 0 && payload.value_0 == 0 && payload.value_1 == 0)
     }));
+}
+
+#[test]
+fn runtime_cycle_events_record_start_and_task_counts_on_finish() {
+    let _recording = RECORDING.lock().unwrap();
+    enable_recording();
+    let runtime = Runtime::builder("cycle-events").build();
+    let disabled = Runtime::disabled("disabled-cycle-events");
+
+    runtime.cycle_started();
+    runtime.cycle_finished(CycleProperties::new().new_tasks(3).woken_tasks(5));
+    disabled.cycle_started();
+    disabled.cycle_finished(CycleProperties::new().new_tasks(1).woken_tasks(2));
+
+    let events = runtime_events(runtime.id())
+        .into_iter()
+        .filter(|event| matches!(event.kind, EventKind::WorkerCycleStarted | EventKind::WorkerCycleFinished))
+        .collect::<Vec<_>>();
+    let disabled_events = runtime_events(disabled.id());
+    seismograph::recorder(Configuration::default());
+
+    assert!(disabled_events.is_empty());
+    assert_eq!(
+        events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        [EventKind::WorkerCycleStarted, EventKind::WorkerCycleFinished]
+    );
+    assert_eq!(events[0].thread_id, events[1].thread_id);
+    assert!(events[1].timestamp >= events[0].timestamp);
+    let started = events[0].runtime().unwrap();
+    let finished = events[1].runtime().unwrap();
+    assert_eq!(
+        (started.subject_id, started.related_id, started.value_0, started.value_1),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(
+        (finished.subject_id, finished.related_id, finished.value_0, finished.value_1),
+        (0, 0, 3, 5)
+    );
 }
 
 #[test]

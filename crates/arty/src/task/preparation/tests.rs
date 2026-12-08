@@ -75,7 +75,7 @@ fn remote_factory_defers_future_creation_until_polling() {
 
 /// Drives the executor until it reports that no further progress can be made.
 fn run_to_completion(executor: &mut Executor) {
-    while matches!(executor.execute_cycle(), CycleOutcome::Continue) {}
+    while matches!(executor.execute_cycle(), CycleOutcome::Continue { .. }) {}
 }
 
 struct PanicWake;

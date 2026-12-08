@@ -396,7 +396,7 @@ mod tests {
         let shared = signal.shared.clone();
         assert!(!shared.inner.remote_wake_tx.is_closed());
         executor.shutdown().trigger(crate::ShutdownCause::default());
-        assert!(matches!(executor.execute_cycle(), crate::CycleOutcome::Shutdown(_)));
+        assert!(matches!(executor.execute_cycle(), crate::CycleOutcome::Shutdown { .. }));
         assert!(shared.inner.remote_wake_tx.is_closed());
         assert_eq!(cancellations.get(), 1);
         assert!(!executor.has_tasks());

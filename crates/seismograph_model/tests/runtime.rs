@@ -1650,3 +1650,60 @@ fn first_poll_and_blocking_start_edge_cases_preserve_queue_time_body_size_and_st
     assert_eq!(task(&model, 19).queue_time(), None);
     assert_eq!(task(&model, 19).polls()[0].poll_delay(), None);
 }
+
+#[test]
+fn async_workers_aggregate_cycle_duration_and_task_count_statistics() {
+    let model = Model::from_snapshot(snapshot(vec![
+        // Worker 1: orphan finish (ignored), then 3 complete cycles, then an open start (ignored).
+        runtime_event(1, 1, 5, 1, EventKind::WorkerCycleFinished, None, 0, 0, 99, 99),
+        runtime_event(1, 2, 10, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(1, 3, 30, 1, EventKind::WorkerCycleFinished, None, 0, 0, 2, 1),
+        runtime_event(1, 4, 40, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(1, 5, 100, 1, EventKind::WorkerCycleFinished, None, 0, 0, 0, 5),
+        runtime_event(1, 6, 110, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(1, 7, 150, 1, EventKind::WorkerCycleFinished, None, 0, 0, 4, 3),
+        runtime_event(1, 8, 160, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(1, 9, 170, 1, EventKind::WorkerStopped, None, 0, 0, 0, 0),
+        // Worker 2: reversed timestamp (ignored), then 1 complete cycle.
+        runtime_event(2, 1, 50, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(2, 2, 40, 1, EventKind::WorkerCycleFinished, None, 0, 0, 7, 8),
+        runtime_event(2, 3, 60, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(2, 4, 85, 1, EventKind::WorkerCycleFinished, None, 0, 0, 3, 0),
+    ]))
+    .unwrap();
+
+    let runtime = &model.runtime().runtimes()[0];
+    let workers = runtime.async_workers().collect::<Vec<_>>();
+    assert_eq!(workers.len(), 2);
+
+    let first = &workers[0].summary().cycles;
+    assert_eq!(first.cycles, 3);
+    assert_eq!(first.duration.samples, 3);
+    assert_eq!(first.duration.total, Duration::from_nanos(120));
+    assert_eq!(first.duration.minimum, Some(Duration::from_nanos(20)));
+    assert_eq!(first.duration.mean, Some(Duration::from_nanos(40)));
+    assert_eq!(first.duration.median, Some(Duration::from_nanos(40)));
+    assert_eq!(first.duration.maximum, Some(Duration::from_nanos(60)));
+    assert_eq!(first.new_tasks.samples, 3);
+    assert_eq!(first.new_tasks.total, 6);
+    assert_eq!(first.new_tasks.minimum, Some(0));
+    assert_eq!(first.new_tasks.mean, Some(2));
+    assert_eq!(first.new_tasks.maximum, Some(4));
+    assert_eq!(first.woken_tasks.samples, 3);
+    assert_eq!(first.woken_tasks.total, 9);
+    assert_eq!(first.woken_tasks.minimum, Some(1));
+    assert_eq!(first.woken_tasks.mean, Some(3));
+    assert_eq!(first.woken_tasks.maximum, Some(5));
+
+    let second = &workers[1].summary().cycles;
+    assert_eq!(second.cycles, 1);
+    assert_eq!(second.duration.minimum, Some(Duration::from_nanos(25)));
+    assert_eq!(second.duration.mean, Some(Duration::from_nanos(25)));
+    assert_eq!(second.duration.maximum, Some(Duration::from_nanos(25)));
+    assert_eq!(second.new_tasks.minimum, Some(3));
+    assert_eq!(second.new_tasks.mean, Some(3));
+    assert_eq!(second.new_tasks.maximum, Some(3));
+    assert_eq!(second.woken_tasks.minimum, Some(0));
+    assert_eq!(second.woken_tasks.mean, Some(0));
+    assert_eq!(second.woken_tasks.maximum, Some(0));
+}

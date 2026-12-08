@@ -84,6 +84,6 @@ mod runtime;
 mod task_identity;
 mod task_outcome;
 
-pub use runtime::{Runtime, RuntimeBuilder, TaskProperties};
+pub use runtime::{CycleProperties, Runtime, RuntimeBuilder, TaskProperties};
 pub use task_identity::TaskIdentity;
 pub use task_outcome::TaskOutcome;

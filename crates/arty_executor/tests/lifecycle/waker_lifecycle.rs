@@ -47,7 +47,7 @@ fn remote_wake_burst_notifies_the_owner_once() {
                 .register_test(),
         );
     }
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     owner.0.store(0, Ordering::Relaxed);
     let wakers = retained.take();
 
@@ -90,7 +90,7 @@ fn remote_notifications_preserve_first_wake_order_and_task_ownership() {
             )
             .register_test()
     });
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     polls.borrow_mut().clear();
     ready.set(true);
     let wakers = retained.take();
@@ -105,7 +105,7 @@ fn remote_notifications_preserve_first_wake_order_and_task_ownership() {
     .join()
     .unwrap();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(*polls.borrow(), [2, 0, 1]);
     for (index, handle) in handles.iter_mut().enumerate() {
         assert!(matches!(
@@ -136,13 +136,13 @@ fn completed_task_discards_its_queued_remote_notification() {
         )
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue { .. }));
     assert!(matches!(
         Pin::new(&mut handle).poll(&mut Context::from_waker(Waker::noop())),
         Poll::Ready(TaskOutcome::Completed(42))
     ));
     assert!(!executor.has_tasks());
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(polls.get(), 1);
 }
 
@@ -167,7 +167,7 @@ fn a_panicked_tasks_retained_waker_does_not_notify_the_live_executor() {
             }),
         )
         .register_test();
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert!(!executor.has_tasks());
     // The test joins the waking thread before reading again. The count publishes no other state.
     let notifications = owner.0.load(Ordering::Relaxed);
@@ -181,7 +181,7 @@ fn a_panicked_tasks_retained_waker_does_not_notify_the_live_executor() {
     .unwrap();
 
     assert_eq!(owner.0.load(Ordering::Relaxed), notifications);
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn remote_consuming_wake_keeps_payload_on_owner_when_notification_panics() {
             }),
         )
         .register_test();
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     let waker = retained.borrow_mut().take().unwrap();
 
     std::thread::spawn(move || {
@@ -259,11 +259,11 @@ fn retained_waker_is_noop_after_shutdown() {
         )
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     let retained = retained.borrow_mut().take().unwrap();
     drop(task);
     executor.shutdown().trigger(arty_executor::ShutdownCause::default());
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
     drop(executor);
 
     std::thread::spawn(move || {
@@ -306,7 +306,7 @@ fn owner_waker_panic_does_not_prevent_shutdown() {
             }),
         )
         .register_test();
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     let retained = retained.borrow_mut().take().unwrap();
 
     assert!(catch_unwind(AssertUnwindSafe(|| retained.wake())).is_err());
@@ -317,5 +317,5 @@ fn owner_waker_panic_does_not_prevent_shutdown() {
         }))
         .is_err()
     );
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
 }

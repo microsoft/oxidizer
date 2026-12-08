@@ -594,3 +594,65 @@ fn a_function_that_an_application_pool_forwards_records_the_thread_pool_thread_t
 
     runtime.stop().unwrap();
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
+fn async_worker_drive_reports_cycle_boundaries_and_aggregated_task_counts() {
+    let _recording = RECORDING.lock().unwrap();
+    let _guard = RecordingGuard::start();
+    let name = "arty-worker-cycle-monitoring";
+    let runtime = Runtime::builder()
+        .name(name)
+        .thread_pool(ThreadPool::new().async_workers(1))
+        .monitor(MonitorPolicy::enabled())
+        .build()
+        .unwrap();
+
+    // Run a task that wakes itself immediately so consecutive Poll iterations stay in one active burst.
+    let result = runtime
+        .scheduler()
+        .block_on(async |_| {
+            let mut yielded = false;
+            std::future::poll_fn(|cx| {
+                if yielded {
+                    Poll::Ready(7_u32)
+                } else {
+                    yielded = true;
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            })
+            .await
+        })
+        .unwrap();
+    assert_eq!(result, 7);
+
+    let capture = capture_runtime(name);
+    let cycle_events = capture
+        .events
+        .iter()
+        .filter(|event| matches!(event.kind, EventKind::WorkerCycleStarted | EventKind::WorkerCycleFinished))
+        .collect::<Vec<_>>();
+    assert!(!cycle_events.is_empty());
+    let started_count = cycle_events
+        .iter()
+        .filter(|event| event.kind == EventKind::WorkerCycleStarted)
+        .count();
+    let finished_cycles = cycle_events
+        .iter()
+        .filter(|event| event.kind == EventKind::WorkerCycleFinished)
+        .map(|event| {
+            let payload = event.runtime().unwrap();
+            (payload.value_0, payload.value_1)
+        })
+        .collect::<Vec<_>>();
+    assert!(started_count >= finished_cycles.len());
+    assert!(
+        finished_cycles
+            .iter()
+            .any(|&(new_tasks, woken_tasks)| new_tasks >= 1 && woken_tasks >= 1),
+        "expected an active burst aggregating both new and woken tasks, got {finished_cycles:?}"
+    );
+
+    runtime.stop().unwrap();
+}

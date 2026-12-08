@@ -35,9 +35,9 @@ impl std::task::Wake for WakeCount {
 fn shutdown_completion_requires_a_shutdown_request() {
     let mut executor = Executor::builder().build();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     executor.shutdown().trigger(ShutdownCause::default());
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
 }
 
 #[test]

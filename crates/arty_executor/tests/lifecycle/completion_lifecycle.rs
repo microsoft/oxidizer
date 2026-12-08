@@ -164,13 +164,13 @@ fn failed_construction_preserves_existing_executor_notifications() {
             }),
         )
         .register_test();
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     ready.set(true);
     retained.borrow().as_ref().unwrap().wake_by_ref();
 
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Executor::builder().build())).unwrap_err();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(poll_completed(&mut handle), 42);
 }
 
@@ -187,7 +187,7 @@ fn configured_current_thread_executes_tasks() {
         .task(TaskIdentity::from_location(std::panic::Location::caller()), async { 42 })
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(poll_completed(&mut handle), 42);
     assert!(!executor.has_tasks());
 }
@@ -201,7 +201,7 @@ fn completed_result_remains_available_after_executor_stops() {
         .register_test();
 
     assert!(executor.has_tasks());
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert!(!executor.has_tasks());
     drop(executor);
 
@@ -219,7 +219,7 @@ fn task_panic_publishes_the_original_payload_and_keeps_the_executor_usable() {
         )
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     let Poll::Ready(TaskOutcome::Panicked(payload)) = poll_once(&mut panicked) else {
         panic!("panicking task must publish its panic payload");
     };
@@ -228,7 +228,7 @@ fn task_panic_publishes_the_original_payload_and_keeps_the_executor_usable() {
     let mut completed = tasks
         .task(TaskIdentity::from_location(std::panic::Location::caller()), async { 7 })
         .register_test();
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(poll_completed(&mut completed), 7);
 }
 
@@ -256,9 +256,9 @@ fn self_wake_requests_an_immediate_follow_up_cycle() {
         )
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue { .. }));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue { .. }));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(poll_completed(&mut completion), 42);
 }
 
@@ -302,12 +302,12 @@ fn assert_future_is_destroyed_at_its_pinned_address(completes: bool) {
         )
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     if completes {
         poll_completed(&mut completion);
     } else {
         executor.shutdown().trigger(ShutdownCause::default());
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
         poll_cancelled(&mut completion);
     }
 
@@ -342,9 +342,9 @@ fn inactive_task_is_not_polled_again_without_a_wake() {
         )
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(polls.get(), 1);
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(polls.get(), 1);
 }
 
@@ -372,9 +372,9 @@ fn tasks_submitted_during_poll_wait_for_the_next_cycle_in_registration_order() {
             .register(super::support::DiscardCompletion);
     }
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Continue { .. }));
     assert_eq!(*polls.borrow(), [0, 1]);
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(*polls.borrow(), [0, 1, 2, 3]);
 }
 
@@ -404,7 +404,7 @@ fn newly_submitted_tasks_run_before_awakened_tasks() {
             }),
         )
         .register(super::support::DiscardCompletion);
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     polls.borrow_mut().clear();
     ready.set(true);
     retained.borrow().as_ref().unwrap().wake_by_ref();
@@ -419,7 +419,7 @@ fn newly_submitted_tasks_run_before_awakened_tasks() {
             .register(super::support::DiscardCompletion);
     }
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(*polls.borrow(), [0, 1, 2]);
 }
 
@@ -434,7 +434,7 @@ fn shutdown_panic_policy_publishes_the_payload_before_shutdown() {
         )
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
     let Poll::Ready(TaskOutcome::Panicked(payload)) = poll_once(&mut completion) else {
         panic!("panicking task must publish its payload before shutdown");
     };
@@ -541,7 +541,7 @@ fn panic_notification_carries_the_authoritative_shutdown_cause() {
         if expects_shutdown {
             let cause = notification.cause.unwrap();
             assert_same_cause(&notification.executor_cause.unwrap(), &cause);
-            let CycleOutcome::Shutdown(final_cause) = outcome else {
+            let CycleOutcome::Shutdown { cause: final_cause, .. } = outcome else {
                 panic!("a published shutdown cause must end the executor cycle");
             };
             assert_same_cause(&final_cause, &cause);
@@ -554,7 +554,7 @@ fn panic_notification_carries_the_authoritative_shutdown_cause() {
                 );
             }
         } else {
-            assert!(matches!(outcome, CycleOutcome::Suspend));
+            assert!(matches!(outcome, CycleOutcome::Suspend { .. }));
         }
     }
     assert!(inspected.get());
@@ -585,7 +585,7 @@ fn completed_future_destructor_panic_is_published_as_the_task_panic() {
         .task(TaskIdentity::from_location(std::panic::Location::caller()), ReadyDropPanic)
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     let Poll::Ready(TaskOutcome::Panicked(payload)) = poll_once(&mut completion) else {
         panic!("completed future destructor panic must be published");
     };
@@ -618,7 +618,7 @@ fn poll_panic_remains_primary_when_future_disposal_also_panics() {
         .task(TaskIdentity::from_location(std::panic::Location::caller()), PollAndDropPanic)
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     let Poll::Ready(TaskOutcome::Panicked(payload)) = poll_once(&mut completion) else {
         panic!("poll panic must be published");
     };
@@ -666,11 +666,11 @@ fn cancellation_destructor_panic_still_publishes_cancellation_and_completes_shut
             },
         )
         .register_test();
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
 
     executor.shutdown().trigger(ShutdownCause::default());
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
     assert!(dropped.get());
     assert!(matches!(poll_once(&mut completion), Poll::Ready(TaskOutcome::Cancelled(_))));
 }
@@ -685,7 +685,7 @@ fn retained_handle_reports_shutdown_without_delaying_shutdown() {
 
     executor.shutdown().trigger(ShutdownCause::default());
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
     assert!(!executor.has_tasks());
     drop(executor);
     assert!(matches!(poll_once(&mut handle), Poll::Ready(TaskOutcome::Cancelled(_))));
@@ -704,7 +704,7 @@ fn caused_shutdown_is_attached_to_cancelled_and_rejected_tasks() {
     let mut rejected = tasks
         .task(TaskIdentity::from_location(std::panic::Location::caller()), async {})
         .register_test();
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
 
     for cause in [poll_cancelled(&mut pending), poll_cancelled(&mut rejected)] {
         let source = cause.as_error().unwrap();
@@ -766,7 +766,7 @@ fn shutdown_handle_cancels_tasks_without_executor_drop() {
         .register_test();
 
     shutdown.trigger(ShutdownCause::default());
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
     assert!(!executor.has_tasks());
     drop(executor);
 
@@ -783,7 +783,7 @@ fn executor_drop_during_thread_local_teardown_is_safe() {
             let mut executor = slot.borrow_mut();
             assert!(matches!(
                 executor.as_mut().expect("thread-local executor is initialized").execute_cycle(),
-                CycleOutcome::Suspend
+                CycleOutcome::Suspend { .. }
             ));
         });
     })
@@ -846,7 +846,7 @@ fn task_builder_defers_conversion_and_registration() {
     assert_eq!(tasks.len(), 1);
     assert!(!tasks.is_empty());
     assert_eq!(tasks.queue_len(), 1);
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert!(matches!(poll_once(&mut handle), Poll::Ready(TaskOutcome::Completed(()))));
     assert_eq!(tasks.len(), 0);
     assert!(tasks.is_empty());
@@ -929,7 +929,7 @@ fn task_observer_receives_each_poll() {
         .observe(RecordingInstrumentation(Rc::clone(&events)))
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     ready.set(true);
     retained.borrow().as_ref().unwrap().wake_by_ref();
     let _ = executor.execute_cycle();
@@ -1031,7 +1031,7 @@ fn into_future_conversion_may_submit_a_nested_task() {
         )
         .register_test();
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     assert_eq!(poll_completed(&mut handle), 42);
     assert!(nested_completed.get());
 }
@@ -1112,7 +1112,7 @@ fn shutdown_during_into_future_conversion_rejects_the_outer_task() {
         .register_test();
 
     assert!(matches!(poll_once(&mut handle), Poll::Ready(TaskOutcome::Cancelled(_))));
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
 }
 
 struct SubmitOnDrop {
@@ -1152,11 +1152,11 @@ fn cancelled_future_drop_can_submit_and_receive_shutdown_error() {
             },
         )
         .register_test();
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
 
     executor.shutdown().trigger(ShutdownCause::default());
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
     let mut submitted_handle = submitted.borrow_mut().take().expect("future destructor submitted a task");
     assert!(matches!(poll_once(&mut submitted_handle), Poll::Ready(TaskOutcome::Cancelled(_))));
 }
@@ -1182,14 +1182,14 @@ fn shutdown_retires_a_batch_of_queued_tasks() {
                 .register_test(),
         );
     }
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
     for waker in wakers.borrow().iter() {
         waker.wake_by_ref();
     }
 
     executor.shutdown().trigger(ShutdownCause::default());
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
     for mut handle in handles {
         assert!(matches!(poll_once(&mut handle), Poll::Ready(TaskOutcome::Cancelled(_))));
     }

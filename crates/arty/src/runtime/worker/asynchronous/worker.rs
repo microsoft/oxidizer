@@ -51,20 +51,65 @@ fn suspend_wait(deadline: Instant, now: Instant) -> Duration {
 
 fn can_suspend(cycle_outcome: &CycleOutcome, batch_exhausted: bool) -> bool {
     // #[gamma::skip(logical.and_remove_left, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
-    matches!(cycle_outcome, CycleOutcome::Suspend) && !batch_exhausted
+    matches!(cycle_outcome, CycleOutcome::Suspend { .. }) && !batch_exhausted
 }
 
 #[cfg(test)]
 #[test]
 fn suspend_requires_suspend_outcome_and_unexhausted_batch() {
-    assert!(can_suspend(&CycleOutcome::Suspend, false));
-    assert!(!can_suspend(&CycleOutcome::Suspend, true));
-    assert!(!can_suspend(&CycleOutcome::Continue, false));
-    assert!(!can_suspend(&CycleOutcome::Continue, true));
-    assert!(!can_suspend(
-        &CycleOutcome::Shutdown(arty_executor::ShutdownCause::default()),
-        false
-    ));
+    let suspend = CycleOutcome::Suspend {
+        new_tasks: 0,
+        woken_tasks: 0,
+    };
+    let cont = CycleOutcome::Continue {
+        new_tasks: 0,
+        woken_tasks: 0,
+    };
+    let shutdown = CycleOutcome::Shutdown {
+        cause: arty_executor::ShutdownCause::default(),
+        new_tasks: 0,
+        woken_tasks: 0,
+    };
+    assert!(can_suspend(&suspend, false));
+    assert!(!can_suspend(&suspend, true));
+    assert!(!can_suspend(&cont, false));
+    assert!(!can_suspend(&cont, true));
+    assert!(!can_suspend(&shutdown, false));
+}
+
+#[derive(Default)]
+struct ActiveCycle {
+    started: bool,
+    new_tasks: usize,
+    woken_tasks: usize,
+}
+
+impl ActiveCycle {
+    fn begin(&mut self) {
+        if !self.started {
+            self.started = true;
+            self.new_tasks = 0;
+            self.woken_tasks = 0;
+            LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::cycle_started));
+        }
+    }
+
+    fn record_tasks(&mut self, new_tasks: usize, woken_tasks: usize) {
+        self.new_tasks = self.new_tasks.saturating_add(new_tasks);
+        self.woken_tasks = self.woken_tasks.saturating_add(woken_tasks);
+    }
+
+    fn finish(&mut self) {
+        if self.started {
+            self.started = false;
+            let properties = seismograph_runtime::CycleProperties::new()
+                .new_tasks(self.new_tasks)
+                .woken_tasks(self.woken_tasks);
+            self.new_tasks = 0;
+            self.woken_tasks = 0;
+            LocalWorker::with_monitoring(|runtime| runtime.map(|runtime| runtime.cycle_finished(properties)));
+        }
+    }
 }
 
 /// The async worker of one runtime thread.
@@ -226,8 +271,9 @@ impl Worker {
     /// A new [`WorkerRun`](crate::runtime::hook::WorkerRun) hook returns
     /// [`RunOutcome::Rewrap`], so that the caller can enter the run again inside it.
     pub(crate) fn drive(&mut self) -> RunOutcome {
+        let mut active_cycle = ActiveCycle::default();
         loop {
-            match self.cycle() {
+            match self.cycle(&mut active_cycle) {
                 Cycle::Stopped => return RunOutcome::Stopped,
                 Cycle::Rewrap => return RunOutcome::Rewrap,
                 Cycle::Continue => {}
@@ -237,7 +283,8 @@ impl Worker {
 
     #[cfg(test)]
     fn execute_step(&mut self) -> ControlFlow<()> {
-        match self.cycle() {
+        let mut active_cycle = ActiveCycle::default();
+        match self.cycle(&mut active_cycle) {
             Cycle::Stopped => ControlFlow::Break(()),
             Cycle::Continue | Cycle::Rewrap => ControlFlow::Continue(()),
         }
@@ -247,48 +294,67 @@ impl Worker {
     // Callgrind showed that, as a separate function, the cycle costs about 70 more
     // instructions on every cycle than the same code inlined into the worker loop.
     #[inline]
-    fn cycle(&mut self) -> Cycle {
-        let action = self.prepare_cycle();
+    fn cycle(&mut self, active_cycle: &mut ActiveCycle) -> Cycle {
+        active_cycle.begin();
+        let action = self.prepare_cycle(active_cycle);
         // A new `WorkerRun` hook must wrap the next cycles, so the worker leaves its run.
         // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, tag = "timeout", reason = "A worker that never leaves gets the same request in every later cycle, and a worker that leaves in every cycle never reaches its tasks. Either way it runs no task, so the test run hangs.")]
-        if matches!(action, CycleAction::Rewrap) {
-            return Cycle::Rewrap;
+        match action {
+            CycleAction::Rewrap => {
+                active_cycle.finish();
+                return Cycle::Rewrap;
+            }
+            CycleAction::Shutdown => {
+                _ = self.finish_shutdown();
+                active_cycle.finish();
+                return Cycle::Stopped;
+            }
+            CycleAction::Poll | CycleAction::WaitForIo(_) | CycleAction::WaitForSignal(_) => {}
         }
 
         let max_wait = match action {
-            CycleAction::Shutdown => {
-                _ = self.finish_shutdown();
-                return Cycle::Stopped;
-            }
             CycleAction::WaitForIo(deadline) => self.io_wait(deadline),
-            CycleAction::Poll | CycleAction::WaitForSignal(_) | CycleAction::Rewrap => Duration::ZERO,
+            CycleAction::Poll | CycleAction::WaitForSignal(_) | CycleAction::Shutdown | CycleAction::Rewrap => Duration::ZERO,
         };
-
-        if !matches!(action, CycleAction::Poll) {
+        let park_in_io = !max_wait.is_zero();
+        if park_in_io {
+            active_cycle.finish();
             LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_parked));
         }
 
         if RuntimeDriverHost::execute_cycle_current(max_wait).is_err() {
             _ = self.finish_shutdown();
+            active_cycle.finish();
             return Cycle::Stopped;
         }
 
-        if let CycleAction::WaitForSignal(deadline) = action {
-            match deadline {
-                Some(deadline) => self.signal.wait(self.wait_until(deadline)),
-                None => self.signal.wait_for_notification(),
-            }
-        }
-
-        // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Calling unparked while an already-running worker polls leaves its monitoring state unchanged.")]
-        if !matches!(action, CycleAction::Poll) {
+        if park_in_io {
             LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_unparked));
+        } else if let CycleAction::WaitForSignal(deadline) = action {
+            self.wait_for_signal(active_cycle, deadline);
         }
 
         Cycle::Continue
     }
 
-    fn prepare_cycle(&mut self) -> CycleAction {
+    fn wait_for_signal(&self, active_cycle: &mut ActiveCycle, deadline: Option<Instant>) {
+        if self.signal.take_notification() {
+            return;
+        }
+        let wait = deadline.map(|deadline| self.wait_until(deadline));
+        if wait == Some(Duration::ZERO) {
+            return;
+        }
+        active_cycle.finish();
+        LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_parked));
+        match wait {
+            Some(timeout) => self.signal.wait(timeout),
+            None => self.signal.wait_for_notification(),
+        }
+        LocalWorker::with_monitoring(|runtime| runtime.map(seismograph_runtime::Runtime::thread_unparked));
+    }
+
+    fn prepare_cycle(&mut self, active_cycle: &mut ActiveCycle) -> CycleAction {
         let Some(system_batch_exhausted) = self.process_system_commands() else {
             return CycleAction::Shutdown;
         };
@@ -313,8 +379,9 @@ impl Worker {
             .executor;
 
         let cycle_outcome = executor.execute_cycle();
+        active_cycle.record_tasks(cycle_outcome.new_tasks(), cycle_outcome.woken_tasks());
 
-        if let CycleOutcome::Shutdown(cause) = cycle_outcome {
+        if let CycleOutcome::Shutdown { cause, .. } = cycle_outcome {
             self.shutdown.begin(cause);
             return CycleAction::Shutdown;
         }
@@ -789,7 +856,7 @@ mod tests {
         let mut timer = std::pin::pin!(clock.delay(Duration::from_millis(1)));
         assert!(timer.as_mut().poll(&mut std::task::Context::from_waker(&waker)).is_pending());
         control.advance(Duration::from_millis(1));
-        let action = worker.prepare_cycle();
+        let action = worker.prepare_cycle(&mut ActiveCycle::default());
         assert!(matches!(action, CycleAction::Shutdown));
     }
 
@@ -806,7 +873,7 @@ mod tests {
         worker.cycle_clock = control.to_simple_clock();
         assert!(matches!(worker.shutdown.state(), ShutdownState::Running));
         AFTER_CLOCK_ADVANCE.set(Some(worker.shutdown.clone()));
-        let action = worker.prepare_cycle();
+        let action = worker.prepare_cycle(&mut ActiveCycle::default());
         assert!(AFTER_CLOCK_ADVANCE.take().is_none());
         assert!(matches!(action, CycleAction::Shutdown));
         assert!(matches!(worker.shutdown.state(), ShutdownState::Started));
@@ -844,7 +911,7 @@ mod tests {
         );
         assert_eq!(worker.process_system_commands(), Some(false));
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
-        assert!(matches!(worker.prepare_cycle(), CycleAction::Shutdown));
+        assert!(matches!(worker.prepare_cycle(&mut ActiveCycle::default()), CycleAction::Shutdown));
         assert!(worker.finish_shutdown().is_break());
         assert!(worker_is_shutdown(&worker));
         assert_eq!(worker.process_system_commands(), None);
@@ -861,7 +928,7 @@ mod tests {
         );
         let executor_shutdown = worker_executor(&worker).shutdown();
         worker.shutdown.begin(ShutdownCause::panic(&"already published shutdown"));
-        assert!(matches!(worker.prepare_cycle(), CycleAction::Shutdown));
+        assert!(matches!(worker.prepare_cycle(&mut ActiveCycle::default()), CycleAction::Shutdown));
         assert!(worker.finish_shutdown().is_break());
         assert!(worker_is_shutdown(&worker));
         assert!(executor_shutdown.is_triggered());
@@ -911,7 +978,7 @@ mod tests {
         worker_executor(&worker)
             .shutdown()
             .trigger(ShutdownCause::panic(&"executor shutdown cause"));
-        assert!(matches!(worker.prepare_cycle(), CycleAction::Shutdown));
+        assert!(matches!(worker.prepare_cycle(&mut ActiveCycle::default()), CycleAction::Shutdown));
         assert!(matches!(worker.shutdown.state(), ShutdownState::Started));
         assert_eq!(
             worker.shutdown.cause().unwrap().as_error().unwrap().to_string(),
@@ -1388,12 +1455,25 @@ mod tests {
 
     #[test]
     fn suspend_budget_requires_suspend_outcome_and_non_exhausted_batch() {
-        assert!(can_suspend(&CycleOutcome::Suspend, false));
-        assert!(!can_suspend(&CycleOutcome::Suspend, true));
-        assert!(!can_suspend(&CycleOutcome::Continue, false));
-        assert!(!can_suspend(&CycleOutcome::Continue, true));
-        assert!(!can_suspend(&CycleOutcome::Shutdown(ShutdownCause::default()), false));
-        assert!(!can_suspend(&CycleOutcome::Shutdown(ShutdownCause::default()), true));
+        let suspend = CycleOutcome::Suspend {
+            new_tasks: 0,
+            woken_tasks: 0,
+        };
+        let cont = CycleOutcome::Continue {
+            new_tasks: 0,
+            woken_tasks: 0,
+        };
+        let shutdown = CycleOutcome::Shutdown {
+            cause: ShutdownCause::default(),
+            new_tasks: 0,
+            woken_tasks: 0,
+        };
+        assert!(can_suspend(&suspend, false));
+        assert!(!can_suspend(&suspend, true));
+        assert!(!can_suspend(&cont, false));
+        assert!(!can_suspend(&cont, true));
+        assert!(!can_suspend(&shutdown, false));
+        assert!(!can_suspend(&shutdown, true));
     }
 
     #[test]
@@ -1427,7 +1507,7 @@ mod tests {
                 .unwrap();
         }
 
-        _ = worker.prepare_cycle();
+        _ = worker.prepare_cycle(&mut ActiveCycle::default());
 
         assert_eq!(*order.lock().unwrap(), vec![0, 1, 2, 3]);
     }
@@ -1472,13 +1552,13 @@ mod tests {
             }
         });
 
-        _ = worker.prepare_cycle();
+        _ = worker.prepare_cycle(&mut ActiveCycle::default());
 
         assert_eq!(processed.load(Ordering::Relaxed), COMMANDS_PER_CYCLE);
         assert_eq!(spawned_after.load(Ordering::Relaxed), COMMANDS_PER_CYCLE);
         assert!(task_polled.load(Ordering::Relaxed));
 
-        _ = worker.prepare_cycle();
+        _ = worker.prepare_cycle(&mut ActiveCycle::default());
 
         assert_eq!(processed.load(Ordering::Relaxed), COMMANDS_PER_CYCLE + 1);
     }
@@ -1550,7 +1630,7 @@ mod tests {
             }
         });
 
-        _ = worker.prepare_cycle();
+        _ = worker.prepare_cycle(&mut ActiveCycle::default());
 
         assert_eq!(processed.load(Ordering::Relaxed), 2);
         assert!(task_polled.load(Ordering::Relaxed));
@@ -1574,7 +1654,7 @@ mod tests {
                 .unwrap();
         }
 
-        assert!(matches!(worker.prepare_cycle(), CycleAction::Poll));
+        assert!(matches!(worker.prepare_cycle(&mut ActiveCycle::default()), CycleAction::Poll));
     }
 
     #[test]
@@ -1737,7 +1817,7 @@ mod tests {
             DiscardCompletion,
         );
         seismograph::recorder::without_recording(|| {
-            worker.prepare_cycle();
+            worker.prepare_cycle(&mut ActiveCycle::default());
         });
         assert!(polled.get());
 
@@ -2022,7 +2102,10 @@ mod tests {
         );
         let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
         let _context = worker_context(&worker).io().context::<WaitRecordingContext>(&Arc::clone(&waits));
-        assert!(matches!(worker.prepare_cycle(), CycleAction::WaitForIo(None)));
+        assert!(matches!(
+            worker.prepare_cycle(&mut ActiveCycle::default()),
+            CycleAction::WaitForIo(None)
+        ));
 
         for _ in 0..=COMMANDS_PER_CYCLE {
             commands.spawn_sender().send(enqueue(test_factory(|_, _| {}))).unwrap();
@@ -2035,7 +2118,7 @@ mod tests {
         assert!(signal.is_notified());
         assert!(!worker.state.as_ref().unwrap().commands.spawn_receiver().is_empty());
 
-        _ = worker.prepare_cycle();
+        _ = worker.prepare_cycle(&mut ActiveCycle::default());
         assert!(worker.state.as_ref().unwrap().commands.spawn_receiver().is_empty());
 
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
@@ -2293,7 +2376,7 @@ mod tests {
         });
         let executor = worker_executor_mut(&mut worker);
 
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
         assert!(!invoked.load(Ordering::Acquire));
     }
 

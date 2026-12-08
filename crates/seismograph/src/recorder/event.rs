@@ -517,6 +517,24 @@ pub enum EventKind {
     /// - `value_0`: Execution duration in nanoseconds.
     /// - `value_1`: Zero.
     BlockingTaskPanicked,
+    /// An asynchronous worker began one executor cycle.
+    ///
+    /// Values:
+    ///
+    /// - `subject_id`: Zero.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Zero.
+    /// - `value_1`: Zero.
+    WorkerCycleStarted,
+    /// An asynchronous worker finished one executor cycle.
+    ///
+    /// Values:
+    ///
+    /// - `subject_id`: Zero.
+    /// - `related_id`: Zero.
+    /// - `value_0`: Number of newly accepted tasks in the cycle.
+    /// - `value_1`: Number of awakened tasks in the cycle.
+    WorkerCycleFinished,
 }
 
 impl EventKind {
@@ -609,6 +627,8 @@ impl EventKind {
             Self::BlockingTaskCompleted => 91,
             Self::BlockingTaskCanceled => 92,
             Self::BlockingTaskPanicked => 93,
+            Self::WorkerCycleStarted => 94,
+            Self::WorkerCycleFinished => 95,
         }
     }
 
@@ -701,6 +721,8 @@ impl EventKind {
             91 => Some(Self::BlockingTaskCompleted),
             92 => Some(Self::BlockingTaskCanceled),
             93 => Some(Self::BlockingTaskPanicked),
+            94 => Some(Self::WorkerCycleStarted),
+            95 => Some(Self::WorkerCycleFinished),
             _ => None,
         }
     }
@@ -717,6 +739,8 @@ impl EventKind {
                 | Self::WorkerStopped
                 | Self::WorkerParked
                 | Self::WorkerUnparked
+                | Self::WorkerCycleStarted
+                | Self::WorkerCycleFinished
                 | Self::TaskSpawned
                 | Self::TaskReady
                 | Self::TaskPollStarted
@@ -960,6 +984,8 @@ impl EventKind {
             | Self::WorkerStopped
             | Self::WorkerParked
             | Self::WorkerUnparked
+            | Self::WorkerCycleStarted
+            | Self::WorkerCycleFinished
             | Self::TaskSpawned
             | Self::TaskReady
             | Self::TaskPollStarted
@@ -1308,12 +1334,16 @@ mod tests {
 
     #[test]
     fn every_event_kind_round_trips_its_stable_wire_value() {
-        for value in (1..=39).chain(42..=49).chain(54..=88).chain(90..=93) {
+        for value in (1..=39).chain(42..=49).chain(54..=88).chain(90..=95) {
             let kind = EventKind::from_wire_value(value).unwrap();
             assert_eq!(kind.wire_value(), value);
         }
-        for value in [0, 40, 41, 50, 51, 52, 53, 89] {
+        for value in [0, 40, 41, 50, 51, 52, 53, 89, 96] {
             assert_eq!(EventKind::from_wire_value(value), None);
+        }
+        for kind in [EventKind::WorkerCycleStarted, EventKind::WorkerCycleFinished] {
+            assert!(kind.is_runtime());
+            assert_eq!(kind.class(), EventClass::RuntimeTask);
         }
     }
 

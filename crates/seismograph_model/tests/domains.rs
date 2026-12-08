@@ -26,6 +26,8 @@ fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
         EventKind::BlockingTaskCompleted,
         EventKind::BlockingTaskCanceled,
         EventKind::BlockingTaskPanicked,
+        EventKind::WorkerCycleStarted,
+        EventKind::WorkerCycleFinished,
     ];
     assert_eq!(
         kinds.map(|kind| kind.label().unwrap()),
@@ -35,6 +37,8 @@ fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
             "blocking task completed",
             "blocking task canceled",
             "blocking task panicked",
+            "worker cycle started",
+            "worker cycle finished",
         ]
     );
     assert!(kinds.into_iter().all(|kind| Operation::from_event_kind(kind).is_none()));

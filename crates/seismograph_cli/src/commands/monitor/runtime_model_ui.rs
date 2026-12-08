@@ -331,6 +331,7 @@ pub(super) fn draw(
                         poll_delay: duration_summary(worker.task_groups().iter().flat_map(TaskGroup::poll_delays).copied()),
                         poll_delay_samples: scheduling,
                         ready_time: duration_summary(worker.task_groups().iter().flat_map(TaskGroup::poll_delays).copied()),
+                        cycles: worker.summary().cycles.clone(),
                         window,
                     },
                 )
@@ -4109,5 +4110,21 @@ mod tests {
             .draw(|frame| draw(frame, &mouse, areas, Some(&long_snapshot), None, RuntimeViewState::new()))
             .unwrap();
         insta::assert_snapshot!("runtime_long_task_location", buffer_text(&terminal));
+    }
+
+    #[test]
+    fn async_worker_activity_shows_average_cycle_length_and_tasks() {
+        let snapshot = prepare(vec![
+            runtime_event(1, 1, EventKind::WorkerStarted, 1, Some(1), 0, 1, 0),
+            runtime_event(2, 10, EventKind::WorkerCycleStarted, 0, None, 0, 0, 0),
+            runtime_event(3, 40, EventKind::WorkerCycleFinished, 0, None, 0, 2, 1),
+            runtime_event(4, 50, EventKind::WorkerCycleStarted, 0, None, 0, 0, 0),
+            runtime_event(5, 100, EventKind::WorkerCycleFinished, 0, None, 0, 1, 3),
+        ]);
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        draw_panel(&mut terminal, &MouseRows::default(), 1, &snapshot, RuntimeViewState::new());
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Avg cycle      : 40ns (2 cycles)"), "{text}");
+        assert!(text.contains("Avg cycle tasks: 3.5 (1.5 new, 2.0 woken)"), "{text}");
     }
 }
