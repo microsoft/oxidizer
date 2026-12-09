@@ -607,6 +607,7 @@ fn async_worker_drive_reports_cycle_boundaries_and_aggregated_task_counts() {
         .monitor(MonitorPolicy::enabled())
         .build()
         .unwrap();
+    let registration = runtime_registration(name);
 
     // Run a task that wakes itself immediately so consecutive Poll iterations stay in one active burst.
     let result = runtime
@@ -627,9 +628,9 @@ fn async_worker_drive_reports_cycle_boundaries_and_aggregated_task_counts() {
         .unwrap();
     assert_eq!(result, 7);
 
-    let capture = capture_runtime(name);
-    let cycle_events = capture
-        .events
+    runtime.stop().unwrap();
+    let events = capture_events(registration.id);
+    let cycle_events = events
         .iter()
         .filter(|event| matches!(event.kind, EventKind::WorkerCycleStarted | EventKind::WorkerCycleFinished))
         .collect::<Vec<_>>();
@@ -653,6 +654,4 @@ fn async_worker_drive_reports_cycle_boundaries_and_aggregated_task_counts() {
             .any(|&(new_tasks, woken_tasks)| new_tasks >= 1 && woken_tasks >= 1),
         "expected an active burst aggregating both new and woken tasks, got {finished_cycles:?}"
     );
-
-    runtime.stop().unwrap();
 }
