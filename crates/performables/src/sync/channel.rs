@@ -197,6 +197,36 @@ enum Registration {
     NeedsClone,
 }
 
+/// Stores or refreshes a waiter's waker in `waiters`.
+///
+/// Waker clones and drops run caller code that may re-enter the channel, so
+/// the caller makes clones before locking and drops replaced wakers after
+/// unlocking. Comparing wakers runs no caller code.
+fn register_waiter(
+    waiters: &mut SlotList<Waker>,
+    registration: &mut Option<Key>,
+    waker: &Waker,
+    prepared: &mut Option<Waker>,
+) -> Registration {
+    if let Some(stored) = registration.and_then(|key| waiters.get_mut(key)) {
+        if stored.will_wake(waker) {
+            return Registration::Current;
+        }
+        return match prepared.take() {
+            Some(replacement) => Registration::Replaced(std::mem::replace(stored, replacement)),
+            None => Registration::NeedsClone,
+        };
+    }
+    // The key is absent or stale: a notification consumed it, so wait again at the back.
+    match prepared.take() {
+        Some(waker) => {
+            *registration = Some(waiters.push_back(waker));
+            Registration::Current
+        }
+        None => Registration::NeedsClone,
+    }
+}
+
 impl<T> QueueShared<T> {
     fn state(&self) -> StateGuard<'_, QueueState<T>> {
         self.state.lock()
@@ -218,15 +248,15 @@ impl<T> QueueShared<T> {
     /// Publishes every flag of `state`, recomputed. Call it under the lock after a rare change.
     fn publish(&self, state: &mut QueueState<T>) {
         let status = state.status(self.capacity);
-        Self::publish_flags(&self.status, state, status);
+        self.publish_flags(state, status);
     }
 
     /// Stores `status` unless lock-free readers already see it.
-    fn publish_flags(word: &AtomicUsize, state: &mut QueueState<T>, status: usize) {
+    fn publish_flags(&self, state: &mut QueueState<T>, status: usize) {
         // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "Storing flags that readers already see writes the same value; the check only saves the store.")]
         if state.published != status {
             state.published = status;
-            word.store(status, Ordering::Release);
+            self.status.store(status, Ordering::Release);
         }
     }
 
@@ -280,7 +310,7 @@ impl<T> QueueShared<T> {
         if !self.has_capacity(state.occupied()) {
             status |= STATUS_FULL;
         }
-        Self::publish_flags(&self.status, state, status);
+        self.publish_flags(state, status);
         (receiver, high_watermark)
     }
 
@@ -304,7 +334,7 @@ impl<T> QueueShared<T> {
         if state.values.is_empty() {
             status &= !STATUS_NONEMPTY;
         }
-        Self::publish_flags(&self.status, state, status);
+        self.publish_flags(state, status);
         Some((value, sender))
     }
 
@@ -361,36 +391,6 @@ impl<T> QueueShared<T> {
         Err(Error::without_value(if closed { ERROR_CLOSED } else { ERROR_EMPTY }))
     }
 
-    /// Stores or refreshes a waiter's waker in `waiters`.
-    ///
-    /// Waker clones and drops run caller code that may re-enter the channel,
-    /// so the caller makes clones before locking and drops replaced wakers
-    /// after unlocking. Comparing wakers runs no caller code.
-    fn register(
-        waiters: &mut SlotList<Waker>,
-        registration: &mut Option<Key>,
-        waker: &Waker,
-        prepared: &mut Option<Waker>,
-    ) -> Registration {
-        if let Some(stored) = registration.and_then(|key| waiters.get_mut(key)) {
-            if stored.will_wake(waker) {
-                return Registration::Current;
-            }
-            return match prepared.take() {
-                Some(replacement) => Registration::Replaced(std::mem::replace(stored, replacement)),
-                None => Registration::NeedsClone,
-            };
-        }
-        // The key is absent or stale: a notification consumed it, so wait again at the back.
-        match prepared.take() {
-            Some(waker) => {
-                *registration = Some(waiters.push_back(waker));
-                Registration::Current
-            }
-            None => Registration::NeedsClone,
-        }
-    }
-
     /// Waits until a send can proceed because the queue has free capacity or
     /// is closed, then runs `ready` on the locked state.
     ///
@@ -409,7 +409,7 @@ impl<T> QueueShared<T> {
                 drop(state);
                 return Poll::Pending;
             }
-            match Self::register(&mut state.send_waiters, registration, waker, &mut prepared) {
+            match register_waiter(&mut state.send_waiters, registration, waker, &mut prepared) {
                 Registration::Current => {
                     drop(state);
                     drop(prepared);
@@ -523,7 +523,7 @@ impl<T> QueueShared<T> {
                 drop(state);
                 return Poll::Pending;
             }
-            match Self::register(&mut state.receive_waiters, registration, waker, &mut prepared) {
+            match register_waiter(&mut state.receive_waiters, registration, waker, &mut prepared) {
                 Registration::Current => {
                     drop(state);
                     drop(prepared);
