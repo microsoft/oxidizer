@@ -593,8 +593,7 @@ impl<'a, T: ?Sized> RwLockReadFuture<'a, T> {
 
     fn poll_registered(&mut self, cx: &Context<'_>) -> Poll<Result<RwLockReadGuard<'a, T, Async>, Error<RwLockReadGuard<'a, T, Async>>>> {
         let lock = self.lock;
-        let waiter = Arc::clone(self.waiter.get_or_insert_with(|| Arc::new(Waiter::new())));
-        waiter.register(cx.waker());
+        let waiter = Waiter::registered(&mut self.waiter, cx.waker());
         if lock.raw.waiters.enqueue_if_needed_marked(
             &waiter,
             || {
@@ -694,8 +693,7 @@ impl<'a, T: ?Sized> RwLockWriteFuture<'a, T> {
 
     fn poll_registered(&mut self, cx: &Context<'_>) -> Poll<Result<RwLockWriteGuard<'a, T, Async>, Error<RwLockWriteGuard<'a, T, Async>>>> {
         let lock = self.lock;
-        let waiter = Arc::clone(self.waiter.get_or_insert_with(|| Arc::new(Waiter::new())));
-        waiter.register(cx.waker());
+        let waiter = Waiter::registered(&mut self.waiter, cx.waker());
         if lock.raw.waiters.enqueue_if_needed_marked(
             &waiter,
             || {

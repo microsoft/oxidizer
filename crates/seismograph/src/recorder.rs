@@ -3250,7 +3250,19 @@ mod tests {
     fn activity_retains_exited_thread_counts_after_ring_release() {
         let _test = TEST_LOCK.lock().unwrap();
         configure(timeout_configuration());
-        clear_buffers().unwrap();
+        let (previous_ready_tx, previous_ready_rx) = std::sync::mpsc::channel();
+        let (previous_exit_tx, previous_exit_rx) = std::sync::mpsc::channel();
+        let previous = std::thread::spawn(move || {
+            record(EventClass::General, || {
+                Some(Record::object(EventKind::MutexAccess, ObjectId::new(2)))
+            });
+            previous_ready_tx.send(()).unwrap();
+            previous_exit_rx.recv().unwrap();
+        });
+        previous_ready_rx.recv().unwrap();
+        // A previous test thread can retire after releasing TEST_LOCK. Release
+        // its ring so that late retirement cannot evict this test's history.
+        try_snapshot(crate::snapshot::EventBufferDisposition::Release).unwrap();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (exit_tx, exit_rx) = std::sync::mpsc::channel();
         let worker = std::thread::Builder::new()
@@ -3279,6 +3291,8 @@ mod tests {
         );
         exit_tx.send(()).unwrap();
         worker.join().unwrap();
+        previous_exit_tx.send(()).unwrap();
+        previous.join().unwrap();
         let retired = try_activity().unwrap();
         let reread = try_activity().unwrap();
         assert_eq!((retired.threads[0].retired, retired.class_events), (true, [0, 1, 0, 0, 0, 0]));
@@ -5028,6 +5042,8 @@ mod tests {
     #[test]
     fn evicted_retired_ring_is_released_after_an_existing_reader() {
         static RECORDER: std::sync::LazyLock<ThreadRecorder> = std::sync::LazyLock::new(ThreadRecorder::new);
+        // Retirement shares the global ring budget even for an unlinked recorder.
+        let _test = TEST_LOCK.lock().unwrap();
         let recorder = &*RECORDER;
         recorder.begin_session(1, EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD));
         let ring = recorder.ring_lock();

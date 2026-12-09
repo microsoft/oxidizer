@@ -316,8 +316,7 @@ impl<'mutex, T: ?Sized> Future for CondvarWait<'_, 'mutex, T> {
                 }
                 let condition = self.condition;
                 let generation = self.generation;
-                let waiter = Arc::clone(self.waiter.get_or_insert_with(|| Arc::new(Waiter::new())));
-                waiter.register(cx.waker());
+                let waiter = Waiter::registered(&mut self.waiter, cx.waker());
                 if !condition
                     .raw
                     .waiters

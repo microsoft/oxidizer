@@ -536,7 +536,7 @@ fn once_std<S: std::borrow::Borrow<std::sync::OnceLock<u64>>>(owned_input: S) ->
 }
 
 #[metabench::benchmark(ONCE_PERFORMABLES, ONCE, "performables")]
-#[bench::value(Box::new(OnceLock::from(7_u64)))]
+#[bench::value(Box::new(OnceLock::<_>::from(7_u64)))]
 fn once_performables<S: std::borrow::Borrow<OnceLock<u64>>>(owned_input: S) -> (u64, S) {
     let result = {
         let value = owned_input.borrow();
@@ -829,7 +829,7 @@ fn ownership_and_initialization(criterion: &mut Criterion) {
 
     let mut group = criterion.benchmark_group(ONCE);
     let standard = std::sync::OnceLock::from(7_u64);
-    let performable = OnceLock::from(7_u64);
+    let performable = OnceLock::<_>::from(7_u64);
     let tokio = tokio::sync::OnceCell::new_with(Some(7_u64));
     group.bench_function(ONCE_STD.benchmark_name(), |b| b.iter(|| once_std(&standard).0));
     group.bench_function(ONCE_PERFORMABLES.benchmark_name(), |b| b.iter(|| once_performables(&performable).0));
