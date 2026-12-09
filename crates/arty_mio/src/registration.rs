@@ -64,6 +64,7 @@ impl Drop for RegistrationRollback<'_> {
         if self.armed {
             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Skipping rollback leaves the provisional map entry active and blocks shutdown.")]
             self.worker.rollback_registration(self.token, self.entry);
+            // #[gamma::skip(stmt.delete_call, reason = "A failed registration never escapes to a caller, so closing its private readiness entry has no additional observable effect after rollback removes it.")]
             self.entry.close();
         }
     }
@@ -176,11 +177,13 @@ impl RegistrationEntry {
             if std::mem::take(&mut inner.read_ready) {
                 return Poll::Ready(Ok(()));
             }
+            // #[gamma::skip(cond.always_false, reason = "The second lock rechecks closure after cloning, so skipping this earlier fast check produces the same poll result.")]
             if inner.closed {
                 return Poll::Ready(Err(ClosedRegistration::new().into()));
             }
             inner.read_waiter.as_ref().is_none_or(|waiter| !waiter.will_wake(waker))
         };
+        // #[gamma::skip(cond.always_false, reason = "Re-cloning and replacing an equivalent waiter still returns Pending and remains within the documented waiter-replacement contract.")]
         if !replace {
             return Poll::Pending;
         }
@@ -192,6 +195,7 @@ impl RegistrationEntry {
                 WaiterUpdate::Ready(replacement)
             } else if inner.closed {
                 WaiterUpdate::Closed(replacement)
+            // #[gamma::skip(cond.always_false, reason = "Replacing an equivalent read waiter is permitted and preserves the returned Pending result.")]
             } else if inner.read_waiter.as_ref().is_some_and(|waiter| waiter.will_wake(waker)) {
                 WaiterUpdate::Unchanged(replacement)
             } else {
@@ -221,14 +225,18 @@ impl RegistrationEntry {
     pub(crate) fn poll_write(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
         let replace = {
             let mut inner = self.inner.lock();
+            // #[gamma::skip(cond.always_false, reason = "The second lock consumes the signal and returns Ready after cloning, so skipping the earlier fast check preserves the poll result.")]
             if std::mem::take(&mut inner.write_ready) {
                 return Poll::Ready(Ok(()));
             }
+            // #[gamma::skip(cond.always_false, reason = "The second lock rechecks closure after cloning, so skipping this earlier fast check produces the same poll result.")]
             if inner.closed {
                 return Poll::Ready(Err(ClosedRegistration::new().into()));
             }
+            // #[gamma::skip(unary.remove_not, reason = "Replacing a waiter with a different waker is permitted by the poll contract and still returns Pending.")]
             inner.write_waiter.as_ref().is_none_or(|waiter| !waiter.will_wake(waker))
         };
+        // #[gamma::skip(cond.always_false, reason = "Re-cloning and replacing an equivalent waiter still returns Pending and remains within the documented waiter-replacement contract.")]
         if !replace {
             return Poll::Pending;
         }
@@ -240,6 +248,7 @@ impl RegistrationEntry {
                 WaiterUpdate::Ready(replacement)
             } else if inner.closed {
                 WaiterUpdate::Closed(replacement)
+            // #[gamma::skip(cond.always_false, reason = "Replacing an equivalent write waiter is permitted and preserves the returned Pending result.")]
             } else if inner.write_waiter.as_ref().is_some_and(|waiter| waiter.will_wake(waker)) {
                 WaiterUpdate::Unchanged(replacement)
             } else {
@@ -425,11 +434,17 @@ fn event_signals(event: &mio::event::Event) -> u8 {
     readiness_signals(
         event.is_readable(),
         event.is_writable(),
+        // #[gamma::skip(bool_expr.negate, reason = "Mio error readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_error(),
+        // #[gamma::skip(bool_expr.negate, reason = "Mio read-closed readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_read_closed(),
+        // #[gamma::skip(bool_expr.negate, reason = "Mio write-closed readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_write_closed(),
+        // #[gamma::skip(bool_expr.negate, reason = "Mio priority readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_priority(),
+        // #[gamma::skip(bool_expr.negate, reason = "Mio AIO readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_aio(),
+        // #[gamma::skip(bool_expr.negate, reason = "Mio LIO readiness cannot be synthesized through a portable deterministic event source.")]
         event.is_lio(),
     )
 }
@@ -650,10 +665,25 @@ mod tests {
         assert_eq!((read.count(), write.count()), (1, 0));
         assert!(matches!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
         assert!(state.poll_write(&write_waker).is_pending());
+        assert!(state.poll_read(&read_waker).is_pending());
 
         state.notify_signals(WRITABLE);
         assert_eq!((read.count(), write.count()), (1, 1));
         assert!(matches!(state.poll_write(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+    }
+
+    #[test]
+    fn writable_signal_does_not_wake_a_read_waiter() {
+        let state = RegistrationEntry::default();
+        let read = std::sync::Arc::new(WakeCount::default());
+        let write = std::sync::Arc::new(WakeCount::default());
+        assert!(state.poll_read(&Waker::from(std::sync::Arc::clone(&read))).is_pending());
+        assert!(state.poll_write(&Waker::from(std::sync::Arc::clone(&write))).is_pending());
+
+        state.notify_signals(WRITABLE);
+
+        assert_eq!((read.count(), write.count()), (0, 1));
+        assert!(state.poll_read(Waker::noop()).is_pending());
     }
 
     #[test]

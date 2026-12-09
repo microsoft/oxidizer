@@ -26,6 +26,8 @@ allowed_external_types = [
     "mio::interest::Interest",
     "mio::token::Token",
     "observed::sink::core::Sink",
+    "ohno::enrichable::Enrichable",
+    "ohno::error_ext::ErrorExt",
     "thread_aware_core::thread::Thread",
     "thread_aware_core::thread_aware::ThreadAware",
 ]

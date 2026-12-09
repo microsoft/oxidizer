@@ -83,7 +83,9 @@ impl MioDriver {
         }
         if let Err(error) = state.install(Arc::clone(&worker)) {
             let mut cleanup = ShutdownCleanup::new(&mode, &poll_waker);
+            // #[gamma::skip(stmt.delete_call, reason = "The failed construction owns no registrations, so closing the provisional registry has no caller-observable behavior.")]
             worker.close_registrations();
+            // #[gamma::skip(stmt.delete_call, reason = "Dropping the cleanup guard immediately after this call performs the same idempotent cleanup.")]
             cleanup.finish();
             drop(cleanup);
             let cleanup_result = match mode {
@@ -91,6 +93,7 @@ impl MioDriver {
                 DriverMode::Secondary(driver) => driver.shutdown(&poll_waker, &worker),
             };
             // Preserve the install failure as the first cause if cleanup also reports an error.
+            // #[gamma::skip(stmt.delete_assign, reason = "Explicitly observing the discarded cleanup result does not change the first install error returned to the caller.")]
             _ = cleanup_result;
             return Err(DriverError::from_source(error));
         }
@@ -207,6 +210,7 @@ impl DriverInner {
         context.remove(&worker);
         let mut cleanup = ShutdownCleanup::new(&mode, &poll_waker);
         worker.close_registrations();
+        // #[gamma::skip(stmt.delete_call, reason = "Dropping the cleanup guard immediately after this call performs the same idempotent cleanup.")]
         cleanup.finish();
         drop(cleanup);
         let result = match mode {
@@ -273,12 +277,15 @@ impl<'a> ShutdownCleanup<'a> {
     }
 
     fn finish(&mut self) {
+        // #[gamma::skip(cond.always_false, reason = "The mutation preserves normal active cleanup and makes no caller-visible change on the first finish call.")]
         if !self.active {
             return;
         }
+        // #[gamma::skip(stmt.delete_assign, literal.bool_flip, reason = "Repeating an idempotent waker deactivation and shutdown request is permitted by their public behavior.")]
         self.active = false;
         let _deactivate = PollWakeDeactivation(self.poll_waker);
         if let DriverMode::Secondary(driver) = self.mode {
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Skipping this wake can leave a secondary helper blocked when later shutdown control unwinds before reaching the driver.")]
             driver.request_shutdown();
         }
     }

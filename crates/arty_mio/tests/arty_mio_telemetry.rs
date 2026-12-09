@@ -95,6 +95,20 @@ fn registration_failure_is_classified_and_reported_once() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn closed_driver_registration_failure_is_reported() {
+    let (sink, processor) = test_emitter(TEST_ID);
+    let (io, driver) = driver(MioOptions::default().sink(sink), DriverRole::Primary);
+    driver.shutdown().unwrap();
+
+    let error = io.register(FailingRegisterSource, Interest::READABLE).err().unwrap();
+    assert!(error.to_string().starts_with("the Arty Mio driver is closed"));
+    let failures = events_named(&processor, "arty.mio.source.operation_failed");
+    assert_eq!(failures.len(), 1);
+    assert_dimension(&failures[0], "operation", "registration");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn deregistration_failure_reports_the_source_and_driver_boundaries() {
     let (sink, processor) = test_emitter(TEST_ID);
     let (io, mut driver) = driver(MioOptions::default().sink(sink), DriverRole::Primary);
@@ -114,7 +128,10 @@ fn deregistration_failure_reports_the_source_and_driver_boundaries() {
     assert_dimension(&driver_failure[0], "operation", "cycle");
     assert_dimension(&driver_failure[0], "error.kind", "Other");
 
-    driver.shutdown().unwrap();
+    let registration = io.register(FailingDeregisterSource, Interest::READABLE).unwrap();
+    drop(registration);
+    let error = driver.shutdown().err().unwrap();
+    assert!(error.to_string().starts_with("scripted deregistration failure"));
     assert_eq!(events_named(&processor, "arty.mio.driver.failed").len(), 1);
 }
 
@@ -147,6 +164,7 @@ fn unattached_context_failure_is_reported_once() {
                 .to_string()
                 .starts_with("the Arty Mio context is not attached to a worker driver")
         );
+        assert_eq!(events_named(&processor, "arty.mio.context.attachment_failed").len(), 1);
     }
 
     let failures = events_named(&processor, "arty.mio.context.attachment_failed");

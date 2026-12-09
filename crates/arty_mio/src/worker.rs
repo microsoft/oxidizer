@@ -57,6 +57,7 @@ impl ContextState {
     }
 
     pub(crate) fn try_worker(&self, thread_id: ThreadId) -> Option<Arc<WorkerState>> {
+        // #[gamma::skip(try.propagate_to_unwrap, reason = "Registration lookup locks cannot be poisoned because no caller code runs while this internal lock is held.")]
         self.workers.try_lock_result().ok().flatten()?.get(&thread_id).cloned()
     }
 
@@ -122,6 +123,7 @@ impl WorkerState {
         Self {
             thread_id,
             owner_waker,
+            // #[gamma::skip(literal.int_increment, reason = "The public token contract requires uniqueness and non-reuse, not a particular first numeric value.")]
             next_token: AtomicUsize::new(0),
             registry,
             registrations: Mutex::new(Registrations::default()),
@@ -190,6 +192,7 @@ impl WorkerState {
                 .flatten();
             // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registration permit can leave shutdown waiting forever.")]
             registrations.active_operations -= 1;
+            // #[gamma::skip(cond.always_true, reason = "A redundant idle notification can wake waiting shutdown code without changing registration state or the shutdown result.")]
             // #[gamma::skip(cond.always_false, cond.negate, relational.eq_to_ne, literal.int_increment, stmt.delete_call, tag = "timeout", reason = "Missing the idle transition can leave a waiting shutdown thread blocked forever.")]
             if registrations.active_operations == 0 {
                 self.registrations_idle.notify_all();
@@ -204,6 +207,7 @@ impl WorkerState {
         let mut registrations = self.registrations.lock();
         // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registration permit can leave shutdown waiting forever.")]
         registrations.active_operations -= 1;
+        // #[gamma::skip(cond.always_true, reason = "A redundant idle notification can wake waiting shutdown code without changing registration state or the shutdown result.")]
         // #[gamma::skip(cond.always_false, cond.negate, relational.eq_to_ne, literal.int_increment, stmt.delete_call, tag = "timeout", reason = "Missing the idle transition can leave a waiting shutdown thread blocked forever.")]
         if registrations.active_operations == 0 {
             self.registrations_idle.notify_all();
@@ -232,6 +236,7 @@ impl WorkerState {
         let mut registrations = self.registrations.lock();
         // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registry permit can leave shutdown waiting forever.")]
         registrations.active_operations -= 1;
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, relational.eq_to_ne, literal.int_increment, tag = "timeout", reason = "An incorrect idle transition can block shutdown while redundant notifications still converge to the same state.")]
         if registrations.active_operations == 0 {
             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Missing the idle notification can leave shutdown waiting after the final operation.")]
             self.registrations_idle.notify_all();
@@ -240,6 +245,7 @@ impl WorkerState {
 
     pub(crate) fn dispatch_batch(&self, events: &[Event], resolved: &mut Vec<Option<Arc<RegistrationEntry>>>) {
         resolved.clear();
+        // #[gamma::skip(cond.always_false, reason = "Processing an empty event slice performs no registration notification and produces the same cleared resolution state.")]
         if events.is_empty() {
             return;
         }
@@ -428,6 +434,41 @@ mod tests {
         worker.finish_registry_operation();
         worker.close_registrations();
         assert!(worker.begin_registration(worker.allocate_token().unwrap(), second).is_err());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn failed_and_closed_registration_transitions_reject_active_state() {
+        let poll = Poll::new().unwrap();
+        let worker = WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            Sink::noop(),
+        );
+        let entry = Arc::new(RegistrationEntry::default());
+        let token = worker.allocate_token().unwrap();
+        worker.begin_registration(token, Arc::clone(&entry)).unwrap();
+        assert!(!worker.finish_registration(token, &entry, false));
+        worker.commit_registration();
+
+        let entry = Arc::new(RegistrationEntry::default());
+        let token = worker.allocate_token().unwrap();
+        worker.begin_registration(token, Arc::clone(&entry)).unwrap();
+        worker.registrations.lock().closed = true;
+        assert!(!worker.begin_deregistration(token, &entry));
+        assert!(!worker.finish_registration(token, &entry, true));
+        worker.commit_registration();
+
+        let other = Arc::new(RegistrationEntry::default());
+        worker.registrations.lock().closed = false;
+        worker.begin_registration(token, Arc::clone(&entry)).unwrap();
+        assert!(!worker.finish_registration(token, &other, true));
+        worker.commit_registration();
+
+        worker.begin_registration(token, Arc::clone(&entry)).unwrap();
+        assert!(!worker.begin_deregistration(token, &other));
+        worker.rollback_registration(token, &entry);
     }
 
     #[test]

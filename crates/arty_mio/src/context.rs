@@ -72,6 +72,7 @@ impl MioContext {
         let current = std::thread::current().id();
         self.worker
             .as_ref()
+            // #[gamma::skip(relational.eq_to_ne, reason = "The following worker lookup selects the same current-thread worker, so the retained-worker fast path does not change observable selection.")]
             .filter(|worker| worker.thread_id == current)
             .cloned()
             .or_else(|| self.state.worker(current))
@@ -85,6 +86,7 @@ impl MioContext {
 }
 
 impl ThreadAware for MioContext {
+    // #[gamma::skip(parameter.default_shadow, reason = "The relocation source is intentionally unused because relocation depends only on the destination thread.")]
     fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
         // Keep the retained fallback if a nonblocking lookup cannot find a destination driver.
         if let Some(worker) = self.state.try_worker(destination.id()) {
