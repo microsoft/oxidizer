@@ -526,10 +526,10 @@ pub(super) fn selected_async_worker(
         focus: RuntimeWorkersFocus::Asynchronous,
         ..view
     };
-    let worker = sorted_workers(snapshot, runtime, async_view)
-        .get(worker_selected(async_view))
-        .copied()?;
-    Some((runtime, worker, worker_display_name(snapshot, worker)))
+    let mut queries = snapshot.ui.runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let page = load_workers(&mut queries.workers, snapshot, runtime, async_view);
+    let row = page.selected(worker_selected(async_view))?;
+    Some((runtime, &runtime.workers()[row.worker_index], row.display_name.clone()))
 }
 
 fn selected_runtime(snapshot: &CapturedSnapshot, view: RuntimeViewState) -> Option<&seismograph_model::runtime::Runtime> {
