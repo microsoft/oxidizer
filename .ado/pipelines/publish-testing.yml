@@ -35,6 +35,12 @@ resources:
     # on the publishing template from the unofficial pipeline.
     ref: refs/heads/master
 
+variables:
+# TEMPORARY: select the supported runner for older task handlers.
+# Remove after those tasks support the available runner natively.
+- name: AGENT_RESTRICT_EOL_NODE_VERSIONS
+  value: true
+
 extends:
   template: .pipelines/templates/OxidizerGitHub.Publish.yml@ox-sdk
   parameters:
