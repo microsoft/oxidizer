@@ -59,9 +59,10 @@ impl RegistrationRollback<'_> {
 }
 
 impl Drop for RegistrationRollback<'_> {
-    // #[gamma::skip(fn_value.unit, cond.always_false, stmt.delete_call, tag = "timeout", reason = "Skipping rollback or closure leaks an active registration operation and blocks shutdown.")]
+    // #[gamma::skip(fn_value.unit, cond.always_false, tag = "timeout", reason = "Skipping rollback or closure leaks an active registration operation and blocks shutdown.")]
     fn drop(&mut self) {
         if self.armed {
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Skipping rollback leaves the provisional map entry active and blocks shutdown.")]
             self.worker.rollback_registration(self.token, self.entry);
             self.entry.close();
         }
@@ -876,6 +877,7 @@ mod tests {
                 .to_string()
                 .starts_with("scripted deregistration failure")
         );
+        assert_source_failure(&processor, "registration");
         assert_source_failure(&processor, "deregistration");
     }
 

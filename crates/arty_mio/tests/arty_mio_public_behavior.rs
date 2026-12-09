@@ -308,9 +308,9 @@ fn context_clone_registers_on_the_calling_thread_and_relocation_selects_destinat
 fn relocation_updates_a_context_that_has_no_local_worker() {
     let io = MioContext::new(MioOptions::default());
     let (destination_tx, destination_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
 
     std::thread::scope(|scope| {
+        let (release_tx, release_rx) = mpsc::channel();
         let destination_io = io.clone();
         let helper = scope.spawn(move || {
             let mut destination_io = destination_io;
