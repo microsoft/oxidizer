@@ -72,6 +72,8 @@ pub struct Executor {
 }
 
 trait PollMode: Copy {
+    const RECORDED: bool;
+
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()>;
 }
 
@@ -79,6 +81,8 @@ trait PollMode: Copy {
 struct SilentPoll;
 
 impl PollMode for SilentPoll {
+    const RECORDED: bool = false;
+
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
         task.poll(shared)
     }
@@ -88,6 +92,8 @@ impl PollMode for SilentPoll {
 struct RecordedPoll;
 
 impl PollMode for RecordedPoll {
+    const RECORDED: bool = true;
+
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
         task.poll_recorded(shared)
     }
@@ -164,14 +170,25 @@ impl Executor {
         }
     }
 
-    fn execute_cycle_with(&mut self, mode: impl PollMode) -> CycleOutcome {
+    fn execute_cycle_with<M: PollMode>(&mut self, mode: M) -> CycleOutcome {
         let _cycle = executor_context::enter_cycle(self.shared.wake().thread_id());
         self.start_cycle();
         let new_tasks = self.accept_new_tasks();
         let woken_tasks = self.activate_awakened_tasks();
+        let record_cycle = M::RECORDED && (new_tasks > 0 || woken_tasks > 0);
+        if record_cycle && let Some(monitoring) = self.shared.monitoring() {
+            monitoring.cycle_started(seismograph_runtime::CycleProperties::new());
+        }
         self.poll_active_tasks(mode);
         self.cancel_if_shutting_down();
-        let outcome = self.cycle_outcome(new_tasks, woken_tasks);
+        if record_cycle && let Some(monitoring) = self.shared.monitoring() {
+            monitoring.cycle_finished(
+                seismograph_runtime::CycleProperties::new()
+                    .new_tasks(new_tasks)
+                    .woken_tasks(woken_tasks),
+            );
+        }
+        let outcome = self.cycle_outcome();
         self.finish_cycle();
         outcome
     }
@@ -209,19 +226,15 @@ impl Executor {
         }
     }
 
-    fn cycle_outcome(&self, new_tasks: usize, woken_tasks: usize) -> CycleOutcome {
+    fn cycle_outcome(&self) -> CycleOutcome {
         if self.evaluate_shutdown_completion() {
-            CycleOutcome::Shutdown {
-                cause: self.shared.shutdown().cause(),
-                new_tasks,
-                woken_tasks,
-            }
+            CycleOutcome::Shutdown(self.shared.shutdown().cause())
         } else if self.has_work_to_do() {
             CYCLE_OUTCOME_CONTINUE.with(Event::observe_once);
-            CycleOutcome::Continue { new_tasks, woken_tasks }
+            CycleOutcome::Continue
         } else {
             CYCLE_OUTCOME_SUSPEND.with(Event::observe_once);
-            CycleOutcome::Suspend { new_tasks, woken_tasks }
+            CycleOutcome::Suspend
         }
     }
 
@@ -405,12 +418,12 @@ mod shutdown_tests {
                 std::future::pending::<()>(),
             )
             .register(Completion);
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
 
         executor.shutdown().trigger(ShutdownCause::default());
         assert!(!executor.shared.shutdown_complete());
 
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown { .. }));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Shutdown(_)));
         assert!(executor.shared.shutdown_complete());
     }
 
@@ -601,7 +614,7 @@ mod shutdown_tests {
         let completed = metric(&TASKS_COMPLETED);
         let dropped = metric(&TASKS_DROPPED);
         let suspended = metric(&CYCLE_OUTCOME_SUSPEND);
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         assert_delta(&TASKS_ACCEPTED, accepted, 1, 3);
         assert_delta(&TASKS_INACTIVATED, inactive, 1, 2);
         assert_delta(&TASKS_COMPLETED, completed, 1, 1);
@@ -609,14 +622,14 @@ mod shutdown_tests {
         assert_delta(&CYCLE_OUTCOME_SUSPEND, suspended, 1, 1);
         let activated = metric(&TASKS_ACTIVATED_VIA_AWAKENED_SET);
         captured.borrow().as_ref().unwrap().wake_by_ref();
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         assert_delta(&TASKS_ACTIVATED_VIA_AWAKENED_SET, activated, 1, 1);
         let continued = metric(&CYCLE_OUTCOME_CONTINUE);
         executor
             .tasks()
             .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
             .register(Completion);
-        assert!(matches!(executor.cycle_outcome(0, 0), CycleOutcome::Continue { .. }));
+        assert!(matches!(executor.cycle_outcome(), CycleOutcome::Continue));
         assert_delta(&CYCLE_OUTCOME_CONTINUE, continued, 1, 1);
         let aborted = metric(&TASKS_ABORTED_ON_SHUTDOWN);
         let prepared = executor.prepare_task_abort();
@@ -673,7 +686,7 @@ mod shutdown_tests {
             .tasks()
             .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::pending())
             .register(Completion);
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         let aborted = metric(&TASKS_ABORTED_ON_SHUTDOWN);
         let dropped = metric(&TASKS_DROPPED);
         drop(executor);
@@ -696,13 +709,13 @@ mod shutdown_tests {
             .register(Completion);
         let duration = metric(&CYCLE_DURATION_MILLIS);
         let gap = metric(&CYCLE_GAP_MILLIS);
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         assert!(executor.stopwatch.is_running());
         assert_delta(&CYCLE_DURATION_MILLIS, duration, 1, 5);
         assert_delta(&CYCLE_GAP_MILLIS, gap, 0, 0);
         assert_all_observations_pushed();
         control.advance(Duration::from_millis(7));
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         assert_delta(&CYCLE_DURATION_MILLIS, duration, 2, 5);
         assert_delta(&CYCLE_GAP_MILLIS, gap, 1, 7);
         assert_all_observations_pushed();
@@ -724,7 +737,7 @@ mod shutdown_tests {
                 }),
             )
             .register(Completion);
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         captured.borrow().as_ref().unwrap().wake_by_ref();
         assert!(executor_context::has_wakes(std::thread::current().id()));
         let aborted = executor.prepare_task_abort();
@@ -780,7 +793,7 @@ mod shutdown_tests {
                 }),
             )
             .register(Completion);
-        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
+        assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
         let owner = std::thread::current().id();
         executor_context::unregister(owner);
         captured.borrow().as_ref().unwrap().wake_by_ref();

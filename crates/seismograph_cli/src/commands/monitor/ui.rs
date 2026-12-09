@@ -438,12 +438,34 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
         }
         MonitorTab::RuntimeTask => {
             if view.snapshot.is_none() {
-                draw_empty_panel_with_message(
-                    frame,
-                    content,
-                    " Runtime Task ",
-                    view.snapshot_error.or(Some("No snapshot captured.")),
-                );
+                draw_empty_panel_with_message(frame, content, " Detail ", view.snapshot_error.or(Some("No snapshot captured.")));
+                return;
+            }
+            if matches!(
+                view.runtime_view.detail_mode,
+                super::app::RuntimeDetailMode::Worker | super::app::RuntimeDetailMode::WorkerCycles
+            ) {
+                if let Some((runtime, worker, worker_name)) = view
+                    .snapshot
+                    .and_then(|snapshot| super::runtime_model_ui::selected_async_worker(snapshot, view.runtime_view))
+                {
+                    runtime_ui::draw_worker_detail(
+                        frame,
+                        &view.panels.rows,
+                        content,
+                        runtime.name(),
+                        &worker_name,
+                        worker,
+                        view.runtime_view,
+                    );
+                } else {
+                    draw_empty_panel_with_message(
+                        frame,
+                        content,
+                        " Detail ",
+                        Some("No async worker selected. Select an async worker or task in Runtime."),
+                    );
+                }
                 return;
             }
             let areas = view.panels.arrange(MonitorTab::RuntimeTask, content).areas;
@@ -474,8 +496,8 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
                 draw_empty_panel_with_message(
                     frame,
                     content,
-                    " Runtime Task ",
-                    Some("No task selected. Press Ctrl+F to find a retained task by ID, or select one in Runtime."),
+                    " Detail ",
+                    Some("No item selected. Press Ctrl+F to find a retained task by ID, or select a worker or task in Runtime."),
                 );
                 return;
             };
@@ -3331,5 +3353,105 @@ mod tests {
             info_heading("Connection").spans[0].style,
             Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
         );
+    }
+
+    #[test]
+    fn clicking_async_worker_opens_busy_periods_and_reveals_executor_cycles() {
+        use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
+        use seismograph::recorder::event::{EventClock, EventKind, EventPayload, EventTimestamp, Events};
+        use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
+        use seismograph::recorder::{Policies, Policy};
+
+        let event = |sequence: u64, ticks: u64, kind: EventKind, v0: u64, v1: u64| {
+            let mut event = runtime_event(
+                1,
+                sequence,
+                kind,
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).value_0(v0).value_1(v1)),
+                &[],
+            );
+            event.timestamp = EventTimestamp::from_ticks(ticks);
+            event
+        };
+        let mut events = Events::new();
+        events.clock = EventClock::ProcessMonotonic;
+        events.recording = Policies::new().runtime_tasks(Policy::enabled());
+        events.events = vec![
+            event(1, 1_000, EventKind::WorkerStarted, 0, 0),
+            event(2, 1_100, EventKind::WorkerCycleStarted, 0, 0),
+            event(3, 1_350, EventKind::WorkerCycleFinished, 2, 1),
+            event(4, 1_400, EventKind::WorkerCycleStarted, 0, 0),
+            event(5, 1_800, EventKind::WorkerCycleFinished, 0, 4),
+            event(6, 2_000, EventKind::WorkerParked, 0, 0),
+            event(7, 5_000, EventKind::WorkerUnparked, 0, 0),
+            event(8, 5_200, EventKind::WorkerCycleStarted, 0, 0),
+            event(9, 5_900, EventKind::WorkerCycleFinished, 3, 2),
+            event(10, 6_000, EventKind::WorkerParked, 0, 0),
+        ];
+        let mut app = offline_events(MonitorTab::Runtime, events);
+        let area = Rect::new(0, 0, 120, 24);
+        let render_sized = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+            terminal.draw(|frame| app.draw_with_test_version(frame, "98.76.54")).unwrap();
+            buffer_text(&terminal)
+        };
+        render_sized(&app);
+        let (column, row) = (0..area.height)
+            .find_map(|y| {
+                (0..area.width)
+                    .find_map(|x| (app.panels.rows.at(area, x, y) == Some((ListTarget::AsynchronousWorkers, 0))).then_some((x, y)))
+            })
+            .unwrap();
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
+        render_sized(&app);
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), column, row), area);
+        assert!(matches!(
+            app.screen,
+            Screen::Offline {
+                tab: MonitorTab::RuntimeTask,
+                ..
+            }
+        ));
+        insta::assert_snapshot!("ui_worker_detail_first_busy_period", render_sized(&app));
+
+        let (period_col, period_row) = (0..area.height)
+            .find_map(|y| {
+                (0..area.width)
+                    .find_map(|x| (app.panels.rows.at(area, x, y) == Some((ListTarget::RuntimeWorkerBusyPeriods, 1))).then_some((x, y)))
+            })
+            .unwrap();
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), period_col, period_row), area);
+        insta::assert_snapshot!("ui_worker_detail_second_busy_period", render_sized(&app));
+
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(
+            app.runtime_view.detail_mode,
+            crate::commands::monitor::app::RuntimeDetailMode::WorkerCycles
+        );
+        app.handle_key(KeyCode::Backspace);
+        assert_eq!(
+            app.runtime_view.detail_mode,
+            crate::commands::monitor::app::RuntimeDetailMode::Worker
+        );
+
+        let (header_col, header_row) = (0..area.height)
+            .find_map(|y| {
+                (0..area.width).find_map(|x| {
+                    (app.panels.rows.at(area, x, y)
+                        == Some((
+                            ListTarget::RuntimeWorkerBusyPeriodHeader(crate::commands::monitor::app::BusyPeriodSort::AverageCycle),
+                            0,
+                        )))
+                    .then_some((x, y))
+                })
+            })
+            .unwrap();
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), header_col, header_row), area);
+        assert_eq!(
+            (app.runtime_view.busy_period_sort, app.runtime_view.busy_period_descending),
+            (crate::commands::monitor::app::BusyPeriodSort::AverageCycle, true)
+        );
+        let sorted = render_sized(&app);
+        assert!(sorted.contains("Executor Cycles · Period #2 (1)"));
     }
 }

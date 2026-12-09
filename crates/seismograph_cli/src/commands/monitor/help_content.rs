@@ -127,7 +127,7 @@ pub(super) const fn title(context: Context) -> &'static str {
         Context::ThreadParticipants => "Related threads",
         Context::ThreadObjects => "Thread objects and stacks",
         Context::RuntimeWorkers => "Runtime workers",
-        Context::RuntimeTask => "Runtime task detail",
+        Context::RuntimeTask => "Runtime detail",
         Context::IoResources => "I/O resources",
         Context::IoOperations => "I/O operations",
         Context::CacheTiers => "Cache tiers",
@@ -462,7 +462,7 @@ const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";
     "Missing ready values" => "Poll delay values are '-' when the capture does not retain the required spawn, ready, or poll event.",
     "Spawn hierarchy" => "The numbered list starts at the oldest recorded parent and ends at the selected task. Each task shows its source location, captured stack frame, or 'not captured'. Missing parents and cycles are marked.",
     "Missing location" => "Events without an attached source location display 'not captured'. Spawn hierarchy falls back to the first captured stack frame when available.",
-    "Ctrl+F" => "Open task ID search in Runtime Task. A match opens that task's detail view.",
+    "Ctrl+F" => "Open task ID search in Detail. A match opens that task's detail view.",
     "PgUp / PgDn / t" => "Scroll detail lines. For blocking task types, t switches the execution and queue histograms.",
     "a / b / Up / Down" => "Select the async or blocking task-type page, then move the task-type selection.",
 );

@@ -332,6 +332,7 @@ pub(super) fn draw(
                         poll_delay_samples: scheduling,
                         ready_time: duration_summary(worker.task_groups().iter().flat_map(TaskGroup::poll_delays).copied()),
                         cycles: worker.summary().cycles.clone(),
+                        busy_periods: worker.summary().busy_periods.clone(),
                         window,
                     },
                 )
@@ -514,6 +515,21 @@ pub(super) fn draw(
             }
         }
     }
+}
+
+pub(super) fn selected_async_worker(
+    snapshot: &CapturedSnapshot,
+    view: RuntimeViewState,
+) -> Option<(&seismograph_model::runtime::Runtime, &Worker, String)> {
+    let runtime = selected_runtime(snapshot, view)?;
+    let async_view = RuntimeViewState {
+        focus: RuntimeWorkersFocus::Asynchronous,
+        ..view
+    };
+    let worker = sorted_workers(snapshot, runtime, async_view)
+        .get(worker_selected(async_view))
+        .copied()?;
+    Some((runtime, worker, worker_display_name(snapshot, worker)))
 }
 
 fn selected_runtime(snapshot: &CapturedSnapshot, view: RuntimeViewState) -> Option<&seismograph_model::runtime::Runtime> {

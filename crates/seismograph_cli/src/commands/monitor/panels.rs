@@ -16,7 +16,7 @@ pub(super) const TABS: [(MonitorTab, &str); 10] = [
     (MonitorTab::Primitives, "  Primitives  "),
     (MonitorTab::Threads, "  Threads  "),
     (MonitorTab::Runtime, "  Runtime  "),
-    (MonitorTab::RuntimeTask, " Runtime Task "),
+    (MonitorTab::RuntimeTask, "  Detail  "),
     (MonitorTab::Io, "  I/O  "),
     (MonitorTab::Cache, "  Cache  "),
 ];
@@ -290,6 +290,16 @@ impl App {
             } else {
                 self.handle_row_click(event, area);
             }
+            return;
+        }
+        if tab == MonitorTab::RuntimeTask
+            && matches!(
+                self.runtime_view.detail_mode,
+                super::app::RuntimeDetailMode::Worker | super::app::RuntimeDetailMode::WorkerCycles
+            )
+        {
+            self.panels.cancel_drag();
+            self.handle_row_click(event, area);
             return;
         }
         self.panels.handle_mouse(event, tab, content);

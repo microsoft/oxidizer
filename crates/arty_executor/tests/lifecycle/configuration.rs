@@ -145,8 +145,12 @@ fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
 }
 
 #[test]
-fn executor_reports_new_and_woken_task_counts_for_each_cycle() {
-    let mut executor = ExecutorBuilder::new().build();
+fn executor_records_non_empty_cycles_with_task_counts_and_skips_empty_cycles() {
+    let _recording = RECORDING.lock().unwrap();
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
+    let runtime = seismograph_runtime::Runtime::builder("executor-cycles").build();
+    let runtime_id = runtime.id();
+    let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
 
     let wakers = Rc::new(RefCell::new(Vec::<std::task::Waker>::new()));
     let finish = Rc::new(Cell::new(false));
@@ -170,8 +174,7 @@ fn executor_reports_new_and_woken_task_counts_for_each_cycle() {
     }
 
     // Cycle 1: 2 new tasks, 0 woken tasks.
-    let first = executor.execute_cycle();
-    assert_eq!((first.new_tasks(), first.woken_tasks()), (2, 0));
+    let _ = executor.execute_cycle();
 
     // Cycle 2: 1 new task + 2 woken tasks.
     finish.set(true);
@@ -182,12 +185,30 @@ fn executor_reports_new_and_woken_task_counts_for_each_cycle() {
         .tasks()
         .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::ready(()))
         .register(DiscardCompletion);
-    let second = executor.execute_cycle();
-    assert_eq!((second.new_tasks(), second.woken_tasks()), (1, 2));
+    let _ = executor.execute_cycle();
 
-    // Cycle 3: empty cycle (0 new, 0 woken).
-    let third = executor.execute_cycle();
-    assert_eq!((third.new_tasks(), third.woken_tasks()), (0, 0));
+    // Cycle 3: empty cycle (0 new, 0 woken) emits no cycle events.
+    let _ = executor.execute_cycle();
+
+    let cycle_events = seismograph::recorder::current_thread_events()
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| {
+            let payload = event.runtime()?;
+            (payload.runtime_id == runtime_id && matches!(event.kind, EventKind::WorkerCycleStarted | EventKind::WorkerCycleFinished))
+                .then_some((event.kind, payload.value_0, payload.value_1))
+        })
+        .collect::<Vec<_>>();
+    seismograph::recorder(seismograph::recorder::Configuration::default());
+    assert_eq!(
+        cycle_events,
+        [
+            (EventKind::WorkerCycleStarted, 0, 0),
+            (EventKind::WorkerCycleFinished, 2, 0),
+            (EventKind::WorkerCycleStarted, 0, 0),
+            (EventKind::WorkerCycleFinished, 1, 2),
+        ]
+    );
 }
 
 #[test]
@@ -195,13 +216,20 @@ fn executor_monitoring_stays_inert_while_recording_is_off() {
     let _recording = RECORDING.lock().unwrap();
     seismograph::recorder(seismograph::recorder::Configuration::default());
     let runtime = seismograph_runtime::Runtime::builder("disabled-executor-monitoring").build();
+    let runtime_id = runtime.id();
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
     let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
     executor.tasks().task(identity, std::future::ready(())).register(DiscardCompletion);
 
     let _ = executor.execute_cycle();
 
+    let events = seismograph::recorder::current_thread_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.runtime().is_some_and(|payload| payload.runtime_id == runtime_id))
+        .count();
     assert!(!executor.has_tasks());
+    assert_eq!(events, 0);
 }
 
 #[test]

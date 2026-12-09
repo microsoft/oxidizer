@@ -18,8 +18,8 @@ Runtime: runtime #1 (#1) | Async workers | Blocking workers
 │Current task   : -                                                                                                                                                                │
 │Park events    : 0                                                                                                                                                                │
 │Unpark events  : 0                                                                                                                                                                │
+│Avg busy period: - (1 period, 0.0 cycles)                                                                                                                                         │
 │Avg cycle      : -                                                                                                                                                                │
-│Avg cycle tasks: -                                                                                                                                                                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Async Task Types · #1 · 1-1 of 1 · 30 spawned ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │Location                                     Future B    Total     Live     Polls▼    Avg delay    Max delay     Avg poll     Max poll                                            │

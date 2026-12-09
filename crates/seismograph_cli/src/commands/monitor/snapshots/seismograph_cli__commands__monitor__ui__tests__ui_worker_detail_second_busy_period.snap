@@ -1,0 +1,29 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/ui.rs
+expression: render_sized(&app)
+---
+120x24
+┌ capture.seismograph · offline · read-only ───────────────────────────────────────────────────────────────────────────┐
+│  Info  │ Hotspots │ Allocator │  Allocations  │  Primitives  │  Threads  │  Runtime  │  Detail  │  I/O  │  Cache     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Async Worker Detail · #1 ────────────────────────────────────────────────────────────────────────────────────────────┐
+│Runtime        : runtime #1                                                                                           │
+│Thread         : #1                                                                                                   │
+│State          : Parked                                                                                               │
+│Parks / Unparks: 2 / 1                                                                                                │
+│Busy periods   : 1.00µs (2 periods, 1.5 cycles)                                                                       │
+│Executor cycles: 450ns (3 cycles) · tasks 4.0 (1.7 new, 2.3 woken)                                                    │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Busy Periods (2) ──────────────────────────────────────────────┐┌ Executor Cycles · Period #2 (1) ───────────────────┐
+│#▲    State      Duration    Cycles   Avg cycle   Tasks         ││#     Duration    New      Woken    Total           │
+│1     parked     1.00µs      2        325ns       7             ││1     700ns       3        2        5               │
+│2     parked     1.00µs      1        700ns       5             ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+│                                                                ││                                                    │
+└────────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────┘
+ F1 help · Offline · read-only · F filters · Tab/1–9/0 tabs · drag borders to resize · q/Esc quit ·

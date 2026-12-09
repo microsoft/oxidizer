@@ -74,6 +74,7 @@ pub(super) struct RuntimeWorkerSummary {
     pub(super) poll_delay_samples: Vec<u64>,
     pub(super) ready_time: DurationSummary,
     pub(super) cycles: seismograph_model::runtime::CycleSummary,
+    pub(super) busy_periods: seismograph_model::runtime::BusyPeriodSummary,
     pub(super) window: Option<TimeWindow>,
 }
 

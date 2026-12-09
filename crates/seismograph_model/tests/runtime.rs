@@ -19,7 +19,9 @@ use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
 use seismograph_model::filter::{Filter, RuntimeStackMode};
 use seismograph_model::hotspot::{Analyzer, FindingKind};
 use seismograph_model::operations::Operation;
-use seismograph_model::runtime::{CycleSummary, DiagnosticKind, Poll, PollId, Task, TaskKey, TaskKind, TaskState, WorkerKind, WorkerState};
+use seismograph_model::runtime::{
+    BusyPeriodSummary, CycleSummary, DiagnosticKind, Poll, PollId, Task, TaskKey, TaskKind, TaskState, WorkerKind, WorkerState,
+};
 use seismograph_model::task_history::Occurrence;
 use seismograph_model::{Model, ObjectIdentity};
 use seismograph_runtime::snapshot::{Runtime, RuntimeState, Snapshot, source};
@@ -1711,4 +1713,89 @@ fn async_workers_aggregate_cycle_duration_and_task_count_statistics() {
     assert_eq!(second.woken_tasks.mean, Some(0));
     assert_eq!(second.woken_tasks.maximum, Some(0));
     assert_eq!(workers[2].summary().cycles, CycleSummary::default());
+    assert_eq!(workers[2].summary().busy_periods, BusyPeriodSummary::default());
+    assert!(workers[2].busy_periods().is_empty());
+}
+
+#[test]
+fn async_workers_group_executor_cycles_into_busy_periods() {
+    let model = Model::from_snapshot(snapshot(vec![
+        // Worker 1: start -> 2 cycles -> park, unpark -> 0 cycles -> park, unpark -> 1 cycle (open).
+        runtime_event(1, 1, 10, 1, EventKind::WorkerStarted, None, 0, 0, 0, 0),
+        runtime_event(1, 2, 15, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(1, 3, 25, 1, EventKind::WorkerCycleFinished, None, 0, 0, 2, 1),
+        runtime_event(1, 4, 30, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(1, 5, 50, 1, EventKind::WorkerCycleFinished, None, 0, 0, 0, 3),
+        runtime_event(1, 6, 60, 1, EventKind::WorkerParked, None, 0, 0, 0, 0),
+        runtime_event(1, 7, 100, 1, EventKind::WorkerUnparked, None, 0, 0, 0, 0),
+        runtime_event(1, 8, 120, 1, EventKind::WorkerParked, None, 0, 0, 0, 0),
+        runtime_event(1, 9, 200, 1, EventKind::WorkerUnparked, None, 0, 0, 0, 0),
+        runtime_event(1, 10, 210, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(1, 11, 240, 1, EventKind::WorkerCycleFinished, None, 0, 0, 1, 0),
+        // Worker 2: truncated start (cycle before park, no prior unpark).
+        runtime_event(2, 1, 50, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(2, 2, 65, 1, EventKind::WorkerCycleFinished, None, 0, 0, 4, 2),
+        runtime_event(2, 3, 70, 1, EventKind::WorkerParked, None, 0, 0, 0, 0),
+        // Worker 3: blocking worker unpark/park does not create async busy periods.
+        runtime_event(3, 1, 10, 1, EventKind::WorkerUnparked, None, 0, 0, 0, 0),
+        runtime_event(3, 2, 15, 1, EventKind::BlockingTaskStarted, None, 10, 0, 0, 0),
+        runtime_event(3, 3, 25, 1, EventKind::BlockingTaskCompleted, None, 10, 0, 10, 0),
+        runtime_event(3, 4, 30, 1, EventKind::WorkerParked, None, 0, 0, 0, 0),
+    ]))
+    .unwrap();
+
+    let runtime = &model.runtime().runtimes()[0];
+    let async_workers = runtime.async_workers().collect::<Vec<_>>();
+    assert_eq!(async_workers.len(), 2);
+
+    let w1 = async_workers[0];
+    assert_eq!(w1.busy_periods().len(), 3);
+    assert_eq!(w1.summary().busy_periods.periods, 3);
+    assert_eq!(w1.summary().busy_periods.duration.samples, 2);
+    assert_eq!(w1.summary().busy_periods.duration.total, Duration::from_nanos(70));
+    assert_eq!(w1.summary().busy_periods.duration.minimum, Some(Duration::from_nanos(20)));
+    assert_eq!(w1.summary().busy_periods.duration.maximum, Some(Duration::from_nanos(50)));
+    assert_eq!(w1.summary().busy_periods.cycles.samples, 3);
+    assert_eq!(w1.summary().busy_periods.cycles.total, 3);
+    assert_eq!(w1.summary().busy_periods.cycles.minimum, Some(0));
+    assert_eq!(w1.summary().busy_periods.cycles.mean, Some(1));
+    assert_eq!(w1.summary().busy_periods.cycles.maximum, Some(2));
+
+    let p0 = &w1.busy_periods()[0];
+    assert_eq!(p0.started_at(), Some(EventTimestamp::from_ticks(10)));
+    assert_eq!(p0.finished_at(), Some(EventTimestamp::from_ticks(60)));
+    assert_eq!(p0.duration(), Some(Duration::from_nanos(50)));
+    assert_eq!(p0.summary().cycles, 2);
+    assert_eq!(p0.summary().duration.mean, Some(Duration::from_nanos(15)));
+    assert_eq!(p0.cycles().len(), 2);
+    assert_eq!(p0.cycles()[0].started_at(), EventTimestamp::from_ticks(15));
+    assert_eq!(p0.cycles()[0].finished_at(), EventTimestamp::from_ticks(25));
+    assert_eq!(p0.cycles()[0].duration(), Duration::from_nanos(10));
+    assert_eq!((p0.cycles()[0].new_tasks(), p0.cycles()[0].woken_tasks()), (2, 1));
+    assert_eq!((p0.cycles()[1].new_tasks(), p0.cycles()[1].woken_tasks()), (0, 3));
+
+    let p1 = &w1.busy_periods()[1];
+    assert_eq!(p1.duration(), Some(Duration::from_nanos(20)));
+    assert!(p1.cycles().is_empty());
+    assert_eq!(p1.summary(), &CycleSummary::default());
+
+    let p2 = &w1.busy_periods()[2];
+    assert_eq!(p2.started_at(), Some(EventTimestamp::from_ticks(200)));
+    assert_eq!(p2.finished_at(), None);
+    assert_eq!(p2.duration(), None);
+    assert_eq!(p2.cycles().len(), 1);
+    assert_eq!(p2.cycles()[0].duration(), Duration::from_nanos(30));
+
+    let w2 = async_workers[1];
+    assert_eq!(w2.busy_periods().len(), 1);
+    assert_eq!(w2.busy_periods()[0].started_at(), None);
+    assert_eq!(w2.busy_periods()[0].finished_at(), Some(EventTimestamp::from_ticks(70)));
+    assert_eq!(w2.busy_periods()[0].duration(), None);
+    assert_eq!(w2.busy_periods()[0].cycles().len(), 1);
+    assert_eq!(w2.summary().busy_periods.duration.samples, 0);
+
+    let blocking = runtime.blocking_workers().collect::<Vec<_>>();
+    assert_eq!(blocking.len(), 1);
+    assert!(blocking[0].busy_periods().is_empty());
+    assert_eq!(blocking[0].summary().busy_periods, BusyPeriodSummary::default());
 }

@@ -158,7 +158,7 @@ fn retained_waker_after_executor_drop() -> Waker {
         })
         .register(DiscardCompletion);
 
-    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend { .. }));
+    assert!(matches!(executor.execute_cycle(), CycleOutcome::Suspend));
     let retained = captured.borrow_mut().take().expect("the task captured its waker");
     drop(executor);
     drop(tasks);
@@ -186,10 +186,7 @@ fn add_task<S: borrow::Borrow<ExecutorState>>(state: S) -> S {
 #[bench::borrowed_waker_polls_4(Box::new(self_waking_state(false)))]
 #[bench::cloned_waker_polls_4(Box::new(self_waking_state(true)))]
 fn self_waking_task<S: borrow::BorrowMut<SelfWakingState>>(mut state: S) -> (CycleOutcome, S) {
-    let mut outcome = CycleOutcome::Suspend {
-        new_tasks: 0,
-        woken_tasks: 0,
-    };
+    let mut outcome = CycleOutcome::Suspend;
     for _ in 0..SELF_WAKING_POLL_COUNT {
         outcome = state.borrow_mut().executor.execute_cycle();
     }
