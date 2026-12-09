@@ -68,9 +68,6 @@ alloc_tracker = { version = "0.7.13", default-features = false }
 # local dependencies
 allocation_hints = { path = "crates/allocation_hints", default-features = false, version = "0.2.1" }
 allocator-api2 = { version = "0.4.0", default-features = false }
-# hashbrown 0.17 uses this allocator trait version for system-backed tables.
-allocator-api2-02 = { package = "allocator-api2", version = "0.2.21", default-features = false, features = ["std"] }
-anyhow = { version = "1.0.100", default-features = false }
 anyspawn = { path = "crates/anyspawn", default-features = false, version = "0.12.0" }
 anyspawn_azure = { path = "crates/anyspawn_azure", default-features = false, version = "0.8.0" }
 arc-swap = { version = "1.9.5", default-features = false }
@@ -124,7 +121,6 @@ data_privacy_macros = { path = "crates/data_privacy_macros", default-features = 
 data_privacy_macros_impl = { path = "crates/data_privacy_macros_impl", default-features = false, version = "=0.13.3" }
 deadpool = { version = "0.13.0", default-features = false }
 derive_more = { version = "2.0.1", default-features = false }
-duct = { version = "1.1.1", default-features = false }
 dynosaur = { version = "0.3.0", default-features = false }
 either-or-both = { version = "0.3.0", default-features = false }
 enactor = { path = "crates/enactor", default-features = false, version = "0.1.0" }
@@ -149,7 +145,6 @@ fundle_macros = { path = "crates/fundle_macros", default-features = false, versi
 fundle_macros_impl = { path = "crates/fundle_macros_impl", default-features = false, version = "=0.4.2" }
 future_assert = { path = "crates/future_assert", default-features = false, version = "0.1.0" }
 futures = { version = "0.3.34", default-features = false }
-futures-channel = { version = "0.3.34", default-features = false }
 futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = { version = "0.4.3", default-features = false }
@@ -175,7 +170,6 @@ http_telemetry = { path = "crates/http_telemetry", default-features = false, ver
 httpdate = { version = "1.0.3", default-features = false }
 hyper = { version = "1.10.1", default-features = false }
 hyper-rustls = { version = "0.27.9", default-features = false }
-hyper-tls = { version = "0.6.0", default-features = false }
 hyper-util = { version = "0.1.20", default-features = false }
 idna = { version = "1.1.0", default-features = false }
 insta = { version = "1.44.1", default-features = false }
@@ -285,7 +279,6 @@ sharded-slab = { version = "0.1.7", default-features = false }
 slab = { version = "0.4.12", default-features = false }
 slotmap = { version = "1.1.1", default-features = false }
 smallvec = { version = "1.15.2", default-features = false }
-smol = { version = "2.0.0", default-features = false }
 static_assertions = { version = "1.1.0", default-features = false }
 string-interner = { version = "0.20.0", default-features = false }
 string_cache = { version = "0.11.0", default-features = false }
@@ -303,7 +296,6 @@ thread_aware_macros = { path = "crates/thread_aware_macros", default-features = 
 thread_aware_macros_impl = { path = "crates/thread_aware_macros_impl", default-features = false, version = "=0.12.3" }
 thread_local = { version = "1.1.8", default-features = false }
 tick = { path = "crates/tick", default-features = false, version = "0.10.0" }
-time = { version = "0.3.47", default-features = false }
 tokio = { version = "1.53.3", default-features = false }
 tokio-native-tls = { version = "0.3.1", default-features = false }
 tokio-rustls = { version = "0.26.4", default-features = false }
