@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::spawn;
+use std::time::Duration;
 
 use performables::sync::channel::{bounded, oneshot, unbounded, watch};
 use support::{DEADLINE, Task, join};
@@ -234,6 +235,35 @@ fn replacing_a_sender_waker_can_close_its_own_channel() {
     assert!(receiver.recv().unwrap_err().is_closed());
 }
 
+struct SendOnDrop(performables::sync::channel::Sender<usize>);
+
+impl Wake for SendOnDrop {
+    fn wake(self: Arc<Self>) {
+        unreachable!("the test replaces this waker before its drop sends a value");
+    }
+}
+
+impl Drop for SendOnDrop {
+    fn drop(&mut self) {
+        self.0.try_send(5).expect("the waiting receiver leaves the queue empty");
+    }
+}
+
+#[test]
+fn replacing_a_receiver_waker_can_complete_its_own_receive() {
+    let (sender, receiver) = bounded(1);
+    let waker = Waker::from(Arc::new(SendOnDrop(sender.clone())));
+    let mut wait = Box::pin(receiver.recv_async());
+    assert!(wait.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(waker);
+    let task = Task::new();
+    assert_eq!(task.poll(wait.as_mut()), Poll::Ready(Ok(5)));
+    assert_eq!(task.wakes(), 1);
+    drop(wait);
+    assert_eq!(task.references(), 2);
+    assert!(!sender.is_closed());
+}
+
 #[test]
 fn oneshot_receive_moves_waker_ownership_between_tasks() {
     let (sender, mut receiver) = oneshot();
@@ -261,6 +291,16 @@ fn a_panicking_oneshot_waker_replacement_keeps_the_previous_registration() {
     assert_eq!(task.wakes(), 1);
     assert_eq!(task.poll(Pin::new(&mut receiver)), Poll::Ready(Ok(33)));
     assert_eq!(task.references(), 2);
+}
+
+#[test]
+fn a_oneshot_sent_during_waker_replacement_completes_that_poll() {
+    let (sender, mut receiver) = oneshot();
+    let task = Task::new();
+    assert!(task.poll(Pin::new(&mut receiver)).is_pending());
+    let waker = waker_support::clone_hook_waker(move || sender.send(41).unwrap());
+    assert_eq!(Pin::new(&mut receiver).poll(&mut Context::from_waker(&waker)), Poll::Ready(Ok(41)));
+    assert_eq!((task.wakes(), task.references()), (1, 2));
 }
 
 #[test]
@@ -464,6 +504,39 @@ fn oneshot_send_racing_receiver_drop_destroys_each_value_exactly_once() {
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 }
+
+#[test]
+fn blocking_receives_work_in_thread_local_destructors() {
+    type Report = std::sync::mpsc::Sender<Result<u32, bool>>;
+
+    struct ReceiveOnDrop(Report);
+
+    impl Drop for ReceiveOnDrop {
+        fn drop(&mut self) {
+            // The sender stays alive, so the receive waits and then times out.
+            let (_sender, receiver) = oneshot::<u32>();
+            let result = receiver.recv_timeout(Duration::ZERO).map_err(|error| error.is_timeout());
+            // The test thread waits for this report, so it cannot be gone yet.
+            let _ = self.0.send(result);
+        }
+    }
+
+    thread_local! {
+        static LATE: std::cell::RefCell<Option<ReceiveOnDrop>> = const { std::cell::RefCell::new(None) };
+    }
+
+    let (report, reports) = std::sync::mpsc::channel();
+    join(spawn(move || {
+        LATE.with(|late| *late.borrow_mut() = Some(ReceiveOnDrop(report)));
+        // This wait creates the cached waker of the thread after the destructor
+        // above was registered. On common targets, thread-local destructors run
+        // in reverse order of registration, so the cached waker is gone first.
+        let (_sender, receiver) = oneshot::<u32>();
+        assert!(receiver.recv_timeout(Duration::ZERO).unwrap_err().is_timeout());
+    }));
+    assert_eq!(reports.recv().unwrap(), Err(true));
+}
+
 #[path = "support/edge_cases.rs"]
 mod support;
 #[path = "support/waker.rs"]

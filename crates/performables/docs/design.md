@@ -33,6 +33,36 @@ recovery from every panicking callback.
 a mutex. It does not retain notifications. Callers must recheck their protected
 predicate after a wake, including a spurious wake.
 
+## One-time initialization
+
+[OnceLock](../src/sync/once.rs) stores a value once. In the default `Sync`
+mode, `get_or_init` runs a closure and blocks other callers until it returns.
+An `OnceLock<T, Async>` also awaits initializer futures, and its waiting
+callers do not block threads. Its blocking `get_or_init` waits in the same
+queue as the async initializers, so at most one initializer runs at a time.
+
+If an initializer of an `Async` cell returns an error or panics, or if its
+caller drops the future, the cell stays empty. The earliest waiting caller then
+runs its own initializer, and a new caller cannot start one first. `set` can
+store a value while an initializer runs. The first stored value wins, and every
+waiting caller returns it.
+
+## Semaphores
+
+[Semaphore](../src/sync/semaphore.rs) counts permits. The default `Sync` mode
+blocks waiting threads with native waits and keeps no order between them: a
+released permit wakes a waiting thread, but another thread can take it first.
+A `Semaphore<Async>` queues waiting acquisitions in first-in, first-out order.
+Blocking and async acquisitions share one queue. A release while acquisitions
+wait hands its permit to the queue head instead of making it free, so a new
+acquisition cannot take a permit ahead of a waiting one. A future can receive a
+permit after its last poll. If you drop that future, the semaphore passes the
+permit to the next acquisition or makes it free. With the `seismograph`
+feature, semaphores of both modes record acquisitions, contention, and
+releases. A release event carries the number of permits, so `add_permits` is
+visible as well. Each event records the location of the calling code, except a
+release from a dropped permit, which cannot know that location.
+
 ## Locks and ownership
 
 [Mutex](../src/sync/mutex.rs) and
@@ -61,6 +91,10 @@ Wait cancellation releases task and waker references promptly. Reusable capacity
 can remain allocated until the primitive is destroyed. Allocation guarantees
 exclude payload-owned storage, caller wakers, and telemetry recording unless an
 API explicitly says otherwise.
+
+A queue wait does not allocate after the waiter storage of its channel has
+grown. A oneshot channel uses one allocation for its whole life. Blocking waits
+do not allocate after the first blocking wait on a thread.
 
 ## Validation boundary
 

@@ -469,6 +469,8 @@ fn model_enum_navigation_and_labels_cover_every_variant() {
             ("Barrier", 3),
             ("Condvar", 3),
             ("Notify", 3),
+            ("Semaphore", 3),
+            ("AtomicWaker", 3),
             ("OnceLock / LazyLock", 3),
             ("Channel", 6),
         ]
@@ -555,6 +557,10 @@ fn io_and_cache_labels_cover_every_supported_variant() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table lists every primitive operation with its expected label"
+)]
 fn primitive_operation_metadata_covers_every_variant() {
     let operations = [
         Operation::ArcCreate,
@@ -580,6 +586,12 @@ fn primitive_operation_metadata_covers_every_variant() {
         Operation::NotifyAccess,
         Operation::NotifyContention,
         Operation::NotifySignal,
+        Operation::SemaphoreAccess,
+        Operation::SemaphoreContention,
+        Operation::SemaphoreRelease,
+        Operation::WakerRegister,
+        Operation::WakerWake,
+        Operation::WakerTake,
         Operation::OnceAccess,
         Operation::OnceContention,
         Operation::OnceInitialize,
@@ -620,6 +632,12 @@ fn primitive_operation_metadata_covers_every_variant() {
             "Completed wait",
             "No immediate permit",
             "Notification",
+            "Acquisition",
+            "Contention",
+            "Release",
+            "Registration",
+            "Wake",
+            "Take",
             "Access",
             "Contention",
             "Initialization",

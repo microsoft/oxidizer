@@ -19,6 +19,8 @@ use performables::sync::lock::RwLock;
 use performables::sync::mutex::Mutex;
 use performables::sync::notify::Notify;
 use performables::sync::once::{LazyLock, OnceLock};
+use performables::sync::semaphore::Semaphore;
+use performables::sync::waker::AtomicWaker;
 use performables::sync::{Async, Sync};
 use seismograph::recorder::event::{Event, EventKind};
 use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
@@ -233,7 +235,7 @@ fn condvar_barrier_notify_and_once_record_caller_locations() {
     assert_event_line(slice, EventKind::NotifyAccess, notify_wait_line);
 
     // OnceLock & LazyLock
-    let cell = OnceLock::new();
+    let cell = OnceLock::<u32>::new();
     let before = current_events().len();
     let init_line = line!() + 1;
     assert_eq!(*cell.get_or_init(|| 99_u32), 99);
@@ -461,4 +463,180 @@ fn async_wait_combinators_and_arc_constructors_track_caller_locations() {
     assert_event_line(slice, EventKind::CondvarAccess, wait_while_line);
     assert_event_line(slice, EventKind::ChannelReceiveContention, wait_for_line);
     assert_event_line(slice, EventKind::ChannelReceive, wait_for_line);
+}
+
+#[test]
+fn semaphore_operations_record_caller_locations() {
+    let _recording = RecordingGuard::start();
+
+    let semaphore = Arc::new(Semaphore::<Sync>::new(1));
+    let before = current_events().len();
+    let acquire_line = line!() + 1;
+    let permit = semaphore.acquire();
+    let try_line = line!() + 1;
+    assert!(semaphore.try_acquire().is_none());
+    let try_owned_line = line!() + 1;
+    assert!(Semaphore::try_acquire_owned(&semaphore).is_none());
+    drop(permit);
+    let acquire_owned_line = line!() + 1;
+    let owned = Semaphore::acquire_owned(&semaphore);
+    drop(owned);
+    let add_line = line!() + 1;
+    semaphore.add_permits(2);
+
+    let events = current_events();
+    let slice = &events[before..];
+    let accesses: Vec<_> = slice.iter().filter(|e| e.kind == EventKind::SemaphoreAccess).collect();
+    assert_eq!(accesses.len(), 2);
+    assert_eq!(accesses[0].location.as_ref().unwrap().line(), acquire_line);
+    assert_eq!(accesses[1].location.as_ref().unwrap().line(), acquire_owned_line);
+    let contentions: Vec<_> = slice.iter().filter(|e| e.kind == EventKind::SemaphoreContention).collect();
+    assert_eq!(contentions.len(), 2);
+    assert_eq!(contentions[0].location.as_ref().unwrap().line(), try_line);
+    assert_eq!(contentions[1].location.as_ref().unwrap().line(), try_owned_line);
+    // A dropped permit cannot name the code that released it. Added permits name their caller.
+    let releases: Vec<_> = slice.iter().filter(|e| e.kind == EventKind::SemaphoreRelease).collect();
+    assert_eq!(releases.len(), 3);
+    assert!(releases[..2].iter().all(|e| e.location.is_none()));
+    assert_eq!(releases[2].location.as_ref().unwrap().line(), add_line);
+
+    // The events of a waiting acquisition name the call that created its future.
+    let semaphore = Arc::new(Semaphore::<Async>::new(1));
+    let held = semaphore.try_acquire().unwrap();
+    let before = current_events().len();
+    let acquire_async_line = line!() + 1;
+    let mut acquiring = std::pin::pin!(semaphore.acquire_async());
+    assert!(poll_once(acquiring.as_mut()).is_pending());
+    drop(held);
+    let Poll::Ready(permit) = poll_once(acquiring.as_mut()) else {
+        panic!("a returned permit must complete the waiting acquisition");
+    };
+    drop(permit);
+    let acquire_owned_async_line = line!() + 1;
+    let mut owned = std::pin::pin!(Semaphore::acquire_owned_async(&semaphore));
+    let Poll::Ready(permit) = poll_once(owned.as_mut()) else {
+        panic!("a free permit must complete the acquisition at once");
+    };
+    drop(permit);
+
+    let events = current_events();
+    let slice = &events[before..];
+    assert_event_line(slice, EventKind::SemaphoreContention, acquire_async_line);
+    let accesses: Vec<_> = slice.iter().filter(|e| e.kind == EventKind::SemaphoreAccess).collect();
+    assert_eq!(accesses.len(), 2);
+    assert_eq!(accesses[0].location.as_ref().unwrap().line(), acquire_async_line);
+    assert_eq!(accesses[1].location.as_ref().unwrap().line(), acquire_owned_async_line);
+}
+
+#[test]
+fn atomic_waker_operations_record_caller_locations() {
+    let _recording = RecordingGuard::start();
+
+    let slot = AtomicWaker::new();
+    let before = current_events().len();
+    let register_line = line!() + 1;
+    slot.register(Waker::noop());
+    let wake_line = line!() + 1;
+    slot.wake();
+    let second_register_line = line!() + 1;
+    slot.register(Waker::noop());
+    let take_line = line!() + 1;
+    assert!(slot.take().is_some());
+
+    let events = current_events();
+    let slice = &events[before..];
+    let registrations: Vec<_> = slice.iter().filter(|e| e.kind == EventKind::WakerRegister).collect();
+    assert_eq!(registrations.len(), 2);
+    assert_eq!(registrations[0].location.as_ref().unwrap().line(), register_line);
+    assert_eq!(registrations[1].location.as_ref().unwrap().line(), second_register_line);
+    assert_event_line(slice, EventKind::WakerWake, wake_line);
+    assert_event_line(slice, EventKind::WakerTake, take_line);
+}
+
+#[test]
+fn async_once_lock_operations_record_caller_locations() {
+    let _recording = RecordingGuard::start();
+
+    let cell = OnceLock::<u32, Async>::new();
+    let gate = std::cell::Cell::new(false);
+    let pending_initializer = || std::future::poll_fn(|_| if gate.get() { Poll::Ready(7) } else { Poll::Pending });
+    let ready_initializer = || std::future::ready(Ok::<u32, ()>(9));
+    let before = current_events().len();
+    let first_line = line!() + 1;
+    let mut first = std::pin::pin!(cell.get_or_init_async(pending_initializer));
+    assert!(poll_once(first.as_mut()).is_pending());
+    let second_line = line!() + 1;
+    let mut second = std::pin::pin!(cell.get_or_try_init_async(ready_initializer));
+    assert!(poll_once(second.as_mut()).is_pending());
+    gate.set(true);
+    assert_eq!(poll_once(first.as_mut()), Poll::Ready(&7));
+    assert_eq!(poll_once(second.as_mut()), Poll::Ready(Ok(&7)));
+
+    let events = current_events();
+    let slice = &events[before..];
+    assert_event_line(slice, EventKind::OnceInitialize, first_line);
+    assert_event_line(slice, EventKind::OnceContention, second_line);
+    let accesses: Vec<_> = slice.iter().filter(|e| e.kind == EventKind::OnceAccess).collect();
+    assert_eq!(accesses.len(), 2);
+    assert_eq!(accesses[0].location.as_ref().unwrap().line(), first_line);
+    assert_eq!(accesses[1].location.as_ref().unwrap().line(), second_line);
+
+    // A blocking initialization of an async cell names its caller too.
+    let cell = OnceLock::<u32, Async>::new();
+    let before = current_events().len();
+    let blocking_line = line!() + 1;
+    assert_eq!(*cell.get_or_init(|| 5), 5);
+    let events = current_events();
+    let slice = &events[before..];
+    assert_event_line(slice, EventKind::OnceInitialize, blocking_line);
+    assert_event_line(slice, EventKind::OnceAccess, blocking_line);
+}
+
+#[test]
+fn queue_polls_record_caller_locations() {
+    let _recording = RecordingGuard::start();
+
+    let (sender, mut receiver) = bounded::<u32>(1);
+    let mut context = Context::from_waker(Waker::noop());
+    let before = current_events().len();
+    let pending_line = line!() + 1;
+    assert!(receiver.poll_recv(&mut context).is_pending());
+    sender.try_send(3).unwrap();
+    let ready_line = line!() + 1;
+    assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(3)));
+
+    let events = current_events();
+    let slice = &events[before..];
+    assert_event_line(slice, EventKind::ChannelReceiveContention, pending_line);
+    assert_event_line(slice, EventKind::ChannelReceive, ready_line);
+}
+
+#[cfg(all(feature = "futures-sink", feature = "futures-stream"))]
+#[test]
+fn queue_streams_and_sinks_record_the_locations_of_their_calls() {
+    use futures_core::Stream;
+    use futures_sink::Sink;
+
+    let _recording = RecordingGuard::start();
+
+    let (mut sender, mut receiver) = bounded::<u32>(1);
+    let mut context = Context::from_waker(Waker::noop());
+    let before = current_events().len();
+    let next_pending_line = line!() + 1;
+    assert!(Pin::new(&mut receiver).poll_next(&mut context).is_pending());
+    assert!(Pin::new(&mut sender).poll_ready(&mut context).is_ready());
+    let start_line = line!() + 1;
+    Pin::new(&mut sender).start_send(5).unwrap();
+    let mut unreserved = sender.clone();
+    let rejected_line = line!() + 1;
+    assert!(Pin::new(&mut unreserved).start_send(6).unwrap_err().is_full());
+    let next_ready_line = line!() + 1;
+    assert_eq!(Pin::new(&mut receiver).poll_next(&mut context), Poll::Ready(Some(5)));
+
+    let events = current_events();
+    let slice = &events[before..];
+    assert_event_line(slice, EventKind::ChannelReceiveContention, next_pending_line);
+    assert_event_line(slice, EventKind::ChannelSend, start_line);
+    assert_event_line(slice, EventKind::ChannelSendContention, rejected_line);
+    assert_event_line(slice, EventKind::ChannelReceive, next_ready_line);
 }

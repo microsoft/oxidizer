@@ -151,6 +151,7 @@ future_assert = { path = "crates/future_assert", default-features = false, versi
 futures = { version = "0.3.34", default-features = false }
 futures-channel = { version = "0.3.34", default-features = false }
 futures-core = { version = "0.3.34", default-features = false }
+futures-sink = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = { version = "0.4.3", default-features = false }
 # Keep the library and summary parser aligned with gungraun-runner's schema.

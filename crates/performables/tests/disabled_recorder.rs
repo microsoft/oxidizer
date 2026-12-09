@@ -14,7 +14,9 @@ use seismograph::recorder::event::EventClass;
 #[path = "../src/telemetry.rs"]
 mod telemetry;
 
-use telemetry::{EventKind, record, record_arc_drop, record_at, record_channel_high_watermark_at, record_without_location};
+use telemetry::{
+    EventKind, record, record_arc_drop, record_at, record_channel_high_watermark_at, record_semaphore_release, record_without_location,
+};
 
 #[test]
 fn disabled_drop_recording_does_not_resolve_objects() {
@@ -43,6 +45,11 @@ fn disabled_drop_recording_does_not_resolve_objects() {
         EventKind::NotifyAccess,
         EventKind::NotifyContention,
         EventKind::NotifySignal,
+        EventKind::SemaphoreAccess,
+        EventKind::SemaphoreContention,
+        EventKind::WakerRegister,
+        EventKind::WakerWake,
+        EventKind::WakerTake,
         EventKind::OnceAccess,
         EventKind::OnceContention,
         EventKind::OnceInitialize,
@@ -60,6 +67,8 @@ fn disabled_drop_recording_does_not_resolve_objects() {
         record_without_location(kind, ptr::null());
     }
     record_channel_high_watermark_at(ptr::null(), usize::MAX, std::panic::Location::caller());
+    record_semaphore_release(ptr::null(), usize::MAX, Some(std::panic::Location::caller()));
+    record_semaphore_release(ptr::null(), usize::MAX, None);
 
     let resolved = Cell::new(false);
     record_arc_drop(|| {
