@@ -61,7 +61,7 @@ pub use builder::*;
 pub use cycle_outcome::*;
 pub use executor::*;
 #[cfg(test)]
-use executor_context::TestContext;
+use executor_context::tests::TestContext;
 pub use executor_context::{ExecutorContext, ExecutorSlot};
 pub(crate) use executor_shared::*;
 pub use observer::TaskObserver;

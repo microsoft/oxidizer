@@ -60,6 +60,7 @@ mod tests {
 
     impl Drop for TeardownProbe {
         fn drop(&mut self) {
+            assert!(ThreadContext::try_with(|_| ()).is_err());
             self.0.send(LocalWorker::with_monitoring(|worker| worker.is_none())).unwrap();
         }
     }
@@ -73,7 +74,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             PROBE.set(Some(TeardownProbe(sender)));
-            _ = ThreadContext::try_with(|_| {});
+            LocalWorker::install(Arc::new(()), None);
         })
         .join()
         .unwrap();

@@ -22,7 +22,7 @@ use crate::{CycleOutcome, ExecutorBuilder, ExecutorContext, ExecutorShared, Shut
 /// this executor with I/O and other per-thread services.
 ///
 /// Only one executor can be alive on a thread. Dropping it releases the thread
-/// registration. The caller can create a replacement with the same [`ExecutorContext`].
+/// registration, so the caller can create a replacement.
 ///
 /// # Reentrancy and mutability
 ///

@@ -156,29 +156,27 @@ impl<C: ExecutorContext> Drop for ThreadRegistration<C> {
 }
 
 #[cfg(test)]
-pub(crate) struct TestContext(ExecutorSlot);
-
-#[cfg(test)]
-impl ExecutorContext for TestContext {
-    fn key() -> &'static LocalKey<Self> {
-        thread_local! {
-            static TEST: TestContext = const { TestContext(ExecutorSlot::new()) };
-        }
-        &TEST
-    }
-
-    fn executor_slot(&self) -> &ExecutorSlot {
-        &self.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::VecDeque;
 
     use plurality::MultiPool;
 
     use super::*;
+
+    pub(crate) struct TestContext(ExecutorSlot);
+
+    impl ExecutorContext for TestContext {
+        fn key() -> &'static LocalKey<Self> {
+            thread_local! {
+                static TEST: TestContext = const { TestContext(ExecutorSlot::new()) };
+            }
+            &TEST
+        }
+
+        fn executor_slot(&self) -> &ExecutorSlot {
+            &self.0
+        }
+    }
 
     #[test]
     fn registration_and_execution_guards_cannot_modify_a_replacement() {

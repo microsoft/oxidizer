@@ -543,21 +543,17 @@ impl DispatcherCore {
     ) -> Result<(RemoteFutureFactory, JoinHandle<T>), JoinHandle<T>> {
         let mut observed = Some(observed);
         let mut prepare = Some(prepare);
-        // On hook failure, record the failure before `prepare` (and its captured factory) drops.
-        ThreadContext::try_with(|ctx| {
-            let observed = observed.take().expect("try_with invokes its callback once");
-            match self.build_remote_options(Some(ctx), observed) {
-                Ok(options) => Ok(prepare.take().expect("try_with invokes its callback once")(Some(ctx), options)),
+        let mut run = |ctx: Option<&ThreadContext>| {
+            let observed = observed.take().expect("observed preparation invokes its callback once");
+            match self.build_remote_options(ctx, observed) {
+                Ok(options) => Ok(prepare.take().expect("observed preparation invokes its callback once")(
+                    ctx, options,
+                )),
+                // Record the hook failure before `prepare` (and its captured factory) drops.
                 Err(error) => Err(self.reject_after_hook_failure(error)),
             }
-        })
-        .unwrap_or_else(|_| {
-            let observed = observed.take().expect("unavailable TLS did not invoke the callback");
-            match self.build_remote_options(None, observed) {
-                Ok(options) => Ok(prepare.take().expect("unavailable TLS did not invoke the callback")(None, options)),
-                Err(error) => Err(self.reject_after_hook_failure(error)),
-            }
-        })
+        };
+        ThreadContext::try_with(|ctx| run(Some(ctx))).unwrap_or_else(|_| run(None))
     }
 
     /// Returns the attached worker that runs on `thread_id`.
