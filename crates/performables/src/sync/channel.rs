@@ -1373,6 +1373,11 @@ struct OneshotShared<T> {
 // never share a `&T`, so `T: Send` suffices.
 unsafe impl<T: Send> std::marker::Sync for OneshotShared<T> {}
 
+// Each state change is one atomic read-modify-write, and no change leaves a
+// slot half-written, so a caught panic cannot expose a broken channel. The
+// endpoints keep the unwind safety that the earlier mutex-based channel had.
+impl<T> std::panic::RefUnwindSafe for OneshotShared<T> {}
+
 impl<T> OneshotShared<T> {
     fn identity(&self) -> *const () {
         std::ptr::from_ref(self).cast::<()>()
