@@ -723,7 +723,7 @@ fn top_call_site(groups: &[seismograph_model::threads::StackGroup]) -> Option<(u
     groups
         .iter()
         .filter(|group| group.events() == maximum)
-        .min_by_key(|group| group.call_site())
+        .min_by_key(|group| (std::cmp::Reverse(group.call_site().kind()), group.call_site()))
         .map(|group| (group.events(), group.call_site().clone()))
 }
 
@@ -1464,5 +1464,83 @@ mod tests {
             .draw(|frame| draw_stacks(frame, Rect::new(0, 0, 60, 10), &stacks, 7, view()))
             .unwrap();
         insta::assert_snapshot!("thread_stacks_recorded_location", buffer_text(&terminal));
+    }
+
+    #[test]
+    fn top_call_site_prefers_strongest_call_site_kind_on_max_count_tie() {
+        let loc_a = seismograph::Location::new("src/a.rs", 10, 1);
+        let loc_b = seismograph::Location::new("src/b.rs", 20, 1);
+        let base = |thread, sequence| {
+            Event::new(
+                ThreadId::new(thread),
+                EventSequence::new(sequence),
+                EventKind::ArcClone,
+                EventPayload::Object(ObjectId::new(7)),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence))
+        };
+        let snapshot = super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.threads = vec![
+                    ThreadLog::new(ThreadId::new(1)).total_events(6).name("worker-stack"),
+                    ThreadLog::new(ThreadId::new(2)).total_events(6).name("worker-location"),
+                ];
+                value.events = vec![
+                    base(1, 1),
+                    base(1, 2),
+                    base(1, 3).location(loc_a.clone()),
+                    base(1, 4).location(loc_a.clone()),
+                    base(1, 5).call_stack(vec![Address::new(0x1000)]),
+                    base(1, 6).call_stack(vec![Address::new(0x1000)]),
+                    base(2, 7),
+                    base(2, 8),
+                    base(2, 9).location(loc_b.clone()),
+                    base(2, 10).location(loc_b),
+                    base(2, 11).location(loc_a.clone()),
+                    base(2, 12).location(loc_a),
+                ];
+                value
+            };
+            value.symbols = vec![{
+                let mut value = Symbol::new(Address::new(0x1000));
+                value.name = Some("app::tied_stack".into());
+                value.filename = Some("src/stack.rs".into());
+                value.line = Some(30);
+                value
+            }];
+            value
+        })
+        .unwrap();
+
+        let object = &snapshot
+            .model()
+            .threads()
+            .get(ThreadId::new(1))
+            .unwrap()
+            .operations()
+            .iter()
+            .find(|operation| operation.operation() == Operation::ArcClone)
+            .unwrap()
+            .participants()
+            .iter()
+            .find(|participant| participant.thread_id() == ThreadId::new(2))
+            .unwrap()
+            .objects()[0];
+        let key = DetailKey {
+            thread: 1,
+            operation: Operation::ArcClone,
+            participant: 2,
+            object: object.identity().clone(),
+        };
+        let mut queries = Queries::default();
+        let mut terminal = Terminal::new(TestBackend::new(70, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_selected_stacks(frame, Rect::new(0, 0, 70, 10), &snapshot, &mut queries, key, object, view()).unwrap();
+            })
+            .unwrap();
+        insta::assert_snapshot!("thread_stacks_tie_preference", buffer_text(&terminal));
     }
 }

@@ -645,12 +645,14 @@ impl<T: ?Sized + MakeMutTarget> Arc<T, PerProcess> {
 impl<T> Arc<MaybeUninit<T>, PerProcess> {
     /// Allocates an uninitialized value.
     #[must_use]
+    #[track_caller]
     pub fn new_uninit() -> Self {
         Self::new(MaybeUninit::uninit())
     }
 
     /// Allocates a zero-initialized value.
     #[must_use]
+    #[track_caller]
     pub fn new_zeroed() -> Self {
         Self::new(MaybeUninit::zeroed())
     }
