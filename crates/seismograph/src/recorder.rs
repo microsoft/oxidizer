@@ -5028,6 +5028,8 @@ mod tests {
     #[test]
     fn evicted_retired_ring_is_released_after_an_existing_reader() {
         static RECORDER: std::sync::LazyLock<ThreadRecorder> = std::sync::LazyLock::new(ThreadRecorder::new);
+        // Retirement shares the global ring budget even for an unlinked recorder.
+        let _test = TEST_LOCK.lock().unwrap();
         let recorder = &*RECORDER;
         recorder.begin_session(1, EventBufferCapacity::new(MIN_EVENT_CAPACITY_PER_THREAD));
         let ring = recorder.ring_lock();
