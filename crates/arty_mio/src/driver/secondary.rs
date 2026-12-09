@@ -15,7 +15,7 @@ use performables::sync::condition::Condvar;
 use performables::sync::mutex::{Mutex, MutexGuard};
 
 use super::poll_wake::PollWake;
-use super::primary::poll_result;
+use super::primary::poll_with;
 use super::{COMPLETION_BUDGET, EVENT_CAPACITY, SHUTDOWN_LIMIT};
 use crate::error::{
     DriverShutdownError, SecondaryCreationError, SecondaryCreationStopped, SecondaryDriverClosed, SecondaryShutdownTimeout,
@@ -59,55 +59,41 @@ impl SecondaryDriver {
                 let registry = clone_registry(poll.registry())?;
                 Ok((poll, poll_waker, shutdown_waker, registry))
             })();
-            let Some((mut poll, poll_waker, shutdown_waker, registry)) =
-                accept_creation(created, &thread_shared, &started_tx, &finished_tx)
-            else {
-                return;
-            };
-            if !send_started(
-                &thread_shared,
-                &started_tx,
-                &finished_tx,
-                poll_waker,
-                StdArc::clone(&shutdown_waker),
-                registry,
-            ) {
-                return;
+            if let Some((mut poll, shutdown_waker)) = start_secondary(created, &thread_shared, &started_tx, &finished_tx) {
+                let mut events = Events::with_capacity(EVENT_CAPACITY);
+                let result = (|| -> Result<(), WorkerFailure> {
+                    loop {
+                        // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence is only possible during shutdown and is tested through helper lifecycle behavior, not as a direct fault.")]
+                        thread_shared.worker()?;
+                        if thread_shared.shutdown_requested() {
+                            break;
+                        }
+
+                        let result = poll.poll(&mut events, None);
+                        poll_with(result, || {
+                            let mut state = thread_shared.state();
+                            state
+                                .events
+                                .extend(events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
+                            let has_events = !state.events.is_empty();
+                            state.paused = has_events;
+                            drop(state);
+                            if has_events {
+                                thread_shared.worker()?.wake_owner();
+                                // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Polling without backpressure can spin while the owner is still dispatching the existing batch.")]
+                                thread_shared.wait_until_resumed();
+                            }
+                            Ok(())
+                        })?;
+                    }
+                    Ok(())
+                })();
+                record_runtime_result(result, &thread_shared);
+                // Keep the native waker alive until the polling loop and its failure
+                // observation have both completed.
+                drop(shutdown_waker);
+                let _ = finished_tx.send(());
             }
-
-            let mut events = Events::with_capacity(EVENT_CAPACITY);
-            let result = (|| -> Result<(), WorkerFailure> {
-                loop {
-                    // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence is only possible during shutdown and is tested through helper lifecycle behavior, not as a direct fault.")]
-                    thread_shared.worker()?;
-                    if thread_shared.shutdown_requested() {
-                        break;
-                    }
-
-                    if poll_result(poll.poll(&mut events, None))? {
-                        continue;
-                    }
-
-                    let mut state = thread_shared.state();
-                    state
-                        .events
-                        .extend(events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
-                    let has_events = !state.events.is_empty();
-                    state.paused = has_events;
-                    drop(state);
-                    if has_events {
-                        thread_shared.worker()?.wake_owner();
-                        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Polling without backpressure can spin while the owner is still dispatching the existing batch.")]
-                        thread_shared.wait_until_resumed();
-                    }
-                }
-                Ok(())
-            })();
-            record_runtime_result(result, &thread_shared);
-            // Keep the native waker alive until the polling loop and its failure
-            // observation have both completed.
-            drop(shutdown_waker);
-            let _ = finished_tx.send(());
         })?;
 
         // #[gamma::skip(try.propagate_to_unwrap, reason = "Startup-error behavior is asserted through receive_started; this propagation only forwards its result.")]
@@ -153,19 +139,14 @@ impl SecondaryDriver {
 
     pub(super) fn shutdown(self, _poll_waker: &PollWake, worker: &WorkerState) -> Result<(), DriverShutdownError> {
         self.request_shutdown();
-        let result: Result<(), DriverShutdownError> = match wait_for_finished(self.finished.recv_timeout(SHUTDOWN_LIMIT)) {
-            Ok(()) => {
-                if let Err(payload) = self.thread.join() {
-                    resume_unwind(payload);
-                }
-                Ok(())
-            }
-            Err(error) => Err(error),
-        };
+        wait_for_finished(self.finished.recv_timeout(SHUTDOWN_LIMIT))?;
+        if let Err(payload) = self.thread.join() {
+            resume_unwind(payload);
+        }
         if let Some(error) = worker.take_failure() {
             return Err(error.into());
         }
-        result
+        Ok(())
     }
 }
 
@@ -179,6 +160,17 @@ pub(super) fn wait_for_finished(result: Result<(), RecvTimeoutError>) -> Result<
 
 /// Startup channel result shared by the helper and its worker driver.
 type StartedResult = Result<(StdArc<PollWake>, StdArc<mio::Waker>, Registry), SecondaryCreationError>;
+
+/// Starts the helper runtime after native endpoint creation succeeds.
+pub(super) fn start_secondary(
+    created: io::Result<(Poll, StdArc<PollWake>, StdArc<mio::Waker>, Registry)>,
+    shared: &SecondaryShared,
+    started: &mpsc::SyncSender<StartedResult>,
+    finished: &mpsc::Sender<()>,
+) -> Option<(Poll, StdArc<mio::Waker>)> {
+    let (poll, poll_waker, shutdown_waker, registry) = accept_creation(created, shared, started, finished)?;
+    send_started(shared, started, finished, poll_waker, StdArc::clone(&shutdown_waker), registry).then_some((poll, shutdown_waker))
+}
 
 /// Accepts helper resource creation or reports the first failure to the receiver.
 pub(super) fn accept_creation(
@@ -208,13 +200,14 @@ pub(super) fn send_started(
     shutdown_waker: StdArc<mio::Waker>,
     registry: Registry,
 ) -> bool {
-    if started.send(Ok((poll_waker, shutdown_waker, registry))).is_ok() {
-        true
-    } else {
-        // #[gamma::skip(cond.always_false, tag = "timeout", reason = "Ignoring a closed startup receiver leaves the helper polling after the constructor fails.")]
+    let send_result = started.send(Ok((poll_waker, shutdown_waker, registry)));
+    // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, result.is_err_to_is_ok, tag = "timeout", reason = "Ignoring a failed startup send leaves the helper waiting for an owner that no longer exists.")]
+    if send_result.is_err() {
         shared.record_creation_failure(SecondaryCreationError::from(SecondaryCreationStopped::new()));
         let _ = finished.send(());
         false
+    } else {
+        true
     }
 }
 

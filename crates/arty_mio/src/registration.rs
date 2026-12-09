@@ -493,7 +493,6 @@ pub(crate) fn register<S>(mut source: S, interest: Interest, worker: Arc<WorkerS
 where
     S: Source + Send + 'static,
 {
-    // #[gamma::skip(try.propagate_to_unwrap, reason = "Token exhaustion is an error path exercised by the registration API test, and unwrapping would violate the public Result contract.")]
     let token = worker.allocate_token().map_err(|error| {
         let error = RegisterError::from(error);
         worker.report_source_failure(SourceOperation::Registration, &error);
@@ -509,6 +508,7 @@ where
         worker: &worker,
         token,
         entry: &entry,
+        // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "Treating a new registration transaction as committed can skip rollback during registration failure.")]
         armed: true,
     };
     if let Err(error) = worker.registry().register(&mut source, token, interest) {
@@ -552,6 +552,7 @@ mod tests {
 
     use mio::event::Source;
     use mio::{Interest, Poll, Registry, Token};
+    use observed_testing::{MockProcessor, TEST_ID, test_emitter};
     use performables::arc::Arc;
 
     use super::{
@@ -618,17 +619,19 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn token_exhaustion_reports_registration_failure_without_registering() {
+        let (sink, processor) = test_emitter(TEST_ID);
         let poll = Poll::new().unwrap();
         let worker = Arc::new(WorkerState::new(
             std::thread::current().id(),
             poll.registry().try_clone().unwrap(),
             Waker::noop().clone(),
-            observed::Sink::noop(),
+            sink,
         ));
         worker.exhaust_token_space();
 
         let error = register(PanickingDeregisterSource, Interest::READABLE, worker).err().unwrap();
         assert!(error.to_string().starts_with("the Arty Mio token space is exhausted"));
+        assert_source_failure(&processor, "registration");
     }
 
     #[test]
@@ -718,8 +721,8 @@ mod tests {
             let state = std::sync::Arc::new(RegistrationEntry::default());
             let waker = clone_hook_waker({
                 let state = std::sync::Arc::clone(&state);
-                move |hook: &CloneHook| {
-                    let installed = hook.waker();
+                move |hook: &std::sync::Arc<CloneHook>| {
+                    let installed = std::sync::Arc::clone(hook).into_waker();
                     if read {
                         assert!(state.poll_read(&installed).is_pending());
                     } else {
@@ -830,6 +833,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
     fn registration_closed_race_preserves_deregistration_failure() {
+        let (sink, processor) = test_emitter(TEST_ID);
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let (deregister_tx, deregister_rx) = mpsc::channel();
@@ -838,7 +842,7 @@ mod tests {
             std::thread::current().id(),
             poll.registry().try_clone().unwrap(),
             Waker::noop().clone(),
-            observed::Sink::noop(),
+            sink,
         ));
         let registration_worker = Arc::clone(&worker);
         let registration_thread = std::thread::spawn(move || {
@@ -871,6 +875,25 @@ mod tests {
                 .unwrap()
                 .to_string()
                 .starts_with("scripted deregistration failure")
+        );
+        assert_source_failure(&processor, "deregistration");
+    }
+
+    fn assert_source_failure(processor: &MockProcessor, operation: &str) {
+        let events = processor.events();
+        let failures = events
+            .iter()
+            .filter(|event| event.name() == "arty.mio.source.operation_failed")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            failures
+                .iter()
+                .filter(|event| event
+                    .dimensions()
+                    .into_iter()
+                    .any(|(name, value)| { name == "operation" && value == observed::Value::from(operation.to_owned()) }))
+                .count(),
+            1
         );
     }
 
@@ -912,40 +935,39 @@ mod tests {
         action: StdMutex<Option<CloneHookAction>>,
     }
 
-    type CloneHookAction = Box<dyn FnOnce(&CloneHook) + Send>;
+    type CloneHookAction = Box<dyn FnOnce(&std::sync::Arc<CloneHook>) + Send>;
 
     impl CloneHook {
-        fn action(&self) {
+        fn action(self: &std::sync::Arc<Self>) {
             let action = self.action.lock().unwrap().take();
             if let Some(action) = action {
                 action(self);
             }
         }
 
-        fn waker(&self) -> Waker {
-            let data = std::ptr::from_ref(self);
-            // SAFETY: The raw waker gets one additional Arc reference to this object.
-            // SAFETY: The new raw waker owns the incremented strong reference.
-            unsafe { std::sync::Arc::increment_strong_count(data) };
-            // SAFETY: `data` is backed by Arc-managed memory and follows the vtable contract.
-            unsafe { Waker::from_raw(RawWaker::new(data.cast(), &CLONE_HOOK_VTABLE)) }
+        fn into_waker(self: std::sync::Arc<Self>) -> Waker {
+            // `Arc::into_raw` transfers this strong reference to the raw waker.
+            // Every vtable callback reconstructs exactly that ownership.
+            let data = std::sync::Arc::into_raw(self).cast();
+            // SAFETY: The raw data comes from `Arc::into_raw` and the vtable
+            // preserves the one-owner-per-raw-waker contract.
+            unsafe { Waker::from_raw(RawWaker::new(data, &CLONE_HOOK_VTABLE)) }
         }
     }
 
-    fn clone_hook_waker(action: impl FnOnce(&CloneHook) + Send + 'static) -> Waker {
-        let hook = std::sync::Arc::new(CloneHook {
+    fn clone_hook_waker(action: impl FnOnce(&std::sync::Arc<CloneHook>) + Send + 'static) -> Waker {
+        std::sync::Arc::new(CloneHook {
             action: StdMutex::new(Some(Box::new(action))),
-        });
-        // SAFETY: The raw waker retains one strong Arc, every clone retains
-        // another, and each callback observes or releases its own retained Arc.
-        unsafe { Waker::from_raw(RawWaker::new(std::sync::Arc::into_raw(hook).cast(), &CLONE_HOOK_VTABLE)) }
+        })
+        .into_waker()
     }
 
     unsafe fn clone_hook_clone(data: *const ()) -> RawWaker {
-        // SAFETY: `data` was produced from Arc::into_raw by clone_hook_waker.
-        let hook = unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) };
+        // SAFETY: `data` was produced by `Arc::into_raw` and remains owned by
+        // the original raw waker. `ManuallyDrop` preserves that ownership if
+        // the callback panics.
+        let hook = std::mem::ManuallyDrop::new(unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) });
         let clone = std::sync::Arc::clone(&hook);
-        std::mem::forget(hook);
         clone.action();
         RawWaker::new(std::sync::Arc::into_raw(clone).cast(), &CLONE_HOOK_VTABLE)
     }
@@ -956,10 +978,10 @@ mod tests {
     }
 
     unsafe fn clone_hook_wake_by_ref(data: *const ()) {
-        // SAFETY: The retained Arc stays owned by this raw waker for the callback.
-        let hook = unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) };
+        // SAFETY: `data` remains owned by the raw waker. `ManuallyDrop` avoids
+        // decrementing that ownership if the callback panics.
+        let hook = std::mem::ManuallyDrop::new(unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) });
         hook.action();
-        std::mem::forget(hook);
     }
 
     unsafe fn clone_hook_drop(data: *const ()) {

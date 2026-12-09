@@ -51,17 +51,16 @@ impl PrimaryDriver {
         }
 
         let timeout = poll_timeout(processed_pending, max_wait);
-        if poll_result(self.poll.poll(&mut self.events, timeout))? {
-            return Ok(());
-        }
-
-        self.pending
-            .extend(self.events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
-        self.dispatch_pending(worker, COMPLETION_BUDGET);
-        if !self.pending.is_empty() || self.events.iter().count() == self.events.capacity() {
-            worker.wake_owner();
-        }
-        Ok(())
+        let result = self.poll.poll(&mut self.events, timeout);
+        poll_with(result, || {
+            self.pending
+                .extend(self.events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
+            self.dispatch_pending(worker, COMPLETION_BUDGET);
+            if !self.pending.is_empty() || self.events.iter().count() == self.events.capacity() {
+                worker.wake_owner();
+            }
+            Ok(())
+        })
     }
 
     fn dispatch_pending(&mut self, worker: &WorkerState, budget: usize) -> usize {
@@ -87,11 +86,11 @@ pub(super) fn poll_timeout(processed_pending: usize, max_wait: Duration) -> Opti
     }
 }
 
-/// Maps a native poll interruption to a retry without treating other errors as recoverable.
-pub(super) fn poll_result(result: io::Result<()>) -> Result<bool, WorkerFailure> {
+/// Runs successful event processing and ignores an interrupted native poll.
+pub(super) fn poll_with(result: io::Result<()>, on_success: impl FnOnce() -> Result<(), WorkerFailure>) -> Result<(), WorkerFailure> {
     match result {
-        Ok(()) => Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(true),
+        Ok(()) => on_success(),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
