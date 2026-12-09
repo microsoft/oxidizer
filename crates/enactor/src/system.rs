@@ -206,7 +206,7 @@ impl ActorSystem {
     where
         A: Actor + Send,
     {
-        self.dispatch(None, self.capacity, actor, None, None).0
+        self.dispatch(self.capacity, actor, None, None).0
     }
 
     /// Spawns an actor that `make` creates from `data` on the worker that this
@@ -291,14 +291,15 @@ impl ActorSystem {
         ActorBuilder::new(self)
     }
 
-    /// Spawns an actor with its configured inbox.
+    /// Spawns a ready actor with its configured inbox on the worker that this
+    /// system is bound to.
     ///
-    /// The inbox also delivers the items of `stream`, if there is one.
+    /// A ready actor never goes to another worker, so this function takes no
+    /// thread. The inbox also delivers the items of `stream`, if there is one.
     /// Mailbox messages that are ready go first.
     #[track_caller]
     pub(crate) fn dispatch<A>(
         &self,
-        thread: Option<Thread>,
         capacity: NonZeroUsize,
         actor: A,
         stream: Option<MessageStream<A::Message>>,
@@ -307,11 +308,12 @@ impl ActorSystem {
     where
         A: Actor + Send,
     {
-        self.dispatch_task::<A, _, _>(thread, capacity, stream, supervisor, unaware(Box::new(actor)), Unaware::into_inner)
+        self.dispatch_task::<A, _, _>(None, capacity, stream, supervisor, unaware(Box::new(actor)), Unaware::into_inner)
     }
 
-    /// Spawns an actor that `make` creates from `data` on its worker, with the
-    /// same options as [`dispatch`](Self::dispatch).
+    /// Spawns an actor that `make` creates from `data` on `thread`, or on the
+    /// worker that this system is bound to, with the same options as
+    /// [`dispatch`](Self::dispatch).
     #[track_caller]
     pub(crate) fn dispatch_with<A, D>(
         &self,

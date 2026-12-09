@@ -5,6 +5,7 @@
 
 use std::any::type_name;
 use std::fmt;
+use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
@@ -28,6 +29,9 @@ use crate::{
 /// Get a builder from [`ActorSystem::builder`]. Set the options you need,
 /// then call `spawn` or `spawn_with` to spawn an [`Actor`]. Each spawn returns
 /// a [`SpawnedActor`].
+///
+/// If you set [`thread`](Self::thread), use `spawn_with` to create the actor
+/// on that worker. The builder no longer has a `spawn` method.
 ///
 /// | Option | Default |
 /// | --- | --- |
@@ -63,23 +67,23 @@ use crate::{
 ///         .builder()
 ///         .thread(worker)
 ///         .capacity(NonZeroUsize::new(1024).expect("1024 is not zero"))
-///         .spawn(Indexer);
+///         .spawn_with((), |()| Indexer);
 ///
 ///     indexer.tell("readme".to_owned()).await?;
 ///     Ok(())
 /// }
 /// ```
-// The `S` type parameter tracks whether a stream has been attached, so
-// [`stream`](Self::stream) is available only before one is set.
-pub struct ActorBuilder<'sys, S = NoStream> {
+// `S` tracks the stream, and `T` tracks whether a thread was explicitly set.
+pub struct ActorBuilder<'sys, S = NoStream, T = NoThread> {
     system: &'sys ActorSystem,
     thread: Option<Thread>,
     capacity: NonZeroUsize,
     supervisor: Option<Supervisor>,
     stream: S,
+    thread_state: PhantomData<T>,
 }
 
-impl<S: fmt::Debug> fmt::Debug for ActorBuilder<'_, S> {
+impl<S: fmt::Debug, T> fmt::Debug for ActorBuilder<'_, S, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(short_type_name::<Self>())
             .field("thread", &self.thread)
@@ -99,9 +103,12 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
             capacity: system.capacity(),
             supervisor: None,
             stream: NoStream,
+            thread_state: PhantomData,
         }
     }
+}
 
+impl<'sys, T> ActorBuilder<'sys, NoStream, T> {
     /// Adds `stream` as a second source of messages.
     ///
     /// The actor handles each stream item like a message from the mailbox.
@@ -139,7 +146,7 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     /// }
     /// ```
     #[must_use]
-    pub fn stream<M, St>(self, stream: St) -> ActorBuilder<'sys, WithStream<M>>
+    pub fn stream<M, St>(self, stream: St) -> ActorBuilder<'sys, WithStream<M>, T>
     where
         M: Message,
         St: Stream<Item = M> + Send + 'static,
@@ -150,9 +157,12 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
             capacity: self.capacity,
             supervisor: self.supervisor,
             stream: WithStream(Box::pin(stream)),
+            thread_state: PhantomData,
         }
     }
+}
 
+impl ActorBuilder<'_, NoStream> {
     /// Spawns `actor` with the options of this builder.
     ///
     /// `actor` moves to its worker as it is, so it must be [`Send`]. To create
@@ -167,12 +177,12 @@ impl<'sys> ActorBuilder<'sys, NoStream> {
     where
         A: Actor + Send,
     {
-        let dispatched = self
-            .system
-            .dispatch(self.thread, self.capacity, actor, None, self.supervisor.clone());
+        let dispatched = self.system.dispatch(self.capacity, actor, None, self.supervisor.clone());
         SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
+}
 
+impl<T> ActorBuilder<'_, NoStream, T> {
     /// Spawns an actor that `make` creates from `data` on its worker, with the
     /// options of this builder.
     ///
@@ -229,10 +239,12 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     {
         let dispatched = self
             .system
-            .dispatch(self.thread, self.capacity, actor, Some(self.stream.0), self.supervisor.clone());
+            .dispatch(self.capacity, actor, Some(self.stream.0), self.supervisor.clone());
         SpawnedActor::new(self.system, dispatched, self.supervisor)
     }
+}
 
+impl<M: Message, T> ActorBuilder<'_, WithStream<M>, T> {
     /// Spawns an actor that `make` creates from `data` on its worker, with the
     /// options of this builder, including the stream.
     ///
@@ -253,7 +265,7 @@ impl<M: Message> ActorBuilder<'_, WithStream<M>> {
     }
 }
 
-impl<S> ActorBuilder<'_, S> {
+impl<'sys, S, T> ActorBuilder<'sys, S, T> {
     /// Sets the mailbox capacity for this spawn.
     ///
     /// The value replaces [`ActorSystem::capacity`] for this actor only.
@@ -273,15 +285,67 @@ impl<S> ActorBuilder<'_, S> {
     /// [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers).
     /// Otherwise Arty rejects the task, and messages to the actor fail.
     ///
-    /// With `spawn`, the actor value moves to that worker as it is, and Arty
-    /// does not relocate it. Enactor relocates only its own context. For an
-    /// actor with state that belongs to a worker, such as Arty I/O, use
-    /// `spawn_with`. Arty relocates its data to that worker, and the actor is
-    /// created there. See [Worker threads](crate#worker-threads).
+    /// After this call, only `spawn_with` can spawn the actor, even if the
+    /// selected worker is the one that the system is bound to. Arty relocates
+    /// its data to another worker, and the actor is created there.
+    /// A ready actor that moved to another worker as it is would keep state
+    /// that belongs to the old worker, so the actor must be created there from
+    /// relocated data. For an existing value with nothing to relocate,
+    /// `spawn_with(unaware(actor), Unaware::into_inner)` works.
+    /// See [Worker threads](crate#worker-threads).
+    ///
+    /// # Examples
+    ///
+    /// An explicit thread prevents `spawn`:
+    ///
+    /// ```compile_fail,E0599
+    /// use arty::core::Thread;
+    /// use enactor::{Actor, ActorSystem};
+    ///
+    /// fn spawn_on<A: Actor + Send>(system: &ActorSystem, thread: Thread, actor: A) {
+    ///     system.builder().thread(thread).spawn(actor);
+    /// }
+    /// ```
+    ///
+    /// Adding a stream after the thread does not allow `spawn`:
+    ///
+    /// ```compile_fail,E0599
+    /// use arty::core::Thread;
+    /// use enactor::{Actor, ActorSystem};
+    ///
+    /// fn spawn_on<A: Actor + Send>(system: &ActorSystem, thread: Thread, actor: A) {
+    ///     system
+    ///         .builder()
+    ///         .thread(thread)
+    ///         .stream(futures::stream::empty::<A::Message>())
+    ///         .spawn(actor);
+    /// }
+    /// ```
+    ///
+    /// Adding a stream before the thread does not allow `spawn`:
+    ///
+    /// ```compile_fail,E0599
+    /// use arty::core::Thread;
+    /// use enactor::{Actor, ActorSystem};
+    ///
+    /// fn spawn_on<A: Actor + Send>(system: &ActorSystem, thread: Thread, actor: A) {
+    ///     system
+    ///         .builder()
+    ///         .stream(futures::stream::empty::<A::Message>())
+    ///         .thread(thread)
+    ///         .spawn(actor);
+    /// }
+    /// ```
     #[must_use]
-    pub fn thread(mut self, thread: Thread) -> Self {
-        self.thread = Some(thread);
-        self
+    pub fn thread(self, thread: Thread) -> ActorBuilder<'sys, S, WithThread> {
+        ActorBuilder {
+            system: self.system,
+            thread: Some(thread),
+            capacity: self.capacity,
+            supervisor: self.supervisor,
+            stream: self.stream,
+            thread_state: PhantomData,
+        }
     }
 
     /// Sends the start and end events of the actor to `supervisor`.
@@ -374,6 +438,14 @@ impl<S> ActorBuilder<'_, S> {
         self
     }
 }
+
+/// Builder state: no worker thread is explicitly set.
+#[derive(Debug)]
+pub struct NoThread;
+
+/// Builder state: a worker thread is explicitly set. Only `spawn_with` can spawn the actor.
+#[derive(Debug)]
+pub struct WithThread;
 
 /// Builder state: no message stream is set.
 #[derive(Debug)]

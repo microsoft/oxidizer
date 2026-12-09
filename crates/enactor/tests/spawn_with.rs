@@ -4,6 +4,7 @@
 //! Tests for actors that a function creates from data on their worker.
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::thread;
 
@@ -118,6 +119,35 @@ async fn spawn_with_and_a_stream_gets_the_stream_items(cx: TaskContext) {
         received.push(within_turns(totals.recv_async()).await.unwrap());
     }
     assert_eq!(received, [1, 3, 6]);
+}
+
+#[arty::test(workers = 2)]
+async fn explicit_thread_and_stream_work_in_either_order(cx: TaskContext) {
+    let system = ActorSystem::new(&cx);
+    let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
+
+    for thread_first in [true, false] {
+        let (totals_tx, totals) = channel::unbounded();
+        let stream = futures::stream::iter([1_u32, 2, 3]);
+        let builder = if thread_first {
+            system.builder().thread(cx.thread().clone()).thread(other.clone()).stream(stream)
+        } else {
+            system.builder().stream(stream).thread(cx.thread().clone()).thread(other.clone())
+        };
+        let summer = builder
+            .capacity(NonZeroUsize::new(1).unwrap())
+            .spawn_with(unaware(totals_tx), |totals| Summer {
+                total: Rc::default(),
+                totals: totals.into_inner(),
+            });
+
+        assert_eq!(summer.thread(), &other);
+        for expected in [1, 3, 6] {
+            assert_eq!(within_turns(totals.recv_async()).await.unwrap(), expected);
+        }
+        summer.stop().await.unwrap();
+        summer.exit().await;
+    }
 }
 
 #[arty::test(panic = ignore)]

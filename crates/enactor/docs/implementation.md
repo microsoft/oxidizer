@@ -85,6 +85,10 @@ choices keep the promises:
 
 ## The data of spawn_with moves to the worker of the actor
 
+`ActorBuilder` tracks stream and thread selection in separate type parameters.
+After `thread` sets an explicit worker, only `spawn_with` can spawn the actor.
+Adding a stream or changing another option preserves this restriction.
+
 The crate docs promise that `spawn_with` relocates its data when the actor
 goes to another worker, and that it does not relocate the data on the
 worker that the system is bound to. `Context::system` also promises a system

@@ -244,7 +244,7 @@ fn thread_of_another_runtime_reports_aborted() {
     let exit = home
         .scheduler()
         .block_on(async move |cx| {
-            let spawned = ActorSystem::new(&cx).builder().thread(foreign).spawn(ExitActor);
+            let spawned = ActorSystem::new(&cx).builder().thread(foreign).spawn_with((), |()| ExitActor);
             spawned.exit().await
         })
         .unwrap();

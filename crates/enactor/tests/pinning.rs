@@ -68,11 +68,11 @@ async fn actor_is_pinned(cx: TaskContext) {
 async fn actor_can_share_thread_with_previously_spawned_actor(cx: TaskContext) {
     let system = ActorSystem::new(&cx);
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
-    let first = system.builder().thread(other).spawn(ThreadActor { thread_id: None });
+    let first = system.builder().thread(other).spawn_with((), |()| ThreadActor { thread_id: None });
     let second = system
         .builder()
         .thread(first.thread().clone())
-        .spawn(ThreadActor { thread_id: None });
+        .spawn_with((), |()| ThreadActor { thread_id: None });
 
     let first_thread = first.actor().ask(ThreadMessage::Ping).await.expect("first actor call failed");
     let second_thread = second.actor().ask(ThreadMessage::Ping).await.expect("second actor call failed");

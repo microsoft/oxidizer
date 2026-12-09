@@ -81,25 +81,25 @@ async fn actor_tasks_report_the_spawn_call_on_each_worker(cx: TaskContext) {
     assert_location(&locations, line, 17);
     actor.stop().await.unwrap();
 
+    let builder = system.builder();
+    let line = line!() + 1;
+    let actor = builder.spawn(Idle);
+    assert_location(&locations, line, 25);
+    actor.stop().await.unwrap();
+    actor.exit().await;
+
+    let builder = system.builder().stream(empty());
+    let line = line!() + 1;
+    let actor = builder.spawn(Idle);
+    assert_location(&locations, line, 25);
+    actor.stop().await.unwrap();
+    actor.exit().await;
+
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
     for worker in [cx.thread().clone(), other] {
         let builder = system.builder().thread(worker.clone());
         let line = line!() + 1;
-        let actor = builder.spawn(Idle);
-        assert_location(&locations, line, 29);
-        actor.stop().await.unwrap();
-        actor.exit().await;
-
-        let builder = system.builder().thread(worker.clone());
-        let line = line!() + 1;
         let actor = builder.spawn_with((), |()| Idle);
-        assert_location(&locations, line, 29);
-        actor.stop().await.unwrap();
-        actor.exit().await;
-
-        let builder = system.builder().thread(worker.clone()).stream(empty());
-        let line = line!() + 1;
-        let actor = builder.spawn(Idle);
         assert_location(&locations, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;
@@ -137,28 +137,24 @@ async fn supervised_spawns_report_the_spawn_call_for_the_actor_and_its_end_task(
     let other = cx.control().workers().find(|worker| worker != cx.thread()).unwrap();
     let locations = record_spawns(&cx);
 
+    let builder = system.builder().supervisor(supervisor.actor(), |_| ());
+    let line = line!() + 1;
+    let actor = builder.spawn(Idle);
+    assert_locations(&locations, 2, line, 25);
+    actor.stop().await.unwrap();
+    actor.exit().await;
+
+    let builder = system.builder().supervisor(supervisor.actor(), |_| ()).stream(empty());
+    let line = line!() + 1;
+    let actor = builder.spawn(Idle);
+    assert_locations(&locations, 2, line, 25);
+    actor.stop().await.unwrap();
+    actor.exit().await;
+
     for worker in [cx.thread().clone(), other] {
         let builder = system.builder().thread(worker.clone()).supervisor(supervisor.actor(), |_| ());
         let line = line!() + 1;
-        let actor = builder.spawn(Idle);
-        assert_locations(&locations, 2, line, 29);
-        actor.stop().await.unwrap();
-        actor.exit().await;
-
-        let builder = system.builder().thread(worker.clone()).supervisor(supervisor.actor(), |_| ());
-        let line = line!() + 1;
         let actor = builder.spawn_with((), |()| Idle);
-        assert_locations(&locations, 2, line, 29);
-        actor.stop().await.unwrap();
-        actor.exit().await;
-
-        let builder = system
-            .builder()
-            .thread(worker.clone())
-            .supervisor(supervisor.actor(), |_| ())
-            .stream(empty());
-        let line = line!() + 1;
-        let actor = builder.spawn(Idle);
         assert_locations(&locations, 2, line, 29);
         actor.stop().await.unwrap();
         actor.exit().await;

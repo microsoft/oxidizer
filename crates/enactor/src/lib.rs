@@ -166,6 +166,9 @@
 //! can trade messages without a cross-thread wake-up, or a worker from Arty's
 //! [`RuntimeControl::workers`](arty::runtime::RuntimeControl::workers) to
 //! spread actors over the workers.
+//! After you call [`ActorBuilder::thread`], use `spawn_with` to create the
+//! actor on its worker. The builder no longer has a `spawn` method, even if
+//! you select the worker that the system is bound to.
 //!
 //! In a handler, call `ctx.system().spawn(child)` to run a child actor on the
 //! same worker as its parent. See [`Context::system`].
@@ -330,6 +333,6 @@ pub use exit::{ActorEvent, ActorExit};
 pub use message::Message;
 #[doc(inline)]
 pub use reply::Reply;
-pub use spawn::{ActorBuilder, NoStream, SpawnedActor, WithStream};
+pub use spawn::{ActorBuilder, NoStream, NoThread, SpawnedActor, WithStream, WithThread};
 pub use system::ActorSystem;
 pub use timer::TimerHandle;
