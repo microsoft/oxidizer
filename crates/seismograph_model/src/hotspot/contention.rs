@@ -111,9 +111,19 @@ impl ContentionGroup {
             .expect("formatting into a String cannot fail");
             (location, Some(FindingSource::Stack(id)), operation_advice)
         } else if let Some((location, stack_id, count)) = recorded_site {
-            write!(evidence, " Events at the busiest recorded location: {}.", format_count(count))
+            if let Some(id) = stack_id {
+                write!(
+                    evidence,
+                    " Events on the busiest stack with a recorded location: {} (representative location: {location}).",
+                    format_count(count),
+                )
                 .expect("formatting into a String cannot fail");
-            (location, stack_id.map(FindingSource::Stack), operation_advice)
+                (location, Some(FindingSource::Stack(id)), operation_advice)
+            } else {
+                write!(evidence, " Events at the busiest recorded location: {}.", format_count(count))
+                    .expect("formatting into a String cannot fail");
+                (location, None, operation_advice)
+            }
         } else {
             (
                 "No application frame identified".into(),

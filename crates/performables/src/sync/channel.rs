@@ -792,6 +792,7 @@ pub fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
             waiter: None,
             active: true,
             contention_recorded: false,
+            poll_location: None,
         },
     )
 }
@@ -883,6 +884,7 @@ pub struct OneshotReceiver<T> {
     waiter: Option<Arc<Waiter>>,
     active: bool,
     contention_recorded: bool,
+    poll_location: Option<&'static std::panic::Location<'static>>,
 }
 
 impl<T> OneshotReceiver<T> {
@@ -1024,7 +1026,8 @@ impl<T> Future for OneshotReceiver<T> {
 
     #[track_caller]
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.poll_at(cx, std::panic::Location::caller())
+        let location = *self.poll_location.get_or_insert(std::panic::Location::caller());
+        self.poll_at(cx, location)
     }
 }
 
