@@ -257,6 +257,17 @@ mod tests {
     }
 
     #[test]
+    fn spurious_write_readiness_retries_io_before_waiting_again() {
+        let io = ScriptedIo::new(vec![], vec![WriteStep::WouldBlock, WriteStep::WouldBlock, WriteStep::Count(2)]);
+        io.writable.signal();
+        let mut core = StreamCore::new(io.clone());
+
+        assert!(poll_write(&mut core, Waker::noop(), b"ok").is_pending());
+        io.writable.signal();
+        assert!(matches!(poll_write(&mut core, Waker::noop(), b"ok"), Poll::Ready(Ok(2))));
+    }
+
+    #[test]
     fn read_and_write_waiters_replace_only_their_latest_waker() {
         let io = ScriptedIo::new(vec![], vec![]);
         let mut core = StreamCore::new(io.clone());
