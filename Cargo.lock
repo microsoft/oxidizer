@@ -368,6 +368,7 @@ dependencies = [
  "mio",
  "observed",
  "observed_testing",
+ "ohno 0.5.4",
  "performables",
  "static_assertions",
  "testing_aids",

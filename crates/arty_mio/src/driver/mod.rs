@@ -13,6 +13,7 @@ use performables::arc::Arc;
 use self::poll_wake::PollWake;
 use self::primary::PrimaryDriver;
 use self::secondary::SecondaryDriver;
+use crate::error::{DriverShutdownError, WrongDriverThread};
 use crate::telemetry::{self, DriverOperation, DriverOutcome};
 use crate::worker::{ContextState, WorkerState};
 
@@ -36,6 +37,11 @@ pub struct MioDriver {
     inner: Option<DriverInner>,
 }
 
+// Driver state is either present or consumed before shutdown. Its lock-backed
+// state keeps valid transitions even when a waker callback unwinds after unlock.
+impl std::panic::UnwindSafe for MioDriver {}
+impl std::panic::RefUnwindSafe for MioDriver {}
+
 impl fmt::Debug for MioDriver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MioDriver")
@@ -47,11 +53,10 @@ impl fmt::Debug for MioDriver {
 impl MioDriver {
     pub(crate) fn new(state: Arc<ContextState>, options: &DriverOptions) -> Result<(Self, Arc<WorkerState>), DriverError> {
         if options.thread().id() != thread::current().id() {
-            return Err(DriverError::from_message(
-                "the caller must create an Arty Mio driver on the worker named by DriverOptions",
-            ));
+            return Err(DriverError::from_source(WrongDriverThread::new()));
         }
 
+        let owner_waker = options.owner_waker().clone();
         let (mode, poll_waker, registry) = match options.role() {
             DriverRole::Primary => {
                 let poll = Poll::new().map_err(DriverError::from_source)?;
@@ -67,27 +72,24 @@ impl MioDriver {
 
         let role = options.role();
         let thread_id = options.thread().id();
-        let worker = Arc::new(WorkerState::new(
-            thread_id,
-            registry,
-            options.owner_waker().clone(),
-            state.sink().clone(),
-        ));
+        let worker = Arc::new(WorkerState::new(thread_id, registry, owner_waker, state.sink().clone()));
         if let DriverMode::Secondary(driver) = &mode {
             driver.attach(Arc::clone(&worker));
         }
         if let Err(error) = state.install(Arc::clone(&worker)) {
+            let mut cleanup = ShutdownCleanup::new(&mode, &poll_waker);
             worker.close_registrations();
-            let cleanup = match mode {
+            cleanup.finish();
+            drop(cleanup);
+            let cleanup_result = match mode {
                 DriverMode::Primary(_) => Ok(()),
                 DriverMode::Secondary(driver) => driver.shutdown(&poll_waker, &worker),
             };
-            poll_waker.deactivate();
-            cleanup?;
+            // Preserve the install failure as the first cause if cleanup also reports an error.
+            _ = cleanup_result;
             return Err(DriverError::from_source(error));
         }
 
-        telemetry::report_driver_started(state.sink(), role, thread_id);
         let driver = Self {
             inner: Some(DriverInner {
                 context: state,
@@ -99,6 +101,7 @@ impl MioDriver {
                 failure_reported: false,
             }),
         };
+        telemetry::report_driver_started(worker.sink(), role, thread_id);
         Ok((driver, worker))
     }
 
@@ -163,7 +166,8 @@ impl DriverInner {
         let result = match &mut self.mode {
             DriverMode::Primary(driver) => driver.execute_cycle(&self.worker, cycle.max_wait()),
             DriverMode::Secondary(driver) => driver.execute_cycle(&self.worker),
-        };
+        }
+        .map_err(DriverError::from_source);
         if let Err(error) = &result
             && !self.failure_reported
         {
@@ -184,23 +188,22 @@ impl DriverInner {
             failure_reported,
         } = self;
         context.remove(&worker);
+        let mut cleanup = ShutdownCleanup::new(&mode, &poll_waker);
         worker.close_registrations();
+        cleanup.finish();
+        drop(cleanup);
         let result = match mode {
             DriverMode::Primary(driver) => {
-                let control_error = worker.take_failure().map(DriverError::from_source);
-                poll_waker.deactivate();
+                let control_error = worker.take_failure().map(DriverShutdownError::from);
                 drop(driver);
                 match control_error {
                     Some(error) => Err(error),
                     None => Ok(()),
                 }
             }
-            DriverMode::Secondary(driver) => {
-                let result = driver.shutdown(&poll_waker, &worker);
-                poll_waker.deactivate();
-                result
-            }
-        };
+            DriverMode::Secondary(driver) => driver.shutdown(&poll_waker, &worker),
+        }
+        .map_err(DriverError::from_source);
         if let Err(error) = &result
             && !failure_reported
         {
@@ -222,6 +225,52 @@ enum DriverMode {
     Primary(PrimaryDriver),
     /// Polls Mio on a helper thread and transfers events to the worker.
     Secondary(SecondaryDriver),
+}
+
+/// Deactivates a poll waker when shutdown unwinds through user waker callbacks.
+struct PollWakeDeactivation<'a>(&'a PollWake);
+
+impl Drop for PollWakeDeactivation<'_> {
+    fn drop(&mut self) {
+        self.0.deactivate();
+    }
+}
+
+/// Stops secondary polling and deactivates the poll waker during shutdown.
+struct ShutdownCleanup<'a> {
+    /// Driver mode used to decide whether a helper thread needs a stop signal.
+    mode: &'a DriverMode,
+    /// Poll waker shared with Arty and the native Mio poller.
+    poll_waker: &'a PollWake,
+    /// Whether cleanup still has to run.
+    active: bool,
+}
+
+impl<'a> ShutdownCleanup<'a> {
+    fn new(mode: &'a DriverMode, poll_waker: &'a PollWake) -> Self {
+        Self {
+            mode,
+            poll_waker,
+            active: true,
+        }
+    }
+
+    fn finish(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let _deactivate = PollWakeDeactivation(self.poll_waker);
+        if let DriverMode::Secondary(driver) = self.mode {
+            driver.request_shutdown(self.poll_waker);
+        }
+    }
+}
+
+impl Drop for ShutdownCleanup<'_> {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 #[cfg(test)]

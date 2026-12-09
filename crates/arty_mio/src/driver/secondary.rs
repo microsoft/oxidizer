@@ -3,11 +3,11 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::panic::resume_unwind;
 use std::sync::Arc as StdArc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 
-use arty_io_core::DriverError;
 use mio::event::Event;
 use mio::{Events, Poll, Registry};
 use performables::arc::Arc;
@@ -16,6 +16,10 @@ use performables::sync::mutex::{Mutex, MutexGuard};
 
 use super::poll_wake::PollWake;
 use super::{COMPLETION_BUDGET, EVENT_CAPACITY, SHUTDOWN_LIMIT};
+use crate::error::{
+    DriverShutdownError, SecondaryCreationError, SecondaryCreationStopped, SecondaryDriverClosed, SecondaryShutdownTimeout,
+    SecondaryThreadStoppedDuringCreation, WorkerFailure,
+};
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 
@@ -34,20 +38,36 @@ pub(super) struct SecondaryDriver {
 }
 
 impl SecondaryDriver {
-    pub(super) fn new() -> io::Result<(Self, StdArc<PollWake>, Registry)> {
+    pub(super) fn new() -> Result<(Self, StdArc<PollWake>, Registry), SecondaryCreationError> {
         let shared = Arc::new(SecondaryShared::default());
         let thread_shared = Arc::clone(&shared);
         let (started_tx, started_rx) = mpsc::sync_channel(1);
         let (finished_tx, finished) = mpsc::channel();
         let thread = thread::Builder::new().name("arty-mio-secondary".to_owned()).spawn(move || {
-            let result = (|| -> io::Result<()> {
-                let mut poll = Poll::new()?;
+            let created = (|| -> io::Result<_> {
+                let poll = Poll::new()?;
                 let poll_waker = StdArc::new(PollWake::new(poll.registry())?);
                 let registry = poll.registry().try_clone()?;
-                started_tx
-                    .send(Ok((StdArc::clone(&poll_waker), registry)))
-                    .map_err(|_send_error| io::Error::other("the Arty worker stopped secondary driver creation"))?;
-                let mut events = Events::with_capacity(EVENT_CAPACITY);
+                Ok((poll, poll_waker, registry))
+            })();
+            let (mut poll, poll_waker, registry) = match created {
+                Ok(created) => created,
+                Err(error) => {
+                    let error = SecondaryCreationError::from(error);
+                    thread_shared.record_creation_failure(error.clone());
+                    let _ = started_tx.send(Err(error));
+                    let _ = finished_tx.send(());
+                    return;
+                }
+            };
+            if started_tx.send(Ok((StdArc::clone(&poll_waker), registry))).is_err() {
+                thread_shared.record_creation_failure(SecondaryCreationError::from(SecondaryCreationStopped::new()));
+                let _ = finished_tx.send(());
+                return;
+            }
+
+            let mut events = Events::with_capacity(EVENT_CAPACITY);
+            let result = (|| -> Result<(), WorkerFailure> {
                 loop {
                     thread_shared.worker()?;
                     if thread_shared.shutdown_requested() {
@@ -57,7 +77,7 @@ impl SecondaryDriver {
                     match poll.poll(&mut events, None) {
                         Ok(()) => {}
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(error) => return Err(error),
+                        Err(error) => return Err(error.into()),
                     }
 
                     let mut state = thread_shared.state();
@@ -75,19 +95,18 @@ impl SecondaryDriver {
                 Ok(())
             })();
             if let Err(error) = result {
-                thread_shared.fail(error);
                 if let Some(worker) = thread_shared.try_worker() {
-                    worker.wake_owner();
+                    if worker.record_failure(error) {
+                        worker.wake_owner();
+                    }
+                } else {
+                    thread_shared.record_creation_failure(SecondaryThreadStoppedDuringCreation::new().into());
                 }
             }
             let _ = finished_tx.send(());
         })?;
 
-        let (poll_waker, registry) = match started_rx.recv() {
-            Ok(Ok(started)) => started,
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Err(io::Error::other("the secondary Arty Mio poll thread stopped during creation")),
-        };
+        let (poll_waker, registry) = receive_started(&shared, &started_rx)?;
         Ok((
             Self {
                 shared,
@@ -105,16 +124,13 @@ impl SecondaryDriver {
         self.shared.set_worker(worker);
     }
 
-    pub(super) fn execute_cycle(&mut self, worker: &WorkerState) -> Result<(), DriverError> {
-        let (failure, resume, has_events) = drain_secondary_events(&self.shared, &mut self.events);
+    pub(super) fn execute_cycle(&mut self, worker: &WorkerState) -> Result<(), WorkerFailure> {
+        let (resume, has_events) = drain_secondary_events(&self.shared, &mut self.events);
         if resume {
             self.shared.ready.notify_one();
         }
-        if let Some(error) = failure {
-            return Err(DriverError::from_source(error));
-        }
         if let Some(error) = worker.take_failure() {
-            return Err(DriverError::from_source(error));
+            return Err(error);
         }
         worker.dispatch_batch(&self.events, &mut self.resolved);
         if has_events {
@@ -123,41 +139,58 @@ impl SecondaryDriver {
         Ok(())
     }
 
-    pub(super) fn shutdown(self, poll_waker: &PollWake, worker: &WorkerState) -> Result<(), DriverError> {
+    /// Requests helper termination and interrupts a blocked native poll.
+    pub(super) fn request_shutdown(&self, poll_waker: &PollWake) {
         self.shared.set_shutdown();
         poll_waker.wake_poll();
-        let result = match self.finished.recv_timeout(SHUTDOWN_LIMIT) {
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => self
-                .thread
-                .join()
-                .map_err(|_panic| DriverError::from_message("the secondary Arty Mio poll thread panicked")),
-            Err(RecvTimeoutError::Timeout) => Err(DriverError::from_message(
-                "the secondary Arty Mio poll thread did not stop within one second",
-            )),
+    }
+
+    pub(super) fn shutdown(self, poll_waker: &PollWake, worker: &WorkerState) -> Result<(), DriverShutdownError> {
+        self.request_shutdown(poll_waker);
+        let result: Result<(), DriverShutdownError> = match self.finished.recv_timeout(SHUTDOWN_LIMIT) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = self.thread.join() {
+                    resume_unwind(payload);
+                }
+                Ok(())
+            }
+            Err(RecvTimeoutError::Timeout) => Err(SecondaryShutdownTimeout::new().into()),
         };
-        result?;
         if let Some(error) = worker.take_failure() {
-            return Err(DriverError::from_source(error));
+            return Err(error.into());
         }
-        match self.shared.take_failure() {
-            Some(error) => Err(DriverError::from_source(error)),
-            None => Ok(()),
-        }
+        result
     }
 }
 
-pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<Event>) -> (Option<io::Error>, bool, bool) {
+/// Startup channel result shared by the helper and its worker driver.
+type StartedResult = Result<(StdArc<PollWake>, Registry), SecondaryCreationError>;
+
+/// Receives the helper startup result while retaining the first creation cause.
+pub(super) fn receive_started(
+    shared: &SecondaryShared,
+    started_rx: &Receiver<StartedResult>,
+) -> Result<(StdArc<PollWake>, Registry), SecondaryCreationError> {
+    match started_rx.recv() {
+        Ok(Ok(started)) => Ok(started),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(shared
+            .take_creation_failure()
+            .unwrap_or_else(|| SecondaryThreadStoppedDuringCreation::new().into())),
+    }
+}
+
+pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<Event>) -> (bool, bool) {
     events.clear();
     let mut state = shared.state();
     let count = COMPLETION_BUDGET.min(state.events.len());
     events.extend(state.events.drain(..count));
-    let failure = state.failure.take();
     let has_events = !state.events.is_empty();
     let resume = !has_events;
     if resume {
         state.paused = false;
     }
-    (failure, resume, has_events)
+    (resume, has_events)
 }
 
 #[derive(Default)]
@@ -175,20 +208,37 @@ impl SecondaryShared {
     }
 
     fn set_worker(&self, worker: Arc<WorkerState>) {
-        let mut state = self.state();
-        state.worker = Some(worker);
-        self.ready.notify_all();
+        let displaced = {
+            let mut state = self.state();
+            let displaced = state.worker.replace(worker);
+            self.ready.notify_all();
+            displaced
+        };
+        assert!(
+            displaced.is_none(),
+            "secondary driver attachment happens exactly once during construction"
+        );
+        drop(displaced);
     }
 
-    fn worker(&self) -> io::Result<Arc<WorkerState>> {
+    /// Retains the first helper failure that happens before startup completes.
+    pub(super) fn record_creation_failure(&self, error: SecondaryCreationError) {
+        let mut state = self.state();
+        if state.creation_failure.is_none() {
+            state.creation_failure = Some(error);
+        }
+    }
+
+    fn take_creation_failure(&self) -> Option<SecondaryCreationError> {
+        self.state().creation_failure.take()
+    }
+
+    fn worker(&self) -> Result<Arc<WorkerState>, SecondaryDriverClosed> {
         let mut state = self.state();
         while state.worker.is_none() && !state.shutdown {
             state = self.ready.wait(state);
         }
-        state
-            .worker
-            .clone()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "the secondary Arty Mio driver is closed"))
+        state.worker.clone().ok_or_else(SecondaryDriverClosed::new)
     }
 
     fn try_worker(&self) -> Option<Arc<WorkerState>> {
@@ -202,15 +252,12 @@ impl SecondaryShared {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn fail(&self, error: io::Error) {
-        let mut state = self.state();
-        if state.failure.is_none() {
-            state.failure = Some(error);
+        let worker = self.try_worker().expect("the test attaches a worker before recording a failure");
+        if worker.record_failure(error) {
+            worker.wake_owner();
         }
-    }
-
-    fn take_failure(&self) -> Option<io::Error> {
-        self.state().failure.take()
     }
 
     fn set_shutdown(&self) {
@@ -224,17 +271,28 @@ impl SecondaryShared {
     }
 }
 
-#[derive(Default)]
 /// Mutable state exchanged between a secondary driver and its helper thread.
 pub(super) struct SecondaryState {
     /// Worker state attached after driver construction.
     worker: Option<Arc<WorkerState>>,
     /// Events waiting for the Arty worker to dispatch.
     pub(super) events: VecDeque<Event>,
-    /// First helper-thread failure awaiting transfer to the worker.
-    failure: Option<io::Error>,
+    /// First helper startup failure used when the channel closes without a result.
+    creation_failure: Option<SecondaryCreationError>,
     /// Prevents more polling until the worker drains queued events.
     pub(super) paused: bool,
     /// Requests helper-thread shutdown.
     shutdown: bool,
+}
+
+impl Default for SecondaryState {
+    fn default() -> Self {
+        Self {
+            worker: None,
+            events: VecDeque::with_capacity(EVENT_CAPACITY),
+            creation_failure: None,
+            paused: false,
+            shutdown: false,
+        }
+    }
 }

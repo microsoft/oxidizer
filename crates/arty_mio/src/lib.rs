@@ -14,6 +14,7 @@
 //! source. Custom [`Source`](mio::event::Source) callbacks run on the calling
 //! thread.
 //!
+//! [`MioContext::register`] returns [`RegisterError`] when registration fails.
 //! [`Registered`] provides shared and exclusive source access. Read and write
 //! readiness use separate poll methods. Readiness is a hint after an I/O
 //! operation returns `io::ErrorKind::WouldBlock`. Shutdown closes fresh source
@@ -35,7 +36,9 @@
 //!     let local_addr = socket.local_addr()?;
 //!     let sender = std::net::UdpSocket::bind(address)?;
 //!     sender.send_to(b"x", local_addr)?;
-//!     let mut registration = io.register(socket, Interest::READABLE)?;
+//!     let mut registration = io
+//!         .register(socket, Interest::READABLE)
+//!         .map_err(io::Error::other)?;
 //!     let mut buffer = [0; 1];
 //!
 //!     loop {
@@ -62,7 +65,7 @@
 
 pub use context::MioContext;
 pub use driver::MioDriver;
-pub use error::RegistrationClosed;
+pub use error::{RegisterError, RegistrationClosed};
 pub use options::MioOptions;
 pub use registration::Registered;
 
