@@ -497,14 +497,19 @@ mod tests {
         }
 
         fn poll_ready(&self, context: &Context<'_>) -> Poll<io::Result<()>> {
-            let mut state = self.state.lock().unwrap();
-            if std::mem::take(&mut state.ready) {
-                return Poll::Ready(Ok(()));
-            }
-            if state.waker.as_ref().is_none_or(|waker| !waker.will_wake(context.waker())) {
-                state.waker = Some(context.waker().clone());
-            }
-            Poll::Pending
+            let waker = context.waker().clone();
+            let (ready, displaced) = {
+                let mut state = self.state.lock().unwrap();
+                if std::mem::take(&mut state.ready) {
+                    (true, None)
+                } else if state.waker.as_ref().is_none_or(|existing| !existing.will_wake(&waker)) {
+                    (false, state.waker.replace(waker))
+                } else {
+                    (false, Some(waker))
+                }
+            };
+            drop(displaced);
+            if ready { Poll::Ready(Ok(())) } else { Poll::Pending }
         }
     }
 

@@ -32,13 +32,40 @@ use templated_uri::BaseUri;
 use thread_aware::{Thread, ThreadAware};
 
 assert_impl_all!(MioConnector: Clone, Send, Sync);
-assert_impl_all!(MioConnectorOptions: Clone, Send, Sync);
+assert_impl_all!(MioConnectorOptions: Clone, Send, Sync, std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 assert_impl_all!(MioStream: Send, Unpin, HyperIo);
+assert_impl_all!(MioStream: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 assert_impl_all!(MioOptions: Clone, Send, Sync, Default);
+// The connector retains Arty's scheduler, whose externally coordinated runtime
+// state does not promise a consistent observable state across unwind.
+assert_not_impl_any!(MioConnector: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 assert_not_impl_any!(MioConnector: ThreadAware);
 assert_not_impl_any!(MioConnectorOptions: Copy);
 assert_not_impl_any!(MioOptions: Copy);
 assert_not_impl_any!(MioStream: ThreadAware);
+
+#[cfg(feature = "benchmark")]
+assert_impl_all!(
+    fetch_mio::benchmark::Scenario:
+        std::panic::UnwindSafe,
+        std::panic::RefUnwindSafe
+);
+#[cfg(feature = "benchmark")]
+// The controlled clock exposes timer and waker interior mutability. It cannot
+// promise that an unwind leaves externally coordinated timer state unchanged.
+assert_not_impl_any!(
+    fetch_mio::benchmark::Harness:
+        std::panic::UnwindSafe,
+        std::panic::RefUnwindSafe
+);
+#[cfg(feature = "benchmark")]
+// The output retains the controlled clock and an HttpError whose opaque causes
+// and attached request do not promise unwind safety.
+assert_not_impl_any!(
+    fetch_mio::benchmark::Output:
+        std::panic::UnwindSafe,
+        std::panic::RefUnwindSafe
+);
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]

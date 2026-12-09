@@ -34,8 +34,8 @@ error stable when attempts finish in a different wall-clock order.
 
 The public aggregate stores all failed attempts for internal diagnostics.
 `Error::source()` exposes only the representative `AttemptFailure`, and that
-failure exposes its `io::Error`. It does not expose each operating-system error
-as a separate source chain.
+failure exposes its original registration or operating-system error. It does
+not expose every operating-system error as a separate source chain.
 
 ## Why attempts start in stages
 
@@ -122,7 +122,10 @@ The connector reports `scheme_not_allowed`, `dns`, `runtime`, and connection
 errors. Connection errors use `connect`, `connect.registration`, or
 `connect.socket_option` according to the attempt phase.
 
-Recovery classification comes from the representative `io::ErrorKind`.
+Recovery classification comes from the representative attempt's operating
+system error when available. Registration failures search their error source
+chain for an operating system error and use unavailable recovery when none
+exists.
 Blocking-task unavailability uses the unavailable classification. This mapping
 gives `fetch_hyper` and Fetch enough information to apply their existing retry
 policy without making `fetch_mio` choose that policy.

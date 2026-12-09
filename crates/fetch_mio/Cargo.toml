@@ -68,6 +68,7 @@ libc = { workspace = true }
 
 [dev-dependencies]
 arty = { path = "../arty", features = ["macros", "rt", "test-util"] }
+arty_io_core = { path = "../arty_io_core" }
 criterion = { workspace = true }
 ctor = { workspace = true, features = ["proc_macro"] }
 fetch_hyper = { path = "../fetch_hyper", features = ["native-tls", "rustls"] }
