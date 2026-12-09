@@ -317,7 +317,7 @@ impl App {
                 &mut self.runtime_view.busy_period_sort,
                 &mut self.runtime_view.busy_period_descending,
                 sort,
-                !matches!(sort, super::app::BusyPeriodSort::Order | super::app::BusyPeriodSort::State),
+                sort != super::app::BusyPeriodSort::Order,
             );
             self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
             self.runtime_view.busy_period_selected = 0;

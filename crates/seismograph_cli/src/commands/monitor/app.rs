@@ -911,11 +911,11 @@ pub(super) enum RuntimeDetailMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum BusyPeriodSort {
     Order,
-    State,
     Duration,
     Cycles,
     AverageCycle,
-    Tasks,
+    NewTasks,
+    WokenTasks,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1670,7 +1670,23 @@ impl App {
                     MonitorTab::Allocations => handle_allocation_key(code, &mut self.allocation_view, snapshot.as_deref()),
                     MonitorTab::Primitives => handle_primitive_key(code, &mut self.primitive_view, snapshot.as_deref()),
                     MonitorTab::Threads => handle_thread_key(code, &mut self.thread_view, snapshot.as_deref()),
-                    MonitorTab::Runtime => handle_runtime_key(code, &mut self.runtime_view, snapshot.as_deref()),
+                    MonitorTab::Runtime => {
+                        if code == KeyCode::Char('w')
+                            && self.runtime_view.focus == RuntimeWorkersFocus::Asynchronous
+                            && snapshot.as_deref().is_some_and(|snapshot| {
+                                super::runtime_model_ui::total(snapshot, self.runtime_view, RuntimeSectionFocus::Workers) > 0
+                            })
+                        {
+                            self.runtime_view.section = RuntimeSectionFocus::Workers;
+                            self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
+                            self.runtime_view.busy_period_selected = 0;
+                            self.runtime_view.cycle_selected = 0;
+                            *tab = MonitorTab::RuntimeTask;
+                            true
+                        } else {
+                            handle_runtime_key(code, &mut self.runtime_view, snapshot.as_deref())
+                        }
+                    }
                     MonitorTab::RuntimeTask => handle_runtime_task_key(code, modifiers, &mut self.runtime_view, snapshot.as_deref()),
                     MonitorTab::Io => handle_io_key(code, &mut self.io_view, snapshot.as_deref()),
                     MonitorTab::Cache => handle_cache_key(code, &mut self.cache_view, snapshot.as_deref()),
@@ -2945,14 +2961,6 @@ pub(super) fn sorted_busy_period_indices(periods: &[seismograph_model::runtime::
                     ordering
                 }
             }
-            BusyPeriodSort::State => {
-                let ordering = busy_period_state_rank(left).cmp(&busy_period_state_rank(right));
-                if view.busy_period_descending {
-                    ordering.reverse()
-                } else {
-                    ordering
-                }
-            }
             BusyPeriodSort::Duration => compare_optional_duration(left.duration(), right.duration(), view.busy_period_descending),
             BusyPeriodSort::Cycles => {
                 let ordering = left.summary().cycles.cmp(&right.summary().cycles);
@@ -2967,10 +2975,16 @@ pub(super) fn sorted_busy_period_indices(periods: &[seismograph_model::runtime::
                 right.summary().duration.mean,
                 view.busy_period_descending,
             ),
-            BusyPeriodSort::Tasks => {
-                let left_tasks = left.summary().new_tasks.total.saturating_add(left.summary().woken_tasks.total);
-                let right_tasks = right.summary().new_tasks.total.saturating_add(right.summary().woken_tasks.total);
-                let ordering = left_tasks.cmp(&right_tasks);
+            BusyPeriodSort::NewTasks => {
+                let ordering = left.summary().new_tasks.total.cmp(&right.summary().new_tasks.total);
+                if view.busy_period_descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            }
+            BusyPeriodSort::WokenTasks => {
+                let ordering = left.summary().woken_tasks.total.cmp(&right.summary().woken_tasks.total);
                 if view.busy_period_descending {
                     ordering.reverse()
                 } else {
@@ -2981,15 +2995,6 @@ pub(super) fn sorted_busy_period_indices(periods: &[seismograph_model::runtime::
         ordering.then_with(|| left_index.cmp(&right_index))
     });
     indices
-}
-
-fn busy_period_state_rank(period: &seismograph_model::runtime::BusyPeriod) -> u8 {
-    match (period.started_at(), period.finished_at()) {
-        (Some(_), Some(_)) => 0,
-        (Some(_), None) => 1,
-        (None, Some(_)) => 2,
-        (None, None) => 3,
-    }
 }
 
 fn compare_optional_duration(
@@ -3029,15 +3034,15 @@ fn handle_runtime_worker_detail_key(code: KeyCode, view: &mut RuntimeViewState, 
             view.busy_period_sort,
             &[
                 BusyPeriodSort::Order,
-                BusyPeriodSort::State,
                 BusyPeriodSort::Duration,
                 BusyPeriodSort::Cycles,
                 BusyPeriodSort::AverageCycle,
-                BusyPeriodSort::Tasks,
+                BusyPeriodSort::NewTasks,
+                BusyPeriodSort::WokenTasks,
             ],
             code == KeyCode::Char(']'),
         );
-        view.busy_period_descending = !matches!(view.busy_period_sort, BusyPeriodSort::Order | BusyPeriodSort::State);
+        view.busy_period_descending = view.busy_period_sort != BusyPeriodSort::Order;
         view.busy_period_selected = 0;
         view.cycle_selected = 0;
         return true;

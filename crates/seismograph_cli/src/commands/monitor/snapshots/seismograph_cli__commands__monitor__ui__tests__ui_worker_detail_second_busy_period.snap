@@ -15,9 +15,9 @@ expression: render_sized(&app)
 │Executor cycles: 450ns (3 cycles) · tasks 4.0 (1.7 new, 2.3 woken)                                                    │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Busy Periods (2) ──────────────────────────────────────────────┐┌ Executor Cycles · Period #2 (1) ───────────────────┐
-│#▲    State      Duration    Cycles   Avg cycle   Tasks         ││#     Duration    New      Woken    Total           │
-│1     parked     1.00µs      2        325ns       7             ││1     700ns       3        2        5               │
-│2     parked     1.00µs      1        700ns       5             ││                                                    │
+│#▲     Duration    Cycles    Avg cycle   New      Woken         ││#     Duration    New      Woken    Total           │
+│1      1.00µs      2         325ns       2        5             ││1     700ns       3        2        5               │
+│2      1.00µs      1         700ns       3        2             ││                                                    │
 │                                                                ││                                                    │
 │                                                                ││                                                    │
 │                                                                ││                                                    │

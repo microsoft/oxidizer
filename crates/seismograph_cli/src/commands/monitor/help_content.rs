@@ -431,7 +431,7 @@ const RUNTIME_WORKERS: &Section = section!("RUNTIME WORKERS";
     "Worker Activity" => "The async panel shows the recorder thread, current task, delay sample counts, and poll histogram. The blocking panel shows the thread, current task, sample counts, and total durations without repeating grid values.",
     "Yellow values" => "A duration crossed the same async poll, poll delay, blocking queue time, or blocking execution threshold used by Hotspots.",
     "No runtime data" => "A recorder does not instrument executors automatically. Runtime source presence alone is not event history.",
-    "a / b / Up / Down / Enter" => "Select async or blocking workers, move the worker selection, or open the matching task-type page.",
+    "a / b / Up / Down / Enter / w" => "Select async or blocking workers, move the worker selection, open the matching task-type page with Enter, or open async worker Detail with w.",
 );
 
 const RUNTIME_TASK_GROUPS: &Section = section!("RUNTIME TASK TYPES";

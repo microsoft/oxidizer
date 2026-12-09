@@ -148,65 +148,73 @@ pub(in crate::commands::monitor) fn draw_worker_activity(
 pub(in crate::commands::monitor) fn draw_worker_detail(
     frame: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
-    area: Rect,
+    areas: [Rect; 3],
     runtime_name: &str,
     worker_name: &str,
     worker: &Worker,
     view: RuntimeViewState,
 ) {
-    if area.is_empty() {
-        return;
+    let [summary_area, periods_area, cycles_area] = areas;
+    if !summary_area.is_empty() {
+        let summary = worker.summary();
+        let state = worker.state().map_or_else(|| "Unknown".into(), |state| format!("{state:?}"));
+        let lines = vec![
+            Line::from(format!("Runtime: {runtime_name}")),
+            Line::from(format!("Thread: {worker_name}")),
+            Line::from(format!("State: {state}")),
+            Line::from(format!(
+                "Parks / Unparks: {} / {}",
+                format_count(summary.parks),
+                format_count(summary.unparks)
+            )),
+            Line::from(format!("Busy periods: {}", average_busy_period(&summary.busy_periods))),
+            Line::from(format!(
+                "Executor cycles: {} · tasks {}",
+                average_cycle(&summary.cycles),
+                average_cycle_tasks(&summary.cycles)
+            )),
+        ];
+        frame.render_widget(
+            Paragraph::new(aligned_details(lines)).block(table_ui::focused_block(format!(" Async Worker Detail · {worker_name} "), false)),
+            summary_area,
+        );
     }
-    let [summary_area, body_area] = Layout::vertical([Constraint::Length(8), Constraint::Min(0)]).areas(area);
-    let summary = worker.summary();
-    let state = worker.state().map_or_else(|| "Unknown".into(), |state| format!("{state:?}"));
-    let lines = vec![
-        Line::from(format!("Runtime: {runtime_name}")),
-        Line::from(format!("Thread: {worker_name}")),
-        Line::from(format!("State: {state}")),
-        Line::from(format!(
-            "Parks / Unparks: {} / {}",
-            format_count(summary.parks),
-            format_count(summary.unparks)
-        )),
-        Line::from(format!("Busy periods: {}", average_busy_period(&summary.busy_periods))),
-        Line::from(format!(
-            "Executor cycles: {} · tasks {}",
-            average_cycle(&summary.cycles),
-            average_cycle_tasks(&summary.cycles)
-        )),
-    ];
-    frame.render_widget(
-        Paragraph::new(aligned_details(lines)).block(table_ui::focused_block(format!(" Async Worker Detail · {worker_name} "), false)),
-        summary_area,
-    );
 
-    let [periods_area, cycles_area] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(body_area);
     let periods = worker.busy_periods();
-    let selected_period = draw_busy_periods(
-        frame,
-        mouse,
-        periods_area,
-        periods,
-        view,
-        view.detail_mode == RuntimeDetailMode::Worker,
-    );
-    draw_executor_cycles(
-        frame,
-        mouse,
-        cycles_area,
-        selected_period.map(|index| (index, &periods[index])),
-        view.cycle_selected,
-        view.detail_mode == RuntimeDetailMode::WorkerCycles,
-    );
+    let selected_period = if periods_area.is_empty() {
+        let order = super::super::app::sorted_busy_period_indices(periods, view);
+        order.get(view.busy_period_selected.min(order.len().saturating_sub(1))).copied()
+    } else {
+        draw_busy_periods(
+            frame,
+            mouse,
+            periods_area,
+            periods,
+            view,
+            view.detail_mode == RuntimeDetailMode::Worker,
+        )
+    };
+    if !cycles_area.is_empty() {
+        draw_executor_cycles(
+            frame,
+            mouse,
+            cycles_area,
+            selected_period.map(|index| (index, &periods[index])),
+            view.cycle_selected,
+            view.detail_mode == RuntimeDetailMode::WorkerCycles,
+        );
+    }
 }
 
-fn busy_period_state(period: &BusyPeriod) -> &'static str {
+fn busy_period_duration(period: &BusyPeriod) -> String {
+    if let Some(elapsed) = period.duration() {
+        return format_runtime_duration(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
+    }
     match (period.started_at(), period.finished_at()) {
-        (Some(_), Some(_)) => "parked",
-        (Some(_), None) => "open",
-        (None, Some(_)) => "truncated",
-        (None, None) => "partial",
+        (Some(_), None) => "open".into(),
+        (None, Some(_)) => "truncated".into(),
+        (None, None) => "partial".into(),
+        (Some(_), Some(_)) => "-".into(),
     }
 }
 
@@ -238,38 +246,37 @@ fn draw_busy_periods(
             .duration
             .mean
             .map(|mean| u64::try_from(mean.as_nanos()).unwrap_or(u64::MAX));
-        let total_tasks = cycle_summary.new_tasks.total.saturating_add(cycle_summary.woken_tasks.total);
         Row::new([
             (period_index + 1).to_string(),
-            busy_period_state(period).to_owned(),
-            duration(period.duration().map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))),
+            busy_period_duration(period),
             format_count(cycle_summary.cycles),
             duration(avg_cycle),
-            format_count(total_tasks),
+            format_count(cycle_summary.new_tasks.total),
+            format_count(cycle_summary.woken_tasks.total),
         ])
     });
     let widths = [
-        Constraint::Length(5),
-        Constraint::Length(10),
+        Constraint::Length(6),
+        Constraint::Length(11),
+        Constraint::Length(9),
         Constraint::Length(11),
         Constraint::Length(8),
-        Constraint::Length(11),
         Constraint::Min(8),
     ];
     let sorts = [
         BusyPeriodSort::Order,
-        BusyPeriodSort::State,
         BusyPeriodSort::Duration,
         BusyPeriodSort::Cycles,
         BusyPeriodSort::AverageCycle,
-        BusyPeriodSort::Tasks,
+        BusyPeriodSort::NewTasks,
+        BusyPeriodSort::WokenTasks,
     ];
     let targets = sorts.map(ListTarget::RuntimeWorkerBusyPeriodHeader);
     table_ui::register_headers(mouse, area, &widths, &targets);
     let table = Table::new(rows, widths)
         .header(
             Row::new(table_ui::sort_headers(
-                vec!["#", "State", "Duration", "Cycles", "Avg cycle", "Tasks"],
+                vec!["#", "Duration", "Cycles", "Avg cycle", "New", "Woken"],
                 &sorts,
                 view.busy_period_sort,
                 view.busy_period_descending,
