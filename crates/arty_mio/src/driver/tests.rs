@@ -217,6 +217,7 @@ fn secondary_shutdown_propagates_a_real_timeout() {
     assert!(error.to_string().starts_with("the secondary Arty Mio poll thread"));
 
     release_tx.send(()).unwrap();
+    driver.finished.recv().unwrap();
     driver.shutdown(&poll_waker, &worker).unwrap();
     poll_waker.deactivate();
 }
