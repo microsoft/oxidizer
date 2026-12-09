@@ -25,6 +25,7 @@ assert_impl_all!(ArtyDeps: Clone, Send, Sync, std::fmt::Debug);
 // bounds, so `ArtyDeps` intentionally does not implement `UnwindSafe` or `RefUnwindSafe`.
 assert_not_impl_any!(ArtyDeps: Copy, std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 
+#[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and Mio I/O setup")]
 #[arty::test]
 async fn public_constructors_build_clients(context: Context) {
     let deps = ArtyDeps::from_context(&context, GlobalPool::new(), Sink::noop());
@@ -33,6 +34,7 @@ async fn public_constructors_build_clients(context: Context) {
     let _client_from_context = HttpClient::new_arty(&context);
 }
 
+#[cfg_attr(miri, ignore = "native tests cover platform TLS initialization and Mio I/O setup")]
 #[arty::test]
 async fn explicit_dependencies_build_clients(context: Context) {
     let deps = ArtyDeps {
@@ -45,7 +47,7 @@ async fn explicit_dependencies_build_clients(context: Context) {
     let _client = HttpClient::new_arty(deps);
 }
 
-#[cfg_attr(miri, ignore = "Miri does not support native OS sockets and Mio")]
+#[cfg_attr(miri, ignore = "native tests cover OS sockets, Mio I/O, and platform TLS initialization")]
 #[arty::test]
 async fn arty_transport_sends_request_and_emits_client_telemetry(context: Context) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
