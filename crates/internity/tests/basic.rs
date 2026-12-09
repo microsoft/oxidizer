@@ -672,6 +672,10 @@ fn serde_lexicon_roundtrips_handles() {
 
 #[cfg(feature = "serde")]
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "serde_json round-trip of ThreadedLexicon is covered natively; other Miri tests exercise threaded freeze and local serde"
+)]
 fn serde_threaded_roundtrips_handles() {
     use internity::se::SerializeReader;
 
@@ -1131,6 +1135,10 @@ fn frozen_readers_are_cloneable() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "256-entry external sort/binary-search lookup example is covered natively; other Miri tests exercise LocalLexicon::freeze"
+)]
 fn frozen_reader_supports_an_external_string_lookup() {
     // The pattern documented on `LocalLexicon::freeze`, exercised end to end.
     let mut lexicon = LocalLexicon::new();

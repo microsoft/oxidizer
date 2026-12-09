@@ -52,7 +52,13 @@ anvil-careful: anvil-careful-validate-prereqs anvil-impact
     # Human-readable identity for log output: the first `rustc -vV` line
     # (e.g. "rustc 1.98.0-nightly (<hash> <date>)") plus the executable hash.
     $idLabel = "$(($rustcVV -split "`n")[0].Trim()) + cargo-careful sha256:$($carefulExecutableHash.Substring(0, 12))"
-    $marker = Join-Path 'target' 'anvil/careful-sysroot.id'
+    # Isolate cargo-careful's target directory so it can run in parallel with
+    # anvil-miri and anvil-loom without contending on target/.cargo-lock or
+    # having its sysroot-change `cargo clean` wipe sibling check artifacts or
+    # target/anvil/impact/.
+    $carefulTargetDir = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR 'anvil-careful' } else { Join-Path 'target' 'anvil-careful' }
+    $env:CARGO_TARGET_DIR = $carefulTargetDir
+    $marker = Join-Path $carefulTargetDir 'anvil/careful-sysroot.id'
     $prev = if (Test-Path -LiteralPath $marker) { (Get-Content -LiteralPath $marker -Raw).Trim() } else { $null }
     if ($null -ne $prev -and $prev -ne $idHash) {
         Write-Host 'anvil-careful: careful sysroot identity changed since the last run -- running `cargo clean` so the'

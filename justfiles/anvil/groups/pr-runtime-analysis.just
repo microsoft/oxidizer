@@ -9,6 +9,13 @@
 # Run the pull request runtime analysis.
 [group("anvil")]
 anvil-pr-runtime-analysis: anvil-pr-runtime-analysis-validate-prereqs \
+    anvil-impact \
+    _anvil-pr-runtime-analysis-run
+
+# Run the pull request runtime analysis checks in parallel.
+[private]
+[parallel]
+_anvil-pr-runtime-analysis-run: \
     anvil-miri \
     anvil-careful \
     anvil-loom

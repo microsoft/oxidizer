@@ -99,6 +99,9 @@ anvil-loom: anvil-loom-validate-prereqs anvil-impact
         exit 0
     }
 
+    # Isolate anvil-loom's target directory so it can run in parallel with
+    # anvil-miri and anvil-careful without contending on target/.cargo-lock.
+    $env:CARGO_TARGET_DIR = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR 'anvil-loom' } else { Join-Path 'target' 'anvil-loom' }
     $env:RUSTFLAGS = "--cfg loom $($env:RUSTFLAGS)".Trim()
     foreach ($lt in $loomTargets) {
         Write-Host "anvil-loom: $($lt.pkg) :: $($lt.target)"

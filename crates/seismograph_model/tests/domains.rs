@@ -1287,6 +1287,10 @@ fn thread_relationships_preserve_family_order_stack_multiplicity_and_standalone_
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "pure safe 1,000-event allocation churn formatting test is covered natively; other Miri tests exercise allocation hotspot analysis"
+)]
 fn standard_hotspots_use_model_allocation_groups_and_allocation_frame_policy() {
     let events = (0..1_000)
         .map(|index| {
