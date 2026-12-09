@@ -4,6 +4,8 @@ expression: buffer_text(&terminal)
 ---
 72x18
 ┌ Task Details · #12 ──────────────────────────────────────────────────┐
+│Location                                                              │
+│  blocking.rs:5:4                                                     │
 │Spawn hierarchy                                                       │
 │  0  #12  blocking.rs:5:4  [selected]                                 │
 │Lifecycle                                                             │
@@ -11,8 +13,6 @@ expression: buffer_text(&terminal)
 │Timing                                                                │
 │Queue time        : -                                                 │
 │Execution duration: 8.00ms                                            │
-│                                                                      │
-│                                                                      │
 │                                                                      │
 │                                                                      │
 │                                                                      │

@@ -3188,9 +3188,9 @@ fn script_live_capture_with_progress(
         endpoint: MonitorEndpoint::for_instance(directory.path(), &owner, process_id, instance_id),
         owner,
     };
-    let listener = Listener::bind(io, &descriptor).unwrap();
-    listener.set_nonblocking(true).unwrap();
     thread::scope(|scope| {
+        let listener = Listener::bind(io, &descriptor).unwrap();
+        listener.set_nonblocking(true).unwrap();
         let worker = scope.spawn(|| capture_connected_snapshot(io, &descriptor, mode, report));
         for request in [
             Some(if mode == CaptureMode::Continue {

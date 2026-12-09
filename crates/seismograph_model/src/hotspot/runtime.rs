@@ -56,14 +56,14 @@ impl Analysis for RuntimeAnalysis {
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 enum Site<'a> {
-    Location(&'a str, u32, u32),
+    Location(&'a seismograph::Location),
     Task(u64, u64),
 }
 
 impl<'a> Site<'a> {
     fn of(task: &'a Task) -> Self {
-        match task.location() {
-            Some(site) => Self::Location(site.file(), site.line(), site.column()),
+        match task.call_site().location() {
+            Some(location) => Self::Location(location),
             None => Self::Task(task.key().runtime_id().get(), task.key().task_id().get()),
         }
     }
@@ -72,7 +72,7 @@ impl<'a> Site<'a> {
 impl std::fmt::Display for Site<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Location(file, line, column) => write!(f, "{file}:{line}:{column}"),
+            Self::Location(location) => std::fmt::Display::fmt(location, f),
             Self::Task(runtime, task) => write!(f, "runtime #{runtime} task #{task}"),
         }
     }
@@ -91,7 +91,7 @@ impl Samples {
         // #[gamma::skip(literal.int_increment, logical.or_remove_left, tag = "equivalent", reason = "For the first sample, a positive value exceeds the zero default and a zero value satisfies the equal-value missing-stack arm, so count == 0 is redundant.")]
         if self.count == 0 || value > self.maximum || (value == self.maximum && self.stack.is_none()) {
             self.maximum = value;
-            self.stack = task.spawn_stack();
+            self.stack = task.call_site().stack_id();
         }
         self.count += 1;
         self.total_ns += value.as_nanos();

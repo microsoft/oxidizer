@@ -11,8 +11,8 @@ use seismograph::snapshot::DecodedSnapshot;
 
 use crate::capture::{CompactEvent, Storage};
 use crate::{
-    Capture, Error, EventCollection, EventSummary, Filter, ModelData, StackId, allocations, cache, filter, heaps, io, primitives, runtime,
-    source, task_history, threads,
+    CallSite, Capture, Error, EventCollection, EventSummary, Filter, ModelData, StackId, allocations, cache, filter, heaps, io, primitives,
+    runtime, source, task_history, threads,
 };
 
 #[derive(Clone, Copy)]
@@ -260,7 +260,7 @@ impl BuildContext {
             instant: None,
             kind: event.kind,
             payload: event.payload,
-            stack,
+            call_site: CallSite::new(stack, event.location),
         });
         Ok(observation)
     }

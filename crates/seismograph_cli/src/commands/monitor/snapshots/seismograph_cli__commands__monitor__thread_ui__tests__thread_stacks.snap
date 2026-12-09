@@ -1,11 +1,11 @@
 ---
 source: crates/seismograph_cli/src/commands/monitor/thread_ui.rs
-expression: rendered
+expression: buffer_text(&terminal)
 ---
 80x6
-┌ Stack Trace · object 0x0000000000000007 ─────────────────────────────────────┐
-│Selected thread operation · 2 event(s)                                        │
-│    0  app::most_frequent (worker.rs:20)                                      │
-│                                                                              │
-│Related thread operation · 0 event(s)                                         │
+┌ Selected thread · 2 event(s) · 0x7 ──────────────────────────────────────────┐
+│Location: not captured                                                        │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Related thread · 0 event(s) · 0x7 ───────────────────────────────────────────┐
+│Location: not captured                                                        │
 └──────────────────────────────────────────────────────────────────────────────┘

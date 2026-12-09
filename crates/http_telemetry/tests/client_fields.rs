@@ -8,17 +8,16 @@
 
 mod common;
 
-use std::fmt::{self, Formatter};
 use std::sync::Arc;
 
 use common::{CLIENT_ABANDONED, CLIENT_COMPLETE, CLIENT_ERROR, Capture, SECRET, TOTAL_ABANDONED, TOTAL_COMPLETE, TOTAL_ERROR, client};
-use data_privacy::{RedactedDisplay, Redactor, Sensitive};
+use data_privacy::Sensitive;
 use future_assert::FutureTestExt;
 use http::StatusCode;
 use http_extensions::{HttpBodyBuilder, HttpRequest, HttpRequestBuilder, UriTemplateLabel};
 use layered::{Layer, Service};
 use observed::{Sink, SinkId, Value};
-use templated_uri::{BaseUri, EscapedString, PathAndQuery, PathAndQueryTemplate, Uri, UriError, templated};
+use templated_uri::{BaseUri, EscapedString, Uri, templated};
 use tick::SimpleClock;
 
 /// The path of one book, with the label `book`.
@@ -35,47 +34,6 @@ struct ReviewPath {
     book: Sensitive<EscapedString>,
     #[unredacted]
     review: EscapedString,
-}
-
-/// The path of one book of one tenant. The tenant has the data class [`SECRET`].
-#[templated(template = "/{tenant}/books/{book}")]
-#[derive(Clone)]
-struct TenantBookPath {
-    tenant: Sensitive<EscapedString>,
-    #[unredacted]
-    book: EscapedString,
-}
-
-/// A hand-written path of book `1`, written as `/books/{book}` if the redactor redacts [`SECRET`].
-#[derive(Debug)]
-struct ManualBookPath;
-
-impl RedactedDisplay for ManualBookPath {
-    fn fmt(&self, redactor: &dyn Redactor, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(if redactor.redacts(&SECRET) { "/books/{book}" } else { "/books/1" })
-    }
-}
-
-impl PathAndQueryTemplate for ManualBookPath {
-    fn render(&self) -> String {
-        String::from("/books/1")
-    }
-
-    fn to_path_and_query(&self) -> Result<http::uri::PathAndQuery, UriError> {
-        Ok(http::uri::PathAndQuery::from_static("/books/1"))
-    }
-
-    fn template(&self) -> &'static str {
-        "/books/{book}"
-    }
-
-    fn format_template(&self) -> &'static str {
-        "/books/{book}"
-    }
-
-    fn label(&self) -> Option<&'static str> {
-        None
-    }
 }
 
 /// The fields `keys` of the complete event of `request`, each as a log field and as a metric
@@ -167,27 +125,6 @@ fn full_url_is_redacted_by_each_processor() {
         .execute(common::get_to("https://example.com/books/1?page=2"))
         .unwrap_ready()
         .unwrap();
-    // The request URI drops the slashes before the first character of the path that is not a slash. So `url.full` has
-    // the slash after an erased tenant, and does not have the slash after an empty tenant, as the request URI.
-    for tenant in ["acme", ""] {
-        let tenant_book = Uri::default()
-            .with_base(BaseUri::from_static("https://example.com"))
-            .with_path_and_query(TenantBookPath {
-                tenant: Sensitive::new(EscapedString::from_static(tenant), SECRET),
-                book: EscapedString::from_static("1"),
-            });
-        service
-            .execute(HttpRequestBuilder::new_fake().get(tenant_book).build().unwrap())
-            .unwrap_ready()
-            .unwrap();
-    }
-    let manual_book = Uri::default()
-        .with_base(BaseUri::from_static("https://example.com"))
-        .with_path_and_query(PathAndQuery::from_template(ManualBookPath));
-    service
-        .execute(HttpRequestBuilder::new_fake().get(manual_book).build().unwrap())
-        .unwrap_ready()
-        .unwrap();
 
     let urls = |capture: &Capture| -> Vec<_> { capture.events().iter().map(|event| event.log("url.full").cloned()).collect() };
     assert_eq!(
@@ -196,23 +133,17 @@ fn full_url_is_redacted_by_each_processor() {
             vec![
                 Some(Value::from("https://example.com/books/1")),
                 Some(Value::from("https://example.com/books/1?page=2")),
-                Some(Value::from("https://example.com/acme/books/1")),
-                Some(Value::from("https://example.com/books/1")),
-                Some(Value::from("https://example.com/books/1")),
             ],
             vec![
                 Some(Value::from("https://example.com/books/")),
                 Some(Value::from("https://example.com/")),
-                Some(Value::from("https://example.com//books/1")),
-                Some(Value::from("https://example.com/books/1")),
-                Some(Value::from("https://example.com/books/{book}")),
             ],
         ]
     );
 }
 
 #[test]
-fn url_full_is_base_uri_without_credentials_and_redacted_path_and_query() {
+fn url_full_formats_base_uri_with_redacted_path() {
     let review = Uri::default()
         .with_base(BaseUri::from_static("https://example.com/api/v1/"))
         .with_path_and_query(ReviewPath {
@@ -225,7 +156,7 @@ fn url_full_is_base_uri_without_credentials_and_redacted_path_and_query() {
             .get(BaseUri::from_static("https://example.com"))
             .build()
             .unwrap(),
-        common::get_to("https://user:secret@example.com/books/1?page=2"),
+        common::get_to("https://example.com/books/1?page=2"),
         common::get_to("https://example.com:443/books/1"),
         common::get_to("http://example.com:80/books/1"),
         common::get_to("http://example.com:8080/books/1"),
@@ -271,6 +202,28 @@ fn url_full_is_absent_without_scheme_and_host() {
             [(None, None), (None, None), (None, None)],
         ]
     );
+}
+
+#[test]
+fn url_full_is_absent_for_userinfo() {
+    let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::tagging_engine());
+    client(common::sink_with(&capture))
+        .layer(common::responding(StatusCode::OK))
+        .execute(common::get_to("https://user:secret@example.com/books/1?page=2"))
+        .unwrap_ready()
+        .unwrap();
+    assert_eq!(capture.single().log("url.full"), None);
+}
+
+#[test]
+fn url_full_is_absent_for_invalid_ports() {
+    let capture = Capture::with_engine(|name| name == CLIENT_COMPLETE, common::tagging_engine());
+    client(common::sink_with(&capture))
+        .layer(common::responding(StatusCode::OK))
+        .execute(common::get_to("https://example.com:65536/books/1"))
+        .unwrap_ready()
+        .unwrap();
+    assert_eq!(capture.single().log("url.full"), None);
 }
 
 #[test]

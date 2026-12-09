@@ -10,6 +10,11 @@ updates:
   commit-message:
     prefix: "chore: "
   groups:
+    windows:
+      patterns:
+        - "windows"
+        - "windows-*"
+        - "windows_*"
     gungraun:
       patterns:
         - "gungraun"

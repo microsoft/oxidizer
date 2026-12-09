@@ -26,6 +26,7 @@ impl<T> OnceLock<T> {
     }
 
     /// Returns the stored value, if initialized.
+    #[track_caller]
     pub fn get(&self) -> Option<&T> {
         let value = self.inner.get();
         if value.is_some() {
@@ -44,6 +45,7 @@ impl<T> OnceLock<T> {
     /// # Errors
     ///
     /// Returns `value` when the cell has already been initialized.
+    #[track_caller]
     pub fn set(&self, value: T) -> Result<(), T> {
         let result = self.inner.set(value);
         if result.is_ok() {
@@ -53,6 +55,7 @@ impl<T> OnceLock<T> {
     }
 
     /// Returns the stored value, initializing it with `initialize` if needed.
+    #[track_caller]
     pub fn get_or_init<F>(&self, initialize: F) -> &T
     where
         F: FnOnce() -> T,
@@ -67,27 +70,30 @@ impl<T> OnceLock<T> {
     }
 
     #[cold]
+    #[track_caller]
     fn initialize<F>(&self, initialize: F) -> &T
     where
         F: FnOnce() -> T,
     {
+        let location = std::panic::Location::caller();
         if self.initializing.load(Ordering::Acquire) {
-            self.record(EventKind::OnceContention);
+            self.record_at(EventKind::OnceContention, location);
         }
 
         let value = self.inner.get_or_init(|| {
             self.initializing.store(true, Ordering::Release);
             let reset = InitializingReset(&self.initializing);
             let value = initialize();
-            self.record(EventKind::OnceInitialize);
+            self.record_at(EventKind::OnceInitialize, location);
             drop(reset);
             value
         });
-        self.record(EventKind::OnceAccess);
+        self.record_at(EventKind::OnceAccess, location);
         value
     }
 
     /// Blocks until the cell is initialized and returns the stored value.
+    #[track_caller]
     pub fn wait(&self) -> &T {
         if self.inner.get().is_none() {
             self.record(EventKind::OnceContention);
@@ -111,8 +117,13 @@ impl<T> OnceLock<T> {
         self.inner.get()
     }
 
+    #[track_caller]
     fn record(&self, kind: EventKind) {
         telemetry::record(kind, std::ptr::from_ref(self).cast::<()>());
+    }
+
+    fn record_at(&self, kind: EventKind, location: &'static std::panic::Location<'static>) {
+        telemetry::record_at(kind, std::ptr::from_ref(self).cast::<()>(), location);
     }
 }
 
@@ -188,6 +199,7 @@ where
     /// # Panics
     ///
     /// Panics if an earlier initialization attempt panicked.
+    #[track_caller]
     pub fn force(this: &Self) -> &T {
         this.value.get_or_init(|| {
             // SAFETY: `OnceLock` invokes this closure exclusively.
@@ -205,6 +217,7 @@ where
 {
     type Target = T;
 
+    #[track_caller]
     fn deref(&self) -> &Self::Target {
         Self::force(self)
     }

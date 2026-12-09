@@ -12,8 +12,8 @@ use std::time::Instant;
 use seismograph::recorder::event::{Address, EventKind, EventPayload, EventSequence, EventTimestamp};
 use seismograph::recorder::thread::ThreadId;
 
-use crate::Error;
 use crate::capture::{CompactEvent, Storage};
+use crate::{CallSite, Error};
 
 /// Original zero-based event position within one capture.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -399,18 +399,18 @@ impl<'a> EventRef<'a> {
         self.event.payload
     }
 
-    /// Returns the interned stack identity, when the event captured frames.
+    /// Returns the unified call-site identity combining captured stack and source location.
     #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.event.stack.clone()
+    pub fn call_site(&self) -> &'a CallSite {
+        &self.event.call_site
     }
 
     /// Returns captured frames in their original order, including recursion.
     #[must_use]
     pub fn stack(&self) -> Option<&'a [Address]> {
         self.event
-            .stack
-            .as_ref()
+            .call_site
+            .stack_id()
             .and_then(|id| usize::try_from(id.get()).ok())
             .and_then(|index| self.storage.stacks.get(index))
             .map(AsRef::as_ref)
@@ -458,7 +458,7 @@ impl std::fmt::Debug for EventRef<'_> {
             .field("instant", &self.event.instant)
             .field("kind", &self.event.kind)
             .field("payload", &self.event.payload)
-            .field("stack", &self.event.stack)
+            .field("call_site", &self.event.call_site)
             .finish()
     }
 }

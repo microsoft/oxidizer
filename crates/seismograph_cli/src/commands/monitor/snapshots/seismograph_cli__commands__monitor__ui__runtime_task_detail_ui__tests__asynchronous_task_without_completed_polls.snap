@@ -4,12 +4,12 @@ expression: buffer_text(&terminal)
 ---
 160x20
 ┌ Task Details · #1┐┌ Stack Trace ─────┐┌ Polls ───────────────────────────────┐┌ Poll duration ───────────────────────┐┌ Poll delay ──────────────────────────┐
-│Spawn hierarchy   ││Backtrace         ││No completed polls.                   ││No completed duration samples.        ││No completed duration samples.        │
-│  0  #11  location││unavailable for   ││                                      ││                                      ││                                      │
-│not retained      ││this task.        ││                                      ││                                      ││                                      │
+│Location          ││Backtrace         ││No completed polls.                   ││No completed duration samples.        ││No completed duration samples.        │
+│  not captured    ││unavailable for   ││                                      ││                                      ││                                      │
+│Spawn hierarchy   ││this task.        ││                                      ││                                      ││                                      │
+│  0  #11  not     ││                  ││                                      ││                                      ││                                      │
+│captured          ││                  ││                                      ││                                      ││                                      │
 │[selected]        ││                  ││                                      ││                                      ││                                      │
-│                  ││                  ││                                      ││                                      ││                                      │
-│                  ││                  ││                                      ││                                      ││                                      │
 │                  ││                  ││                                      ││                                      ││                                      │
 │                  ││                  ││                                      ││                                      ││                                      │
 │                  ││                  ││                                      ││                                      ││                                      │

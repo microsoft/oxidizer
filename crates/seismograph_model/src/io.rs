@@ -17,7 +17,7 @@ use seismograph::recorder::thread::ThreadId;
 
 use crate::build::{EventObservation, EventObserver};
 use crate::capture::{CompactEvent, Storage};
-use crate::{Error, EventCollection, EventId, EventSummary, StackId};
+use crate::{CallSite, Error, EventCollection, EventId, EventSummary};
 
 /// Logical I/O operation family.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -82,7 +82,7 @@ pub struct Operation {
     timestamp: EventTimestamp,
     started_at: Option<EventTimestamp>,
     finished_at: Option<EventTimestamp>,
-    stack_id: Option<StackId>,
+    call_site: CallSite,
 }
 
 pub(crate) struct Builder {
@@ -345,10 +345,10 @@ impl Operation {
         self.timestamp
     }
 
-    /// Returns the stack from the last retained event.
+    /// Returns the unified call-site identity from the last retained event.
     #[must_use]
-    pub fn stack_id(&self) -> Option<StackId> {
-        self.stack_id.clone()
+    pub const fn call_site(&self) -> &CallSite {
+        &self.call_site
     }
 }
 
@@ -526,7 +526,7 @@ impl OperationBuilder {
             timestamp: last.timestamp,
             started_at: self.started_at,
             finished_at: self.finished_at,
-            stack_id: last.stack.clone(),
+            call_site: last.call_site.clone(),
         }
     }
 }
@@ -594,7 +594,7 @@ mod tests {
             instant: None,
             kind: EventKind::CacheHit,
             payload: EventPayload::Object(ObjectId::new(1)),
-            stack: None,
+            call_site: crate::CallSite::unknown(),
         };
         let mut resource = ResourceBuilder::default();
         resource.record(0, &event, &payload);

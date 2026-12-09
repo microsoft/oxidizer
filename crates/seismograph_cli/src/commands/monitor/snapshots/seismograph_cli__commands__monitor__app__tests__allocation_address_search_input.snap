@@ -21,8 +21,8 @@ expression: render(&app)
 │                                │                                                    │                                │
 └ Unmatched retained allocations └────────────────────────────────────────────────────┘ro overwrites ──────────────────┘
 ┌ Stack Trace · application frames · 0x0000000000000002 ───────────────────────────────────────────────────────────────┐
+│Location: not captured                                                                                                │
 │  0  0x0000000000000002                                                                                               │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

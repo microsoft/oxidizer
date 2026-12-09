@@ -63,6 +63,7 @@ The `http_headers` authorization matrix keeps lengths around block boundaries
 and checks invalid bytes at the first, middle, and final positions under Miri.
 Its exhaustive quality matrix runs natively and under `cargo careful`.
 Native tests and `cargo careful` retain every original input.
+
 The `rest_over_grpc` descriptor-building integration tests check safe build-time
 code generation. They run natively and under `cargo careful`, not Miri.
 

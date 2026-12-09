@@ -5,7 +5,7 @@ expression: buffer_text(&terminal)
 100x12
 ┌ Async Task Types · #1 · 1-1 of 1 · 30 spawned ───────────────────────────────────────────────────┐
 │Location                                     Future B    Total     Live     Polls▼     Max poll   │
-│#17                                                 -       30       30         30          1ns   │
+│src/task_17.rs:17:1                                 -       30       30         30          1ns   │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │

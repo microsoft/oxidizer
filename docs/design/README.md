@@ -64,6 +64,12 @@ This recipe uses Anvil's tool installation helper.
 The root dependency catalog retains declarations for local workspace members,
 even when no member inherits them. Unused registry dependency declarations
 remain subject to removal. Cargo Unused Deps 0.3.3 preserves these local paths.
+The workspace includes every crate under `crates/`.
+
+Dependencies used only by tests belong in development dependencies.
+Platform-specific benchmark dependencies follow the platform of their callers.
+Seismograph declares its direct compression fallback for Miri builds and native
+test fixtures, not ordinary native library builds.
 
 Cargo-facing package selectors use Cargo Each's source-qualified output.
 This keeps a workspace package distinct from a registry dependency with the

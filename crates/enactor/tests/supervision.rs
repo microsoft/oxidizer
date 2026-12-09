@@ -5,6 +5,7 @@
 
 use arty::task::Context as TaskContext;
 use enactor::{Actor, ActorExit, ActorRef, ActorSystem, Context};
+use performables::sync::channel;
 
 use crate::support::within_turns;
 
@@ -53,7 +54,7 @@ impl Actor for Worker {
 
 /// A supervisor message that reports when it is dropped.
 struct Tracked {
-    _dropped: oneshot::Sender<()>,
+    _dropped: channel::OneshotSender<()>,
 }
 
 struct Sink;
@@ -174,7 +175,7 @@ async fn closed_supervisor_drops_the_notice(cx: TaskContext) {
     supervisor.actor().stop().await.unwrap();
     assert_eq!(supervisor.exit().await, ActorExit::Stopped);
     let worker = system.builder().spawn(Worker);
-    let (dropped, notice_dropped) = oneshot::channel();
+    let (dropped, notice_dropped) = channel::oneshot();
     system.monitor(&worker, supervisor.actor(), move |_exit| Tracked { _dropped: dropped });
 
     worker.actor().stop().await.unwrap();
