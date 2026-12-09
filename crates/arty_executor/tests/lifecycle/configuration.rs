@@ -154,7 +154,7 @@ fn executor_records_non_empty_cycles_with_task_counts_and_skips_empty_cycles() {
 
     let wakers = Rc::new(RefCell::new(Vec::<std::task::Waker>::new()));
     let finish = Rc::new(Cell::new(false));
-    for _ in 0..2 {
+    let spawn_waiting = |executor: &mut arty_executor::Executor| {
         let wakers = Rc::clone(&wakers);
         let finish = Rc::clone(&finish);
         executor
@@ -171,23 +171,26 @@ fn executor_records_non_empty_cycles_with_task_counts_and_skips_empty_cycles() {
                 }),
             )
             .register(DiscardCompletion);
-    }
+    };
 
-    // Cycle 1: 2 new tasks, 0 woken tasks.
+    // Cycle 1: 1 new task, 0 woken tasks.
+    spawn_waiting(&mut executor);
     let _ = executor.execute_cycle();
 
-    // Cycle 2: 1 new task + 2 woken tasks.
+    // Cycle 2: 0 new tasks, 1 woken task.
+    wakers.borrow_mut().pop().unwrap().wake();
+    let _ = executor.execute_cycle();
+
+    // Cycle 3: 1 new task + 1 woken task.
     finish.set(true);
-    for waker in wakers.borrow_mut().drain(..) {
-        waker.wake();
-    }
+    wakers.borrow_mut().pop().unwrap().wake();
     executor
         .tasks()
         .task(TaskIdentity::from_location(std::panic::Location::caller()), std::future::ready(()))
         .register(DiscardCompletion);
     let _ = executor.execute_cycle();
 
-    // Cycle 3: empty cycle (0 new, 0 woken) emits no cycle events.
+    // Cycle 4: empty cycle (0 new, 0 woken) emits no cycle events.
     let _ = executor.execute_cycle();
 
     let cycle_events = seismograph::recorder::current_thread_events()
@@ -204,9 +207,11 @@ fn executor_records_non_empty_cycles_with_task_counts_and_skips_empty_cycles() {
         cycle_events,
         [
             (EventKind::WorkerCycleStarted, 0, 0),
-            (EventKind::WorkerCycleFinished, 2, 0),
+            (EventKind::WorkerCycleFinished, 1, 0),
             (EventKind::WorkerCycleStarted, 0, 0),
-            (EventKind::WorkerCycleFinished, 1, 2),
+            (EventKind::WorkerCycleFinished, 0, 1),
+            (EventKind::WorkerCycleStarted, 0, 0),
+            (EventKind::WorkerCycleFinished, 1, 1),
         ]
     );
 }

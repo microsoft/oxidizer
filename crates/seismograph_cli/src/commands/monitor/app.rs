@@ -1664,29 +1664,27 @@ impl App {
                 _ => {}
             },
             Screen::Connected { tab, snapshot, .. } | Screen::Offline { tab, snapshot, .. } => {
+                if *tab == MonitorTab::Runtime
+                    && code == KeyCode::Char('w')
+                    && self.runtime_view.focus == RuntimeWorkersFocus::Asynchronous
+                    && snapshot.as_deref().is_some_and(|snapshot| {
+                        super::runtime_model_ui::total(snapshot, self.runtime_view, RuntimeSectionFocus::Workers) > 0
+                    })
+                {
+                    self.runtime_view.section = RuntimeSectionFocus::Workers;
+                    self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
+                    self.runtime_view.busy_period_selected = 0;
+                    self.runtime_view.cycle_selected = 0;
+                    *tab = MonitorTab::RuntimeTask;
+                    return false;
+                }
                 let scroll_limit = self.panels.rows.native_scroll_limit.get();
                 let handled_by_tab = match *tab {
                     MonitorTab::Heaps => handle_heap_key(code, &mut self.heap_view, snapshot.as_deref(), scroll_limit),
                     MonitorTab::Allocations => handle_allocation_key(code, &mut self.allocation_view, snapshot.as_deref()),
                     MonitorTab::Primitives => handle_primitive_key(code, &mut self.primitive_view, snapshot.as_deref()),
                     MonitorTab::Threads => handle_thread_key(code, &mut self.thread_view, snapshot.as_deref()),
-                    MonitorTab::Runtime => {
-                        if code == KeyCode::Char('w')
-                            && self.runtime_view.focus == RuntimeWorkersFocus::Asynchronous
-                            && snapshot.as_deref().is_some_and(|snapshot| {
-                                super::runtime_model_ui::total(snapshot, self.runtime_view, RuntimeSectionFocus::Workers) > 0
-                            })
-                        {
-                            self.runtime_view.section = RuntimeSectionFocus::Workers;
-                            self.runtime_view.detail_mode = RuntimeDetailMode::Worker;
-                            self.runtime_view.busy_period_selected = 0;
-                            self.runtime_view.cycle_selected = 0;
-                            *tab = MonitorTab::RuntimeTask;
-                            true
-                        } else {
-                            handle_runtime_key(code, &mut self.runtime_view, snapshot.as_deref())
-                        }
-                    }
+                    MonitorTab::Runtime => handle_runtime_key(code, &mut self.runtime_view, snapshot.as_deref()),
                     MonitorTab::RuntimeTask => handle_runtime_task_key(code, modifiers, &mut self.runtime_view, snapshot.as_deref()),
                     MonitorTab::Io => handle_io_key(code, &mut self.io_view, snapshot.as_deref()),
                     MonitorTab::Cache => handle_cache_key(code, &mut self.cache_view, snapshot.as_deref()),
@@ -3013,6 +3011,10 @@ fn compare_optional_duration(
     }
 }
 
+fn selected_period_index(order: &[usize], selected: usize) -> Option<usize> {
+    (!order.is_empty()).then(|| order[selected.min(order.len() - 1)])
+}
+
 fn handle_runtime_worker_detail_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
     let Some((_, worker, _)) = snapshot.and_then(|snapshot| super::runtime_model_ui::selected_async_worker(snapshot, *view)) else {
         return false;
@@ -3024,7 +3026,7 @@ fn handle_runtime_worker_detail_key(code: KeyCode, view: &mut RuntimeViewState, 
             view.detail_mode = RuntimeDetailMode::Worker;
             return true;
         }
-        let Some(&period_index) = order.get(view.busy_period_selected.min(order.len().saturating_sub(1))) else {
+        let Some(period_index) = selected_period_index(&order, view.busy_period_selected) else {
             return false;
         };
         return super::grid::navigate(code, &mut view.cycle_selected, periods[period_index].cycles().len());
@@ -3058,7 +3060,7 @@ fn handle_runtime_worker_detail_key(code: KeyCode, view: &mut RuntimeViewState, 
         return true;
     }
     if code == KeyCode::Enter
-        && let Some(&period_index) = order.get(view.busy_period_selected.min(order.len().saturating_sub(1)))
+        && let Some(period_index) = selected_period_index(&order, view.busy_period_selected)
         && !periods[period_index].cycles().is_empty()
     {
         view.detail_mode = RuntimeDetailMode::WorkerCycles;

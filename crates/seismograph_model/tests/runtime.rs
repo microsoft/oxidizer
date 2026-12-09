@@ -1732,10 +1732,18 @@ fn async_workers_group_executor_cycles_into_busy_periods() {
         runtime_event(1, 9, 200, 1, EventKind::WorkerUnparked, None, 0, 0, 0, 0),
         runtime_event(1, 10, 210, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
         runtime_event(1, 11, 240, 1, EventKind::WorkerCycleFinished, None, 0, 0, 1, 0),
-        // Worker 2: truncated start (cycle before park, no prior unpark).
+        // Worker 2: truncated start (cycle before park), open cycle discarded at park, unpark -> unpark (missing park),
+        // open cycle discarded at unpark, and stop closes the active busy period with its timestamp.
         runtime_event(2, 1, 50, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
         runtime_event(2, 2, 65, 1, EventKind::WorkerCycleFinished, None, 0, 0, 4, 2),
-        runtime_event(2, 3, 70, 1, EventKind::WorkerParked, None, 0, 0, 0, 0),
+        runtime_event(2, 3, 68, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(2, 4, 70, 1, EventKind::WorkerParked, None, 0, 0, 0, 0),
+        runtime_event(2, 5, 75, 1, EventKind::WorkerCycleFinished, None, 0, 0, 9, 9),
+        runtime_event(2, 6, 80, 1, EventKind::WorkerUnparked, None, 0, 0, 0, 0),
+        runtime_event(2, 7, 85, 1, EventKind::WorkerCycleStarted, None, 0, 0, 0, 0),
+        runtime_event(2, 8, 90, 1, EventKind::WorkerUnparked, None, 0, 0, 0, 0),
+        runtime_event(2, 9, 95, 1, EventKind::WorkerCycleFinished, None, 0, 0, 8, 8),
+        runtime_event(2, 10, 110, 1, EventKind::WorkerStopped, None, 0, 0, 0, 0),
         // Worker 3: blocking worker unpark/park does not create async busy periods.
         runtime_event(3, 1, 10, 1, EventKind::WorkerUnparked, None, 0, 0, 0, 0),
         runtime_event(3, 2, 15, 1, EventKind::BlockingTaskStarted, None, 10, 0, 0, 0),
@@ -1767,6 +1775,8 @@ fn async_workers_group_executor_cycles_into_busy_periods() {
     assert_eq!(p0.duration(), Some(Duration::from_nanos(50)));
     assert_eq!(p0.summary().cycles, 2);
     assert_eq!(p0.summary().duration.mean, Some(Duration::from_nanos(15)));
+    assert_eq!(p0.summary().new_tasks.total, 2);
+    assert_eq!(p0.summary().woken_tasks.total, 4);
     assert_eq!(p0.cycles().len(), 2);
     assert_eq!(p0.cycles()[0].started_at(), EventTimestamp::from_ticks(15));
     assert_eq!(p0.cycles()[0].finished_at(), EventTimestamp::from_ticks(25));
@@ -1787,12 +1797,20 @@ fn async_workers_group_executor_cycles_into_busy_periods() {
     assert_eq!(p2.cycles()[0].duration(), Duration::from_nanos(30));
 
     let w2 = async_workers[1];
-    assert_eq!(w2.busy_periods().len(), 1);
+    assert_eq!(w2.busy_periods().len(), 3);
     assert_eq!(w2.busy_periods()[0].started_at(), None);
     assert_eq!(w2.busy_periods()[0].finished_at(), Some(EventTimestamp::from_ticks(70)));
     assert_eq!(w2.busy_periods()[0].duration(), None);
     assert_eq!(w2.busy_periods()[0].cycles().len(), 1);
-    assert_eq!(w2.summary().busy_periods.duration.samples, 0);
+    assert_eq!(w2.busy_periods()[1].started_at(), Some(EventTimestamp::from_ticks(80)));
+    assert_eq!(w2.busy_periods()[1].finished_at(), None);
+    assert!(w2.busy_periods()[1].cycles().is_empty());
+    assert_eq!(w2.busy_periods()[2].started_at(), Some(EventTimestamp::from_ticks(90)));
+    assert_eq!(w2.busy_periods()[2].finished_at(), Some(EventTimestamp::from_ticks(110)));
+    assert_eq!(w2.busy_periods()[2].duration(), Some(Duration::from_nanos(20)));
+    assert!(w2.busy_periods()[2].cycles().is_empty());
+    assert_eq!(w2.summary().busy_periods.duration.samples, 1);
+    assert_eq!(w2.summary().cycles.cycles, 1);
 
     let blocking = runtime.blocking_workers().collect::<Vec<_>>();
     assert_eq!(blocking.len(), 1);

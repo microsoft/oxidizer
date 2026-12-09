@@ -72,30 +72,48 @@ pub struct Executor {
 }
 
 trait PollMode: Copy {
-    const RECORDED: bool;
-
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()>;
+
+    fn cycle_started(self, shared: &ExecutorShared);
+
+    fn cycle_finished(self, shared: &ExecutorShared, new_tasks: usize, woken_tasks: usize);
 }
 
 #[derive(Clone, Copy)]
 struct SilentPoll;
 
 impl PollMode for SilentPoll {
-    const RECORDED: bool = false;
-
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
         task.poll(shared)
     }
+
+    fn cycle_started(self, _: &ExecutorShared) {}
+
+    fn cycle_finished(self, _: &ExecutorShared, _: usize, _: usize) {}
 }
 
 #[derive(Clone, Copy)]
 struct RecordedPoll;
 
 impl PollMode for RecordedPoll {
-    const RECORDED: bool = true;
-
     fn poll(self, task: std::pin::Pin<&dyn crate::TypeErasedTask>, shared: &ExecutorShared) -> task::Poll<()> {
         task.poll_recorded(shared)
+    }
+
+    fn cycle_started(self, shared: &ExecutorShared) {
+        if let Some(monitoring) = shared.monitoring() {
+            monitoring.cycle_started(seismograph_runtime::CycleProperties::new());
+        }
+    }
+
+    fn cycle_finished(self, shared: &ExecutorShared, new_tasks: usize, woken_tasks: usize) {
+        if let Some(monitoring) = shared.monitoring() {
+            monitoring.cycle_finished(
+                seismograph_runtime::CycleProperties::new()
+                    .new_tasks(new_tasks)
+                    .woken_tasks(woken_tasks),
+            );
+        }
     }
 }
 
@@ -170,23 +188,19 @@ impl Executor {
         }
     }
 
-    fn execute_cycle_with<M: PollMode>(&mut self, mode: M) -> CycleOutcome {
+    fn execute_cycle_with(&mut self, mode: impl PollMode) -> CycleOutcome {
         let _cycle = executor_context::enter_cycle(self.shared.wake().thread_id());
         self.start_cycle();
         let new_tasks = self.accept_new_tasks();
         let woken_tasks = self.activate_awakened_tasks();
-        let record_cycle = M::RECORDED && (new_tasks > 0 || woken_tasks > 0);
-        if record_cycle && let Some(monitoring) = self.shared.monitoring() {
-            monitoring.cycle_started(seismograph_runtime::CycleProperties::new());
+        let has_work = new_tasks > 0 || woken_tasks > 0;
+        if has_work {
+            mode.cycle_started(&self.shared);
         }
         self.poll_active_tasks(mode);
         self.cancel_if_shutting_down();
-        if record_cycle && let Some(monitoring) = self.shared.monitoring() {
-            monitoring.cycle_finished(
-                seismograph_runtime::CycleProperties::new()
-                    .new_tasks(new_tasks)
-                    .woken_tasks(woken_tasks),
-            );
+        if has_work {
+            mode.cycle_finished(&self.shared, new_tasks, woken_tasks);
         }
         let outcome = self.cycle_outcome();
         self.finish_cycle();
