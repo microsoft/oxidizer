@@ -40,7 +40,6 @@ impl<T: CircuitEngine> CircuitEngine for EngineTelemetry<T> {
     }
 
     fn exit(&self, result: ExecutionResult, mode: ExecutionMode) -> ExitCircuitResult {
-        // Record the result before any event, so that a processor panic cannot lose it.
         let exit_result = self.inner.exit(result, mode);
 
         if mode == ExecutionMode::Probe {
