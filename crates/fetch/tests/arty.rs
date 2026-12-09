@@ -20,7 +20,10 @@ use observed_testing::{CapturedEvent, TEST_ID, test_emitter};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
 assert_impl_all!(ArtyDeps: Clone, Send, Sync, std::fmt::Debug);
-assert_not_impl_any!(ArtyDeps: Copy);
+// `ArtyDeps` exposes `Clock`, `Scheduler`, `OpaqueMemory`, and `Sink` as public fields; those
+// types hold interior mutability (`UnsafeCell`) or erased trait objects without unwind-safety
+// bounds, so `ArtyDeps` intentionally does not implement `UnwindSafe` or `RefUnwindSafe`.
+assert_not_impl_any!(ArtyDeps: Copy, std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 
 #[arty::test]
 async fn public_constructors_build_clients(context: Context) {
