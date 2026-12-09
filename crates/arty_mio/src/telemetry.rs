@@ -9,6 +9,8 @@ use arty_io_core::{DriverError, DriverRole};
 use data_privacy::classified;
 use observed::{Sink, emit, event};
 
+use crate::error::{ContextNotAttached, DriverClosed, DriverClosedDuringRegistration, TokenSpaceExhausted};
+
 static SYSTEM_METADATA: data_privacy::DataClass = data_privacy::DataClass::new("arty", "SystemMetadata");
 static IO_DRIVER_ERROR_MESSAGE: data_privacy::DataClass = data_privacy::DataClass::new("arty", "IoDriverErrorMessage");
 
@@ -38,7 +40,7 @@ struct ErrorKindLabel(String);
 struct ErrorMessage(String);
 
 impl ErrorMessage {
-    fn new(error: &impl fmt::Display) -> Self {
+    fn new(error: &(impl fmt::Display + ?Sized)) -> Self {
         Self(error.to_string())
     }
 }
@@ -134,22 +136,22 @@ pub(crate) fn report_driver_stopped(sink: &Sink, role: DriverRole, worker_id: Th
     );
 }
 
-pub(crate) fn report_source_operation_failed(sink: &Sink, operation: SourceOperation, error: &io::Error) {
+pub(crate) fn report_source_operation_failed(sink: &Sink, operation: SourceOperation, error: &(dyn Error + 'static)) {
     emit!(
         sink,
         SourceOperationFailed {
             operation: operation.label(),
-            error_kind: io_error_kind(error),
+            error_kind: error_kind(error),
             error: ErrorMessage::new(error),
         }
     );
 }
 
-pub(crate) fn report_context_attachment_failed(sink: &Sink, error: &io::Error) {
+pub(crate) fn report_context_attachment_failed(sink: &Sink, error: &(dyn Error + 'static)) {
     emit!(
         sink,
         ContextAttachmentFailed {
-            error_kind: io_error_kind(error),
+            error_kind: error_kind(error),
             error: ErrorMessage::new(error),
         }
     );
@@ -164,10 +166,28 @@ fn io_error_kind(error: &io::Error) -> ErrorKindLabel {
 }
 
 fn driver_error_kind(error: &DriverError) -> ErrorKindLabel {
-    error
-        .source()
-        .and_then(|source| source.downcast_ref::<io::Error>())
-        .map_or_else(|| ErrorKindLabel("Driver".to_owned()), io_error_kind)
+    error_kind(error)
+}
+
+fn error_kind(mut error: &(dyn Error + 'static)) -> ErrorKindLabel {
+    loop {
+        if let Some(error) = error.downcast_ref::<io::Error>() {
+            return io_error_kind(error);
+        }
+        if error.is::<ContextNotAttached>() {
+            return ErrorKindLabel("NotConnected".to_owned());
+        }
+        if error.is::<TokenSpaceExhausted>() {
+            return ErrorKindLabel("TokenSpaceExhausted".to_owned());
+        }
+        if error.is::<DriverClosed>() || error.is::<DriverClosedDuringRegistration>() {
+            return ErrorKindLabel("DriverClosed".to_owned());
+        }
+        let Some(source) = error.source() else {
+            return ErrorKindLabel("Driver".to_owned());
+        };
+        error = source;
+    }
 }
 
 #[event("arty.mio.driver.started")]

@@ -5,12 +5,12 @@ use std::collections::VecDeque;
 use std::io;
 use std::time::Duration;
 
-use arty_io_core::DriverError;
 use mio::event::Event;
 use mio::{Events, Poll};
 use performables::arc::Arc;
 
 use super::{COMPLETION_BUDGET, EVENT_CAPACITY};
+use crate::error::WorkerFailure;
 use crate::registration::RegistrationEntry;
 use crate::worker::{DRIVER_WAKE_TOKEN, WorkerState};
 
@@ -39,9 +39,9 @@ impl PrimaryDriver {
         }
     }
 
-    pub(super) fn execute_cycle(&mut self, worker: &Arc<WorkerState>, max_wait: Duration) -> Result<(), DriverError> {
+    pub(super) fn execute_cycle(&mut self, worker: &Arc<WorkerState>, max_wait: Duration) -> Result<(), WorkerFailure> {
         if let Some(error) = worker.take_failure() {
-            return Err(DriverError::from_source(error));
+            return Err(error);
         }
 
         let processed_pending = self.dispatch_pending(worker, COMPLETION_BUDGET);
@@ -60,7 +60,7 @@ impl PrimaryDriver {
         match self.poll.poll(&mut self.events, timeout) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(()),
-            Err(error) => return Err(DriverError::from_source(error)),
+            Err(error) => return Err(error.into()),
         }
 
         self.pending

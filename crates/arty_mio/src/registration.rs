@@ -1,16 +1,18 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
-use std::{fmt, io};
 
 use mio::event::Source;
 use mio::{Interest, Token};
 use performables::arc::Arc;
 use performables::sync::mutex::Mutex;
 
-use crate::error::RegistrationClosed;
+use crate::error::{
+    ClosedRegistration, DriverClosedDuringRegistration, RegisterError, RegistrationClosed, SourceRegistrationFailed, WorkerFailure,
+};
 use crate::telemetry::SourceOperation;
 use crate::worker::WorkerState;
 
@@ -26,13 +28,71 @@ const LIO: u8 = 1 << 7;
 const READ_SIGNALS: u8 = READABLE | ERROR | READ_CLOSED | WRITE_CLOSED | PRIORITY | AIO | LIO;
 const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | LIO;
 
-/// Marks a native registry operation as finished when control leaves a scope.
+/// Marks a native deregistration operation as finished when control leaves a scope.
 struct RegistryOperation<'a>(&'a WorkerState);
 
 impl Drop for RegistryOperation<'_> {
     fn drop(&mut self) {
         self.0.finish_registry_operation();
     }
+}
+
+/// Marks a native registration operation and its provisional map entry for rollback.
+struct RegistrationRollback<'a> {
+    /// Worker that owns the provisional map entry.
+    worker: &'a WorkerState,
+    /// Token reserved for the provisional map entry.
+    token: Token,
+    /// Exact entry identity to remove if registration does not commit.
+    entry: &'a Arc<RegistrationEntry>,
+    /// Selects whether unwinding still must roll the registration back.
+    armed: bool,
+}
+
+impl RegistrationRollback<'_> {
+    fn commit(&mut self) {
+        self.worker.commit_registration();
+        self.armed = false;
+    }
+}
+
+impl Drop for RegistrationRollback<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.worker.rollback_registration(self.token, self.entry);
+            self.entry.close();
+        }
+    }
+}
+
+/// Closes one registration even when source deregistration or telemetry panics.
+struct CloseRegistration<'a>(&'a RegistrationEntry);
+
+impl Drop for CloseRegistration<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// Wakes the worker after its first retained failure leaves an operation.
+struct WakeOwner<'a>(&'a WorkerState);
+
+impl Drop for WakeOwner<'_> {
+    fn drop(&mut self) {
+        self.0.wake_owner();
+    }
+}
+
+/// Describes the waiter update after the second readiness-state lock.
+enum WaiterUpdate {
+    /// A readiness signal became available while a replacement waker was cloned.
+    Ready(Waker),
+    /// Shutdown closed the registration while a replacement waker was cloned.
+    Closed(Waker),
+    /// The caller already owns the stored waiter, so the clone remains unused.
+    Unchanged(Waker),
+    /// The replacement was installed and displaced an earlier waiter.
+    Replaced(Option<Waker>),
 }
 
 /// Stores readiness, waiters, and closure state for one registered source.
@@ -85,12 +145,7 @@ impl RegistrationEntry {
     }
 
     pub(crate) fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        let (read_waiter, write_waiter) = {
-            let mut inner = self.inner.lock();
-            inner.closed = true;
-            (inner.read_waiter.take(), inner.write_waiter.take())
-        };
+        let (read_waiter, write_waiter) = self.close_and_take_waiters();
         if let Some(waiter) = read_waiter {
             waiter.wake();
         }
@@ -99,36 +154,111 @@ impl RegistrationEntry {
         }
     }
 
+    pub(crate) fn close_and_take_waiters(&self) -> (Option<Waker>, Option<Waker>) {
+        self.closed.store(true, Ordering::Release);
+        let mut inner = self.inner.lock();
+        inner.closed = true;
+        (inner.read_waiter.take(), inner.write_waiter.take())
+    }
+
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
 
     fn poll_read(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
-        let mut inner = self.inner.lock();
-        if std::mem::take(&mut inner.read_ready) {
-            return Poll::Ready(Ok(()));
+        let replace = {
+            let mut inner = self.inner.lock();
+            if std::mem::take(&mut inner.read_ready) {
+                return Poll::Ready(Ok(()));
+            }
+            if inner.closed {
+                return Poll::Ready(Err(ClosedRegistration::new().into()));
+            }
+            inner.read_waiter.as_ref().is_none_or(|waiter| !waiter.will_wake(waker))
+        };
+        if !replace {
+            return Poll::Pending;
         }
-        if inner.closed {
-            return Poll::Ready(Err(RegistrationClosed));
+
+        let replacement = waker.clone();
+        let update = {
+            let mut inner = self.inner.lock();
+            if std::mem::take(&mut inner.read_ready) {
+                WaiterUpdate::Ready(replacement)
+            } else if inner.closed {
+                WaiterUpdate::Closed(replacement)
+            } else if inner.read_waiter.as_ref().is_some_and(|waiter| waiter.will_wake(waker)) {
+                WaiterUpdate::Unchanged(replacement)
+            } else {
+                WaiterUpdate::Replaced(inner.read_waiter.replace(replacement))
+            }
+        };
+        match update {
+            WaiterUpdate::Ready(unused) => {
+                drop(unused);
+                Poll::Ready(Ok(()))
+            }
+            WaiterUpdate::Unchanged(unused) => {
+                drop(unused);
+                Poll::Pending
+            }
+            WaiterUpdate::Closed(unused) => {
+                drop(unused);
+                Poll::Ready(Err(ClosedRegistration::new().into()))
+            }
+            WaiterUpdate::Replaced(displaced) => {
+                drop(displaced);
+                Poll::Pending
+            }
         }
-        if inner.read_waiter.as_ref().is_none_or(|waiter| !waiter.will_wake(waker)) {
-            inner.read_waiter = Some(waker.clone());
-        }
-        Poll::Pending
     }
 
     fn poll_write(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
-        let mut inner = self.inner.lock();
-        if std::mem::take(&mut inner.write_ready) {
-            return Poll::Ready(Ok(()));
+        let replace = {
+            let mut inner = self.inner.lock();
+            if std::mem::take(&mut inner.write_ready) {
+                return Poll::Ready(Ok(()));
+            }
+            if inner.closed {
+                return Poll::Ready(Err(ClosedRegistration::new().into()));
+            }
+            inner.write_waiter.as_ref().is_none_or(|waiter| !waiter.will_wake(waker))
+        };
+        if !replace {
+            return Poll::Pending;
         }
-        if inner.closed {
-            return Poll::Ready(Err(RegistrationClosed));
+
+        let replacement = waker.clone();
+        let update = {
+            let mut inner = self.inner.lock();
+            if std::mem::take(&mut inner.write_ready) {
+                WaiterUpdate::Ready(replacement)
+            } else if inner.closed {
+                WaiterUpdate::Closed(replacement)
+            } else if inner.write_waiter.as_ref().is_some_and(|waiter| waiter.will_wake(waker)) {
+                WaiterUpdate::Unchanged(replacement)
+            } else {
+                WaiterUpdate::Replaced(inner.write_waiter.replace(replacement))
+            }
+        };
+        match update {
+            WaiterUpdate::Ready(unused) => {
+                drop(unused);
+                Poll::Ready(Ok(()))
+            }
+            WaiterUpdate::Unchanged(unused) => {
+                drop(unused);
+                Poll::Pending
+            }
+            WaiterUpdate::Closed(unused) => {
+                drop(unused);
+                Poll::Ready(Err(ClosedRegistration::new().into()))
+            }
+            WaiterUpdate::Replaced(displaced) => {
+                drop(displaced);
+                Poll::Pending
+            }
         }
-        if inner.write_waiter.as_ref().is_none_or(|waiter| !waiter.will_wake(waker)) {
-            inner.write_waiter = Some(waker.clone());
-        }
-        Poll::Pending
     }
 }
 
@@ -169,6 +299,13 @@ where
     entry: Arc<RegistrationEntry>,
 }
 
+// Registration lock transitions complete before user wakers run. The
+// registration remains either open or closed after unwinding; the source keeps
+// the unwind-safety contract selected by its owner.
+impl<S> std::panic::UnwindSafe for Registered<S> where S: Source + Send + std::panic::UnwindSafe + 'static {}
+
+impl<S> std::panic::RefUnwindSafe for Registered<S> where S: Source + Send + std::panic::RefUnwindSafe + 'static {}
+
 impl<S> fmt::Debug for Registered<S>
 where
     S: Source + Send + fmt::Debug + 'static,
@@ -207,7 +344,7 @@ where
     /// Returns [`RegistrationClosed`] if the driver is closed.
     pub fn source(&self) -> Result<&S, RegistrationClosed> {
         if self.entry.is_closed() {
-            Err(RegistrationClosed)
+            Err(ClosedRegistration::new().into())
         } else {
             Ok(&self.source)
         }
@@ -216,7 +353,7 @@ where
     /// Returns an exclusive reference to the source while the driver is open.
     ///
     /// Read or write until the operation returns
-    /// [`WouldBlock`](io::ErrorKind::WouldBlock). Then wait for new readiness.
+    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock). Then wait for new readiness.
     ///
     /// A source operation that starts before driver shutdown can finish after
     /// shutdown starts. The driver never accesses or drops the source.
@@ -226,7 +363,7 @@ where
     /// Returns [`RegistrationClosed`] if the driver is closed.
     pub fn source_mut(&mut self) -> Result<&mut S, RegistrationClosed> {
         if self.entry.is_closed() {
-            Err(RegistrationClosed)
+            Err(ClosedRegistration::new().into())
         } else {
             Ok(&mut self.source)
         }
@@ -235,7 +372,7 @@ where
     /// Polls for read readiness or driver shutdown.
     ///
     /// Call this method only after a read operation returns
-    /// [`WouldBlock`](io::ErrorKind::WouldBlock). A readiness signal is a hint
+    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock). A readiness signal is a hint
     /// and can be spurious. This method consumes at most one recorded read
     /// signal for this registration.
     ///
@@ -258,7 +395,7 @@ where
     /// Polls for write readiness or driver shutdown.
     ///
     /// Call this method only after a write operation returns
-    /// [`WouldBlock`](io::ErrorKind::WouldBlock). A readiness signal is a hint
+    /// [`WouldBlock`](std::io::ErrorKind::WouldBlock). A readiness signal is a hint
     /// and can be spurious. This method consumes at most one recorded write
     /// signal for this registration.
     ///
@@ -295,56 +432,83 @@ where
     S: Source + Send + 'static,
 {
     fn drop(&mut self) {
+        let close = CloseRegistration(&self.entry);
         if !self.worker.begin_deregistration(self.token, &self.entry) {
-            self.entry.close();
             return;
         }
-        let _operation = RegistryOperation(&self.worker);
-        if let Err(error) = self.worker.registry().deregister(&mut self.source) {
-            self.worker.report_source_failure(SourceOperation::Deregistration, &error);
-            self.worker.record_failure(error);
+        let operation = RegistryOperation(&self.worker);
+        let failure = if let Err(error) = self.worker.registry().deregister(&mut self.source) {
+            let failure = WorkerFailure::from(error);
+            let first = self.worker.record_failure(failure.clone());
+            Some((failure, first))
+        } else {
+            None
+        };
+        drop(operation);
+
+        let _wake_owner = failure.as_ref().and_then(|(_, first)| first.then(|| WakeOwner(&self.worker)));
+        if let Some((failure, _)) = &failure {
+            self.worker.report_source_failure(SourceOperation::Deregistration, failure);
         }
-        self.entry.close();
+        drop(close);
     }
 }
 
-pub(crate) fn register<S>(mut source: S, interest: Interest, worker: Arc<WorkerState>) -> io::Result<Registered<S>>
+pub(crate) fn register<S>(mut source: S, interest: Interest, worker: Arc<WorkerState>) -> Result<Registered<S>, RegisterError>
 where
     S: Source + Send + 'static,
 {
-    let token = worker
-        .allocate_token()
-        .inspect_err(|error| worker.report_source_failure(SourceOperation::Registration, error))?;
+    let token = worker.allocate_token().map_err(|error| {
+        let error = RegisterError::from(error);
+        worker.report_source_failure(SourceOperation::Registration, &error);
+        error
+    })?;
     let entry = Arc::new(RegistrationEntry::default());
-    worker
-        .begin_registration(token, Arc::clone(&entry))
-        .inspect_err(|error| worker.report_source_failure(SourceOperation::Registration, error))?;
-    let operation = RegistryOperation(&worker);
+    worker.begin_registration(token, Arc::clone(&entry)).map_err(|error| {
+        let error = RegisterError::from(error);
+        worker.report_source_failure(SourceOperation::Registration, &error);
+        error
+    })?;
+    let mut rollback = RegistrationRollback {
+        worker: &worker,
+        token,
+        entry: &entry,
+        armed: true,
+    };
     if let Err(error) = worker.registry().register(&mut source, token, interest) {
-        worker.finish_registration(token, &entry, false);
-        entry.close();
+        drop(rollback);
+        let error = RegisterError::from(SourceRegistrationFailed::from(error));
         worker.report_source_failure(SourceOperation::Registration, &error);
         return Err(error);
     }
+
     if !worker.finish_registration(token, &entry, true) {
-        if let Err(error) = worker.registry().deregister(&mut source) {
-            worker.report_source_failure(SourceOperation::Deregistration, &error);
-            worker.record_failure(error);
+        let failure = if let Err(error) = worker.registry().deregister(&mut source) {
+            let failure = WorkerFailure::from(error);
+            let first = worker.record_failure(failure.clone());
+            Some((failure, first))
+        } else {
+            None
+        };
+        let _wake_owner = failure.as_ref().and_then(|(_, first)| first.then(|| WakeOwner(&worker)));
+        drop(rollback);
+
+        if let Some((failure, _)) = &failure {
+            worker.report_source_failure(SourceOperation::Deregistration, failure);
         }
-        let error = io::Error::new(
-            io::ErrorKind::BrokenPipe,
-            "the Arty Mio driver closed while it registered the source",
-        );
+        let error = RegisterError::from(DriverClosedDuringRegistration::new());
         worker.report_source_failure(SourceOperation::Registration, &error);
         return Err(error);
     }
-    drop(operation);
+    rollback.commit();
+    drop(rollback);
     Ok(Registered::new(source, worker, token, entry))
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::mpsc;
     use std::task::Waker;
 
@@ -379,10 +543,10 @@ mod tests {
         let state = RegistrationEntry::default();
         state.notify_signals(ERROR);
 
-        assert_eq!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(())));
-        assert_eq!(state.poll_read(Waker::noop()), std::task::Poll::Pending);
-        assert_eq!(state.poll_write(Waker::noop()), std::task::Poll::Ready(Ok(())));
-        assert_eq!(state.poll_write(Waker::noop()), std::task::Poll::Pending);
+        assert!(matches!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+        assert!(state.poll_read(Waker::noop()).is_pending());
+        assert!(matches!(state.poll_write(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+        assert!(state.poll_write(Waker::noop()).is_pending());
     }
 
     #[test]
@@ -391,8 +555,29 @@ mod tests {
         state.notify_signals(READABLE);
         state.notify_signals(READABLE);
 
-        assert_eq!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(())));
-        assert_eq!(state.poll_read(Waker::noop()), std::task::Poll::Pending);
+        assert!(matches!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+        assert!(state.poll_read(Waker::noop()).is_pending());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn panicking_deregistration_still_closes_the_registration() {
+        let poll = Poll::new().unwrap();
+        let worker = Arc::new(WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            observed::Sink::noop(),
+        ));
+        let token = worker.allocate_token().unwrap();
+        let entry = Arc::new(RegistrationEntry::default());
+        worker.begin_registration(token, Arc::clone(&entry)).unwrap();
+        assert!(worker.finish_registration(token, &entry, true));
+        worker.commit_registration();
+        let registration = super::Registered::new(PanickingDeregisterSource, worker, token, Arc::clone(&entry));
+
+        assert!(catch_unwind(AssertUnwindSafe(|| drop(registration))).is_err());
+        assert!(matches!(entry.poll_read(Waker::noop()), std::task::Poll::Ready(Err(_))));
     }
 
     #[test]
@@ -430,9 +615,14 @@ mod tests {
         }
         release_tx.send(()).unwrap();
 
-        assert_eq!(
-            registration_thread.join().unwrap().err().unwrap().kind(),
-            std::io::ErrorKind::BrokenPipe
+        assert!(
+            registration_thread
+                .join()
+                .unwrap()
+                .err()
+                .unwrap()
+                .to_string()
+                .starts_with("the Arty Mio driver closed while it registered the source")
         );
         shutdown_thread.join().unwrap();
         assert_eq!(deregister_rx.recv().unwrap(), registration_thread_id);
@@ -446,6 +636,23 @@ mod tests {
         release_rx: mpsc::Receiver<()>,
         /// Reports the thread that performs deregistration.
         deregister_tx: mpsc::Sender<std::thread::ThreadId>,
+    }
+
+    /// A source that panics during cleanup to exercise registration closure.
+    struct PanickingDeregisterSource;
+
+    impl Source for PanickingDeregisterSource {
+        fn register(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn reregister(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn deregister(&mut self, _registry: &Registry) -> std::io::Result<()> {
+            panic!("scripted deregistration panic");
+        }
     }
 
     impl Source for BlockingSource {

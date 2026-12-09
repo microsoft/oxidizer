@@ -20,7 +20,8 @@ Mio I/O integration for the Arty runtime.
 source. Custom [`Source`][__link3] callbacks run on the calling
 thread.
 
-[`Registered`][__link4] provides shared and exclusive source access. Read and write
+[`MioContext::register`][__link4] returns [`RegisterError`][__link5] when registration fails.
+[`Registered`][__link6] provides shared and exclusive source access. Read and write
 readiness use separate poll methods. Readiness is a hint after an I/O
 operation returns `io::ErrorKind::WouldBlock`. Shutdown closes fresh source
 access, but the `Registered` owner retains the source.
@@ -41,7 +42,9 @@ async fn receive(context: &Context) -> io::Result<()> {
     let local_addr = socket.local_addr()?;
     let sender = std::net::UdpSocket::bind(address)?;
     sender.send_to(b"x", local_addr)?;
-    let mut registration = io.register(socket, Interest::READABLE)?;
+    let mut registration = io
+        .register(socket, Interest::READABLE)
+        .map_err(io::Error::other)?;
     let mut buffer = [0; 1];
 
     loop {
@@ -72,9 +75,11 @@ async fn receive(context: &Context) -> io::Result<()> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbf79gIoS52EUb8-7ZVbLu_AEbytr4Gh_87F0bh4-fcBy_scVhZIKCaGFydHlfbWlvZTAuMS4wgmNtaW9lMS4yLjQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbnF_gKCwIC5UbQrKm2QGwgHYbk9FgM2-yXcgbJ6W_VD9nPGphZIKCaGFydHlfbWlvZTAuMS4wgmNtaW9lMS4yLjQ
  [__link0]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
  [__link1]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext::register
  [__link2]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
  [__link3]: https://docs.rs/mio/1.2.4/mio/?search=event::Source
- [__link4]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
+ [__link4]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext::register
+ [__link5]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=RegisterError
+ [__link6]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered

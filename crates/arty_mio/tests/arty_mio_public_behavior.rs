@@ -9,6 +9,7 @@
 use std::io;
 use std::io::Write as _;
 use std::net::{TcpListener, TcpStream as StdTcpStream, UdpSocket as StdUdpSocket};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
@@ -16,7 +17,7 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use arty_io_core::{Cycle, Driver, DriverOptions, DriverRole, IoContext};
-use arty_mio::{MioContext, MioDriver, MioOptions, Registered, RegistrationClosed};
+use arty_mio::{MioContext, MioDriver, MioOptions, RegisterError, Registered, RegistrationClosed};
 use mio::event::Source;
 use mio::net::{TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
@@ -25,11 +26,18 @@ use thread_aware::ThreadBuilder;
 use thread_aware_core::ThreadAware;
 
 assert_impl_all!(MioContext: Clone, Send, Sync, ThreadAware);
+assert_impl_all!(MioContext: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 assert_impl_all!(MioOptions: Clone, Send, Sync, Default, std::fmt::Debug);
+assert_impl_all!(MioOptions: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 assert_not_impl_any!(MioOptions: Copy);
 assert_impl_all!(MioDriver: Driver);
+assert_impl_all!(MioDriver: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 assert_impl_all!(RegistrationClosed: Send, Sync, std::fmt::Debug, std::fmt::Display, std::error::Error);
+assert_impl_all!(RegistrationClosed: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
+assert_impl_all!(RegisterError: Send, Sync, std::fmt::Debug, std::fmt::Display, std::error::Error);
+assert_impl_all!(RegisterError: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 assert_impl_all!(Registered<TcpStream>: Send, Unpin);
+assert_impl_all!(Registered<TcpStream>: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
@@ -237,7 +245,11 @@ fn unattached_context_rejects_registration_and_releases_the_source() {
         .err()
         .unwrap();
 
-    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    assert!(
+        error
+            .to_string()
+            .starts_with("the Arty Mio context is not attached to a worker driver")
+    );
     assert_eq!(drop_rx.recv().unwrap(), std::thread::current().id());
 }
 
@@ -300,7 +312,14 @@ fn driver_shutdown_closes_registration_without_taking_source_ownership() {
 
         driver.shutdown().unwrap();
 
-        assert_eq!(registration.source().err().unwrap(), RegistrationClosed);
+        assert!(
+            registration
+                .source()
+                .err()
+                .unwrap()
+                .to_string()
+                .starts_with("the Arty Mio registration is closed")
+        );
         assert_eq!(deregister_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
         assert_eq!(drop_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
         drop(registration);
@@ -328,7 +347,14 @@ fn shutdown_can_race_source_access_and_releases_on_the_owner_thread() {
             entered_tx.send(()).unwrap();
             release_rx.recv().unwrap();
         }
-        assert_eq!(registration.source_mut().err().unwrap(), RegistrationClosed);
+        assert!(
+            registration
+                .source_mut()
+                .err()
+                .unwrap()
+                .to_string()
+                .starts_with("the Arty Mio registration is closed")
+        );
         drop(registration);
     });
 
@@ -348,7 +374,7 @@ fn drop_deregistration_failure_is_reported_by_each_driver_role() {
     drop(primary);
 
     let error = primary_driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap_err();
-    assert_eq!(error.to_string(), "scripted deregistration failure");
+    assert!(error.to_string().starts_with("scripted deregistration failure"));
     primary_driver.shutdown().unwrap();
 
     let (owner_tx, owner_rx) = mpsc::channel();
@@ -359,7 +385,7 @@ fn drop_deregistration_failure_is_reported_by_each_driver_role() {
     owner_rx.recv().unwrap();
 
     let error = secondary_driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap_err();
-    assert_eq!(error.to_string(), "scripted deregistration failure");
+    assert!(error.to_string().starts_with("scripted deregistration failure"));
     secondary_driver.shutdown().unwrap();
 }
 
@@ -394,7 +420,7 @@ fn failed_registration_releases_the_source_and_does_not_reuse_its_token() {
             )
             .err()
             .unwrap();
-        assert_eq!(error.to_string(), "scripted registration failure");
+        assert!(error.to_string().starts_with("scripted registration failure"));
         let failed_token = failed_token_rx.recv().unwrap();
         assert_eq!(drop_rx.recv().unwrap(), std::thread::current().id());
 
@@ -403,6 +429,20 @@ fn failed_registration_releases_the_source_and_does_not_reuse_its_token() {
         assert_eq!(next_token_rx.recv().unwrap().0, failed_token.0 + 1);
 
         drop(registration);
+        driver.shutdown().unwrap();
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn panicking_registration_rolls_back_before_shutdown() {
+    for role in [DriverRole::Primary, DriverRole::Secondary] {
+        let (io, driver) = driver(role, Waker::noop().clone());
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let _ = io.register(PanickingRegisterSource, Interest::READABLE);
+        }));
+
+        assert!(result.is_err());
         driver.shutdown().unwrap();
     }
 }
@@ -433,12 +473,23 @@ fn shutdown_closes_live_registration_and_rejects_later_registration() {
 
     driver.shutdown().unwrap();
 
-    assert_eq!(live.source_mut().err().unwrap(), RegistrationClosed);
+    assert!(
+        live.source_mut()
+            .err()
+            .unwrap()
+            .to_string()
+            .starts_with("the Arty Mio registration is closed")
+    );
     assert_eq!(live_wake.count(), 1);
-    assert_eq!(expect_ready(poll_read_ready(&live, Waker::noop())), Err(RegistrationClosed));
+    assert!(
+        expect_ready(poll_read_ready(&live, Waker::noop()))
+            .unwrap_err()
+            .to_string()
+            .starts_with("the Arty Mio registration is closed")
+    );
     let later_source = recording_source();
     let error = io.register(later_source, Interest::READABLE).err().unwrap();
-    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert!(error.to_string().starts_with("the Arty Mio driver is closed"));
 }
 
 #[test]
@@ -452,8 +503,13 @@ fn shutdown_reports_accumulated_readiness_before_closure() {
     driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
     driver.shutdown().unwrap();
 
-    assert_eq!(expect_ready(poll_read_ready(&registration, Waker::noop())), Ok(()));
-    assert_eq!(expect_ready(poll_read_ready(&registration, Waker::noop())), Err(RegistrationClosed));
+    expect_ready(poll_read_ready(&registration, Waker::noop())).unwrap();
+    assert!(
+        expect_ready(poll_read_ready(&registration, Waker::noop()))
+            .unwrap_err()
+            .to_string()
+            .starts_with("the Arty Mio registration is closed")
+    );
 }
 
 fn driver(role: DriverRole, owner_waker: Waker) -> (MioContext, MioDriver) {
@@ -611,6 +667,23 @@ impl Source for FailingDeregisterSource {
 
     fn deregister(&mut self, _registry: &Registry) -> io::Result<()> {
         Err(io::Error::other("scripted deregistration failure"))
+    }
+}
+
+/// Panics during native registration to exercise rollback during unwinding.
+struct PanickingRegisterSource;
+
+impl Source for PanickingRegisterSource {
+    fn register(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> io::Result<()> {
+        panic!("scripted registration panic");
+    }
+
+    fn reregister(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> io::Result<()> {
+        unreachable!("the test source never registers")
+    }
+
+    fn deregister(&mut self, _registry: &Registry) -> io::Result<()> {
+        unreachable!("the test source never registers")
     }
 }
 

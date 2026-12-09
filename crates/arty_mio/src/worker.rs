@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 use std::collections::HashMap;
-use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::Waker;
 use std::thread::ThreadId;
@@ -14,6 +13,7 @@ use performables::arc::Arc;
 use performables::sync::condition::Condvar;
 use performables::sync::mutex::Mutex;
 
+use crate::error::{DriverClosed, DuplicateWorkerDriver, TokenSpaceExhausted, WorkerFailure};
 use crate::registration::RegistrationEntry;
 use crate::telemetry::{self, SourceOperation};
 
@@ -42,7 +42,7 @@ impl ContextState {
         &self.sink
     }
 
-    pub(crate) fn report_attachment_failure(&self, error: &io::Error) {
+    pub(crate) fn report_attachment_failure(&self, error: &crate::RegisterError) {
         if self
             .attachment_failure_reported
             .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
@@ -60,23 +60,25 @@ impl ContextState {
         self.workers.try_lock_result().ok().flatten()?.get(&thread_id).cloned()
     }
 
-    pub(crate) fn install(&self, worker: Arc<WorkerState>) -> io::Result<()> {
+    pub(crate) fn install(&self, worker: Arc<WorkerState>) -> Result<(), DuplicateWorkerDriver> {
         let mut workers = self.workers.lock();
         if workers.contains_key(&worker.thread_id) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "the current thread already has an Arty Mio driver",
-            ));
+            return Err(DuplicateWorkerDriver::new());
         }
         workers.insert(worker.thread_id, worker);
         Ok(())
     }
 
     pub(crate) fn remove(&self, worker: &Arc<WorkerState>) {
-        let mut workers = self.workers.lock();
-        if workers.get(&worker.thread_id).is_some_and(|current| Arc::ptr_eq(current, worker)) {
-            workers.remove(&worker.thread_id);
-        }
+        let removed = {
+            let mut workers = self.workers.lock();
+            workers
+                .get(&worker.thread_id)
+                .is_some_and(|current| Arc::ptr_eq(current, worker))
+                .then(|| workers.remove(&worker.thread_id))
+                .flatten()
+        };
+        drop(removed);
     }
 }
 
@@ -95,7 +97,7 @@ pub(crate) struct WorkerState {
     /// Wakes shutdown when the final active registry operation finishes.
     registrations_idle: Condvar,
     /// First driver-visible source or registry failure.
-    failure: Mutex<Option<io::Error>>,
+    failure: Mutex<Option<WorkerFailure>>,
     /// Sink used for source operation telemetry.
     sink: Sink,
     /// Ensures registration failures emit one diagnostic per worker.
@@ -139,22 +141,28 @@ impl WorkerState {
         &self.sink
     }
 
-    pub(crate) fn allocate_token(&self) -> io::Result<Token> {
+    pub(crate) fn allocate_token(&self) -> Result<Token, TokenSpaceExhausted> {
         self.next_token
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |token| {
                 (token < usize::MAX - 1).then_some(token + 1)
             })
             .map(Token)
-            .map_err(|_exhausted| io::Error::other("the Arty Mio token space is exhausted"))
+            .map_err(|_exhausted| TokenSpaceExhausted::new())
     }
 
-    pub(crate) fn begin_registration(&self, token: Token, entry: Arc<RegistrationEntry>) -> io::Result<()> {
+    pub(crate) fn begin_registration(&self, token: Token, entry: Arc<RegistrationEntry>) -> Result<(), DriverClosed> {
         let mut registrations = self.registrations.lock();
         if registrations.closed {
-            return Err(closed_error());
+            return Err(DriverClosed::new());
         }
-        registrations.active_operations += 1;
+
+        let active_operations = registrations
+            .active_operations
+            .checked_add(1)
+            .expect("each active registry operation owns an existing registration lock permit");
+        registrations.values.reserve(1);
         registrations.values.insert(token, entry);
+        registrations.active_operations = active_operations;
         Ok(())
     }
 
@@ -162,10 +170,36 @@ impl WorkerState {
         let mut registrations = self.registrations.lock();
         let active =
             registered && !registrations.closed && registrations.values.get(&token).is_some_and(|current| Arc::ptr_eq(current, entry));
-        if !active {
-            registrations.values.remove(&token);
-        }
+        let removed = (!active).then(|| registrations.values.remove(&token)).flatten();
+        drop(registrations);
+        drop(removed);
         active
+    }
+
+    pub(crate) fn rollback_registration(&self, token: Token, entry: &Arc<RegistrationEntry>) {
+        let removed = {
+            let mut registrations = self.registrations.lock();
+            let removed = registrations
+                .values
+                .get(&token)
+                .is_some_and(|current| Arc::ptr_eq(current, entry))
+                .then(|| registrations.values.remove(&token))
+                .flatten();
+            registrations.active_operations -= 1;
+            if registrations.active_operations == 0 {
+                self.registrations_idle.notify_all();
+            }
+            removed
+        };
+        drop(removed);
+    }
+
+    pub(crate) fn commit_registration(&self) {
+        let mut registrations = self.registrations.lock();
+        registrations.active_operations -= 1;
+        if registrations.active_operations == 0 {
+            self.registrations_idle.notify_all();
+        }
     }
 
     pub(crate) fn begin_deregistration(&self, token: Token, entry: &Arc<RegistrationEntry>) -> bool {
@@ -173,8 +207,14 @@ impl WorkerState {
         if registrations.closed || !registrations.values.get(&token).is_some_and(|current| Arc::ptr_eq(current, entry)) {
             return false;
         }
-        registrations.active_operations += 1;
-        registrations.values.remove(&token);
+        let active_operations = registrations
+            .active_operations
+            .checked_add(1)
+            .expect("each active registry operation owns an existing registration lock permit");
+        let removed = registrations.values.remove(&token);
+        registrations.active_operations = active_operations;
+        drop(registrations);
+        drop(removed);
         true
     }
 
@@ -202,16 +242,27 @@ impl WorkerState {
     }
 
     pub(crate) fn close_registrations(&self) {
-        let registrations: Vec<_> = {
+        let registrations = {
             let mut registrations = self.registrations.lock();
             registrations.closed = true;
             while registrations.active_operations != 0 {
                 registrations = self.registrations_idle.wait(registrations);
             }
-            registrations.values.drain().map(|(_, registration)| registration).collect()
+            std::mem::take(&mut registrations.values)
         };
-        for registration in registrations {
-            registration.close();
+
+        let mut read_waiters = Vec::with_capacity(registrations.len());
+        let mut write_waiters = Vec::with_capacity(registrations.len());
+        for (_, registration) in registrations {
+            let (read_waiter, write_waiter) = registration.close_and_take_waiters();
+            read_waiters.extend(read_waiter);
+            write_waiters.extend(write_waiter);
+        }
+        for waiter in read_waiters {
+            waiter.wake();
+        }
+        for waiter in write_waiters {
+            waiter.wake();
         }
     }
 
@@ -224,20 +275,22 @@ impl WorkerState {
         self.owner_waker.wake_by_ref();
     }
 
-    pub(crate) fn record_failure(&self, error: io::Error) {
+    pub(crate) fn record_failure(&self, error: impl Into<WorkerFailure>) -> bool {
+        let error = error.into();
         let mut failure = self.failure.lock();
         if failure.is_none() {
             *failure = Some(error);
-            drop(failure);
-            self.owner_waker.wake_by_ref();
+            true
+        } else {
+            false
         }
     }
 
-    pub(crate) fn take_failure(&self) -> Option<io::Error> {
+    pub(crate) fn take_failure(&self) -> Option<WorkerFailure> {
         self.failure.lock().take()
     }
 
-    pub(crate) fn report_source_failure(&self, operation: SourceOperation, error: &io::Error) {
+    pub(crate) fn report_source_failure(&self, operation: SourceOperation, error: &(dyn std::error::Error + 'static)) {
         let reported = match operation {
             SourceOperation::Registration => &self.registration_failure_reported,
             SourceOperation::Deregistration => &self.deregistration_failure_reported,
@@ -246,10 +299,6 @@ impl WorkerState {
             telemetry::report_source_operation_failed(&self.sink, operation, error);
         }
     }
-}
-
-fn closed_error() -> io::Error {
-    io::Error::new(io::ErrorKind::BrokenPipe, "the Arty Mio driver is closed")
 }
 
 #[cfg(test)]
@@ -276,6 +325,12 @@ mod tests {
         worker.next_token.store(usize::MAX - 2, Ordering::Relaxed);
 
         assert_eq!(worker.allocate_token().unwrap(), Token(usize::MAX - 2));
-        assert_eq!(worker.allocate_token().unwrap_err().kind(), std::io::ErrorKind::Other);
+        assert!(
+            worker
+                .allocate_token()
+                .unwrap_err()
+                .to_string()
+                .starts_with("the Arty Mio token space is exhausted")
+        );
     }
 }

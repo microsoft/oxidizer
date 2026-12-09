@@ -16,7 +16,8 @@ that observes it.
 A `MioContext` carries an optional retained worker attachment. A new
 registration first uses a driver on the calling worker. If that worker has no
 driver, registration uses the retained attachment when it is present.
-Registration returns `NotConnected` when neither source provides a driver.
+Registration returns `RegisterError` when neither source provides a driver.
+The error is opaque. Its display text and error chain carry the cause.
 
 This order lets a context register on its current worker when possible. It also
 lets code on another thread use a retained attachment as a fallback.
@@ -35,7 +36,9 @@ its original worker.
 
 `MioContext::register` consumes a Mio source. On success, `Registered<S>` owns
 that source and provides shared and exclusive references to it. A failed
-registration consumes and releases the source.
+registration consumes and releases the source. The method returns
+`RegisterError` for an unattached context, a closed driver, token exhaustion,
+or a failure from the Mio registry.
 
 The caller creates the source, performs its I/O, and decides how to handle
 partial results, cancellation, and operation errors. Custom Mio registration
@@ -83,7 +86,8 @@ affects every task that depends on that worker's driver. Examples include a
 Mio poll failure and a deregistration failure that `Drop` cannot return.
 
 Arty treats driver failure as a runtime failure. It then starts coordinated
-runtime shutdown.
+runtime shutdown. A panic on the secondary helper thread propagates when
+Arty shuts down the helper.
 
 ## Scope
 

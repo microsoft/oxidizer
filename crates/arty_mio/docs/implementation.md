@@ -56,8 +56,14 @@ registration metadata disappear while a native operation still used them.
 
 This wait also resolves the registration-versus-shutdown race. If shutdown
 wins after Mio accepts a source, the registering call deregisters that source
-and returns `BrokenPipe`. The caller never receives an active registration for
-state that shutdown already closed.
+and returns a `RegisterError` caused by the closed driver. The caller never
+receives an active registration for state that shutdown already closed.
+
+Registration reserves the map capacity before it inserts the provisional
+entry and increases the active operation count. A rollback guard then owns
+the provisional state until native registration commits. The guard removes
+that exact entry, decreases the active count, and closes the readiness state
+if registration unwinds or returns an error.
 
 A later `Registered` drop sees the closed state and skips a native
 deregistration. The owner still drops the source. A normal drop races no worse
@@ -79,6 +85,11 @@ Polling installs or replaces the waiter for its direction. Notification removes
 that waiter and wakes it outside the lock. Read and write waiters use separate
 slots, so one direction never replaces the other.
 
+Polling checks state under the lock before it clones a caller waker. It then
+locks again and checks state after the clone. A displaced waker drops only
+after the lock is released. This order prevents a waker clone or drop from
+poisoning the readiness lock.
+
 ## Closure and readiness ordering
 
 Each readiness entry has one coalesced signal and one waiter for each
@@ -92,15 +103,17 @@ lifetime, but a fresh request fails.
 
 ## Failure retention
 
-Native registration failures return directly to the registration caller.
-Native deregistration failures cannot return from `Drop`. Each pending failure
-slot retains its first failure. The worker has one slot, and the secondary
-helper has a separate slot. The next driver cycle reports retained failures to
+Native registration failures return directly to the registration caller as
+`RegisterError`. Native deregistration failures cannot return from `Drop`.
+The worker owns one first-write-wins failure slot for all post-creation
+failures. The secondary helper records poll failures in that worker slot.
+The next driver cycle or shutdown reads the retained failure and gives it to
 Arty.
 
-Within each slot, a later failure does not replace the first failure. The
-worker and helper slots do not establish a global order between their
-failures.
+Later failures do not replace the first failure. A deregistration failure is
+stored before telemetry runs or the owner waker runs. Registration closure
+uses an RAII guard, so source deregistration and telemetry panics do not leave
+the registration open.
 
 ## Secondary helper shutdown
 
@@ -110,10 +123,15 @@ If the helper times out, shutdown returns a driver failure without joining the
 helper.
 
 If the helper's completion channel reports a message or disconnects, shutdown
-joins the helper. A panic observed during that join becomes a driver failure.
-After the helper stops, worker and helper failures remain available to the
-driver shutdown result.
+joins the helper. A panic observed during that join resumes on the caller.
+After the helper stops, the worker's retained failure becomes the shutdown
+result.
 
-Primary shutdown has no helper wait. Both modes close registration state and
-account for in-flight native operations before they remove the underlying
-poller state.
+Secondary startup sends the original `Poll`, poll-waker, and registry clone
+error through the startup channel. If the channel closes first, creation checks
+the shared first-cause slot before it reports that the helper stopped.
+
+Primary shutdown has no helper wait. Both modes close all registrations before
+they wake waiters, and both account for in-flight native operations before
+they remove poll state. RAII shutdown guards stop the secondary helper and
+deactivate the poll waker even when a readiness waker panics during closure.

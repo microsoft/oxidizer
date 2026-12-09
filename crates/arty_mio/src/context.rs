@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::{fmt, io};
+use std::fmt;
 
 use arty_io_core::{DriverError, DriverOptions, IoContext};
 use mio::Interest;
@@ -10,10 +10,11 @@ use performables::arc::Arc;
 use thread_aware_core::{Thread, ThreadAware};
 
 use crate::driver::MioDriver;
+use crate::error::ContextNotAttached;
 use crate::options::MioOptions;
 use crate::registration::{Registered, register};
-use crate::telemetry;
 use crate::worker::{ContextState, WorkerState};
+use crate::{RegisterError, telemetry};
 
 /// A thread-aware application I/O context for Mio on an Arty worker.
 ///
@@ -31,6 +32,12 @@ pub struct MioContext {
     /// Driver state retained for new registrations after relocation.
     worker: Option<Arc<WorkerState>>,
 }
+
+// All context-owned mutable state uses atomics or lock transitions that finish
+// before callbacks or displaced Arcs run. A panic therefore cannot expose a
+// partially updated worker selection through this type.
+impl std::panic::UnwindSafe for MioContext {}
+impl std::panic::RefUnwindSafe for MioContext {}
 
 impl fmt::Debug for MioContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -52,16 +59,16 @@ impl MioContext {
     ///
     /// # Errors
     ///
-    /// Returns an error if this context is not attached to a driver, the
-    /// driver is closed, or Mio rejects the source.
-    pub fn register<S>(&self, source: S, interest: Interest) -> io::Result<Registered<S>>
+    /// Returns [`RegisterError`] if this context is not attached to a driver,
+    /// the driver is closed, or Mio rejects the source.
+    pub fn register<S>(&self, source: S, interest: Interest) -> Result<Registered<S>, RegisterError>
     where
         S: Source + Send + 'static,
     {
         register(source, interest, self.registration_worker()?)
     }
 
-    fn registration_worker(&self) -> io::Result<Arc<WorkerState>> {
+    fn registration_worker(&self) -> Result<Arc<WorkerState>, RegisterError> {
         let current = std::thread::current().id();
         self.worker
             .as_ref()
@@ -70,10 +77,7 @@ impl MioContext {
             .or_else(|| self.state.worker(current))
             .or_else(|| self.worker.clone())
             .ok_or_else(|| {
-                let error = io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "the Arty Mio context is not attached to a worker driver",
-                );
+                let error = RegisterError::from(ContextNotAttached::new());
                 self.state.report_attachment_failure(&error);
                 error
             })

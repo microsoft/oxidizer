@@ -9,6 +9,8 @@ use mio::Registry;
 
 use crate::worker::DRIVER_WAKE_TOKEN;
 
+const LOCK_INVARIANT: &str = "every lock path reads or takes the Option or wakes Mio without user callbacks, so these operations cannot poison the mutex or invalidate its slot";
+
 /// Adapts a Mio waker to the task waker contract required by an Arty driver.
 pub(super) struct PollWake {
     /// Native waker until shutdown deactivates it.
@@ -23,21 +25,14 @@ impl PollWake {
     }
 
     pub(super) fn wake_poll(&self) {
-        if let Some(waker) = self
-            .inner
-            .lock()
-            .expect("poll wake does not call user code while the native waker lock is held")
-            .as_ref()
-        {
+        if let Some(waker) = self.inner.lock().expect(LOCK_INVARIANT).as_ref() {
             let _ = waker.wake();
         }
     }
 
     pub(super) fn deactivate(&self) {
-        self.inner
-            .lock()
-            .expect("poll wake deactivation only removes the native waker")
-            .take();
+        let waker = self.inner.lock().expect(LOCK_INVARIANT).take();
+        drop(waker);
     }
 }
 

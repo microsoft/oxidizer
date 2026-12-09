@@ -13,6 +13,11 @@ pub struct MioOptions {
     sink: Sink,
 }
 
+// Options expose the telemetry sink only by ownership. No operation mutates a
+// sink through a shared reference, so unwinding cannot expose partial options.
+impl std::panic::UnwindSafe for MioOptions {}
+impl std::panic::RefUnwindSafe for MioOptions {}
+
 impl MioOptions {
     /// Sets the telemetry sink for driver lifecycle and failure events.
     ///

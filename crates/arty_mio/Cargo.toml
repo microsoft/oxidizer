@@ -38,6 +38,7 @@ arty_io_core = { workspace = true }
 data_privacy = { workspace = true }
 mio = { workspace = true, features = ["os-poll"] }
 observed = { workspace = true }
+ohno = { workspace = true }
 performables = { workspace = true }
 thread_aware_core = { workspace = true, features = ["std"] }
 
