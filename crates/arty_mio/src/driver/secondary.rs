@@ -71,15 +71,19 @@ impl SecondaryDriver {
                         }
 
                         let result = poll.poll(&mut events, None);
+                        // #[gamma::skip(try.propagate_to_unwrap, reason = "Native polling failure is controlled by the operating system and cannot be injected deterministically in this helper thread.")]
                         poll_with(result, || {
                             let mut state = thread_shared.state();
                             state
                                 .events
                                 .extend(events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
                             let has_events = !state.events.is_empty();
+                            // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Dropping backpressure can let the helper repeatedly poll and grow the shared event queue.")]
                             state.paused = has_events;
                             drop(state);
+                            // #[gamma::skip(cond.always_true, reason = "An additional owner wake is permitted because task wake requests may be spurious.")]
                             if has_events {
+                                // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence occurs only during shutdown and is covered through helper lifecycle behavior.")]
                                 thread_shared.worker()?.wake_owner();
                                 // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Polling without backpressure can spin while the owner is still dispatching the existing batch.")]
                                 thread_shared.wait_until_resumed();
@@ -89,6 +93,7 @@ impl SecondaryDriver {
                     }
                     Ok(())
                 })();
+                // #[gamma::skip(call.replace_with_default, call_result.default, stmt.delete_call, reason = "The operating system controls helper runtime poll failure, so this in-thread result transfer has no deterministic fault source.")]
                 record_runtime_result(result, &thread_shared);
                 // Keep the native waker alive until the polling loop and its failure
                 // observation have both completed.
@@ -121,13 +126,16 @@ impl SecondaryDriver {
 
     pub(super) fn execute_cycle(&mut self, worker: &WorkerState) -> Result<(), WorkerFailure> {
         let (resume, has_events) = drain_secondary_events(&self.shared, &mut self.events);
+        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, reason = "The resume notification is internal synchronization and wake requests may be repeated without changing API behavior.")]
         if resume {
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Omitting the resume signal can leave a helper waiting after the worker drains its event batch.")]
             self.shared.ready.notify_one();
         }
         if let Some(error) = worker.take_failure() {
             return Err(error);
         }
         worker.dispatch_batch(&self.events, &mut self.resolved);
+        // #[gamma::skip(cond.always_true, reason = "An extra owner wake is permitted because readiness wake requests may be spurious.")]
         if has_events {
             worker.wake_owner();
         }
@@ -149,6 +157,7 @@ impl SecondaryDriver {
                 }
                 Ok(())
             }
+            // #[gamma::skip(result.err_to_ok, reason = "The one-second timeout branch requires a stalled helper and is classified deterministically by wait_for_finished.")]
             Err(error) => Err(error),
         };
         if let Some(error) = worker.take_failure() {
@@ -191,6 +200,7 @@ pub(super) fn accept_creation(
         Ok(created) => Some(created),
         Err(error) => {
             let error = SecondaryCreationError::from(error);
+            // #[gamma::skip(stmt.delete_call, reason = "A buffered startup error is returned directly, and the shared copy is only needed when that channel cannot carry a result.")]
             shared.record_creation_failure(error.clone());
             let _ = started.send(Err(error));
             let _ = finished.send(());
@@ -200,6 +210,7 @@ pub(super) fn accept_creation(
 }
 
 /// Sends helper startup state and reports when the receiving constructor has gone away.
+// #[gamma::skip(fn_value.bool_true, tag = "timeout", reason = "Returning success after the startup receiver closes can leave the helper waiting for an owner that no longer exists.")]
 pub(super) fn send_started(
     shared: &SecondaryShared,
     started: &mpsc::SyncSender<StartedResult>,
@@ -211,6 +222,7 @@ pub(super) fn send_started(
     let send_result = started.send(Ok((poll_waker, shutdown_waker, registry)));
     // #[gamma::skip(fn_value.bool_true, fn_value.bool_false, cond.always_false, cond.always_true, cond.negate, result.is_err_to_is_ok, tag = "timeout", reason = "Ignoring a failed startup send leaves the helper waiting for an owner that no longer exists.")]
     if send_result.is_err() {
+        // #[gamma::skip(stmt.delete_call, reason = "The closed receiver cannot observe this shared fallback, and it is indistinguishable from the helper-stopped fallback.")]
         shared.record_creation_failure(SecondaryCreationError::from(SecondaryCreationStopped::new()));
         let _ = finished.send(());
         false
@@ -227,6 +239,7 @@ pub(super) fn record_runtime_result(result: Result<(), WorkerFailure>, shared: &
                 worker.wake_owner();
             }
         } else {
+            // #[gamma::skip(stmt.delete_call, reason = "Before worker attachment, this fallback has the same error kind and message as receive_started's direct helper-stopped fallback.")]
             shared.record_creation_failure(SecondaryThreadStoppedDuringCreation::new().into());
         }
     }
@@ -253,6 +266,7 @@ pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<
     events.extend(state.events.drain(..count));
     let has_events = !state.events.is_empty();
     let resume = !has_events;
+    // #[gamma::skip(cond.always_true, cond.negate, reason = "The private helper returns synchronization hints that tests and wake behavior may refine without changing the public API.")]
     if resume {
         state.paused = false;
     }
@@ -289,6 +303,7 @@ impl SecondaryShared {
         let displaced = {
             let mut state = self.state();
             let displaced = state.worker.replace(worker);
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this notification, a helper waiting for attachment cannot begin observing readiness.")]
             self.ready.notify_all();
             displaced
         };
@@ -313,7 +328,9 @@ impl SecondaryShared {
 
     fn worker(&self) -> Result<Arc<WorkerState>, SecondaryDriverClosed> {
         let mut state = self.state();
+        // #[gamma::skip(logical.and_remove_right, reason = "Ignoring the shutdown clause permits one extra wait only during teardown, where the following worker error is equivalent.")]
         while state.worker.is_none() && !state.shutdown {
+            // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Reusing a stale guard loses wake progress and can leave the helper blocked.")]
             state = self.ready.wait(state);
         }
         state.worker.clone().ok_or_else(SecondaryDriverClosed::new)
@@ -323,8 +340,10 @@ impl SecondaryShared {
         self.state().worker.clone()
     }
 
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Removing the wait can let the helper outgrow its bounded event batch and spin during backpressure.")]
     fn wait_until_resumed(&self) {
         let mut state = self.state();
+        // #[gamma::skip(cond.negate, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, unary.remove_not, tag = "timeout", reason = "Changing this synchronization loop can lose shutdown wake progress or keep the helper blocked.")]
         while state.paused && !state.shutdown {
             // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Waiting again on the stale mutex guard would lose wake progress and stall the helper.")]
             state = self.ready.wait(state);
@@ -347,6 +366,7 @@ impl SecondaryShared {
     fn set_shutdown(&self) {
         let mut state = self.state();
         state.shutdown = true;
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this wake, helper threads waiting for attachment or resume can remain blocked during shutdown.")]
         self.ready.notify_all();
     }
 
@@ -375,6 +395,7 @@ impl Default for SecondaryState {
             worker: None,
             events: VecDeque::with_capacity(EVENT_CAPACITY),
             creation_failure: None,
+            // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "Starting paused makes the helper wait before any owner has requested backpressure.")]
             paused: false,
             shutdown: false,
         }

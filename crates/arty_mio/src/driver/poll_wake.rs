@@ -19,6 +19,7 @@ pub(super) struct PollWake {
 
 impl PollWake {
     pub(super) fn new_shared(registry: &Registry) -> io::Result<(Self, Arc<mio::Waker>)> {
+        // #[gamma::skip(try.propagate_to_unwrap, reason = "The operating system controls native waker creation and provides no deterministic fault injection.")]
         let waker = Arc::new(Self::new_native_waker(registry)?);
         Ok((
             Self {

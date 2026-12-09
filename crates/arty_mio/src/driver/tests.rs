@@ -17,7 +17,7 @@ use super::primary::{PrimaryDriver, poll_timeout, poll_with};
 use super::secondary::{
     SecondaryDriver, SecondaryShared, drain_secondary_events, receive_started, record_runtime_result, start_secondary, wait_for_finished,
 };
-use super::{COMPLETION_BUDGET, EVENT_CAPACITY};
+use super::{COMPLETION_BUDGET, DriverMode, EVENT_CAPACITY, PollWakeDeactivation, ShutdownCleanup};
 use crate::worker::WorkerState;
 
 #[test]
@@ -167,6 +167,7 @@ fn secondary_runtime_failure_is_retained_before_and_after_attachment() {
     ));
     shared.set_worker_for_test(Arc::clone(&worker));
     record_runtime_result(Err(std::io::Error::other("scripted first runtime failure").into()), &shared);
+    assert_eq!(owner.count(), 1);
     record_runtime_result(Err(std::io::Error::other("scripted later runtime failure").into()), &shared);
     assert_eq!(owner.count(), 1);
     assert!(
@@ -278,6 +279,61 @@ fn primary_full_capacity_batch_yields_after_each_budget() {
     }
 
     assert_eq!(owner.count(), 3);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn primary_poll_with_overflowing_events_wakes_owner() {
+    for (event_capacity, event_count) in [
+        (COMPLETION_BUDGET, COMPLETION_BUDGET),
+        (COMPLETION_BUDGET + 2, COMPLETION_BUDGET + 1),
+    ] {
+        let poll = Poll::new().unwrap();
+        let owner = StdArc::new(WakeCounter::default());
+        let worker = Arc::new(WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::from(StdArc::clone(&owner)),
+            Sink::noop(),
+        ));
+        let mut driver = PrimaryDriver::new(poll);
+
+        driver
+            .execute_cycle_with_wakes(&worker, Duration::ZERO, event_capacity, event_count)
+            .unwrap();
+
+        assert_eq!(owner.count(), 1);
+        assert_eq!(
+            driver.pending.is_empty(),
+            event_capacity == event_count,
+            "the scenarios isolate full-capacity and pending-work wake reasons"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn poll_wake_cleanup_guards_deactivate_the_native_endpoint() {
+    for cleanup_action in 0..3 {
+        let mut poll = Poll::new().unwrap();
+        let mut events = Events::with_capacity(1);
+        let (wake, _native) = PollWake::new_shared(poll.registry()).unwrap();
+        let wake = StdArc::new(wake);
+        if cleanup_action == 0 {
+            drop(PollWakeDeactivation(&wake));
+        } else {
+            let mode = DriverMode::Primary(PrimaryDriver::new(Poll::new().unwrap()));
+            let mut cleanup = ShutdownCleanup::new(&mode, &wake);
+            if cleanup_action == 1 {
+                cleanup.finish();
+                cleanup.finish();
+            }
+        }
+
+        wake.wake_poll();
+        poll.poll(&mut events, Some(Duration::ZERO)).unwrap();
+        assert_eq!(events.iter().count(), 0);
+    }
 }
 
 #[test]

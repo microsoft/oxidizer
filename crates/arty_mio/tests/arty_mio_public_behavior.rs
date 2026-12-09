@@ -78,6 +78,14 @@ fn duplicate_driver_creation_cleans_up_primary_and_secondary_pollers() {
         assert!(error.to_string().contains("already has an Arty Mio driver"));
 
         first.shutdown().unwrap();
+        let replacement = io
+            .driver(DriverOptions::new(
+                ThreadBuilder::default().build(std::thread::current().id()),
+                Waker::noop().clone(),
+                role,
+            ))
+            .unwrap();
+        replacement.shutdown().unwrap();
     }
 }
 
