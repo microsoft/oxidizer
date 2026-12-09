@@ -63,6 +63,9 @@ fn wrap_once(factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> impl F
 }
 
 impl RemoteFutureFactory {
+    // Callgrind showed that keeping this un-inlined prevented constant-folding `pool`
+    // and added ~35 instructions per remote spawn.
+    #[inline]
     pub(crate) fn new(pool: Option<&MultiPool>, factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> Self {
         let factory = wrap_once(factory);
         let inner = if let Some(pool) = pool {

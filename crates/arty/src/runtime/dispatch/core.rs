@@ -419,28 +419,29 @@ impl DispatcherCore {
         }
         let task = self.monitoring().async_task(identity);
         let has_hooks = self.retained_hooks.has_task_spawn();
-        let (future_factory, join_handle) = if task.is_none() && !has_hooks {
+        if task.is_none() && !has_hooks {
             // The queue of the thread pool is not visible, so the task counts as queued from now on.
-            prepare_remote(
+            let (future_factory, join_handle) = prepare_remote(
                 None,
                 &self.remote_results,
                 future_factory,
                 SpawnOptions::from_parts(identity, None, None),
-            )
-        } else {
-            match self.prepare_observed(
-                ObservedSubmission {
-                    identity,
-                    future_size,
-                    capture_parent,
-                    task,
-                    has_hooks,
-                },
-                |ctx, options| prepare_remote(ctx.map(ThreadContext::factories), &self.remote_results, future_factory, options),
-            ) {
-                Ok(prepared) => prepared,
-                Err(rejected) => return rejected,
-            }
+            );
+            self.submit(future_factory);
+            return join_handle;
+        }
+        let (future_factory, join_handle) = match self.prepare_observed(
+            ObservedSubmission {
+                identity,
+                future_size,
+                capture_parent,
+                task,
+                has_hooks,
+            },
+            |ctx, options| prepare_remote(ctx.map(ThreadContext::factories), &self.remote_results, future_factory, options),
+        ) {
+            Ok(prepared) => prepared,
+            Err(rejected) => return rejected,
         };
         self.submit(future_factory);
         join_handle
@@ -459,28 +460,29 @@ impl DispatcherCore {
         }
         let task = self.monitoring().async_task(identity);
         let has_hooks = self.retained_hooks.has_task_spawn();
-        let (future_factory, join_handle) = if task.is_none() && !has_hooks {
+        if task.is_none() && !has_hooks {
             // The queue of the thread pool is not visible, so the task counts as queued from now on.
-            prepare_remote_relocating(
+            let (future_factory, join_handle) = prepare_remote_relocating(
                 None,
                 &self.remote_results,
                 future_factory,
                 SpawnOptions::from_parts(identity, None, None),
-            )
-        } else {
-            match self.prepare_observed(
-                ObservedSubmission {
-                    identity,
-                    future_size: size_of::<F>(),
-                    capture_parent: true,
-                    task,
-                    has_hooks,
-                },
-                |ctx, options| prepare_remote_relocating(ctx.map(ThreadContext::factories), &self.remote_results, future_factory, options),
-            ) {
-                Ok(prepared) => prepared,
-                Err(rejected) => return rejected,
-            }
+            );
+            self.submit(future_factory);
+            return join_handle;
+        }
+        let (future_factory, join_handle) = match self.prepare_observed(
+            ObservedSubmission {
+                identity,
+                future_size: size_of::<F>(),
+                capture_parent: true,
+                task,
+                has_hooks,
+            },
+            |ctx, options| prepare_remote_relocating(ctx.map(ThreadContext::factories), &self.remote_results, future_factory, options),
+        ) {
+            Ok(prepared) => prepared,
+            Err(rejected) => return rejected,
         };
         self.submit(future_factory);
         join_handle
@@ -509,27 +511,28 @@ impl DispatcherCore {
         }
         let task = self.monitoring().async_task(identity);
         let has_hooks = self.retained_hooks.has_task_spawn();
-        let (future_factory, join_handle) = if task.is_none() && !has_hooks {
-            prepare_remote_relocating(
+        if task.is_none() && !has_hooks {
+            let (future_factory, join_handle) = prepare_remote_relocating(
                 None,
                 &self.remote_results,
                 future_factory,
                 SpawnOptions::from_parts(identity, None, None),
-            )
-        } else {
-            match self.prepare_observed(
-                ObservedSubmission {
-                    identity,
-                    future_size: size_of::<F>(),
-                    capture_parent: true,
-                    task,
-                    has_hooks,
-                },
-                |ctx, options| prepare_remote_relocating(ctx.map(ThreadContext::factories), &self.remote_results, future_factory, options),
-            ) {
-                Ok(prepared) => prepared,
-                Err(rejected) => return rejected,
-            }
+            );
+            Self::send_prepared(worker, future_factory);
+            return join_handle;
+        }
+        let (future_factory, join_handle) = match self.prepare_observed(
+            ObservedSubmission {
+                identity,
+                future_size: size_of::<F>(),
+                capture_parent: true,
+                task,
+                has_hooks,
+            },
+            |ctx, options| prepare_remote_relocating(ctx.map(ThreadContext::factories), &self.remote_results, future_factory, options),
+        ) {
+            Ok(prepared) => prepared,
+            Err(rejected) => return rejected,
         };
         Self::send_prepared(worker, future_factory);
         join_handle
