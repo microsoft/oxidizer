@@ -10,26 +10,22 @@ use std::future::pending;
 use std::time::Duration;
 
 use layered::{Execute, Service, Stack};
-use observed_destination_core::MeterProviderBuilderExt;
-use observed_destination_stdout::stdout_metrics;
 use ohno::{AppError, app_err};
-use opentelemetry_sdk::metrics::SdkMeterProvider;
 use seatbelt::ResilienceContext;
 use seatbelt::timeout::Timeout;
 use tick::Clock;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
+
+#[path = "support/print.rs"]
+mod print;
 
 const TIMEOUT_DURATION: Duration = Duration::from_millis(100);
 
 #[tokio::main]
-async fn main() -> Result<(), AppError> {
-    let meter_provider = configure_telemetry();
-
+async fn main() {
     let clock = Clock::new_tokio();
 
     // Create shared configuration.
-    let context = ResilienceContext::new(&clock).use_metrics(&meter_provider);
+    let context = ResilienceContext::new(&clock).observed(print::print_sink());
 
     // Define a stack with a timeout layer.
     let stack = (
@@ -49,19 +45,4 @@ async fn main() -> Result<(), AppError> {
         let timeout_error = service.execute(i.to_string()).await.unwrap_err();
         println!("{i} attempt, error: {timeout_error}");
     }
-
-    // Flush metrics to standard output before the program exits.
-    meter_provider.force_flush()?;
-
-    Ok(())
-}
-
-fn configure_telemetry() -> SdkMeterProvider {
-    // Send tracing logs to the console.
-    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer()).init();
-
-    SdkMeterProvider::builder()
-        .register(stdout_metrics())
-        .expect("the stdout metric destination has no fallible configuration")
-        .build()
 }

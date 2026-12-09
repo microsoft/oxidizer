@@ -5,8 +5,8 @@
 //! the `seatbelt` crate.
 //!
 //! Paired with `observability.rs`, which covers the same happy-path operations
-//! under wall-clock measurement, comparing no-telemetry, metrics-enabled, and
-//! logs-enabled retry pipelines. Each service is type-erased into a
+//! under wall-clock measurement, comparing a retry pipeline without telemetry
+//! with one whose events a processor reads. Each service is type-erased into a
 //! `DynamicService` in the unmeasured `setup` step so the concrete (unnameable)
 //! service type can be handed to the benchmark function. The dynamic dispatch
 //! adds a constant per-call cost to every scenario, so it cancels out in the
@@ -34,17 +34,18 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::future::ready;
     use std::hint::black_box;
+    use std::ops::ControlFlow;
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use data_privacy::RedactionEngine;
     use futures::executor::block_on;
     use gungraun::{library_benchmark, library_benchmark_group};
     use layered::{DynamicService, DynamicServiceExt, Execute, Service, Stack};
-    use opentelemetry_sdk::error::OTelSdkResult;
-    use opentelemetry_sdk::metrics::data::ResourceMetrics;
-    use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
-    use opentelemetry_sdk::metrics::{SdkMeterProvider, Temporality};
+    use observed::metadata::{EventDescription, FieldDescriptor};
+    use observed::processing::{EventProcessor, EventView, FieldValueFn};
+    use observed::{FlushError, Sink};
     use seatbelt::retry::Retry;
     use seatbelt::{RecoveryInfo, ResilienceContext};
     use tick::Clock;
@@ -61,28 +62,29 @@ mod linux {
         }
     }
 
-    struct EmptyExporter;
+    /// Reads each field of every event, and keeps nothing. Thus the measurements do not include
+    /// the work of keeping the events.
+    struct ReadAll(RedactionEngine);
 
-    impl PushMetricExporter for EmptyExporter {
-        fn export(&self, _metrics: &ResourceMetrics) -> impl Future<Output = OTelSdkResult> + Send {
-            ready(Ok(()))
+    impl EventProcessor for ReadAll {
+        fn is_interested(&self, _: &EventDescription) -> bool {
+            true
         }
 
-        fn force_flush(&self) -> OTelSdkResult {
+        fn process(&self, event: &EventView<'_>) {
+            let _ = event.visit_fields(&mut |_: &FieldDescriptor, value: &FieldValueFn<'_>| {
+                black_box(value(&self.0));
+                ControlFlow::Continue(())
+            });
+        }
+
+        fn flush(&self) -> Result<(), FlushError> {
             Ok(())
-        }
-
-        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
-            Ok(())
-        }
-
-        fn temporality(&self) -> Temporality {
-            Temporality::Cumulative
         }
     }
 
     // Builds a retry pipeline over the given context. The context selects whether
-    // metrics, logs, or neither are recorded on the resilience event path.
+    // a processor reads the resilience events.
     fn retry_service(context: ResilienceContext<Input, Output>) -> DynamicService<Input, Output> {
         (
             Retry::layer("bench", &context)
@@ -100,22 +102,17 @@ mod linux {
         retry_service(ResilienceContext::new(Clock::new_frozen()))
     }
 
-    // Retry emitting OpenTelemetry metrics to an empty (no-op) exporter. The
-    // meter is cloned into the context, so the provider is dropped after setup.
-    fn service_metrics() -> DynamicService<Input, Output> {
-        let meter_provider = SdkMeterProvider::builder().with_periodic_exporter(EmptyExporter).build();
-        retry_service(ResilienceContext::new(Clock::new_frozen()).use_metrics(&meter_provider))
-    }
-
-    // Retry emitting structured logs via the `tracing` integration.
-    fn service_logs() -> DynamicService<Input, Output> {
-        retry_service(ResilienceContext::new(Clock::new_frozen()).use_logs())
+    // Retry emitting events that a processor reads and does not keep.
+    fn service_observed() -> DynamicService<Input, Output> {
+        let sink = Sink::builder("bench")
+            .processors(vec![Arc::new(ReadAll(RedactionEngine::builder().build()))])
+            .build();
+        retry_service(ResilienceContext::new(Clock::new_frozen()).observed(sink))
     }
 
     #[library_benchmark]
     #[bench::retry_no_telemetry(service_no_telemetry())]
-    #[bench::retry_metrics(service_metrics())]
-    #[bench::retry_logs(service_logs())]
+    #[bench::retry_observed(service_observed())]
     fn execute(service: DynamicService<Input, Output>) -> DynamicService<Input, Output> {
         black_box(block_on(service.execute(black_box(Input))));
         service

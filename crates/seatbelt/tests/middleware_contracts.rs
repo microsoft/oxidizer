@@ -20,6 +20,8 @@ use std::time::Duration;
 
 use futures::executor::block_on;
 use layered::{Execute, Service, Stack};
+use observed::Severity;
+use observed_testing::{ExpectedEvent, TEST_ID, test_emitter};
 use rstest::rstest;
 use seatbelt::chaos::latency::Latency;
 use seatbelt::hedging::{Hedging, HedgingConfig};
@@ -28,8 +30,6 @@ use seatbelt::timeout::Timeout;
 use seatbelt::{RecoveryInfo, ResilienceContext};
 use tick::ClockControl;
 use tower_service::Service as TowerService;
-
-testing_aids::init_tracing!();
 
 #[global_allocator]
 #[cfg(not(miri))]
@@ -427,218 +427,181 @@ fn ready_recoverable_hedges_launch_next_attempt_without_waiting(#[case] tower: b
     }
 }
 
-#[cfg(all(feature = "logs", feature = "breaker", feature = "fallback", feature = "chaos-injection"))]
+/// Returns the expected event `name` of the strategy `strategy_name` in the pipeline `pipeline`.
+fn expected_event(name: &str, severity: Severity, strategy_name: &'static str, event_name: &'static str) -> ExpectedEvent {
+    ExpectedEvent::new(name, severity)
+        .dimension("resilience.pipeline.name", "pipeline")
+        .dimension("resilience.strategy.name", strategy_name)
+        .dimension("resilience.event.name", event_name)
+        .metric()
+}
+
+#[cfg(all(feature = "breaker", feature = "fallback", feature = "chaos-injection"))]
 #[rstest]
 #[case::layered(false)]
 #[case::tower(true)]
-fn all_middleware_logs_are_opt_in_and_hedge_recovery_is_not_abandoned(#[case] tower: bool) {
+fn all_middleware_events_reach_the_context_sink_and_hedge_recovery_is_not_abandoned(#[case] tower: bool) {
     use seatbelt::breaker::{Breaker, HalfOpenMode};
     use seatbelt::chaos::injection::Injection;
     use seatbelt::fallback::Fallback;
-    use testing_aids::tracing_logs::Capture;
-    use tracing_subscriber::util::SubscriberInitExt;
 
-    for logs in [false, true] {
-        let capture = Capture::new();
-        let _guard = capture.subscriber().set_default();
-        let control = ClockControl::new().auto_advance_timers(true);
-        let clock = control.to_clock();
-        let context = ResilienceContext::new(&clock).name("pipeline");
-        let context = if logs { context.use_logs() } else { context };
-        let fallback = (
-            Fallback::layer("fixture-fallback-strategy", &context)
-                .should_fallback(|_: &Result<u32, String>| true)
-                .fallback(|_, _| Ok::<_, String>(11)),
-            Execute::new(|input| async move { Ok::<_, String>(input) }),
-        );
-        assert_eq!(block_on(execute(&mut fallback.into_service(), 7, tower)), Ok(11));
-        let injection = (
-            Injection::layer("fixture-injection-strategy", &context)
-                .rate(1.0)
-                .output_with(|_, _| Ok::<_, String>(13)),
-            Execute::new(|_| async move { panic!("full-rate injection must bypass the inner service") }),
-        );
-        assert_eq!(block_on(execute(&mut injection.into_service(), 7, tower)), Ok(13));
-        let timeout = (
-            Timeout::layer("fixture-timeout-strategy", &context)
-                .timeout(Duration::from_millis(1))
-                .timeout_output(|_| Err("deadline".to_owned())),
-            Execute::new(|_: u32| pending::<Result<u32, String>>()),
-        );
-        assert_eq!(block_on(execute(&mut timeout.into_service(), 7, tower)), Err("deadline".to_owned()));
-        let hedging = (
-            Hedging::layer("fixture-hedging-strategy", &context)
-                .clone_input()
-                .on_execute(|input: &mut u32, args| *input = args.attempt().index())
-                .recovery_with(|out: &Result<u32, String>, _| {
-                    if out == &Ok(0) {
-                        RecoveryInfo::retry()
-                    } else {
-                        RecoveryInfo::never()
-                    }
-                })
-                .max_hedged_attempts(1),
-            Execute::new(|input| async move { Ok::<_, String>(input) }),
-        );
-        assert_eq!(block_on(execute(&mut hedging.into_service(), 0, tower)), Ok(1));
-        let breaker = (
-            Breaker::layer("fixture-breaker-strategy", &context)
-                .recovery_with(|out: &Result<u32, String>, _| {
-                    if out == &Ok(0) {
-                        RecoveryInfo::retry()
-                    } else {
-                        RecoveryInfo::never()
-                    }
-                })
-                .rejected_input(|_, _| Err("rejected".to_owned()))
-                .min_throughput(1)
-                .break_duration(Duration::from_secs(1))
-                .half_open_mode(HalfOpenMode::quick()),
-            Execute::new(|input| async move { Ok::<_, String>(input) }),
-        );
-        let mut breaker = breaker.into_service();
-        assert_eq!(block_on(execute(&mut breaker, 0, tower)), Ok(0));
-        assert_eq!(block_on(execute(&mut breaker, 1, tower)), Err("rejected".to_owned()));
-        control.advance(Duration::from_secs(1));
-        assert_eq!(block_on(execute(&mut breaker, 1, tower)), Ok(1));
-        let output = capture.output();
-        if logs {
-            for name in [
-                "fixture-fallback-strategy",
+    let (sink, processor) = test_emitter(TEST_ID);
+    let control = ClockControl::new().auto_advance_timers(true);
+    let clock = control.to_clock();
+    let context = ResilienceContext::new(&clock).name("pipeline").observed(sink);
+    let fallback = (
+        Fallback::layer("fixture-fallback-strategy", &context)
+            .should_fallback(|_: &Result<u32, String>| true)
+            .fallback(|_, _| Ok::<_, String>(11)),
+        Execute::new(|input| async move { Ok::<_, String>(input) }),
+    );
+    assert_eq!(block_on(execute(&mut fallback.into_service(), 7, tower)), Ok(11));
+    let injection = (
+        Injection::layer("fixture-injection-strategy", &context)
+            .rate(1.0)
+            .output_with(|_, _| Ok::<_, String>(13)),
+        Execute::new(|_| async move { panic!("full-rate injection must bypass the inner service") }),
+    );
+    assert_eq!(block_on(execute(&mut injection.into_service(), 7, tower)), Ok(13));
+    let timeout = (
+        Timeout::layer("fixture-timeout-strategy", &context)
+            .timeout(Duration::from_millis(1))
+            .timeout_output(|_| Err("deadline".to_owned())),
+        Execute::new(|_: u32| pending::<Result<u32, String>>()),
+    );
+    assert_eq!(block_on(execute(&mut timeout.into_service(), 7, tower)), Err("deadline".to_owned()));
+    let hedging = (
+        Hedging::layer("fixture-hedging-strategy", &context)
+            .clone_input()
+            .on_execute(|input: &mut u32, args| *input = args.attempt().index())
+            .recovery_with(|out: &Result<u32, String>, _| {
+                if out == &Ok(0) {
+                    RecoveryInfo::retry()
+                } else {
+                    RecoveryInfo::never()
+                }
+            })
+            .max_hedged_attempts(1),
+        Execute::new(|input| async move { Ok::<_, String>(input) }),
+    );
+    assert_eq!(block_on(execute(&mut hedging.into_service(), 0, tower)), Ok(1));
+    let breaker = (
+        Breaker::layer("fixture-breaker-strategy", &context)
+            .recovery_with(|out: &Result<u32, String>, _| {
+                if out == &Ok(0) {
+                    RecoveryInfo::retry()
+                } else {
+                    RecoveryInfo::never()
+                }
+            })
+            .rejected_input(|_, _| Err("rejected".to_owned()))
+            .min_throughput(1)
+            .break_duration(Duration::from_secs(1))
+            .half_open_mode(HalfOpenMode::quick()),
+        Execute::new(|input| async move { Ok::<_, String>(input) }),
+    );
+    let mut breaker = breaker.into_service();
+    assert_eq!(block_on(execute(&mut breaker, 0, tower)), Ok(0));
+    assert_eq!(block_on(execute(&mut breaker, 1, tower)), Err("rejected".to_owned()));
+    control.advance(Duration::from_secs(1));
+    assert_eq!(block_on(execute(&mut breaker, 1, tower)), Ok(1));
+
+    let breaker_event = |name, severity, event_name, state| {
+        expected_event(name, severity, "fixture-breaker-strategy", event_name)
+            .dimension("resilience.circuit_breaker.state", state)
+            .dimension("resilience.circuit_breaker.id", "default")
+    };
+    assert_eq!(
+        processor.events(),
+        [
+            expected_event("seatbelt.fallback", Severity::Warn, "fixture-fallback-strategy", "fallback"),
+            expected_event(
+                "seatbelt.chaos.injection",
+                Severity::Warn,
                 "fixture-injection-strategy",
-                "fixture-timeout-strategy",
-                "fixture-hedging-strategy",
-            ] {
-                assert_eq!(output.lines().filter(|line| line.contains(name)).count(), 1, "{output}");
-            }
-            assert_eq!(
-                output.lines().filter(|line| line.contains("fixture-breaker-strategy")).count(),
-                4,
-                "{output}"
-            );
-            let hedge = output.lines().find(|line| line.contains("fixture-hedging-strategy")).unwrap();
-            assert!(hedge.contains("retry"), "{hedge}");
-            assert!(!hedge.contains("abandoned"), "{hedge}");
-        } else {
-            assert_eq!(output, "");
-        }
-    }
+                "chaos_injection"
+            ),
+            expected_event("seatbelt.timeout", Severity::Warn, "fixture-timeout-strategy", "timeout")
+                .dimension("resilience.timeout.ms", 1_u64),
+            expected_event("seatbelt.hedging", Severity::Info, "fixture-hedging-strategy", "hedging")
+                .dimension("resilience.attempt.index", 0_u32)
+                .dimension("resilience.attempt.is_last", false)
+                .dimension("resilience.attempt.recovery.kind", "retry")
+                .dimension("resilience.hedging.delay", 0.0_f32),
+            breaker_event("seatbelt.circuit_breaker.opened", Severity::Warn, "circuit_opened", "open")
+                .dimension("resilience.circuit_breaker.execs.total", 1_u32)
+                .dimension("resilience.circuit_breaker.execs.succeeded", 0_u32)
+                .dimension("resilience.circuit_breaker.execs.failed", 1_u32)
+                .dimension("resilience.circuit_breaker.execs.abandoned", 0_u32),
+            breaker_event("seatbelt.circuit_breaker.rejected", Severity::Warn, "circuit_rejected", "open"),
+            breaker_event("seatbelt.circuit_breaker.probe", Severity::Info, "circuit_probe", "half_open")
+                .dimension("resilience.circuit_breaker.probe.result", "success"),
+            breaker_event("seatbelt.circuit_breaker.closed", Severity::Info, "circuit_closed", "closed")
+                .dimension("resilience.circuit_breaker.open.duration", 1_u64)
+                .dimension("resilience.circuit_breaker.probes.total", 1_u32)
+                .dimension("resilience.circuit_breaker.probes.succeeded", 1_u32)
+                .dimension("resilience.circuit_breaker.probes.failed", 0_u32)
+                .dimension("resilience.circuit_breaker.probes.abandoned", 0_u32)
+                .dimension("resilience.circuit_breaker.probes.lost", 0_usize)
+                .dimension("resilience.circuit_breaker.execs.lost", 0_usize)
+                .dimension("resilience.circuit_breaker.rejections", 1_usize)
+                .dimension("resilience.circuit_breaker.re_opened", 0_usize),
+        ]
+    );
 }
 
-#[cfg(feature = "logs")]
 #[rstest]
 #[case::layered(false)]
 #[case::tower(true)]
-fn retry_and_latency_logs_respect_context_opt_in(#[case] tower: bool) {
-    use testing_aids::tracing_logs::Capture;
-    use tracing_subscriber::util::SubscriberInitExt;
-
-    for logs in [false, true] {
-        let capture = Capture::new();
-        let _guard = capture.subscriber().set_default();
-        let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-        let context = ResilienceContext::new(&clock).name("pipeline");
-        let context = if logs { context.use_logs() } else { context };
-        let retry = (
-            Retry::layer("fixture-retry-strategy", &context)
-                .clone_input()
-                .recovery_with(|_: &Result<u32, String>, _| RecoveryInfo::retry())
-                .base_delay(Duration::ZERO)
-                .max_retry_attempts(1),
-            Execute::new(|input| async move { Ok::<_, String>(input) }),
-        );
-        assert_eq!(block_on(execute(&mut retry.into_service(), 7, tower)), Ok(7));
-        let latency = (
-            Latency::layer("fixture-latency-strategy", &context)
-                .rate(1.0)
-                .latency(Duration::from_millis(7)),
-            Execute::new(|input| async move { Ok::<_, String>(input) }),
-        );
-        assert_eq!(block_on(execute(&mut latency.into_service(), 7, tower)), Ok(7));
-        let output = capture.output();
-        if logs {
-            assert_eq!(output.lines().filter(|line| line.contains("fixture-retry-strategy")).count(), 2);
-            assert_eq!(output.lines().filter(|line| line.contains("fixture-latency-strategy")).count(), 1);
-            assert!(output.contains("pipeline.name=pipeline"));
-            assert!(output.contains("latency.ms=7"));
-        } else {
-            assert_eq!(output, "");
-        }
-    }
-}
-
-#[cfg(feature = "metrics")]
-type MetricEvents = Vec<(u64, Vec<opentelemetry::KeyValue>)>;
-
-#[cfg(feature = "metrics")]
-#[derive(Clone, Default)]
-struct MetricProvider(Arc<Mutex<MetricEvents>>);
-
-#[cfg(feature = "metrics")]
-impl opentelemetry::metrics::MeterProvider for MetricProvider {
-    fn meter_with_scope(&self, scope: opentelemetry::InstrumentationScope) -> opentelemetry::metrics::Meter {
-        assert_eq!(scope.name(), "seatbelt");
-        opentelemetry::metrics::Meter::new(Arc::new(self.clone()))
-    }
-}
-
-#[cfg(feature = "metrics")]
-impl opentelemetry::metrics::InstrumentProvider for MetricProvider {
-    fn u64_counter(
-        &self,
-        builder: opentelemetry::metrics::InstrumentBuilder<'_, opentelemetry::metrics::Counter<u64>>,
-    ) -> opentelemetry::metrics::Counter<u64> {
-        assert_eq!(builder.name, "resilience.event");
-        assert_eq!(
-            builder.description.as_deref(),
-            Some("Emitted upon the occurrence of a resilience event.")
-        );
-        assert_eq!(builder.unit.as_deref(), Some("u64"));
-        opentelemetry::metrics::Counter::new(Arc::new(self.clone()))
-    }
-}
-
-#[cfg(feature = "metrics")]
-#[cfg(test)]
-impl opentelemetry::metrics::SyncInstrument<u64> for MetricProvider {
-    fn measure(&self, measurement: u64, attributes: &[opentelemetry::KeyValue]) {
-        self.0.lock().unwrap().push((measurement, attributes.to_vec()));
-    }
-}
-
-#[cfg(feature = "metrics")]
-#[rstest]
-#[case::layered(false)]
-#[case::tower(true)]
-fn metrics_register_exact_description_and_record_one_per_latency_event(#[case] tower: bool) {
-    let provider = MetricProvider::default();
+fn retry_and_latency_events_reach_the_context_sink(#[case] tower: bool) {
+    let (sink, processor) = test_emitter(TEST_ID);
     let clock = ClockControl::new().auto_advance_timers(true).to_clock();
-    let context = ResilienceContext::new(&clock).name("pipeline").use_metrics(&provider);
+    let context = ResilienceContext::new(&clock).name("pipeline").observed(sink);
+    let retry = (
+        Retry::layer("fixture-retry-strategy", &context)
+            .clone_input()
+            .recovery_with(|_: &Result<u32, String>, _| RecoveryInfo::retry())
+            .base_delay(Duration::ZERO)
+            .max_retry_attempts(1),
+        Execute::new(|input| async move { Ok::<_, String>(input) }),
+    );
+    assert_eq!(block_on(execute(&mut retry.into_service(), 7, tower)), Ok(7));
     let latency = (
-        Latency::layer("latency", &context).rate(1.0).latency(Duration::from_millis(7)),
+        Latency::layer("fixture-latency-strategy", &context)
+            .rate(1.0)
+            .latency(Duration::from_millis(7)),
         Execute::new(|input| async move { Ok::<_, String>(input) }),
     );
     assert_eq!(block_on(execute(&mut latency.into_service(), 7, tower)), Ok(7));
-    let events = provider.0.lock().unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].0, 1);
-    assert!(
-        events[0]
-            .1
-            .contains(&opentelemetry::KeyValue::new("resilience.pipeline.name", "pipeline"))
-    );
-    assert!(
-        events[0]
-            .1
-            .contains(&opentelemetry::KeyValue::new("resilience.strategy.name", "latency"))
+
+    let retry_event = |index: u32, is_last: bool| {
+        expected_event("seatbelt.retry", Severity::Warn, "fixture-retry-strategy", "retry")
+            .dimension("resilience.attempt.index", index)
+            .dimension("resilience.attempt.is_last", is_last)
+            .dimension("resilience.attempt.recovery.kind", "retry")
+            .dimension("resilience.retry.delay", 0.0_f32)
+    };
+    assert_eq!(
+        processor.events(),
+        [
+            retry_event(0, false),
+            retry_event(1, true),
+            expected_event(
+                "seatbelt.chaos.latency",
+                Severity::Warn,
+                "fixture-latency-strategy",
+                "chaos_latency"
+            )
+            .dimension("resilience.latency.ms", 7_u64),
+        ]
     );
 }
 
-#[cfg(all(feature = "metrics", feature = "breaker", feature = "fallback", feature = "chaos-injection"))]
+#[cfg(all(feature = "breaker", feature = "fallback", feature = "chaos-injection"))]
 #[cfg(test)]
-fn measure_metric_event<T>(operation: impl FnOnce() -> T) -> (T, u64) {
+fn measure_allocations<T>(operation: impl FnOnce() -> T) -> (T, u64) {
     let session = alloc_tracker::Session::new().no_stdout().no_file();
-    let measurement = session.operation("metric_event");
+    let measurement = session.operation("event");
     let result = {
         let _span = measurement.measure_thread().iterations(1);
         operation()
@@ -647,9 +610,9 @@ fn measure_metric_event<T>(operation: impl FnOnce() -> T) -> (T, u64) {
     (result, allocations)
 }
 
-#[cfg(all(feature = "metrics", feature = "breaker", feature = "fallback", feature = "chaos-injection"))]
+#[cfg(all(feature = "breaker", feature = "fallback", feature = "chaos-injection"))]
 #[cfg(test)]
-fn metric_event_contracts(
+fn event_contracts(
     context: &ResilienceContext<u32, Result<u32, String>>,
     control: &ClockControl,
     tower: bool,
@@ -672,7 +635,7 @@ fn metric_event_contracts(
     macro_rules! run {
         ($service:expr, $input:expr, $expected:expr) => {{
             let service = $service;
-            let (output, count) = measure_metric_event(|| block_on(execute(service, $input, tower)));
+            let (output, count) = measure_allocations(|| block_on(execute(service, $input, tower)));
             assert_eq!(output, $expected);
             allocations.push(count);
         }};
@@ -750,50 +713,15 @@ fn metric_event_contracts(
     allocations
 }
 
-#[cfg(all(feature = "metrics", feature = "breaker", feature = "fallback", feature = "chaos-injection"))]
-#[rstest]
-#[case::layered(false)]
-#[case::tower(true)]
-fn metrics_preserve_ordered_attribute_prefix_for_every_event_kind(#[case] tower: bool) {
-    let provider = MetricProvider::default();
-    let control = ClockControl::new().auto_advance_timers(true);
-    let context = ResilienceContext::new(control.to_clock()).name("pipeline").use_metrics(&provider);
-    metric_event_contracts(&context, &control, tower, false);
-    let events = provider.0.lock().unwrap();
-    for (measurement, attributes) in &*events {
-        assert_eq!(*measurement, 1);
-        assert_eq!(
-            attributes
-                .iter()
-                .take(3)
-                .map(|attribute| attribute.key.as_str())
-                .collect::<Vec<_>>(),
-            ["resilience.pipeline.name", "resilience.strategy.name", "resilience.event.name"]
-        );
-        assert_eq!(attributes[0], opentelemetry::KeyValue::new("resilience.pipeline.name", "pipeline"));
-    }
-    for name in ["fallback", "injection", "timeout", "hedging", "breaker", "retry", "latency"] {
-        let count = events
-            .iter()
-            .filter(|(_, attributes)| attributes[1] == opentelemetry::KeyValue::new("resilience.strategy.name", name))
-            .count();
-        if name == "breaker" {
-            assert_eq!(count, 4);
-        } else {
-            assert!(count >= 1, "the {name} event must reach the ordered-attribute oracle");
-        }
-    }
-}
-
-#[cfg(all(feature = "metrics", feature = "breaker", feature = "fallback", feature = "chaos-injection"))]
+#[cfg(all(feature = "breaker", feature = "fallback", feature = "chaos-injection"))]
 #[rstest]
 #[case::layered(false)]
 #[case::tower(true)]
 #[cfg_attr(miri, ignore = "native tests cover allocation counts; middleware behavior retains Miri coverage")]
-fn disabled_metrics_do_not_allocate_clones_of_owned_telemetry_names(#[case] tower: bool) {
+fn noop_sink_does_not_allocate_clones_of_owned_telemetry_names(#[case] tower: bool) {
     let warm_control = ClockControl::new().auto_advance_timers(true);
     let warm_context = ResilienceContext::new(warm_control.to_clock()).name("pipeline");
-    metric_event_contracts(&warm_context, &warm_control, tower, false);
+    event_contracts(&warm_context, &warm_control, tower, false);
     let mut counts = Vec::new();
     for owned in [false, true] {
         let control = ClockControl::new().auto_advance_timers(true);
@@ -803,17 +731,9 @@ fn disabled_metrics_do_not_allocate_clones_of_owned_telemetry_names(#[case] towe
             std::borrow::Cow::Borrowed("pipeline")
         };
         let context = ResilienceContext::new(control.to_clock()).name(name);
-        counts.push(metric_event_contracts(&context, &control, tower, owned));
+        counts.push(event_contracts(&context, &control, tower, owned));
     }
     assert_eq!(counts[0].len(), 9);
-    let owned_name_overhead = counts[1]
-        .iter()
-        .zip(&counts[0])
-        .map(|(owned, borrowed)| {
-            assert!(owned >= borrowed, "allocation counts: {counts:?}");
-            owned - borrowed
-        })
-        .collect::<Vec<_>>();
-    // Two hedging guards retain both labels independently of metrics configuration.
-    assert_eq!(owned_name_overhead, [0, 0, 0, 4, 0, 0, 0, 0, 0]);
+    // The middleware shares owned names, so they cost no allocations per call.
+    assert_eq!(counts[1], counts[0]);
 }

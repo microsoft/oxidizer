@@ -20,7 +20,7 @@ use futures::executor::block_on;
 use http::StatusCode;
 use layered::Stack;
 use observed::{Severity, Sink, SinkId};
-use observed_testing::{CapturedEvent, MockProcessor, test_emitter};
+use observed_testing::{CapturedEvent, MockProcessor};
 use tick::{Clock, ClockControl, SimpleClock};
 
 const URI: &str = "https://example.com/books";
@@ -329,8 +329,15 @@ fn request_events_use_client_clock() {
     );
 }
 
+/// Returns a sink that captures the request events. The resilience events that the same sink
+/// receives are not captured.
 fn capture() -> (Sink, MockProcessor) {
-    test_emitter(SinkId::new("request_telemetry"))
+    let processor = MockProcessor::with_filter(|description| description.name().starts_with("http.client.request"));
+    let sink = Sink::builder(SinkId::new("request_telemetry"))
+        .clock(SimpleClock::new_frozen())
+        .processors(vec![Arc::new(processor.clone())])
+        .build();
+    (sink, processor)
 }
 
 /// A clock that fires each timer at once, so retry delays and timeouts pass without a wait.

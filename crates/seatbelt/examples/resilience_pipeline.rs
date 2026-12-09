@@ -6,25 +6,20 @@
 use std::time::Duration;
 
 use layered::{Execute, Service, Stack};
-use observed_destination_core::MeterProviderBuilderExt;
-use observed_destination_stdout::stdout_metrics;
-use ohno::AppError;
-use opentelemetry_sdk::metrics::SdkMeterProvider;
 use seatbelt::retry::Retry;
 use seatbelt::timeout::Timeout;
 use seatbelt::{RecoveryInfo, ResilienceContext};
 use tick::Clock;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
+
+#[path = "support/print.rs"]
+mod print;
 
 #[tokio::main]
-async fn main() -> Result<(), AppError> {
-    let meter_provider = configure_telemetry();
-
+async fn main() {
     let clock = Clock::new_tokio();
 
     // Create shared configuration for the middleware.
-    let context = ResilienceContext::new(&clock).use_metrics(&meter_provider).name("my_pipeline");
+    let context = ResilienceContext::new(&clock).observed(print::print_sink()).name("my_pipeline");
 
     // Define a stack with retry and timeout middleware.
     let stack = (
@@ -49,23 +44,8 @@ async fn main() -> Result<(), AppError> {
     let output = service.execute("value".to_string()).await;
 
     println!("execution finished, output: {output}");
-
-    // Flush metrics to standard output before the program exits.
-    meter_provider.force_flush()?;
-
-    Ok(())
 }
 
 async fn execute_operation(input: String) -> String {
     if fastrand::i16(0..10) > 4 { "error".to_string() } else { input }
-}
-
-fn configure_telemetry() -> SdkMeterProvider {
-    // Send tracing logs to the console.
-    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer()).init();
-
-    SdkMeterProvider::builder()
-        .register(stdout_metrics())
-        .expect("the stdout metric destination has no fallible configuration")
-        .build()
 }

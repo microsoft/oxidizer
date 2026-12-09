@@ -45,6 +45,7 @@ pub struct HttpClientBuilder {
 impl HttpClientBuilder {
     pub(super) fn new(transport: Transport) -> Self {
         let clock = transport.clock().clone();
+        let sink = transport.sink().clone();
 
         Self {
             options: ClientOptions {
@@ -53,7 +54,7 @@ impl HttpClientBuilder {
             },
             pipeline_builder: PipelineBuilder::default(),
             transport,
-            resilience_context: HttpResilienceContext::new(&clock).name(DEFAULT_HTTP_CLIENT_NAME).use_logs(),
+            resilience_context: HttpResilienceContext::new(&clock).name(DEFAULT_HTTP_CLIENT_NAME).observed(sink),
         }
     }
 
@@ -485,7 +486,7 @@ mod tests {
     fn name_is_forwarded_to_resilience_context() {
         let builder = HttpClient::builder_fake(StatusCode::OK, FakeDeps::default()).name("pipeline");
         let debug = format!("{:?}", builder.resilience_context);
-        assert!(debug.contains("name: \"pipeline\""), "{debug}");
+        assert!(debug.contains("name: Static(\"pipeline\")"), "{debug}");
     }
 
     static_assertions::assert_impl_all!(HttpClientBuilder: Send, Sync, Clone);

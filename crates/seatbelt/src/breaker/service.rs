@@ -294,11 +294,13 @@ mod tests {
     use std::time::Instant;
 
     use layered::{Execute, Layer};
+    use observed::Severity;
+    use observed_testing::{TEST_ID, test_emitter};
     use tick::ClockControl;
 
     use super::*;
     use crate::breaker::constants::DEFAULT_BREAK_DURATION;
-    use crate::testing::FailReadyService;
+    use crate::testing::{FailReadyService, expected_event};
     use crate::typestates::Set;
     use crate::{RecoveryInfo, ResilienceContext};
 
@@ -487,19 +489,14 @@ mod tests {
     // feature unification (tokio `net`), which is unsupported under Miri.
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn breaker_emits_logs() {
-        use testing_aids::tracing_logs::Capture;
-        use tracing_subscriber::util::SubscriberInitExt;
-
-        let log_capture = Capture::new();
-        let _guard = log_capture.subscriber().set_default();
-
+    async fn breaker_emits_events() {
+        let (sink, processor) = test_emitter(TEST_ID);
         let clock_control = ClockControl::new();
         let context = ResilienceContext::<String, String>::new(clock_control.to_clock())
-            .name("log_test_pipeline")
-            .use_logs();
+            .name("test_pipeline")
+            .observed(sink);
 
-        let service = Breaker::layer("log_test_circuit", &context)
+        let service = Breaker::layer("test_breaker", &context)
             .min_throughput(3)
             .half_open_mode(HalfOpenMode::quick())
             .recovery_with(|output, _| {
@@ -512,29 +509,48 @@ mod tests {
             .rejected_input(|_, _| "rejected".to_string())
             .layer(Execute::new(|input: String| async move { input }));
 
-        // Trip the circuit by generating failures
+        // Trip the circuit by generating failures.
         for _ in 0..3 {
             let _ = service.execute("fail".to_string()).await;
         }
 
-        // Verify circuit opened log
-        log_capture.assert_contains("seatbelt::breaker");
-        log_capture.assert_contains("log_test_pipeline");
-        log_capture.assert_contains("log_test_circuit");
-        log_capture.assert_contains("circuit_breaker.state=\"open\"");
-        log_capture.assert_contains("circuit_breaker.execs.total");
-
-        // Reject the request and emit another open-state log.
+        // The open circuit rejects the input.
         let _ = service.execute("test".to_string()).await;
 
-        // Advance time past break duration to allow probing
+        // Advance time past break duration to allow probing.
         clock_control.advance(DEFAULT_BREAK_DURATION);
 
-        // Send a successful probe to close circuit
+        // Send a successful probe to close the circuit.
         let _ = service.execute("success".to_string()).await;
-        log_capture.assert_contains("circuit_breaker.probe.result");
-        log_capture.assert_contains("circuit_breaker.state=\"closed\"");
-        log_capture.assert_contains("circuit_breaker.open.duration");
+
+        let event = |name, severity, event_name, state| {
+            expected_event(name, severity, "test_pipeline", "test_breaker", event_name)
+                .dimension("resilience.circuit_breaker.state", state)
+                .dimension("resilience.circuit_breaker.id", "default")
+        };
+        assert_eq!(
+            processor.events(),
+            [
+                event("seatbelt.circuit_breaker.opened", Severity::Warn, "circuit_opened", "open")
+                    .dimension("resilience.circuit_breaker.execs.total", 3_u32)
+                    .dimension("resilience.circuit_breaker.execs.succeeded", 0_u32)
+                    .dimension("resilience.circuit_breaker.execs.failed", 3_u32)
+                    .dimension("resilience.circuit_breaker.execs.abandoned", 0_u32),
+                event("seatbelt.circuit_breaker.rejected", Severity::Warn, "circuit_rejected", "open"),
+                event("seatbelt.circuit_breaker.probe", Severity::Info, "circuit_probe", "half_open")
+                    .dimension("resilience.circuit_breaker.probe.result", "success"),
+                event("seatbelt.circuit_breaker.closed", Severity::Info, "circuit_closed", "closed")
+                    .dimension("resilience.circuit_breaker.open.duration", 5_u64)
+                    .dimension("resilience.circuit_breaker.probes.total", 1_u32)
+                    .dimension("resilience.circuit_breaker.probes.succeeded", 1_u32)
+                    .dimension("resilience.circuit_breaker.probes.failed", 0_u32)
+                    .dimension("resilience.circuit_breaker.probes.abandoned", 0_u32)
+                    .dimension("resilience.circuit_breaker.probes.lost", 0_usize)
+                    .dimension("resilience.circuit_breaker.execs.lost", 0_usize)
+                    .dimension("resilience.circuit_breaker.rejections", 1_usize)
+                    .dimension("resilience.circuit_breaker.re_opened", 0_usize),
+            ]
+        );
     }
 
     fn create_ready_breaker_layer(clock: &Clock) -> BreakerLayer<String, String, Set, Set> {

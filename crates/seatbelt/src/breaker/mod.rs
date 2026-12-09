@@ -167,7 +167,33 @@
 //!   - `resilience.circuit_breaker.state`: Current circuit state (`closed`, `open`, or `half_open`)
 //!   - `resilience.circuit_breaker.probe.result`: Result of probe execution (`success` or `failure`, only present for probe events)
 //!
-//! Structured logs include total and abandoned executions for state changes.
+//! ## Logs
+//!
+//! - Log: One of:
+//!   - `seatbelt.circuit_breaker.opened` (warning): When the circuit opens because the failure rate reached the threshold
+//!   - `seatbelt.circuit_breaker.closed` (info): When the circuit transitions to closed state after successful probing
+//!   - `seatbelt.circuit_breaker.rejected` (warning): When an input is rejected due to the circuit being in open state
+//!   - `seatbelt.circuit_breaker.probe` (info): When a probe is executed in half-open state
+//! - Emission: When state changes, input is rejected, or a probe enters
+//! - Attributes:
+//!   - `resilience.pipeline.name`: Pipeline identifier from [`ResilienceContext::name`][crate::ResilienceContext::name]
+//!   - `resilience.strategy.name`: Circuit breaker identifier from [`Breaker::layer`]
+//!   - `resilience.circuit_breaker.id`: The breaker ID identifying the circuit breaker instance
+//!   - `resilience.circuit_breaker.state`: Current circuit state (`closed`, `open`, or `half_open`)
+//!   - `resilience.circuit_breaker.probe.result`: Result of probe execution (`success` or `failure`, only present for probe events)
+//!   - `resilience.circuit_breaker.execs.total`: Executions in the sampling period that opened the circuit (only present for opened events)
+//!   - `resilience.circuit_breaker.execs.succeeded`: Successful executions in that sampling period (only present for opened events)
+//!   - `resilience.circuit_breaker.execs.failed`: Failed executions in that sampling period (only present for opened events)
+//!   - `resilience.circuit_breaker.execs.abandoned`: Abandoned executions in that sampling period (only present for opened events)
+//!   - `resilience.circuit_breaker.open.duration`: Time since the circuit opened, in seconds (only present for closed events)
+//!   - `resilience.circuit_breaker.probes.total`: Probes since the circuit opened (only present for closed events)
+//!   - `resilience.circuit_breaker.probes.succeeded`: Successful probes (only present for closed events)
+//!   - `resilience.circuit_breaker.probes.failed`: Failed probes (only present for closed events)
+//!   - `resilience.circuit_breaker.probes.abandoned`: Abandoned probes (only present for closed events)
+//!   - `resilience.circuit_breaker.probes.lost`: Probes whose results arrived after the circuit left the half-open state (only present for closed events)
+//!   - `resilience.circuit_breaker.execs.lost`: Executions whose results arrived after the circuit opened (only present for closed events)
+//!   - `resilience.circuit_breaker.rejections`: Rejected inputs (only present for closed events)
+//!   - `resilience.circuit_breaker.re_opened`: Number of times that a failed probe opened the circuit again (only present for closed events)
 //!
 //! # Examples
 //!
@@ -301,7 +327,6 @@ pub(super) use health_eval::HealthEvaluator;
 mod constants;
 mod engine;
 
-#[cfg(any(feature = "metrics", test))]
 mod telemetry;
 pub(super) use engine::*;
 

@@ -11,8 +11,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use layered::Service;
+use observed::emit;
 use tick::Clock;
 
+use super::telemetry::RetryEvent;
 use super::*;
 use crate::typestates::NotSet;
 use crate::utils::EnableIf;
@@ -49,7 +51,6 @@ pub(crate) struct RetryShared<In, Out> {
     pub(crate) should_recover: ShouldRecover<Out>,
     pub(crate) on_retry: Option<OnRetry<Out>>,
     pub(crate) enable_if: EnableIf<In>,
-    #[cfg(any(feature = "logs", feature = "metrics", test))]
     pub(crate) telemetry: crate::utils::TelemetryHelper,
     pub(crate) restore_input: Option<RestoreInput<In, Out>>,
     pub(crate) handle_unavailable: bool,
@@ -213,40 +214,11 @@ impl<In, Out> RetryShared<In, Out> {
         }
     }
 
-    #[cfg_attr(
-        not(any(feature = "logs", test)),
-        expect(unused_variables, clippy::unused_self, reason = "unused when logs feature not used")
-    )]
     fn emit_telemetry(&self, attempt: Attempt, retry_delay: Duration, recovery_kind: RecoveryKind) {
-        #[cfg(any(feature = "logs", test))]
-        if self.telemetry.logs_enabled {
-            tracing::event!(
-                name: "seatbelt.retry",
-                tracing::Level::WARN,
-                pipeline.name = %self.telemetry.pipeline_name,
-                strategy.name = %self.telemetry.strategy_name,
-                resilience.attempt.index = attempt.index(),
-                resilience.attempt.is_last = attempt.is_last(),
-                resilience.retry.delay = retry_delay.as_secs_f32(),
-                resilience.attempt.recovery.kind = %recovery_kind,
-            );
-        }
-
-        #[cfg(any(feature = "metrics", test))]
-        if self.telemetry.metrics_enabled() {
-            use super::telemetry::RETRY_EVENT;
-            use crate::attempt::{ATTEMPT_INDEX, ATTEMPT_IS_LAST, ATTEMPT_RECOVERY_KIND};
-            use crate::utils::{EVENT_NAME, PIPELINE_NAME, STRATEGY_NAME};
-
-            self.telemetry.report_metrics(&[
-                opentelemetry::KeyValue::new(PIPELINE_NAME, self.telemetry.pipeline_name.clone()),
-                opentelemetry::KeyValue::new(STRATEGY_NAME, self.telemetry.strategy_name.clone()),
-                opentelemetry::KeyValue::new(EVENT_NAME, RETRY_EVENT),
-                opentelemetry::KeyValue::new(ATTEMPT_INDEX, i64::from(attempt.index())),
-                opentelemetry::KeyValue::new(ATTEMPT_IS_LAST, attempt.is_last()),
-                opentelemetry::KeyValue::new(ATTEMPT_RECOVERY_KIND, recovery_kind.as_str()),
-            ]);
-        }
+        emit!(
+            self.telemetry.sink,
+            RetryEvent::new(&self.telemetry, attempt, retry_delay, recovery_kind)
+        );
     }
 }
 
@@ -349,12 +321,13 @@ mod tests {
     use std::future::poll_fn;
 
     use layered::{Execute, Layer};
-    use opentelemetry::KeyValue;
+    use observed::Severity;
+    use observed_testing::{TEST_ID, test_emitter};
     use tick::ClockControl;
 
     use super::*;
     use crate::ResilienceContext;
-    use crate::testing::{FailReadyService, MetricTester};
+    use crate::testing::{FailReadyService, expected_event};
     use crate::typestates::Set;
 
     #[cfg_attr(miri, ignore)]
@@ -370,62 +343,33 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
     async fn retries_exhausted_ensure_telemetry_reported() {
-        let tester = MetricTester::new();
+        let (sink, processor) = test_emitter(TEST_ID);
         let context = ResilienceContext::<String, String>::new(ClockControl::default().auto_advance_timers(true).to_clock())
             .name("test_pipeline")
-            .use_metrics(tester.meter_provider());
+            .observed(sink);
 
         let service = create_ready_retry_layer_core(RecoveryInfo::retry(), &context)
             .clone_input_with(move |input, _args| Some(input.clone()))
             .max_retry_attempts(2)
+            .backoff(Backoff::Constant)
+            .base_delay(Duration::from_millis(250))
+            .use_jitter(false)
             .recovery_with(move |_input, _args| RecoveryInfo::retry())
             .layer(Execute::new(move |v: String| async move { v }));
 
         let _result = service.execute("test".to_string()).await;
 
-        tester.assert_attributes(
-            &[
-                KeyValue::new("resilience.attempt.index", 0),
-                KeyValue::new("resilience.attempt.index", 1),
-                KeyValue::new("resilience.attempt.is_last", false),
-                KeyValue::new("resilience.attempt.is_last", true),
-                KeyValue::new("resilience.attempt.recovery.kind", "retry"),
-                KeyValue::new("resilience.pipeline.name", "test_pipeline"),
-                KeyValue::new("resilience.strategy.name", "test_retry"),
-                KeyValue::new("resilience.event.name", "retry"),
-            ],
-            Some(18),
+        let event = |index: u32, is_last: bool, delay: f32| {
+            expected_event("seatbelt.retry", Severity::Warn, "test_pipeline", "test_retry", "retry")
+                .dimension("resilience.attempt.index", index)
+                .dimension("resilience.attempt.is_last", is_last)
+                .dimension("resilience.attempt.recovery.kind", "retry")
+                .dimension("resilience.retry.delay", delay)
+        };
+        assert_eq!(
+            processor.events(),
+            [event(0, false, 0.25), event(1, false, 0.25), event(2, true, 0.0)]
         );
-    }
-
-    // The tokio runtime builds an IO driver (mio IOCP/epoll) under `--all-features`
-    // feature unification (tokio `net`), which is unsupported under Miri.
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn retry_emits_log() {
-        use testing_aids::tracing_logs::Capture;
-        use tracing_subscriber::util::SubscriberInitExt;
-
-        let log_capture = Capture::new();
-        let _guard = log_capture.subscriber().set_default();
-
-        let clock = ClockControl::default().auto_advance_timers(true).to_clock();
-        let context = ResilienceContext::<String, String>::new(clock).name("log_test_pipeline").use_logs();
-
-        let service = Retry::layer("log_test_retry", &context)
-            .clone_input()
-            .recovery_with(|_, _| RecoveryInfo::retry())
-            .max_retry_attempts(2)
-            .layer(Execute::new(|v: String| async move { v }));
-
-        let _ = service.execute("test".to_string()).await;
-
-        log_capture.assert_contains("seatbelt::retry");
-        log_capture.assert_contains("log_test_pipeline");
-        log_capture.assert_contains("log_test_retry");
-        log_capture.assert_contains("resilience.attempt.index");
-        log_capture.assert_contains("resilience.retry.delay");
-        log_capture.assert_contains("resilience.attempt.recovery.kind");
     }
 
     fn create_ready_retry_layer_core(

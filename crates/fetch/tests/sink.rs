@@ -7,10 +7,12 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use bytesbuf::mem::{GlobalPool, OpaqueMemory};
 use fetch::custom::{CustomContext, CustomDeps, Isolation, create_builder};
 use fetch::fake::{FakeDeps, FakeHandler};
+use fetch::resilience::retry::{HttpRetry, HttpRetryLayerExt};
 use fetch::{HttpClient, HttpClientBuilder, HttpRequest, HttpResponseBuilder};
 use futures::executor::block_on;
 use http::StatusCode;
@@ -95,6 +97,38 @@ fn shared_pipeline_keeps_supplied_sink() {
 
     assert_eq!(builds.load(Ordering::Relaxed), 1);
     assert_eq!(processor.events(), probes(THREADS));
+}
+
+#[test]
+fn configured_sink_receives_resilience_events() {
+    let (sink, processor) = test_emitter(SinkId::new("resilience"));
+    let client = HttpClient::builder_fake(
+        FakeHandler::from_status_codes([StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK]),
+        FakeDeps::with_clock(&tick::Clock::new_frozen(), sink),
+    )
+    .insecure_allow_http()
+    .custom_pipeline(|dispatch, context| {
+        let retry = HttpRetry::layer("retry", context.resilience_context())
+            .http_configure_defaults()
+            .base_delay(Duration::ZERO);
+        (retry, dispatch).into_service()
+    })
+    .build();
+
+    block_on(client.get(URI).fetch()).unwrap();
+
+    assert_eq!(
+        processor.events(),
+        [ExpectedEvent::new("seatbelt.retry", Severity::Warn)
+            .dimension("resilience.pipeline.name", "http_client")
+            .dimension("resilience.strategy.name", "retry")
+            .dimension("resilience.event.name", "retry")
+            .dimension("resilience.attempt.index", 0_u32)
+            .dimension("resilience.attempt.is_last", false)
+            .dimension("resilience.attempt.recovery.kind", "retry")
+            .dimension("resilience.retry.delay", 0.0_f32)
+            .metric()]
+    );
 }
 
 /// Builds a client whose pipeline emits one probe through the sink of its context for each request.
