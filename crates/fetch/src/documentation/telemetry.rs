@@ -3,28 +3,30 @@
 
 //! Telemetry emitted by the [`fetch`](crate) crate.
 //!
-//! `fetch` emits its [request telemetry](#request-telemetry), the
-//! [resilience telemetry](#resilience-telemetry) of its resilience layers, and the
-//! [connection telemetry](#connection-telemetry) of its Tokio transport, as `observed` events
-//! through the sink of its deps. A custom transport gets the same sink in
+//! `fetch` emits [request telemetry](#request-telemetry), the
+//! [resilience telemetry](#resilience-telemetry) of its resilience layers, and
+//! [connection telemetry](#connection-telemetry) for its bundled Hyper
+//! transports for Arty and Tokio, as `observed` events through the sink of its
+//! dependencies. A custom transport gets the same sink in
 //! [`CustomContext::sink`](crate::custom::CustomContext::sink).
 //!
 //! # Client attributes
 //!
-//! Every client has three attributes: its runtime, its transport and its name. Every request event,
-//! and every connection event of the Tokio transport, has them as fields, and the metrics that
-//! these events record have them as attributes:
+//! Every client has three attributes: its runtime, its transport and its name.
+//! Every request event, and every connection event of a bundled Hyper
+//! transport, has them as fields. The metrics that these events record have
+//! them as attributes:
 //!
 //! | Key | Description | Sample value |
 //! |-----|-------------|--------------|
-//! | `fetch.runtime` | Identifies the async runtime the client is built for | `"tokio"` |
+//! | `fetch.runtime` | Identifies the async runtime the client is built for | `"arty"` |
 //! | `fetch.transport` | Identifies the transport handler the client dispatches through | `"hyper"` |
 //! | `http.client.name` | Identifies the client. [`HttpClientBuilder::name`](crate::HttpClientBuilder::name) sets it. The default is `"http_client"`. | `"crates_api_client"` |
 //!
-//! The default Tokio and hyper transport reports `"tokio"` and `"hyper"`. A fake client reports
-//! `"fake"` for both values. A custom transport reports the names passed to
-//! [`custom::create_builder`](crate::custom::create_builder). A transport gets the three values in
-//! [`CustomContext`](crate::custom::CustomContext), for its own events.
+//! The bundled Hyper transports report `"arty"` or `"tokio"` as the runtime and `"hyper"` as the
+//! transport. Fake clients report `"fake"` for both values. A custom transport reports the names
+//! passed to [`custom::create_builder`](crate::custom::create_builder). A transport gets the three
+//! values in [`CustomContext`](crate::custom::CustomContext), for its own events.
 //!
 //! # Request telemetry
 //!
@@ -50,19 +52,19 @@
 //!
 //! # Connection telemetry
 //!
-//! The Tokio transport emits these events for each connection. They are only available when the
-//! Hyper-based transport is in use (the default for the Tokio runtime).
+//! The bundled Arty and Tokio Hyper transports emit these events for each
+//! connection.
 //!
 //! | Event | Severity | Message | Emitted when | Metric |
 //! |-------|----------|---------|--------------|--------|
-//! | `http.client.connection.start` | Debug | `connecting to a remote endpoint` | The Tokio transport starts to connect to a server | none |
+//! | `http.client.connection.start` | Debug | `connecting to a remote endpoint` | The transport starts to connect to a server | none |
 //! | `http.client.connection.success` | Info | `connected to server` | The connection is set up before the connect timeout | [`http.client.connection.setup.duration`](#httpclientconnectionsetupduration) |
 //! | `http.client.connection.error` | Warn | `server connection failed` | The connection fails, or the connect timeout passes | [`http.client.connection.setup.duration`](#httpclientconnectionsetupduration) |
 //! | `http.client.connection.abandoned` | Warn | `server connection abandoned` | The connection setup is dropped before its result, for example because an outer timeout passed | [`http.client.connection.setup.duration`](#httpclientconnectionsetupduration) |
 //! | `http.client.connection.closed` | Debug | `connection closed` | A connection is closed (the underlying stream is dropped) | [`http.client.connection.duration`](#httpclientconnectionduration) |
 //!
-//! The Tokio transport emits no `http.client.connection.abandoned` or `http.client.connection.closed` event while the
-//! thread panics.
+//! The bundled Hyper transport emits no `http.client.connection.abandoned` or
+//! `http.client.connection.closed` event while the thread panics.
 //!
 //! The events have these fields:
 //!
