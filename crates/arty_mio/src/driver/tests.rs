@@ -162,12 +162,12 @@ fn secondary_thread_reports_creation_failure_without_spawning() {
         &finished_tx,
     );
 
-    let started = started_rx.recv().unwrap();
+    let started = started_rx.try_recv().unwrap();
     let Err(error) = started else {
         panic!("injected creation failure must be reported through the startup channel");
     };
     assert!(error.to_string().starts_with("injected creation failure"));
-    assert_eq!(finished_rx.recv(), Ok(()));
+    assert_eq!(finished_rx.try_recv(), Ok(()));
 }
 
 #[test]
