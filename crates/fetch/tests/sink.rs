@@ -19,7 +19,7 @@ use http::StatusCode;
 use layered::{Intercept, Stack};
 use observed::{Severity, SinkId, emit};
 use observed_testing::events::ProbeEvent;
-use observed_testing::{ExpectedEvent, test_emitter};
+use observed_testing::{CapturedEvent, ExpectedEvent, test_emitter};
 use thread_aware::{ThreadAware, ThreadBuilder};
 use tick::ClockControl;
 
@@ -101,34 +101,47 @@ fn shared_pipeline_keeps_supplied_sink() {
 
 #[test]
 fn configured_sink_receives_resilience_events() {
+    assert_eq!(resilience_events(|builder| builder), [retry_event("http_client")]);
+}
+
+#[test]
+fn client_name_is_the_pipeline_name_of_resilience_events() {
+    assert_eq!(resilience_events(|builder| builder.name("my_client")), [retry_event("my_client")]);
+}
+
+/// Sends one request that fails once and succeeds on the retry, and returns the events that the
+/// sink of the deps received.
+fn resilience_events(configure: impl FnOnce(HttpClientBuilder) -> HttpClientBuilder) -> Vec<CapturedEvent> {
     let (sink, processor) = test_emitter(SinkId::new("resilience"));
-    let client = HttpClient::builder_fake(
+    let builder = HttpClient::builder_fake(
         FakeHandler::from_status_codes([StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK]),
         FakeDeps::with_clock(&tick::Clock::new_frozen(), sink),
-    )
-    .insecure_allow_http()
-    .custom_pipeline(|dispatch, context| {
-        let retry = HttpRetry::layer("retry", context.resilience_context())
-            .http_configure_defaults()
-            .base_delay(Duration::ZERO);
-        (retry, dispatch).into_service()
-    })
-    .build();
+    );
+    let client = configure(builder)
+        .insecure_allow_http()
+        .custom_pipeline(|dispatch, context| {
+            let retry = HttpRetry::layer("retry", context.resilience_context())
+                .http_configure_defaults()
+                .base_delay(Duration::ZERO);
+            (retry, dispatch).into_service()
+        })
+        .build();
 
     block_on(client.get(URI).fetch()).unwrap();
 
-    assert_eq!(
-        processor.events(),
-        [ExpectedEvent::new("seatbelt.retry", Severity::Warn)
-            .dimension("resilience.pipeline.name", "http_client")
-            .dimension("resilience.strategy.name", "retry")
-            .dimension("resilience.event.name", "retry")
-            .dimension("resilience.attempt.index", 0_u32)
-            .dimension("resilience.attempt.is_last", false)
-            .dimension("resilience.attempt.recovery.kind", "retry")
-            .dimension("resilience.retry.delay", 0.0_f64)
-            .metric()]
-    );
+    processor.events()
+}
+
+fn retry_event(pipeline_name: &'static str) -> ExpectedEvent {
+    ExpectedEvent::new("seatbelt.retry", Severity::Warn)
+        .dimension("resilience.pipeline.name", pipeline_name)
+        .dimension("resilience.strategy.name", "retry")
+        .dimension("resilience.event.name", "retry")
+        .dimension("resilience.attempt.index", 0_u32)
+        .dimension("resilience.attempt.is_last", false)
+        .dimension("resilience.attempt.recovery.kind", "retry")
+        .dimension("resilience.retry.delay", 0.0_f64)
+        .metric()
 }
 
 /// Builds a client whose pipeline emits one probe through the sink of its context for each request.
