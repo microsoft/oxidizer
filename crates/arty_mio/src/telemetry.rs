@@ -169,25 +169,20 @@ fn driver_error_kind(error: &DriverError) -> ErrorKindLabel {
     error_kind(error)
 }
 
-fn error_kind(mut error: &(dyn Error + 'static)) -> ErrorKindLabel {
-    loop {
-        if let Some(error) = error.downcast_ref::<io::Error>() {
-            return io_error_kind(error);
-        }
-        if error.is::<ContextNotAttached>() {
-            return ErrorKindLabel("NotConnected".to_owned());
-        }
-        if error.is::<TokenSpaceExhausted>() {
-            return ErrorKindLabel("TokenSpaceExhausted".to_owned());
-        }
-        if error.is::<DriverClosed>() || error.is::<DriverClosedDuringRegistration>() {
-            return ErrorKindLabel("DriverClosed".to_owned());
-        }
-        let Some(source) = error.source() else {
-            return ErrorKindLabel("Driver".to_owned());
-        };
-        error = source;
+fn error_kind(error: &(dyn Error + 'static)) -> ErrorKindLabel {
+    if let Some(error) = error.downcast_ref::<io::Error>() {
+        return io_error_kind(error);
     }
+    if error.is::<ContextNotAttached>() {
+        return ErrorKindLabel("NotConnected".to_owned());
+    }
+    if error.is::<TokenSpaceExhausted>() {
+        return ErrorKindLabel("TokenSpaceExhausted".to_owned());
+    }
+    if error.is::<DriverClosed>() || error.is::<DriverClosedDuringRegistration>() {
+        return ErrorKindLabel("DriverClosed".to_owned());
+    }
+    error.source().map_or_else(|| ErrorKindLabel("Driver".to_owned()), error_kind)
 }
 
 #[event("arty.mio.driver.started")]
@@ -271,4 +266,71 @@ struct ContextAttachmentFailed {
     #[dimension(log = "error.message")]
     /// Classified attachment error text.
     error: ErrorMessage,
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::error::Error as _;
+    use std::io;
+
+    use super::{DriverOperation, DriverOutcome, SourceOperation, error_kind};
+    use crate::error::{DriverClosed, DriverClosedDuringRegistration, TokenSpaceExhausted};
+
+    #[test]
+    fn error_classification_follows_the_error_chain() {
+        assert_eq!(error_kind(&io::Error::from(io::ErrorKind::PermissionDenied)).0, "PermissionDenied");
+        assert_eq!(error_kind(&io::Error::other("source")).0, "Other");
+        assert_eq!(error_kind(&TokenSpaceExhausted::new()).0, "TokenSpaceExhausted");
+        assert_eq!(error_kind(&DriverClosed::new()).0, "DriverClosed");
+        assert_eq!(error_kind(&DriverClosedDuringRegistration::new()).0, "DriverClosed");
+        assert_eq!(error_kind(&Nested::new(io::ErrorKind::Interrupted)).0, "Interrupted");
+        assert_eq!(error_kind(&GenericError).0, "Driver");
+        assert!(TokenSpaceExhausted::new().source().is_none());
+    }
+
+    #[test]
+    fn lifecycle_labels_are_stable() {
+        assert_eq!(DriverOperation::Creation.label().0, "creation");
+        assert_eq!(DriverOperation::Cycle.label().0, "cycle");
+        assert_eq!(DriverOperation::Shutdown.label().0, "shutdown");
+        assert_eq!(DriverOutcome::Succeeded.label().0, "succeeded");
+        assert_eq!(DriverOutcome::Failed.label().0, "failed");
+        assert_eq!(SourceOperation::Registration.label().0, "registration");
+        assert_eq!(SourceOperation::Deregistration.label().0, "deregistration");
+        _ = DriverOperation::Creation.label();
+        _ = DriverOutcome::Succeeded.label();
+    }
+
+    #[derive(Debug)]
+    struct GenericError;
+
+    impl std::fmt::Display for GenericError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("generic")
+        }
+    }
+
+    impl std::error::Error for GenericError {}
+
+    #[derive(Debug)]
+    struct Nested(io::Error);
+
+    impl Nested {
+        fn new(kind: io::ErrorKind) -> Self {
+            Self(io::Error::from(kind))
+        }
+    }
+
+    impl std::fmt::Display for Nested {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("nested")
+        }
+    }
+
+    impl std::error::Error for Nested {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
 }

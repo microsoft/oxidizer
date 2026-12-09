@@ -4,7 +4,7 @@
 use std::sync::Arc as StdArc;
 use std::task::Waker;
 use std::time::Duration;
-use std::{fmt, thread};
+use std::{fmt, io, thread};
 
 use arty_io_core::{Cycle, Driver, DriverError, DriverOptions, DriverRole};
 use mio::Poll;
@@ -59,12 +59,17 @@ impl MioDriver {
         let owner_waker = options.owner_waker().clone();
         let (mode, poll_waker, registry) = match options.role() {
             DriverRole::Primary => {
-                let poll = Poll::new().map_err(DriverError::from_source)?;
-                let poll_waker = StdArc::new(PollWake::new(poll.registry()).map_err(DriverError::from_source)?);
-                let registry = poll.registry().try_clone().map_err(DriverError::from_source)?;
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "The operating system controls Poll construction failure and provides no deterministic fault injection.")]
+                let poll = new_poll().map_err(DriverError::from_source)?;
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "The operating system controls native waker construction failure and provides no deterministic fault injection.")]
+                let (poll_waker, _shutdown_waker) = PollWake::new_shared(poll.registry()).map_err(DriverError::from_source)?;
+                let poll_waker = StdArc::new(poll_waker);
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "Cloning a Mio registry can fail only while the operating system duplicates its handle.")]
+                let registry = clone_registry(poll.registry()).map_err(DriverError::from_source)?;
                 (DriverMode::Primary(PrimaryDriver::new(poll)), poll_waker, registry)
             }
             DriverRole::Secondary => {
+                // #[gamma::skip(try.propagate_to_unwrap, reason = "Secondary creation failures depend on operating-system and thread-creation conditions outside deterministic control.")]
                 let (driver, poll_waker, registry) = SecondaryDriver::new().map_err(DriverError::from_source)?;
                 (DriverMode::Secondary(driver), poll_waker, registry)
             }
@@ -116,6 +121,18 @@ impl MioDriver {
             .as_mut()
             .expect("Driver::shutdown consumes the Mio driver before its inner state is removed")
     }
+}
+
+/// Creates a poll endpoint; operating systems do not expose deterministic construction failures.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn new_poll() -> io::Result<Poll> {
+    Poll::new()
+}
+
+/// Clones a poll registry; the operating system can fail only while duplicating its native handle.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn clone_registry(registry: &mio::Registry) -> io::Result<mio::Registry> {
+    registry.try_clone()
 }
 
 impl Driver for MioDriver {
@@ -262,7 +279,7 @@ impl<'a> ShutdownCleanup<'a> {
         self.active = false;
         let _deactivate = PollWakeDeactivation(self.poll_waker);
         if let DriverMode::Secondary(driver) = self.mode {
-            driver.request_shutdown(self.poll_waker);
+            driver.request_shutdown();
         }
     }
 }

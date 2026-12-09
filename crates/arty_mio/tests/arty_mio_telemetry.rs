@@ -42,6 +42,39 @@ fn lifecycle_events_emit_once_per_driver() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn driver_creation_failures_are_reported_for_thread_and_install_errors() {
+    let (sink, processor) = test_emitter(TEST_ID);
+    let mut io = MioContext::new(MioOptions::default().sink(sink));
+    let current = ThreadBuilder::default().build(std::thread::current().id());
+    io.relocate(None, &current);
+    let driver = io
+        .driver(DriverOptions::new(current, Waker::noop().clone(), DriverRole::Primary))
+        .unwrap();
+
+    let duplicate = ThreadBuilder::default().build(std::thread::current().id());
+    let _ = io
+        .driver(DriverOptions::new(duplicate, Waker::noop().clone(), DriverRole::Primary))
+        .unwrap_err();
+    let foreign = std::thread::spawn(|| ThreadBuilder::default().build(std::thread::current().id()))
+        .join()
+        .unwrap();
+    let _ = io
+        .driver(DriverOptions::new(foreign, Waker::noop().clone(), DriverRole::Primary))
+        .unwrap_err();
+
+    let failures = events_named(&processor, "arty.mio.driver.failed");
+    assert_eq!(failures.len(), 2);
+    assert!(failures.iter().all(|event| {
+        event
+            .dimensions()
+            .into_iter()
+            .any(|(field, value)| field == "operation" && value == Value::from("creation".to_owned()))
+    }));
+    driver.shutdown().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 fn registration_failure_is_classified_and_reported_once() {
     let (sink, processor) = test_emitter(TEST_ID);
     let (io, driver) = driver(MioOptions::default().sink(sink), DriverRole::Primary);
@@ -82,6 +115,24 @@ fn deregistration_failure_reports_the_source_and_driver_boundaries() {
     assert_dimension(&driver_failure[0], "error.kind", "Other");
 
     driver.shutdown().unwrap();
+    assert_eq!(events_named(&processor, "arty.mio.driver.failed").len(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+fn shutdown_reports_an_unreported_driver_failure() {
+    let (sink, processor) = test_emitter(TEST_ID);
+    let (io, driver) = driver(MioOptions::default().sink(sink), DriverRole::Primary);
+    let registration = io.register(FailingDeregisterSource, Interest::READABLE).unwrap();
+    drop(registration);
+
+    let error = driver.shutdown().err().unwrap();
+    assert!(error.to_string().starts_with("scripted deregistration failure"));
+    let failures = events_named(&processor, "arty.mio.driver.failed");
+    assert_eq!(failures.len(), 1);
+    assert_dimension(&failures[0], "operation", "shutdown");
+    let stopped = events_named(&processor, "arty.mio.driver.stopped");
+    assert_dimension(&stopped[0], "outcome", "failed");
 }
 
 #[test]

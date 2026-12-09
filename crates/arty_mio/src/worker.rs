@@ -158,8 +158,10 @@ impl WorkerState {
 
         let active_operations = registrations
             .active_operations
+            // #[gamma::skip(literal.int_increment, tag = "timeout", reason = "An incorrect permit increment prevents shutdown from reaching zero active operations.")]
             .checked_add(1)
             .expect("each active registry operation owns an existing registration lock permit");
+        // #[gamma::skip(stmt.delete_call, literal.int_decrement, literal.int_increment, reason = "The reservation is only an allocation hint and does not alter registration behavior.")]
         registrations.values.reserve(1);
         registrations.values.insert(token, entry);
         registrations.active_operations = active_operations;
@@ -176,6 +178,7 @@ impl WorkerState {
         active
     }
 
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping rollback leaks the operation permit and blocks shutdown indefinitely.")]
     pub(crate) fn rollback_registration(&self, token: Token, entry: &Arc<RegistrationEntry>) {
         let removed = {
             let mut registrations = self.registrations.lock();
@@ -186,7 +189,9 @@ impl WorkerState {
                 .then(|| registrations.values.remove(&token))
                 .flatten();
             registrations.active_operations -= 1;
+            // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registration permit can leave shutdown waiting forever.")]
             if registrations.active_operations == 0 {
+                // #[gamma::skip(cond.always_false, cond.negate, relational.eq_to_ne, literal.int_increment, stmt.delete_call, tag = "timeout", reason = "Missing the idle transition can leave a waiting shutdown thread blocked forever.")]
                 self.registrations_idle.notify_all();
             }
             removed
@@ -194,10 +199,13 @@ impl WorkerState {
         drop(removed);
     }
 
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping commit leaks the operation permit and blocks shutdown indefinitely.")]
     pub(crate) fn commit_registration(&self) {
         let mut registrations = self.registrations.lock();
         registrations.active_operations -= 1;
+        // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registration permit can leave shutdown waiting forever.")]
         if registrations.active_operations == 0 {
+            // #[gamma::skip(cond.always_false, cond.negate, relational.ne_to_eq, literal.int_increment, stmt.delete_call, tag = "timeout", reason = "Missing the idle transition can leave a waiting shutdown thread blocked forever.")]
             self.registrations_idle.notify_all();
         }
     }
@@ -209,6 +217,7 @@ impl WorkerState {
         }
         let active_operations = registrations
             .active_operations
+            // #[gamma::skip(literal.int_increment, tag = "timeout", reason = "An incorrect permit increment prevents shutdown from reaching zero active operations.")]
             .checked_add(1)
             .expect("each active registry operation owns an existing registration lock permit");
         let removed = registrations.values.remove(&token);
@@ -218,15 +227,19 @@ impl WorkerState {
         true
     }
 
+    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping completion leaks the registry-operation permit and blocks shutdown indefinitely.")]
     pub(crate) fn finish_registry_operation(&self) {
         let mut registrations = self.registrations.lock();
         registrations.active_operations -= 1;
+        // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registry permit can leave shutdown waiting forever.")]
         if registrations.active_operations == 0 {
+            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Missing the idle notification can leave shutdown waiting after the final operation.")]
             self.registrations_idle.notify_all();
         }
     }
 
     pub(crate) fn dispatch_batch(&self, events: &[Event], resolved: &mut Vec<Option<Arc<RegistrationEntry>>>) {
+        // #[gamma::skip(stmt.delete_call, reason = "Every event replaces an entry by index before the output is consumed, so clearing is an allocation-reuse detail.")]
         resolved.clear();
         if events.is_empty() {
             return;
@@ -246,6 +259,7 @@ impl WorkerState {
             let mut registrations = self.registrations.lock();
             registrations.closed = true;
             while registrations.active_operations != 0 {
+                // #[gamma::skip(cond.negate, relational.ne_to_eq, literal.int_increment, stmt.delete_assign, tag = "timeout", reason = "A broken idle wait can busy-loop or wait after all registry operations finish.")]
                 registrations = self.registrations_idle.wait(registrations);
             }
             std::mem::take(&mut registrations.values)
@@ -271,6 +285,11 @@ impl WorkerState {
         self.registrations.lock().closed
     }
 
+    #[cfg(test)]
+    pub(crate) fn exhaust_token_space(&self) {
+        self.next_token.store(usize::MAX - 1, Ordering::Relaxed);
+    }
+
     pub(crate) fn wake_owner(&self) {
         self.owner_waker.wake_by_ref();
     }
@@ -278,6 +297,7 @@ impl WorkerState {
     pub(crate) fn record_failure(&self, error: impl Into<WorkerFailure>) -> bool {
         let error = error.into();
         let mut failure = self.failure.lock();
+        // #[gamma::skip(bool_expr.negate, literal.bool_flip, tag = "timeout", reason = "Returning success for an existing failure can recursively wake the owner and stall failure handling.")]
         if failure.is_none() {
             *failure = Some(error);
             true
@@ -304,13 +324,16 @@ impl WorkerState {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::sync::Arc as StdArc;
     use std::sync::atomic::Ordering;
-    use std::task::Waker;
+    use std::task::{Wake, Waker};
 
     use mio::{Poll, Token};
     use observed::Sink;
+    use performables::arc::Arc;
 
-    use super::WorkerState;
+    use super::{ContextState, WorkerState};
+    use crate::registration::RegistrationEntry;
 
     #[test]
     #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
@@ -332,5 +355,91 @@ mod tests {
                 .to_string()
                 .starts_with("the Arty Mio token space is exhausted")
         );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn context_state_rejects_duplicates_and_removes_exact_worker() {
+        let poll = Poll::new().unwrap();
+        let context = ContextState::new(Sink::noop());
+        let worker = Arc::new(WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            Sink::noop(),
+        ));
+        context.install(Arc::clone(&worker)).unwrap();
+        assert!(context.install(Arc::clone(&worker)).is_err());
+        assert!(Arc::ptr_eq(&context.worker(worker.thread_id).unwrap(), &worker));
+        assert!(Arc::ptr_eq(&context.try_worker(worker.thread_id).unwrap(), &worker));
+
+        context.remove(&worker);
+        assert!(context.worker(worker.thread_id).is_none());
+        context.install(Arc::clone(&worker)).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn closing_worker_wakes_read_and_write_waiters() {
+        let poll = Poll::new().unwrap();
+        let worker = WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            Sink::noop(),
+        );
+        let entry = Arc::new(RegistrationEntry::default());
+        let token = worker.allocate_token().unwrap();
+        worker.begin_registration(token, Arc::clone(&entry)).unwrap();
+        assert!(worker.finish_registration(token, &entry, true));
+        worker.commit_registration();
+
+        let read = StdArc::new(WakeCount::default());
+        let write = StdArc::new(WakeCount::default());
+        assert!(entry.poll_read(&Waker::from(StdArc::clone(&read))).is_pending());
+        assert!(entry.poll_write(&Waker::from(StdArc::clone(&write))).is_pending());
+
+        worker.close_registrations();
+        assert!(worker.registrations_are_closed());
+        assert_eq!((read.0.load(Ordering::Relaxed), write.0.load(Ordering::Relaxed)), (1, 1));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn registration_transaction_cleanup_releases_active_operations() {
+        let poll = Poll::new().unwrap();
+        let worker = WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            Sink::noop(),
+        );
+        let first = Arc::new(RegistrationEntry::default());
+        let first_token = worker.allocate_token().unwrap();
+        worker.begin_registration(first_token, Arc::clone(&first)).unwrap();
+        worker.rollback_registration(first_token, &first);
+
+        let second = Arc::new(RegistrationEntry::default());
+        let second_token = worker.allocate_token().unwrap();
+        worker.begin_registration(second_token, Arc::clone(&second)).unwrap();
+        assert!(worker.finish_registration(second_token, &second, true));
+        worker.commit_registration();
+        assert!(worker.begin_deregistration(second_token, &second));
+        worker.finish_registry_operation();
+        worker.close_registrations();
+        assert!(worker.begin_registration(worker.allocate_token().unwrap(), second).is_err());
+    }
+
+    #[derive(Default)]
+    struct WakeCount(std::sync::atomic::AtomicUsize);
+
+    impl Wake for WakeCount {
+        fn wake(self: StdArc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn wake_by_ref(self: &StdArc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
