@@ -14,14 +14,24 @@ const LOCK_INVARIANT: &str = "every lock path reads or takes the Option or wakes
 /// Adapts a Mio waker to the task waker contract required by an Arty driver.
 pub(super) struct PollWake {
     /// Native waker until shutdown deactivates it.
-    inner: Mutex<Option<mio::Waker>>,
+    inner: Mutex<Option<Arc<mio::Waker>>>,
 }
 
 impl PollWake {
-    pub(super) fn new(registry: &Registry) -> io::Result<Self> {
-        mio::Waker::new(registry, DRIVER_WAKE_TOKEN).map(|inner| Self {
-            inner: Mutex::new(Some(inner)),
-        })
+    pub(super) fn new_shared(registry: &Registry) -> io::Result<(Self, Arc<mio::Waker>)> {
+        let waker = Arc::new(Self::new_native_waker(registry)?);
+        Ok((
+            Self {
+                inner: Mutex::new(Some(Arc::clone(&waker))),
+            },
+            waker,
+        ))
+    }
+
+    /// Creates the native wake endpoint; operating systems do not expose a deterministic construction failure.
+    #[cfg_attr(coverage_nightly, coverage(off))]
+    fn new_native_waker(registry: &Registry) -> io::Result<mio::Waker> {
+        mio::Waker::new(registry, DRIVER_WAKE_TOKEN)
     }
 
     pub(super) fn wake_poll(&self) {
@@ -37,10 +47,12 @@ impl PollWake {
 }
 
 impl Wake for PollWake {
+    // #[gamma::skip(fn_value.unit, stmt.delete_call, tag = "timeout", reason = "Without this wake, a driver blocked in Mio polling cannot observe shutdown and the mutation test stalls.")]
     fn wake(self: Arc<Self>) {
         self.wake_poll();
     }
 
+    // #[gamma::skip(fn_value.unit, stmt.delete_call, tag = "timeout", reason = "Without this wake, a driver blocked in Mio polling cannot observe shutdown and the mutation test stalls.")]
     fn wake_by_ref(self: &Arc<Self>) {
         self.wake_poll();
     }

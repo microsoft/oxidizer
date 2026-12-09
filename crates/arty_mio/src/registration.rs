@@ -32,6 +32,7 @@ const WRITE_SIGNALS: u8 = WRITABLE | ERROR | READ_CLOSED | WRITE_CLOSED | AIO | 
 struct RegistryOperation<'a>(&'a WorkerState);
 
 impl Drop for RegistryOperation<'_> {
+    // #[gamma::skip(fn_value.unit, stmt.delete_call, tag = "timeout", reason = "Leaking the active registry operation prevents shutdown from observing an idle registry.")]
     fn drop(&mut self) {
         self.0.finish_registry_operation();
     }
@@ -51,12 +52,14 @@ struct RegistrationRollback<'a> {
 
 impl RegistrationRollback<'_> {
     fn commit(&mut self) {
+        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Skipping the permit release leaves shutdown waiting on a completed registration.")]
         self.worker.commit_registration();
         self.armed = false;
     }
 }
 
 impl Drop for RegistrationRollback<'_> {
+    // #[gamma::skip(fn_value.unit, cond.always_false, stmt.delete_call, tag = "timeout", reason = "Skipping rollback or closure leaks an active registration operation and blocks shutdown.")]
     fn drop(&mut self) {
         if self.armed {
             self.worker.rollback_registration(self.token, self.entry);
@@ -78,6 +81,7 @@ impl Drop for CloseRegistration<'_> {
 struct WakeOwner<'a>(&'a WorkerState);
 
 impl Drop for WakeOwner<'_> {
+    // #[gamma::skip(fn_value.unit, stmt.delete_call, tag = "timeout", reason = "Dropping the wake can leave the owner waiting forever for a retained driver failure.")]
     fn drop(&mut self) {
         self.0.wake_owner();
     }
@@ -165,7 +169,7 @@ impl RegistrationEntry {
         self.closed.load(Ordering::Acquire)
     }
 
-    fn poll_read(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
+    pub(crate) fn poll_read(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
         let replace = {
             let mut inner = self.inner.lock();
             if std::mem::take(&mut inner.read_ready) {
@@ -213,7 +217,7 @@ impl RegistrationEntry {
         }
     }
 
-    fn poll_write(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
+    pub(crate) fn poll_write(&self, waker: &Waker) -> Poll<Result<(), RegistrationClosed>> {
         let replace = {
             let mut inner = self.inner.lock();
             if std::mem::take(&mut inner.write_ready) {
@@ -417,14 +421,45 @@ where
 }
 
 fn event_signals(event: &mio::event::Event) -> u8 {
-    (u8::from(event.is_readable()) * READABLE)
-        | (u8::from(event.is_writable()) * WRITABLE)
-        | (u8::from(event.is_error()) * ERROR)
-        | (u8::from(event.is_read_closed()) * READ_CLOSED)
-        | (u8::from(event.is_write_closed()) * WRITE_CLOSED)
-        | (u8::from(event.is_priority()) * PRIORITY)
-        | (u8::from(event.is_aio()) * AIO)
-        | (u8::from(event.is_lio()) * LIO)
+    readiness_signals(
+        event.is_readable(),
+        event.is_writable(),
+        event.is_error(),
+        event.is_read_closed(),
+        event.is_write_closed(),
+        event.is_priority(),
+        event.is_aio(),
+        event.is_lio(),
+    )
+}
+
+/// Converts each Mio readiness predicate to the registration's independent signal bit.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parameters mirror Mio's independent event predicates one for one"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the parameters mirror Mio's independent boolean event predicates one for one"
+)]
+fn readiness_signals(
+    readable: bool,
+    writable: bool,
+    error: bool,
+    read_closed: bool,
+    write_closed: bool,
+    priority: bool,
+    aio: bool,
+    lio: bool,
+) -> u8 {
+    (if readable { READABLE } else { 0 })
+        | (if writable { WRITABLE } else { 0 })
+        | (if error { ERROR } else { 0 })
+        | (if read_closed { READ_CLOSED } else { 0 })
+        | (if write_closed { WRITE_CLOSED } else { 0 })
+        | (if priority { PRIORITY } else { 0 })
+        | (if aio { AIO } else { 0 })
+        | (if lio { LIO } else { 0 })
 }
 
 impl<S> Drop for Registered<S>
@@ -458,6 +493,7 @@ pub(crate) fn register<S>(mut source: S, interest: Interest, worker: Arc<WorkerS
 where
     S: Source + Send + 'static,
 {
+    // #[gamma::skip(try.propagate_to_unwrap, reason = "Token exhaustion is an error path exercised by the registration API test, and unwrapping would violate the public Result contract.")]
     let token = worker.allocate_token().map_err(|error| {
         let error = RegisterError::from(error);
         worker.report_source_failure(SourceOperation::Registration, &error);
@@ -482,6 +518,7 @@ where
         return Err(error);
     }
 
+    // #[gamma::skip(literal.bool_flip, tag = "timeout", reason = "Reporting a successful native registration as unsuccessful can make the registration rollback path block shutdown.")]
     if !worker.finish_registration(token, &entry, true) {
         let failure = if let Err(error) = worker.registry().deregister(&mut source) {
             let failure = WorkerFailure::from(error);
@@ -509,15 +546,17 @@ where
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::sync::mpsc;
-    use std::task::Waker;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex as StdMutex, mpsc};
+    use std::task::{RawWaker, RawWakerVTable, Wake, Waker};
 
     use mio::event::Source;
     use mio::{Interest, Poll, Registry, Token};
     use performables::arc::Arc;
 
     use super::{
-        AIO, ERROR, LIO, PRIORITY, READ_CLOSED, READ_SIGNALS, READABLE, RegistrationEntry, WRITABLE, WRITE_CLOSED, WRITE_SIGNALS, register,
+        AIO, ERROR, LIO, PRIORITY, READ_CLOSED, READ_SIGNALS, READABLE, RegistrationEntry, WRITABLE, WRITE_CLOSED, WRITE_SIGNALS,
+        readiness_signals, register,
     };
     use crate::worker::WorkerState;
 
@@ -535,6 +574,23 @@ mod tests {
         ] {
             assert_eq!(signal & READ_SIGNALS != 0, read);
             assert_eq!(signal & WRITE_SIGNALS != 0, write);
+        }
+        for (signals, expected) in [
+            ((true, false, false, false, false, false, false, false), READABLE),
+            ((false, true, false, false, false, false, false, false), WRITABLE),
+            ((false, false, true, false, false, false, false, false), ERROR),
+            ((false, false, false, true, false, false, false, false), READ_CLOSED),
+            ((false, false, false, false, true, false, false, false), WRITE_CLOSED),
+            ((false, false, false, false, false, true, false, false), PRIORITY),
+            ((false, false, false, false, false, false, true, false), AIO),
+            ((false, false, false, false, false, false, false, true), LIO),
+        ] {
+            assert_eq!(
+                readiness_signals(
+                    signals.0, signals.1, signals.2, signals.3, signals.4, signals.5, signals.6, signals.7
+                ),
+                expected
+            );
         }
     }
 
@@ -557,6 +613,148 @@ mod tests {
 
         assert!(matches!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
         assert!(state.poll_read(Waker::noop()).is_pending());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn token_exhaustion_reports_registration_failure_without_registering() {
+        let poll = Poll::new().unwrap();
+        let worker = Arc::new(WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            observed::Sink::noop(),
+        ));
+        worker.exhaust_token_space();
+
+        let error = register(PanickingDeregisterSource, Interest::READABLE, worker).err().unwrap();
+        assert!(error.to_string().starts_with("the Arty Mio token space is exhausted"));
+    }
+
+    #[test]
+    fn readable_and_writable_waiters_are_independent() {
+        let state = RegistrationEntry::default();
+        let read = std::sync::Arc::new(WakeCount::default());
+        let write = std::sync::Arc::new(WakeCount::default());
+        let read_waker = Waker::from(std::sync::Arc::clone(&read));
+        let write_waker = Waker::from(std::sync::Arc::clone(&write));
+
+        assert!(state.poll_read(&read_waker).is_pending());
+        assert!(state.poll_write(&write_waker).is_pending());
+        state.notify_signals(READABLE);
+
+        assert_eq!((read.count(), write.count()), (1, 0));
+        assert!(matches!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+        assert!(state.poll_write(&write_waker).is_pending());
+
+        state.notify_signals(WRITABLE);
+        assert_eq!((read.count(), write.count()), (1, 1));
+        assert!(matches!(state.poll_write(Waker::noop()), std::task::Poll::Ready(Ok(()))));
+    }
+
+    #[test]
+    fn close_wakes_both_waiters_and_makes_later_signals_inert() {
+        let state = RegistrationEntry::default();
+        let read = std::sync::Arc::new(WakeCount::default());
+        let write = std::sync::Arc::new(WakeCount::default());
+        assert!(state.poll_read(&Waker::from(std::sync::Arc::clone(&read))).is_pending());
+        assert!(state.poll_write(&Waker::from(std::sync::Arc::clone(&write))).is_pending());
+
+        state.close();
+        state.notify_signals(READABLE | WRITABLE);
+
+        assert_eq!((read.count(), write.count()), (1, 1));
+        assert!(matches!(state.poll_read(Waker::noop()), std::task::Poll::Ready(Err(_))));
+        assert!(matches!(state.poll_write(Waker::noop()), std::task::Poll::Ready(Err(_))));
+    }
+
+    #[test]
+    fn polling_with_the_same_waker_keeps_it_unchanged() {
+        let state = RegistrationEntry::default();
+        let read = Waker::from(std::sync::Arc::new(WakeCount::default()));
+        let write = Waker::from(std::sync::Arc::new(WakeCount::default()));
+
+        assert!(state.poll_read(&read).is_pending());
+        assert!(state.poll_read(&read).is_pending());
+        assert!(state.poll_write(&write).is_pending());
+        assert!(state.poll_write(&write).is_pending());
+    }
+
+    #[test]
+    fn poll_rechecks_readiness_after_cloning_replacement_waker() {
+        for direction in [READABLE, WRITABLE] {
+            let state = std::sync::Arc::new(RegistrationEntry::default());
+            let waker = clone_hook_waker({
+                let state = std::sync::Arc::clone(&state);
+                move |_| state.notify_signals(direction)
+            });
+
+            let result = if direction == READABLE {
+                state.poll_read(&waker)
+            } else {
+                state.poll_write(&waker)
+            };
+            assert!(matches!(result, std::task::Poll::Ready(Ok(()))));
+        }
+    }
+
+    #[test]
+    fn poll_rechecks_closure_after_cloning_replacement_waker() {
+        for read in [true, false] {
+            let state = std::sync::Arc::new(RegistrationEntry::default());
+            let waker = clone_hook_waker({
+                let state = std::sync::Arc::clone(&state);
+                move |_| state.close()
+            });
+
+            let result = if read { state.poll_read(&waker) } else { state.poll_write(&waker) };
+            assert!(matches!(result, std::task::Poll::Ready(Err(_))));
+        }
+    }
+
+    #[test]
+    fn poll_rechecks_an_unchanged_waiter_after_cloning() {
+        for read in [true, false] {
+            let state = std::sync::Arc::new(RegistrationEntry::default());
+            let waker = clone_hook_waker({
+                let state = std::sync::Arc::clone(&state);
+                move |hook: &CloneHook| {
+                    let installed = hook.waker();
+                    if read {
+                        assert!(state.poll_read(&installed).is_pending());
+                    } else {
+                        assert!(state.poll_write(&installed).is_pending());
+                    }
+                }
+            });
+
+            let result = if read { state.poll_read(&waker) } else { state.poll_write(&waker) };
+            assert!(result.is_pending());
+        }
+    }
+
+    #[test]
+    fn poll_replaces_a_waiter_installed_while_cloning() {
+        for read in [true, false] {
+            let state = std::sync::Arc::new(RegistrationEntry::default());
+            let displaced = std::sync::Arc::new(WakeCount::default());
+            let displaced_waker = Waker::from(std::sync::Arc::clone(&displaced));
+            let waker = clone_hook_waker({
+                let state = std::sync::Arc::clone(&state);
+                move |_| {
+                    if read {
+                        assert!(state.poll_read(&displaced_waker).is_pending());
+                    } else {
+                        assert!(state.poll_write(&displaced_waker).is_pending());
+                    }
+                }
+            });
+
+            let result = if read { state.poll_read(&waker) } else { state.poll_write(&waker) };
+            assert!(result.is_pending());
+            state.notify_signals(if read { READABLE } else { WRITABLE });
+            assert_eq!(displaced.count(), 0);
+        }
     }
 
     #[test]
@@ -600,6 +798,7 @@ mod tests {
                     entered_tx,
                     release_rx,
                     deregister_tx,
+                    fail_deregister: false,
                 },
                 Interest::READABLE,
                 registration_worker,
@@ -628,6 +827,53 @@ mod tests {
         assert_eq!(deregister_rx.recv().unwrap(), registration_thread_id);
     }
 
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn registration_closed_race_preserves_deregistration_failure() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (deregister_tx, deregister_rx) = mpsc::channel();
+        let poll = Poll::new().unwrap();
+        let worker = Arc::new(WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            observed::Sink::noop(),
+        ));
+        let registration_worker = Arc::clone(&worker);
+        let registration_thread = std::thread::spawn(move || {
+            register(
+                BlockingSource {
+                    entered_tx,
+                    release_rx,
+                    deregister_tx,
+                    fail_deregister: true,
+                },
+                Interest::READABLE,
+                registration_worker,
+            )
+        });
+        let registration_thread_id = registration_thread.thread().id();
+        entered_rx.recv().unwrap();
+        let shutdown_worker = Arc::clone(&worker);
+        let shutdown_thread = std::thread::spawn(move || shutdown_worker.close_registrations());
+        while !worker.registrations_are_closed() {
+            std::thread::yield_now();
+        }
+        release_tx.send(()).unwrap();
+
+        assert!(registration_thread.join().unwrap().is_err());
+        shutdown_thread.join().unwrap();
+        assert_eq!(deregister_rx.recv().unwrap(), registration_thread_id);
+        assert!(
+            worker
+                .take_failure()
+                .unwrap()
+                .to_string()
+                .starts_with("scripted deregistration failure")
+        );
+    }
+
     /// Scripted source that holds registration open until the shutdown race is established.
     struct BlockingSource {
         /// Signals when the native registration call starts.
@@ -636,10 +882,93 @@ mod tests {
         release_rx: mpsc::Receiver<()>,
         /// Reports the thread that performs deregistration.
         deregister_tx: mpsc::Sender<std::thread::ThreadId>,
+        /// Selects whether native deregistration reports a failure.
+        fail_deregister: bool,
     }
 
     /// A source that panics during cleanup to exercise registration closure.
     struct PanickingDeregisterSource;
+
+    #[derive(Default)]
+    struct WakeCount(AtomicUsize);
+
+    impl WakeCount {
+        fn count(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Wake for WakeCount {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn wake_by_ref(self: &std::sync::Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    struct CloneHook {
+        action: StdMutex<Option<CloneHookAction>>,
+    }
+
+    type CloneHookAction = Box<dyn FnOnce(&CloneHook) + Send>;
+
+    impl CloneHook {
+        fn action(&self) {
+            let action = self.action.lock().unwrap().take();
+            if let Some(action) = action {
+                action(self);
+            }
+        }
+
+        fn waker(&self) -> Waker {
+            let data = std::ptr::from_ref(self);
+            // SAFETY: The raw waker gets one additional Arc reference to this object.
+            // SAFETY: The new raw waker owns the incremented strong reference.
+            unsafe { std::sync::Arc::increment_strong_count(data) };
+            // SAFETY: `data` is backed by Arc-managed memory and follows the vtable contract.
+            unsafe { Waker::from_raw(RawWaker::new(data.cast(), &CLONE_HOOK_VTABLE)) }
+        }
+    }
+
+    fn clone_hook_waker(action: impl FnOnce(&CloneHook) + Send + 'static) -> Waker {
+        let hook = std::sync::Arc::new(CloneHook {
+            action: StdMutex::new(Some(Box::new(action))),
+        });
+        // SAFETY: The raw waker retains one strong Arc, every clone retains
+        // another, and each callback observes or releases its own retained Arc.
+        unsafe { Waker::from_raw(RawWaker::new(std::sync::Arc::into_raw(hook).cast(), &CLONE_HOOK_VTABLE)) }
+    }
+
+    unsafe fn clone_hook_clone(data: *const ()) -> RawWaker {
+        // SAFETY: `data` was produced from Arc::into_raw by clone_hook_waker.
+        let hook = unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) };
+        let clone = std::sync::Arc::clone(&hook);
+        std::mem::forget(hook);
+        clone.action();
+        RawWaker::new(std::sync::Arc::into_raw(clone).cast(), &CLONE_HOOK_VTABLE)
+    }
+
+    unsafe fn clone_hook_wake(data: *const ()) {
+        // SAFETY: `data` owns the strong Arc retained for this wake callback.
+        drop(unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) });
+    }
+
+    unsafe fn clone_hook_wake_by_ref(data: *const ()) {
+        // SAFETY: The retained Arc stays owned by this raw waker for the callback.
+        let hook = unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) };
+        hook.action();
+        std::mem::forget(hook);
+    }
+
+    unsafe fn clone_hook_drop(data: *const ()) {
+        // SAFETY: `data` owns the strong Arc retained for this raw waker.
+        drop(unsafe { std::sync::Arc::from_raw(data.cast::<CloneHook>()) });
+    }
+
+    static CLONE_HOOK_VTABLE: RawWakerVTable =
+        RawWakerVTable::new(clone_hook_clone, clone_hook_wake, clone_hook_wake_by_ref, clone_hook_drop);
 
     impl Source for PanickingDeregisterSource {
         fn register(&mut self, _registry: &Registry, _token: Token, _interests: Interest) -> std::io::Result<()> {
@@ -668,7 +997,11 @@ mod tests {
 
         fn deregister(&mut self, _registry: &Registry) -> std::io::Result<()> {
             self.deregister_tx.send(std::thread::current().id()).unwrap();
-            Ok(())
+            if self.fail_deregister {
+                Err(std::io::Error::other("scripted deregistration failure"))
+            } else {
+                Ok(())
+            }
         }
     }
 }

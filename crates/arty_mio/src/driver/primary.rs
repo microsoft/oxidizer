@@ -50,17 +50,9 @@ impl PrimaryDriver {
             return Ok(());
         }
 
-        let timeout = if processed_pending != 0 {
-            Some(Duration::ZERO)
-        } else if max_wait == Duration::MAX {
-            None
-        } else {
-            Some(max_wait)
-        };
-        match self.poll.poll(&mut self.events, timeout) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(()),
-            Err(error) => return Err(error.into()),
+        let timeout = poll_timeout(processed_pending, max_wait);
+        if poll_result(self.poll.poll(&mut self.events, timeout))? {
+            return Ok(());
         }
 
         self.pending
@@ -80,5 +72,26 @@ impl PrimaryDriver {
             worker.dispatch_batch(&self.batch, &mut self.resolved);
         }
         count
+    }
+}
+
+/// Selects a zero wait after pending dispatch so native readiness cannot stall that work.
+pub(super) fn poll_timeout(processed_pending: usize, max_wait: Duration) -> Option<Duration> {
+    if processed_pending != 0 {
+        // #[gamma::skip(option.some_to_none, tag = "timeout", reason = "Using an unlimited poll after a partial batch can block a worker that must finish pending events.")]
+        Some(Duration::ZERO)
+    } else if max_wait == Duration::MAX {
+        None
+    } else {
+        Some(max_wait)
+    }
+}
+
+/// Maps a native poll interruption to a retry without treating other errors as recoverable.
+pub(super) fn poll_result(result: io::Result<()>) -> Result<bool, WorkerFailure> {
+    match result {
+        Ok(()) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(true),
+        Err(error) => Err(error.into()),
     }
 }
