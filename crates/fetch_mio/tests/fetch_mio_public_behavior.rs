@@ -82,6 +82,24 @@ async fn connector_rejects_unsupported_scheme(context: Context) {
 
 #[arty::test]
 #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+async fn connector_accepts_http_loopback(context: Context) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        drop(stream);
+    });
+
+    let stream = connector(&context, SocketOptions::default())
+        .execute(format!("http://127.0.0.1:{port}/").parse().unwrap())
+        .await
+        .unwrap();
+    drop(stream);
+    server.join().unwrap();
+}
+
+#[arty::test]
+#[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
 async fn spawner_preserves_bound_and_anywhere_semantics(context: Context) {
     let worker = context.thread().id();
     let runtime = Spawner::new_arty(context.scheduler().clone());

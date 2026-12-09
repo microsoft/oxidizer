@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 #![deny(missing_docs)]
-#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 //! Arty Mio connector for [`fetch_hyper`].
