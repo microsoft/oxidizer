@@ -30,7 +30,7 @@ pub(super) struct SecondaryDriver {
     /// State shared with the helper thread.
     pub(super) shared: Arc<SecondaryShared>,
     /// Completion channel used to join the helper thread during shutdown.
-    finished: Receiver<()>,
+    pub(super) finished: Receiver<()>,
     /// Helper thread that owns the blocking Mio poll loop.
     thread: Option<JoinHandle<()>>,
     /// Native waker retained until the helper exits, independently of the public waker slot.
