@@ -789,7 +789,7 @@
 //!   `HttpClient::builder_tokio_with_options`, and related APIs. The bundled transport requires a
 //!   TLS feature even when the client permits HTTP.
 //!
-//! - `arty` enables integration with the Arty runtime and Mio I/O. It provides
+//! - `arty` enables the Arty runtime integration. It provides
 //!   `HttpClient::builder_arty` and `HttpClient::new_arty`.
 //!   Enable `rustls` or `native-tls` with it.
 //!
@@ -872,7 +872,7 @@ pub mod fake;
 pub mod custom;
 
 #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
-/// Arty runtime and Mio transport integration.
+/// Arty runtime integration.
 pub mod arty;
 
 #[cfg(any(test, all(feature = "tokio", any(feature = "rustls", feature = "native-tls"))))]

@@ -3,8 +3,9 @@
 ## Conditional Compilation
 
 A real-network `HttpClient` requires a TLS backend.
-The `arty` and `tokio` features do not enable TLS. Enable one runtime feature and
-one TLS feature. There are two TLS backends, `rustls` and `native-tls`.
+Each bundled runtime integration requires its runtime feature and at least one
+TLS backend. The `arty` and `tokio` features can be enabled together. There are
+two TLS backends, `rustls` and `native-tls`.
 
 ```rust
 // Compile the Tokio integration when a TLS backend is enabled.

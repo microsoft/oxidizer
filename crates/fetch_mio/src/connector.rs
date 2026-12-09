@@ -69,13 +69,21 @@ impl MioConnectorOptions {
 
 /// A cloneable service that opens Arty Mio TCP streams for Hyper.
 ///
-/// Create this value in an Arty task on its assigned worker. Its
-/// [`MioContext`] registers each new stream with the driver for that worker.
-/// Clones keep that worker assignment. Fetch creates one connector for each
-/// worker.
+/// Construct and use the connector on its intended Arty worker. A context
+/// clone retained by the connector can fall back to its original driver, but
+/// new registration prefers the calling worker's driver. Existing streams keep
+/// their original registration.
+///
+/// The connector accepts `http` and `https` endpoint addresses. It returns a
+/// raw TCP stream for either scheme. It does not create an already-secured
+/// HTTPS connection. Apply TLS in the layer above this connector.
+///
+/// The connector can request receive and send buffer sizes and `TCP_NODELAY`.
+/// Socket options default to the operating system behavior when the caller
+/// does not set them.
 #[derive(Clone, Debug)]
 pub struct MioConnector {
-    /// Worker-bound Arty Mio context used to register each new stream.
+    /// Mio context used to register each new stream.
     context: MioContext,
     /// Arty task scheduler used for blocking name resolution.
     scheduler: Scheduler,

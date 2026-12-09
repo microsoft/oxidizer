@@ -17,10 +17,13 @@ use crate::worker::{ContextState, WorkerState};
 
 /// A thread-aware application I/O context for Mio on an Arty worker.
 ///
-/// New registrations use the current worker when it has a driver. Otherwise,
-/// they use the last driver selected for this clone. Relocation selects an
-/// available destination driver for new registrations. Existing registrations
-/// stay with their original driver.
+/// New registrations prefer a driver for the calling worker. If none exists,
+/// they use the driver retained by this context as a fallback.
+/// Selecting the calling worker's driver for one call does not replace the
+/// retained fallback.
+///
+/// Relocation tries to update the retained fallback to a driver on the
+/// destination worker. Relocation does not move existing registrations.
 #[derive(Clone)]
 pub struct MioContext {
     /// Shared worker lookup and telemetry state for all clones of this context.
@@ -40,13 +43,12 @@ impl fmt::Debug for MioContext {
 impl MioContext {
     /// Registers an owned Mio source on the calling thread.
     ///
-    /// The selected worker holds a [`Registry`](mio::Registry) clone created
-    /// with [`Registry::try_clone`](mio::Registry::try_clone). This method uses
-    /// that clone to call [`Source::register`] on the calling thread.
+    /// The call uses the selected worker to observe source readiness. Custom
+    /// [`Source`] registration callbacks run on the calling thread.
     ///
     /// The returned [`Registered`] value owns the source and provides direct
-    /// reference access. Driver shutdown closes readiness, but the registration
-    /// keeps the source until its owner drops it.
+    /// reference access. Driver shutdown closes fresh source access and
+    /// readiness, but the registration keeps the source until its owner drops it.
     ///
     /// # Errors
     ///
@@ -80,7 +82,7 @@ impl MioContext {
 
 impl ThreadAware for MioContext {
     fn relocate(&mut self, _source: Option<&Thread>, destination: &Thread) {
-        // Keep the current worker assignment when the destination has no driver.
+        // Keep the retained fallback if a nonblocking lookup cannot find a destination driver.
         if let Some(worker) = self.state.try_worker(destination.id()) {
             self.worker = Some(worker);
         }

@@ -15,36 +15,31 @@
 
 Arty Mio connector for [`fetch_hyper`][__link0].
 
-[`MioConnector`][__link1] resolves HTTP endpoints and opens nonblocking Mio TCP
-streams through [`arty_mio`][__link2]. [`MioStream`][__link3] implements
-[`fetch_hyper::HyperIo`][__link4].
+[`MioConnector`][__link1] resolves HTTP and HTTPS endpoint addresses and opens
+nonblocking TCP streams through [`arty_mio`][__link2]. The result is a raw TCP stream.
+This crate does not create an already-secured HTTPS connection.
+[`MioStream`][__link3] implements [`fetch_hyper::HyperIo`][__link4].
 
-Create one connector for each Arty worker that uses Fetch. The
-[`arty_mio::MioContext`][__link5] value assigned to that worker registers each new
-stream. The connector is cloneable for Hyper, but it does not implement
-`ThreadAware`.
+Construct and use one connector on each Arty worker that needs a connector.
+Existing streams keep their original registration. The connector is
+cloneable for Hyper, but it does not implement `ThreadAware`.
 
-Get the scheduler with `context.scheduler()`. Pass one clone to
-[`MioConnector::new`][__link6] and another clone to
-[`anyspawn::Spawner::new_arty`][__link7]. Get `MioContext` through `context.io()` and
-pass it to `MioConnector::new`.
+The connector can request receive and send buffer sizes and `TCP_NODELAY`.
+Unset options leave the choice to the operating system.
 
 ```rust
-use anyspawn::Spawner;
 use arty::task::Context;
 use arty_mio::{MioContext, MioOptions};
 use fetch_mio::{MioConnector, MioConnectorOptions};
 
-fn worker_transport_parts(context: &Context) -> (MioConnector, Spawner) {
+fn worker_connector(context: &Context) -> MioConnector {
     let io = context.io().context::<MioContext>(&MioOptions::default());
-    let connector = MioConnector::new(
+    MioConnector::new(
         io,
         context.scheduler().clone(),
         context.clock().clone(),
         MioConnectorOptions::default(),
-    );
-    let spawner = Spawner::new_arty(context.scheduler().clone());
-    (connector, spawner)
+    )
 }
 ```
 
@@ -54,12 +49,9 @@ fn worker_transport_parts(context: &Context) -> (MioConnector, Spawner) {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/fetch_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbFfdzkTWUf3UbR24-QJ171pIbQZKPBpD2kdsbwTfJGYbCMsRhZISCaGFueXNwYXduZjAuMTIuMIJoYXJ0eV9taW9lMC4xLjCCa2ZldGNoX2h5cGVyZjAuMTMuMIJpZmV0Y2hfbWlvZTAuMS4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbFpt-V-tfsP4bxbgbTAQiusobTwjADI-QEHkbqxQlUsWr1J1hZIOCaGFydHlfbWlvZTAuMS4wgmtmZXRjaF9oeXBlcmYwLjEzLjCCaWZldGNoX21pb2UwLjEuMA
  [__link0]: https://crates.io/crates/fetch_hyper/0.13.0
  [__link1]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnector
  [__link2]: https://crates.io/crates/arty_mio/0.1.0
  [__link3]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioStream
  [__link4]: https://docs.rs/fetch_hyper/0.13.0/fetch_hyper/?search=HyperIo
- [__link5]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
- [__link6]: https://docs.rs/fetch_mio/0.1.0/fetch_mio/?search=MioConnector::new
- [__link7]: https://docs.rs/anyspawn/0.12.0/anyspawn/?search=Spawner::new_arty

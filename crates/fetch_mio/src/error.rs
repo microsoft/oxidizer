@@ -87,7 +87,7 @@ impl Error for AttemptFailure {
 #[derive(Debug)]
 /// Aggregates all failed address attempts for the public connector error.
 struct ConnectFailures {
-    /// Failed attempts retained in resolver order.
+    /// Failures retained in the connector's reordered attempt order.
     failures: Vec<AttemptFailure>,
 }
 

@@ -9,21 +9,15 @@
 
 //! Mio I/O integration for the Arty runtime.
 //!
-//! Each [`MioDriver`] owns a Mio [`Poll`](mio::Poll) and its driver-side
-//! lifecycle. A primary driver polls on the Arty worker. A secondary driver
-//! uses a helper thread to wait for Mio events and wake the Arty worker.
-//!
-//! [`MioContext`] selects the Arty worker for a new source. It registers the
-//! source on the calling thread through a cloned Mio registry. The driver
-//! creates that clone with `mio::Registry::try_clone`.
+//! [`MioContext`] selects the Arty worker that observes a new source.
 //! [`MioContext::register`] returns one [`Registered`] value that owns the
-//! source.
+//! source. Custom [`Source`](mio::event::Source) callbacks run on the calling
+//! thread.
 //!
-//! [`Registered`] provides ordinary shared and exclusive references to the
-//! source. It does not put the source behind a mutex. Read and write readiness
-//! use separate poll methods that return `()`. Readiness is a hint after an I/O
-//! operation returns `io::ErrorKind::WouldBlock`. Driver shutdown closes
-//! readiness, but the `Registered` owner retains and drops the source.
+//! [`Registered`] provides shared and exclusive source access. Read and write
+//! readiness use separate poll methods. Readiness is a hint after an I/O
+//! operation returns `io::ErrorKind::WouldBlock`. Shutdown closes fresh source
+//! access, but the `Registered` owner retains the source.
 //!
 //! # Example
 //!
@@ -36,18 +30,22 @@
 //!
 //! async fn receive(context: &Context) -> io::Result<()> {
 //!     let io = context.io().context::<MioContext>(&MioOptions::default());
-//!     let address = "127.0.0.1:0".parse().expect("the example address is valid");
+//!     let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
 //!     let socket = mio::net::UdpSocket::bind(address)?;
+//!     let local_addr = socket.local_addr()?;
+//!     let sender = std::net::UdpSocket::bind(address)?;
+//!     sender.send_to(b"x", local_addr)?;
 //!     let mut registration = io.register(socket, Interest::READABLE)?;
-//!     let mut buffer = [0; 1_024];
+//!     let mut buffer = [0; 1];
 //!
 //!     loop {
 //!         match registration
 //!             .source_mut()
 //!             .map_err(io::Error::other)?
-//!             .recv(&mut buffer)
+//!             .recv_from(&mut buffer)
 //!         {
-//!             Ok(length) => {
+//!             Ok((length, _)) => {
+//!                 assert_eq!(&buffer[..length], b"x");
 //!                 println!("received {length} bytes");
 //!                 return Ok(());
 //!             }

@@ -3,13 +3,11 @@
 
 //! Arty runtime integration for [`HttpClient`].
 //!
-//! Create [`ArtyDeps`](crate::arty::ArtyDeps) from one
-//! [`Context`](::arty::task::Context) value, a memory pool, and an
-//! `observed` sink. This keeps the task scheduler, clock, and access to I/O
-//! contexts assigned to that Arty worker.
+//! Pass an Arty task [`Context`](::arty::task::Context), or explicit
+//! [`ArtyDeps`](crate::arty::ArtyDeps), to create a client.
 //!
-//! Enable the `arty` feature and one TLS feature. Use `rustls` for the default
-//! TLS backend or `native-tls` for the platform TLS backend.
+//! Enable the `arty` feature and at least one TLS backend. Use `rustls` for the
+//! default TLS backend or `native-tls` for the platform TLS backend.
 
 use anyspawn::Spawner;
 use arty::io::Io;
@@ -26,34 +24,50 @@ use crate::custom::{CustomContext, CustomDeps, Isolation};
 use crate::handlers::TransportHandler;
 use crate::{HttpClient, HttpClientBuilder};
 
-/// Dependencies for an Arty HTTP client.
+/// Dependencies for HTTP operations on Arty.
 ///
-/// Use [`from_context`](Self::from_context) to extract services from one Arty
-/// task context. You can also construct this type from explicit services when
-/// a dependency container already provides them.
+/// It contains the clock, scheduler, I/O service, memory provider and `observed`
+/// sink.
 #[derive(Debug, Clone, ThreadAware)]
 pub struct ArtyDeps {
-    /// Clock for request deadlines and connection timeouts.
+    /// Clock for timing operations and timeouts.
     pub clock: Clock,
-    /// Arty task scheduler for transport tasks and blocking DNS work.
+    /// Scheduler for asynchronous HTTP operations.
     pub scheduler: Scheduler,
-    /// Access to the Arty runtime's I/O contexts for the assigned worker.
+    /// I/O service for network operations.
     pub io: Io,
-    /// Memory pool for HTTP bodies and internal allocations.
-    pub global_pool: GlobalPool,
-    /// Sink for `observed` telemetry.
+    /// Memory provider for HTTP body allocations.
+    pub memory: OpaqueMemory,
+    /// Sink that receives `observed` telemetry.
     pub sink: Sink,
 }
 
 impl ArtyDeps {
-    /// Combines services from one Arty task context with a memory pool and sink.
+    /// Creates dependencies from an Arty task context, memory provider and sink.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[cfg(all(feature = "arty", any(feature = "rustls", feature = "native-tls")))]
+    /// # {
+    /// use bytesbuf::mem::{GlobalPool, OpaqueMemory};
+    /// use fetch::arty::ArtyDeps;
+    /// use observed::Sink;
+    ///
+    /// #[arty::main]
+    /// async fn main(context: arty::task::Context) {
+    ///     let memory = OpaqueMemory::new(GlobalPool::new());
+    ///     let _deps = ArtyDeps::from_context(&context, memory, Sink::noop());
+    /// }
+    /// # }
+    /// ```
     #[must_use]
-    pub fn from_context(context: &Context, global_pool: GlobalPool, sink: Sink) -> Self {
+    pub fn from_context(context: &Context, memory: impl Into<OpaqueMemory>, sink: Sink) -> Self {
         Self {
             clock: context.clock().clone(),
             scheduler: context.scheduler().clone(),
             io: context.io().clone(),
-            global_pool,
+            memory: memory.into(),
             sink,
         }
     }
@@ -68,17 +82,14 @@ impl From<&Context> for ArtyDeps {
 impl HttpClient {
     /// Creates an HTTP client builder for the Arty runtime.
     ///
-    /// The client creates one Hyper transport for each Arty worker. The
-    /// connector uses Mio for socket I/O. Its context registers each socket
-    /// directly on the calling worker.
-    ///
-    /// Enable the `arty` feature and one TLS feature to use this method.
+    /// Pass an Arty task context or explicit [`ArtyDeps`]. Enable the `arty`
+    /// feature and at least one TLS backend (`rustls` or `native-tls`).
     pub fn builder_arty(deps: impl Into<ArtyDeps>) -> HttpClientBuilder {
         let ArtyDeps {
             clock,
             scheduler,
             io,
-            global_pool,
+            memory,
             sink,
         } = deps.into();
 
@@ -89,7 +100,7 @@ impl HttpClient {
             Isolation::Isolated,
             CustomDeps {
                 clock,
-                memory: OpaqueMemory::new(global_pool),
+                memory,
                 sink,
                 extras: ArtyExtras { scheduler, io },
             },
@@ -109,9 +120,9 @@ impl HttpClient {
 #[derive(Clone, Debug, ThreadAware)]
 /// Carries services from an Arty task context into the Fetch transport factory.
 struct ArtyExtras {
-    /// Arty task scheduler used for transport tasks and blocking DNS work.
+    /// Scheduler for asynchronous transport tasks.
     scheduler: Scheduler,
-    /// Access to the Arty runtime's I/O contexts for the assigned worker.
+    /// I/O service for transport connections.
     io: Io,
 }
 

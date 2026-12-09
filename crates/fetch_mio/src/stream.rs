@@ -25,11 +25,12 @@ pub(crate) trait StreamIo: Send + Unpin + 'static {
     fn poll_write_ready(&self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
 }
 
-/// A registered Mio TCP stream that implements the Hyper I/O contract.
+/// A registered TCP stream that implements asynchronous Hyper I/O.
 ///
-/// The stream accesses its source directly. After an operation returns
-/// [`WouldBlock`](io::ErrorKind::WouldBlock), it polls only the matching
-/// readiness direction and retries the operation. Readiness is only a hint.
+/// The stream supports asynchronous reads and writes, vectored writes, and
+/// shutdown of the write side. An operation returns
+/// [`BrokenPipe`](io::ErrorKind::BrokenPipe) when it needs a registration that
+/// the driver has closed.
 pub struct MioStream {
     /// Shared read, write, flush, and shutdown loop for the registered socket.
     core: StreamCore<RegisteredIo>,

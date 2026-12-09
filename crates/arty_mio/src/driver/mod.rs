@@ -26,12 +26,11 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(1);
 
 /// A Mio poll driver for one Arty worker.
 ///
-/// This driver owns the [`Poll`] lifecycle and all driver-side registration
-/// state. A primary driver polls on the Arty worker. A secondary driver owns a
-/// helper thread that waits for Mio events.
+/// Arty advances this driver as part of the worker lifecycle. The driver
+/// observes readiness and reports fatal driver failures to Arty.
 ///
-/// Shutdown closes readiness for each live registration. It does not take or
-/// drop the registered sources.
+/// Shutdown closes readiness and fresh source access for live registrations.
+/// Their owners retain the registered sources.
 pub struct MioDriver {
     /// Active driver state until Arty calls the consuming shutdown operation.
     inner: Option<DriverInner>,

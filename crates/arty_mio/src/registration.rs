@@ -147,16 +147,14 @@ struct RegistrationInner {
     closed: bool,
 }
 
-/// One direct-ownership registration for a Mio source.
+/// Owns one Mio source and observes its readiness on one driver.
 ///
-/// The owner accesses the source through ordinary Rust references. The source
-/// is not behind a mutex. Driver shutdown closes readiness and the native
-/// poller, but this value retains the source until it drops.
+/// Use at most one pending waiter for each readiness direction. Read and write
+/// waiters can remain pending independently.
 ///
-/// Registration and deregistration use a clone from
-/// [`Registry::try_clone`](mio::Registry::try_clone). They run on the thread
-/// that calls [`MioContext::register`](crate::MioContext::register) or drops
-/// this value.
+/// The owner accesses the source through ordinary Rust references. Driver
+/// shutdown closes future source access and readiness waiting, but this value
+/// retains ownership of the source until it drops.
 pub struct Registered<S>
 where
     S: Source + Send + 'static,
@@ -201,6 +199,9 @@ where
 
     /// Returns a shared reference to the source while the driver is open.
     ///
+    /// A source reference that was returned before shutdown can remain in use
+    /// after shutdown starts.
+    ///
     /// # Errors
     ///
     /// Returns [`RegistrationClosed`] if the driver is closed.
@@ -235,13 +236,17 @@ where
     ///
     /// Call this method only after a read operation returns
     /// [`WouldBlock`](io::ErrorKind::WouldBlock). A readiness signal is a hint
-    /// and can be spurious. A ready result contains `()` and consumes only the
-    /// accumulated read readiness.
+    /// and can be spurious. This method consumes at most one recorded read
+    /// signal for this registration.
+    ///
+    /// A successful poll does not guarantee that a later `source` or
+    /// `source_mut` call will succeed. Repeated polls can replace the pending
+    /// read waiter, but a read waiter does not replace a write waiter.
     ///
     /// # Errors
     ///
-    /// Returns [`RegistrationClosed`] if the driver closes before it reports
-    /// more read readiness.
+    /// Returns [`RegistrationClosed`] when the driver is closed and no
+    /// previously recorded read signal remains.
     #[expect(
         clippy::needless_pass_by_ref_mut,
         reason = "the poll API follows Future::poll and accepts the caller's task context"
@@ -254,13 +259,17 @@ where
     ///
     /// Call this method only after a write operation returns
     /// [`WouldBlock`](io::ErrorKind::WouldBlock). A readiness signal is a hint
-    /// and can be spurious. A ready result contains `()` and consumes only the
-    /// accumulated write readiness.
+    /// and can be spurious. This method consumes at most one recorded write
+    /// signal for this registration.
+    ///
+    /// A successful poll does not guarantee that a later `source` or
+    /// `source_mut` call will succeed. Repeated polls can replace the pending
+    /// write waiter, but a write waiter does not replace a read waiter.
     ///
     /// # Errors
     ///
-    /// Returns [`RegistrationClosed`] if the driver closes before it reports
-    /// more write readiness.
+    /// Returns [`RegistrationClosed`] when the driver is closed and no
+    /// previously recorded write signal remains.
     #[expect(
         clippy::needless_pass_by_ref_mut,
         reason = "the poll API follows Future::poll and accepts the caller's task context"

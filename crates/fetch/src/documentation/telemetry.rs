@@ -5,8 +5,8 @@
 //!
 //! `fetch` emits [request telemetry](#request-telemetry) and
 //! [connection telemetry](#connection-telemetry) for its bundled Hyper
-//! transports as `observed` events through the sink of its dependencies. A
-//! custom transport gets the same sink in
+//! transports for Arty and Tokio as `observed` events through the sink of its
+//! dependencies. A custom transport gets the same sink in
 //! [`CustomContext::sink`](crate::custom::CustomContext::sink).
 //!
 //! # Client attributes
@@ -44,8 +44,8 @@
 //!
 //! # Connection telemetry
 //!
-//! Each bundled Hyper transport emits these events for each connection. They are available for
-//! the Tokio and Arty runtime integrations.
+//! The bundled Arty and Tokio Hyper transports emit these events for each
+//! connection.
 //!
 //! | Event | Severity | Message | Emitted when | Metric |
 //! |-------|----------|---------|--------------|--------|

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Gets a web page through the Arty runtime and its Mio transport.
+//! Sends a GET request on Arty.
 
 use arty::task::Context;
 use fetch::HttpClient;

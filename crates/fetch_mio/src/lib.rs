@@ -7,36 +7,31 @@
 
 //! Arty Mio connector for [`fetch_hyper`].
 //!
-//! [`MioConnector`] resolves HTTP endpoints and opens nonblocking Mio TCP
-//! streams through [`arty_mio`]. [`MioStream`] implements
-//! [`fetch_hyper::HyperIo`].
+//! [`MioConnector`] resolves HTTP and HTTPS endpoint addresses and opens
+//! nonblocking TCP streams through [`arty_mio`]. The result is a raw TCP stream.
+//! This crate does not create an already-secured HTTPS connection.
+//! [`MioStream`] implements [`fetch_hyper::HyperIo`].
 //!
-//! Create one connector for each Arty worker that uses Fetch. The
-//! [`arty_mio::MioContext`] value assigned to that worker registers each new
-//! stream. The connector is cloneable for Hyper, but it does not implement
-//! `ThreadAware`.
+//! Construct and use one connector on each Arty worker that needs a connector.
+//! Existing streams keep their original registration. The connector is
+//! cloneable for Hyper, but it does not implement `ThreadAware`.
 //!
-//! Get the scheduler with `context.scheduler()`. Pass one clone to
-//! [`MioConnector::new`] and another clone to
-//! [`anyspawn::Spawner::new_arty`]. Get `MioContext` through `context.io()` and
-//! pass it to `MioConnector::new`.
+//! The connector can request receive and send buffer sizes and `TCP_NODELAY`.
+//! Unset options leave the choice to the operating system.
 //!
 //! ```
-//! use anyspawn::Spawner;
 //! use arty::task::Context;
 //! use arty_mio::{MioContext, MioOptions};
 //! use fetch_mio::{MioConnector, MioConnectorOptions};
 //!
-//! fn worker_transport_parts(context: &Context) -> (MioConnector, Spawner) {
+//! fn worker_connector(context: &Context) -> MioConnector {
 //!     let io = context.io().context::<MioContext>(&MioOptions::default());
-//!     let connector = MioConnector::new(
+//!     MioConnector::new(
 //!         io,
 //!         context.scheduler().clone(),
 //!         context.clock().clone(),
 //!         MioConnectorOptions::default(),
-//!     );
-//!     let spawner = Spawner::new_arty(context.scheduler().clone());
-//!     (connector, spawner)
+//!     )
 //! }
 //! ```
 

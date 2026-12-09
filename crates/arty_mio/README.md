@@ -15,21 +15,15 @@
 
 Mio I/O integration for the Arty runtime.
 
-Each [`MioDriver`][__link0] owns a Mio [`Poll`][__link1] and its driver-side
-lifecycle. A primary driver polls on the Arty worker. A secondary driver
-uses a helper thread to wait for Mio events and wake the Arty worker.
+[`MioContext`][__link0] selects the Arty worker that observes a new source.
+[`MioContext::register`][__link1] returns one [`Registered`][__link2] value that owns the
+source. Custom [`Source`][__link3] callbacks run on the calling
+thread.
 
-[`MioContext`][__link2] selects the Arty worker for a new source. It registers the
-source on the calling thread through a cloned Mio registry. The driver
-creates that clone with `mio::Registry::try_clone`.
-[`MioContext::register`][__link3] returns one [`Registered`][__link4] value that owns the
-source.
-
-[`Registered`][__link5] provides ordinary shared and exclusive references to the
-source. It does not put the source behind a mutex. Read and write readiness
-use separate poll methods that return `()`. Readiness is a hint after an I/O
-operation returns `io::ErrorKind::WouldBlock`. Driver shutdown closes
-readiness, but the `Registered` owner retains and drops the source.
+[`Registered`][__link4] provides shared and exclusive source access. Read and write
+readiness use separate poll methods. Readiness is a hint after an I/O
+operation returns `io::ErrorKind::WouldBlock`. Shutdown closes fresh source
+access, but the `Registered` owner retains the source.
 
 ## Example
 
@@ -42,18 +36,22 @@ use mio::Interest;
 
 async fn receive(context: &Context) -> io::Result<()> {
     let io = context.io().context::<MioContext>(&MioOptions::default());
-    let address = "127.0.0.1:0".parse().expect("the example address is valid");
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
     let socket = mio::net::UdpSocket::bind(address)?;
+    let local_addr = socket.local_addr()?;
+    let sender = std::net::UdpSocket::bind(address)?;
+    sender.send_to(b"x", local_addr)?;
     let mut registration = io.register(socket, Interest::READABLE)?;
-    let mut buffer = [0; 1_024];
+    let mut buffer = [0; 1];
 
     loop {
         match registration
             .source_mut()
             .map_err(io::Error::other)?
-            .recv(&mut buffer)
+            .recv_from(&mut buffer)
         {
-            Ok(length) => {
+            Ok((length, _)) => {
+                assert_eq!(&buffer[..length], b"x");
                 println!("received {length} bytes");
                 return Ok(());
             }
@@ -74,10 +72,9 @@ async fn receive(context: &Context) -> io::Result<()> {
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/arty_mio">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbW8sp0Am3570bkLSHHsbsyaAbruifrZTSIXQbsJ5QrUYjtDhhZIKCaGFydHlfbWlvZTAuMS4wgmNtaW9lMS4yLjQ
- [__link0]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioDriver
- [__link1]: https://docs.rs/mio/1.2.4/mio/?search=Poll
- [__link2]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
- [__link3]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext::register
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbf79gIoS52EUb8-7ZVbLu_AEbytr4Gh_87F0bh4-fcBy_scVhZIKCaGFydHlfbWlvZTAuMS4wgmNtaW9lMS4yLjQ
+ [__link0]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext
+ [__link1]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=MioContext::register
+ [__link2]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
+ [__link3]: https://docs.rs/mio/1.2.4/mio/?search=event::Source
  [__link4]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
- [__link5]: https://docs.rs/arty_mio/0.1.0/arty_mio/?search=Registered
