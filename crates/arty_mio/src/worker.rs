@@ -188,10 +188,10 @@ impl WorkerState {
                 .is_some_and(|current| Arc::ptr_eq(current, entry))
                 .then(|| registrations.values.remove(&token))
                 .flatten();
-            registrations.active_operations -= 1;
             // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registration permit can leave shutdown waiting forever.")]
+            registrations.active_operations -= 1;
+            // #[gamma::skip(cond.always_false, cond.negate, relational.eq_to_ne, literal.int_increment, stmt.delete_call, tag = "timeout", reason = "Missing the idle transition can leave a waiting shutdown thread blocked forever.")]
             if registrations.active_operations == 0 {
-                // #[gamma::skip(cond.always_false, cond.negate, relational.eq_to_ne, literal.int_increment, stmt.delete_call, tag = "timeout", reason = "Missing the idle transition can leave a waiting shutdown thread blocked forever.")]
                 self.registrations_idle.notify_all();
             }
             removed
@@ -202,10 +202,10 @@ impl WorkerState {
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping commit leaks the operation permit and blocks shutdown indefinitely.")]
     pub(crate) fn commit_registration(&self) {
         let mut registrations = self.registrations.lock();
-        registrations.active_operations -= 1;
         // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registration permit can leave shutdown waiting forever.")]
+        registrations.active_operations -= 1;
+        // #[gamma::skip(cond.always_false, cond.negate, relational.eq_to_ne, literal.int_increment, stmt.delete_call, tag = "timeout", reason = "Missing the idle transition can leave a waiting shutdown thread blocked forever.")]
         if registrations.active_operations == 0 {
-            // #[gamma::skip(cond.always_false, cond.negate, relational.ne_to_eq, literal.int_increment, stmt.delete_call, tag = "timeout", reason = "Missing the idle transition can leave a waiting shutdown thread blocked forever.")]
             self.registrations_idle.notify_all();
         }
     }
@@ -230,8 +230,8 @@ impl WorkerState {
     // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Skipping completion leaks the registry-operation permit and blocks shutdown indefinitely.")]
     pub(crate) fn finish_registry_operation(&self) {
         let mut registrations = self.registrations.lock();
-        registrations.active_operations -= 1;
         // #[gamma::skip(assign.sub_to_add, stmt.delete_assign, literal.int_decrement, tag = "timeout", reason = "Failing to release the registry permit can leave shutdown waiting forever.")]
+        registrations.active_operations -= 1;
         if registrations.active_operations == 0 {
             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Missing the idle notification can leave shutdown waiting after the final operation.")]
             self.registrations_idle.notify_all();
@@ -239,7 +239,6 @@ impl WorkerState {
     }
 
     pub(crate) fn dispatch_batch(&self, events: &[Event], resolved: &mut Vec<Option<Arc<RegistrationEntry>>>) {
-        // #[gamma::skip(stmt.delete_call, reason = "Every event replaces an entry by index before the output is consumed, so clearing is an allocation-reuse detail.")]
         resolved.clear();
         if events.is_empty() {
             return;
@@ -258,8 +257,8 @@ impl WorkerState {
         let registrations = {
             let mut registrations = self.registrations.lock();
             registrations.closed = true;
+            // #[gamma::skip(cond.negate, relational.ne_to_eq, literal.int_increment, stmt.delete_assign, tag = "timeout", reason = "A broken idle wait can busy-loop or wait after all registry operations finish.")]
             while registrations.active_operations != 0 {
-                // #[gamma::skip(cond.negate, relational.ne_to_eq, literal.int_increment, stmt.delete_assign, tag = "timeout", reason = "A broken idle wait can busy-loop or wait after all registry operations finish.")]
                 registrations = self.registrations_idle.wait(registrations);
             }
             std::mem::take(&mut registrations.values)
@@ -328,7 +327,8 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::task::{Wake, Waker};
 
-    use mio::{Poll, Token};
+    use mio::net::UdpSocket;
+    use mio::{Events, Interest, Poll, Token};
     use observed::Sink;
     use performables::arc::Arc;
 
@@ -428,6 +428,69 @@ mod tests {
         worker.finish_registry_operation();
         worker.close_registrations();
         assert!(worker.begin_registration(worker.allocate_token().unwrap(), second).is_err());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn dispatch_batch_does_not_reuse_resolutions_from_an_earlier_batch() {
+        let mut poll = Poll::new().unwrap();
+        let worker = WorkerState::new(
+            std::thread::current().id(),
+            poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            Sink::noop(),
+        );
+        let first = Arc::new(RegistrationEntry::default());
+        let second = Arc::new(RegistrationEntry::default());
+        let first_token = worker.allocate_token().unwrap();
+        let second_token = worker.allocate_token().unwrap();
+        worker.begin_registration(first_token, Arc::clone(&first)).unwrap();
+        assert!(worker.finish_registration(first_token, &first, true));
+        worker.commit_registration();
+        worker.begin_registration(second_token, Arc::clone(&second)).unwrap();
+        assert!(worker.finish_registration(second_token, &second, true));
+        worker.commit_registration();
+
+        let first_wake = StdArc::new(WakeCount::default());
+        let second_wake = StdArc::new(WakeCount::default());
+        assert!(first.poll_read(&Waker::from(StdArc::clone(&first_wake))).is_pending());
+        assert!(second.poll_read(&Waker::from(StdArc::clone(&second_wake))).is_pending());
+        let mut first_source = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut second_source = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let first_sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let second_sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        first_sender.connect(first_source.local_addr().unwrap()).unwrap();
+        second_sender.connect(second_source.local_addr().unwrap()).unwrap();
+        worker
+            .registry()
+            .register(&mut first_source, first_token, Interest::READABLE)
+            .unwrap();
+        worker
+            .registry()
+            .register(&mut second_source, second_token, Interest::READABLE)
+            .unwrap();
+        let mut events = Events::with_capacity(1);
+        let mut resolved = Vec::new();
+
+        first_sender.send(&[1]).unwrap();
+        poll.poll(&mut events, None).unwrap();
+        worker.dispatch_batch(&events.iter().cloned().collect::<Vec<_>>(), &mut resolved);
+        assert_eq!(
+            (first_wake.0.load(Ordering::Relaxed), second_wake.0.load(Ordering::Relaxed)),
+            (1, 0)
+        );
+        assert!(first.poll_read(Waker::noop()).is_ready());
+        assert!(first.poll_read(&Waker::from(StdArc::clone(&first_wake))).is_pending());
+
+        second_sender.send(&[1]).unwrap();
+        poll.poll(&mut events, None).unwrap();
+        worker.dispatch_batch(&events.iter().cloned().collect::<Vec<_>>(), &mut resolved);
+        assert_eq!(
+            (first_wake.0.load(Ordering::Relaxed), second_wake.0.load(Ordering::Relaxed)),
+            (1, 1)
+        );
+        assert!(first.poll_read(Waker::noop()).is_pending());
+        assert!(second.poll_read(Waker::noop()).is_ready());
     }
 
     #[derive(Default)]

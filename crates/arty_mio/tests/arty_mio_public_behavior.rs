@@ -171,19 +171,19 @@ fn tcp_readiness_delivers_readable_and_writable_waiters() {
     let (io, mut driver) = driver(DriverRole::Primary, Waker::noop().clone());
     let (stream, mut peer) = tcp_pair();
     let registration = io.register(stream, Interest::READABLE | Interest::WRITABLE).unwrap();
-    driver.execute_cycle(&mut Cycle::new(Duration::ZERO)).unwrap();
     let read_wake = Arc::new(WakeCounter::default());
     let write_wake = Arc::new(WakeCounter::default());
 
     assert!(poll_read_ready(&registration, &Waker::from(Arc::clone(&read_wake))).is_pending());
-    expect_ready(poll_write_ready(&registration, Waker::noop())).unwrap();
     assert!(poll_write_ready(&registration, &Waker::from(Arc::clone(&write_wake))).is_pending());
+    poll_until(&mut driver, || write_wake.count() != 0);
+    expect_ready(poll_write_ready(&registration, Waker::noop())).unwrap();
 
     peer.write_all(&[1]).unwrap();
-    driver.execute_cycle(&mut Cycle::new(Duration::from_secs(1))).unwrap();
+    poll_until(&mut driver, || read_wake.count() != 0);
 
     assert_eq!(read_wake.count(), 1);
-    assert!(write_wake.count() <= 1);
+    assert!(write_wake.count() >= 1);
     expect_ready(poll_read_ready(&registration, Waker::noop())).unwrap();
 
     drop(registration);
@@ -326,9 +326,9 @@ fn relocation_updates_a_context_that_has_no_local_worker() {
 
         let mut relocated = io.clone();
         relocated.relocate(None, &destination_rx.recv().unwrap());
-        let registration = relocated.register(recording_source(), Interest::READABLE).unwrap();
-        drop(registration);
+        let registration = relocated.register(recording_source(), Interest::READABLE);
         release_tx.send(()).unwrap();
+        drop(registration.unwrap());
         helper.join().unwrap();
     });
 }
@@ -408,6 +408,7 @@ fn driver_shutdown_closes_registration_without_taking_source_ownership() {
                 Interest::READABLE,
             )
             .unwrap();
+        _ = registration.source().unwrap();
 
         driver.shutdown().unwrap();
 
@@ -661,6 +662,17 @@ fn expect_ready<T>(poll: Poll<T>) -> T {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("the future must be ready"),
     }
+}
+
+fn poll_until(driver: &mut MioDriver, mut condition: impl FnMut() -> bool) {
+    // The bound allows slow loopback readiness without making failure wait indefinitely.
+    for _ in 0..64 {
+        if condition() {
+            return;
+        }
+        driver.execute_cycle(&mut Cycle::new(Duration::from_millis(25))).unwrap();
+    }
+    assert!(condition(), "polling must observe the expected readiness");
 }
 
 /// Counts wake calls without depending on thread scheduling.

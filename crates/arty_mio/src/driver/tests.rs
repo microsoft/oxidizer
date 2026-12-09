@@ -13,10 +13,9 @@ use observed::Sink;
 use performables::arc::Arc;
 
 use super::poll_wake::PollWake;
-use super::primary::{PrimaryDriver, poll_result, poll_timeout};
+use super::primary::{PrimaryDriver, poll_timeout, poll_with};
 use super::secondary::{
-    SecondaryDriver, SecondaryShared, accept_creation, drain_secondary_events, receive_started, record_runtime_result, send_started,
-    wait_for_finished,
+    SecondaryDriver, SecondaryShared, drain_secondary_events, receive_started, record_runtime_result, start_secondary, wait_for_finished,
 };
 use super::{COMPLETION_BUDGET, EVENT_CAPACITY};
 use crate::worker::WorkerState;
@@ -91,6 +90,16 @@ fn secondary_startup_uses_the_shared_first_cause_when_the_channel_closes() {
 }
 
 #[test]
+fn secondary_startup_reports_an_unobserved_channel_close() {
+    let shared = SecondaryShared::default();
+    let (started_tx, started_rx) = mpsc::channel();
+    drop(started_tx);
+
+    let error = receive_started(&shared, &started_rx).err().unwrap();
+    assert!(error.to_string().starts_with("the secondary Arty Mio poll thread stopped"));
+}
+
+#[test]
 fn secondary_startup_preserves_the_first_shared_cause() {
     let shared = SecondaryShared::default();
     shared.record_creation_failure(std::io::Error::other("scripted first creation failure").into());
@@ -109,7 +118,7 @@ fn secondary_startup_reports_creation_and_send_failures() {
     let (started_tx, started_rx) = mpsc::sync_channel(1);
     let (finished_tx, finished_rx) = mpsc::channel();
     assert!(
-        accept_creation(
+        start_secondary(
             Err(std::io::Error::other("scripted creation failure")),
             &shared,
             &started_tx,
@@ -125,14 +134,16 @@ fn secondary_startup_reports_creation_and_send_failures() {
     let (started_tx, started_rx) = mpsc::sync_channel(1);
     let (finished_tx, finished_rx) = mpsc::channel();
     drop(started_rx);
-    assert!(!send_started(
-        &shared,
-        &started_tx,
-        &finished_tx,
-        StdArc::new(poll_wake),
-        shutdown_waker,
-        poll.registry().try_clone().unwrap()
-    ));
+    let registry = poll.registry().try_clone().unwrap();
+    assert!(
+        start_secondary(
+            Ok((poll, StdArc::new(poll_wake), shutdown_waker, registry)),
+            &shared,
+            &started_tx,
+            &finished_tx,
+        )
+        .is_none()
+    );
     finished_rx.recv().unwrap();
 }
 
@@ -184,10 +195,21 @@ fn poll_interruption_retries_but_other_errors_propagate() {
     assert_eq!(poll_timeout(1, Duration::MAX), Some(Duration::ZERO));
     assert_eq!(poll_timeout(0, Duration::MAX), None);
     assert_eq!(poll_timeout(0, Duration::from_millis(2)), Some(Duration::from_millis(2)));
-    assert!(!poll_result(Ok(())).unwrap());
-    assert!(poll_result(Err(std::io::ErrorKind::Interrupted.into())).unwrap());
+    let processed = AtomicUsize::new(0);
+    poll_with(Ok(()), || {
+        processed.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(processed.load(Ordering::Relaxed), 1);
+    poll_with(Err(std::io::ErrorKind::Interrupted.into()), || {
+        processed.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(processed.load(Ordering::Relaxed), 1);
     assert!(
-        poll_result(Err(std::io::Error::other("scripted poll failure")))
+        poll_with(Err(std::io::Error::other("scripted poll failure")), || Ok(()))
             .unwrap_err()
             .to_string()
             .starts_with("scripted poll failure")
