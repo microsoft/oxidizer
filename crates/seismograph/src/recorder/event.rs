@@ -1344,6 +1344,18 @@ mod tests {
     }
 
     #[test]
+    fn numeric_payloads_are_valid_only_for_measurement_kinds() {
+        let numeric = EventPayload::Numeric(NumericEvent::new(ObjectId::new(1)).value(2));
+        let object = EventPayload::Object(ObjectId::new(1));
+        for kind in [EventKind::ChannelHighWatermark, EventKind::SemaphoreRelease, EventKind::CacheHit] {
+            assert!(numeric.is_valid_for(kind), "{kind:?} carries a measurement");
+            assert!(!object.is_valid_for(kind), "{kind:?} requires a measurement");
+        }
+        assert!(object.is_valid_for(EventKind::MutexAccess));
+        assert!(!numeric.is_valid_for(EventKind::MutexAccess));
+    }
+
+    #[test]
     fn payload_accessors_distinguish_all_payload_shapes() {
         let allocation = allocation();
         let runtime = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())

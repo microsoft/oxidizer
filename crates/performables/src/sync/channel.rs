@@ -3283,6 +3283,50 @@ mod tests {
     }
 
     #[test]
+    fn a_sink_reservation_on_a_queue_with_room_clones_no_waker() {
+        use futures_sink::Sink as _;
+
+        let counts = Arc::new(WakerCounts::default());
+        let waker = counting_waker(&counts);
+        let (mut sender, _receiver) = bounded::<u32>(1);
+        assert!(matches!(
+            Pin::new(&mut sender).poll_ready(&mut Context::from_waker(&waker)),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(counts.clones(), 0);
+    }
+
+    #[test]
+    fn a_receive_wait_that_finds_a_value_clones_no_waker() {
+        let counts = Arc::new(WakerCounts::default());
+        let waker = counting_waker(&counts);
+        let (sender, receiver) = bounded::<u32>(1);
+        // A value can arrive after the first receive attempt found the queue empty.
+        sender.try_send(7).unwrap();
+        let mut registration = None;
+        let result = receiver
+            .shared
+            .poll_receive_wait(&mut registration, &waker, std::panic::Location::caller());
+        assert_eq!((result, counts.clones()), (Poll::Ready(Ok(7)), 0));
+        assert!(registration.is_none());
+    }
+
+    #[test]
+    #[cfg(any(test, feature = "seismograph"))]
+    fn a_receive_poll_that_finds_a_value_records_no_contention() {
+        use seismograph::recorder::event::EventKind as RecordedKind;
+
+        crate::telemetry_test_util::enable_recording();
+        let contention = || crate::telemetry_test_util::recorded_test_events(RecordedKind::ChannelReceiveContention);
+        let (sender, mut receiver) = bounded::<u32>(1);
+        sender.try_send(7).unwrap();
+        let before = contention();
+        let mut context = Context::from_waker(Waker::noop());
+        assert_eq!(receiver.poll_recv(&mut context), Poll::Ready(Ok(7)));
+        assert_eq!(contention(), before);
+    }
+
+    #[test]
     fn dropping_an_idle_sender_clone_takes_one_lock() {
         let (sender, _receiver) = super::unbounded::<u32>();
         let clone = sender.clone();
