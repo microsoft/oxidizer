@@ -7,6 +7,7 @@ use std::panic::resume_unwind;
 use std::sync::Arc as StdArc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use mio::event::Event;
 use mio::{Events, Poll, Registry};
@@ -31,7 +32,7 @@ pub(super) struct SecondaryDriver {
     /// Completion channel used to join the helper thread during shutdown.
     finished: Receiver<()>,
     /// Helper thread that owns the blocking Mio poll loop.
-    thread: JoinHandle<()>,
+    thread: Option<JoinHandle<()>>,
     /// Native waker retained until the helper exits, independently of the public waker slot.
     shutdown_waker: StdArc<mio::Waker>,
     /// Reused events drained from shared state during one worker cycle.
@@ -65,7 +66,7 @@ impl SecondaryDriver {
                 let result = (|| -> Result<(), WorkerFailure> {
                     loop {
                         // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence is only possible during shutdown and is tested through helper lifecycle behavior, not as a direct fault.")]
-                        thread_shared.worker()?;
+                        thread_shared.worker(|| {})?;
                         if thread_shared.shutdown_requested() {
                             break;
                         }
@@ -84,9 +85,9 @@ impl SecondaryDriver {
                             // #[gamma::skip(cond.always_true, reason = "An additional owner wake is permitted because task wake requests may be spurious.")]
                             if has_events {
                                 // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence occurs only during shutdown and is covered through helper lifecycle behavior.")]
-                                thread_shared.worker()?.wake_owner();
+                                thread_shared.worker(|| {})?.wake_owner();
                                 // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Polling without backpressure can spin while the owner is still dispatching the existing batch.")]
-                                thread_shared.wait_until_resumed();
+                                thread_shared.wait_until_resumed(|| {});
                             }
                             Ok(())
                         })?;
@@ -110,7 +111,7 @@ impl SecondaryDriver {
             Self {
                 shared,
                 finished,
-                thread,
+                thread: Some(thread),
                 shutdown_waker,
                 events: Vec::with_capacity(COMPLETION_BUDGET),
                 resolved: Vec::with_capacity(COMPLETION_BUDGET),
@@ -125,12 +126,8 @@ impl SecondaryDriver {
     }
 
     pub(super) fn execute_cycle(&mut self, worker: &WorkerState) -> Result<(), WorkerFailure> {
-        let (resume, has_events) = drain_secondary_events(&self.shared, &mut self.events);
-        // #[gamma::skip(cond.always_false, cond.always_true, cond.negate, reason = "The resume notification is internal synchronization and wake requests may be repeated without changing API behavior.")]
-        if resume {
-            // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Omitting the resume signal can leave a helper waiting after the worker drains its event batch.")]
-            self.shared.ready.notify_one();
-        }
+        let (_, has_events) = drain_secondary_events(&self.shared, &mut self.events);
+        self.shared.ready.notify_one();
         if let Some(error) = worker.take_failure() {
             return Err(error);
         }
@@ -148,16 +145,26 @@ impl SecondaryDriver {
         let _ = self.shutdown_waker.wake();
     }
 
-    pub(super) fn shutdown(self, _poll_waker: &PollWake, worker: &WorkerState) -> Result<(), DriverShutdownError> {
+    pub(super) fn shutdown(mut self, poll_waker: &PollWake, worker: &WorkerState) -> Result<(), DriverShutdownError> {
+        self.shutdown_with_limit(poll_waker, worker, SHUTDOWN_LIMIT)
+    }
+
+    pub(super) fn shutdown_with_limit(
+        &mut self,
+        _poll_waker: &PollWake,
+        worker: &WorkerState,
+        limit: Duration,
+    ) -> Result<(), DriverShutdownError> {
         self.request_shutdown();
-        let result: Result<(), DriverShutdownError> = match wait_for_finished(self.finished.recv_timeout(SHUTDOWN_LIMIT)) {
+        let result: Result<(), DriverShutdownError> = match wait_for_finished(self.finished.recv_timeout(limit)) {
             Ok(()) => {
-                if let Err(payload) = self.thread.join() {
+                if let Some(thread) = self.thread.take()
+                    && let Err(payload) = thread.join()
+                {
                     resume_unwind(payload);
                 }
                 Ok(())
             }
-            // #[gamma::skip(result.err_to_ok, reason = "The one-second timeout branch requires a stalled helper and is classified deterministically by wait_for_finished.")]
             Err(error) => Err(error),
         };
         if let Some(error) = worker.take_failure() {
@@ -266,10 +273,7 @@ pub(super) fn drain_secondary_events(shared: &SecondaryShared, events: &mut Vec<
     events.extend(state.events.drain(..count));
     let has_events = !state.events.is_empty();
     let resume = !has_events;
-    // #[gamma::skip(cond.always_true, cond.negate, reason = "The private helper returns synchronization hints that tests and wake behavior may refine without changing the public API.")]
-    if resume {
-        state.paused = false;
-    }
+    state.paused = has_events;
     (resume, has_events)
 }
 
@@ -326,13 +330,12 @@ impl SecondaryShared {
         self.state().creation_failure.take()
     }
 
-    fn worker(&self) -> Result<Arc<WorkerState>, SecondaryDriverClosed> {
-        let mut state = self.state();
-        // #[gamma::skip(logical.and_remove_right, reason = "Ignoring the shutdown clause permits one extra wait only during teardown, where the following worker error is equivalent.")]
-        while state.worker.is_none() && !state.shutdown {
-            // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Reusing a stale guard loses wake progress and can leave the helper blocked.")]
-            state = self.ready.wait(state);
-        }
+    pub(super) fn worker(&self, on_wait: impl Fn()) -> Result<Arc<WorkerState>, SecondaryDriverClosed> {
+        let state = self.ready.wait_while(self.state(), |state| {
+            // #[gamma::skip(stmt.delete_call, reason = "Production supplies a no-op; the callback only gives tests a deterministic synchronization point.")]
+            on_wait();
+            state.worker.is_none() && !state.shutdown
+        });
         state.worker.clone().ok_or_else(SecondaryDriverClosed::new)
     }
 
@@ -340,14 +343,12 @@ impl SecondaryShared {
         self.state().worker.clone()
     }
 
-    // #[gamma::skip(fn_value.unit, tag = "timeout", reason = "Removing the wait can let the helper outgrow its bounded event batch and spin during backpressure.")]
-    fn wait_until_resumed(&self) {
-        let mut state = self.state();
-        // #[gamma::skip(cond.negate, logical.and_remove_left, logical.and_remove_right, logical.and_to_or, unary.remove_not, tag = "timeout", reason = "Changing this synchronization loop can lose shutdown wake progress or keep the helper blocked.")]
-        while state.paused && !state.shutdown {
-            // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Waiting again on the stale mutex guard would lose wake progress and stall the helper.")]
-            state = self.ready.wait(state);
-        }
+    pub(super) fn wait_until_resumed(&self, on_wait: impl Fn()) {
+        drop(self.ready.wait_while(self.state(), |state| {
+            // #[gamma::skip(stmt.delete_call, reason = "Production supplies a no-op; the callback only gives tests a deterministic synchronization point.")]
+            on_wait();
+            state.paused && !state.shutdown
+        }));
     }
 
     #[cfg(test)]
@@ -366,8 +367,12 @@ impl SecondaryShared {
     fn set_shutdown(&self) {
         let mut state = self.state();
         state.shutdown = true;
-        // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without this wake, helper threads waiting for attachment or resume can remain blocked during shutdown.")]
         self.ready.notify_all();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_shutdown_for_test(&self) {
+        self.set_shutdown();
     }
 
     fn shutdown_requested(&self) -> bool {

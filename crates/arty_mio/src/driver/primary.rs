@@ -40,6 +40,20 @@ impl PrimaryDriver {
     }
 
     pub(super) fn execute_cycle(&mut self, worker: &Arc<WorkerState>, max_wait: Duration) -> Result<(), WorkerFailure> {
+        self.execute_cycle_with(worker, max_wait, |poll, events, pending, timeout| {
+            poll.poll(events, timeout).map(|()| {
+                pending.extend(events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
+                events.iter().count() == events.capacity()
+            })
+        })
+    }
+
+    fn execute_cycle_with(
+        &mut self,
+        worker: &Arc<WorkerState>,
+        max_wait: Duration,
+        poll: impl FnOnce(&mut Poll, &mut Events, &mut VecDeque<Event>, Option<Duration>) -> io::Result<bool>,
+    ) -> Result<(), WorkerFailure> {
         if let Some(error) = worker.take_failure() {
             return Err(error);
         }
@@ -52,53 +66,31 @@ impl PrimaryDriver {
 
         // #[gamma::skip(call.replace_with_default, call_result.default, tag = "timeout", reason = "An unlimited native poll can stall after pending work that must resume on the next worker cycle.")]
         let timeout = poll_timeout(processed_pending, max_wait);
-        let result = self.poll.poll(&mut self.events, timeout);
-        poll_with(result, || {
-            self.pending
-                .extend(self.events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
+        let poll_result = poll(&mut self.poll, &mut self.events, &mut self.pending, timeout);
+        let event_buffer_full = poll_result.as_ref().ok().copied();
+        poll_with(poll_result.map(|_| ()), || {
             self.dispatch_pending(worker, COMPLETION_BUDGET);
-            if !self.pending.is_empty() || self.events.iter().count() == self.events.capacity() {
+            if !self.pending.is_empty() || event_buffer_full.expect("a successful native poll supplies the buffer-capacity result") {
                 worker.wake_owner();
             }
             Ok(())
         })
     }
 
-    /// Runs one cycle after queuing enough wake events to exceed one dispatch budget.
     #[cfg(test)]
-    pub(super) fn execute_cycle_with_wakes(
+    pub(super) fn execute_cycle_with_poll(
         &mut self,
         worker: &Arc<WorkerState>,
         max_wait: Duration,
-        event_capacity: usize,
-        event_count: usize,
+        poll: impl FnOnce(&mut Poll, &mut Events, &mut VecDeque<Event>, Option<Duration>) -> io::Result<bool>,
     ) -> Result<(), WorkerFailure> {
-        self.events = Events::with_capacity(event_capacity);
-        let mut sources = (0..event_count)
-            .map(|token| {
-                let mut source = mio::net::UdpSocket::bind("127.0.0.1:0".parse().expect("loopback address is valid"))
-                    .expect("test binds a local UDP socket");
-                self.poll
-                    .registry()
-                    .register(&mut source, mio::Token(token), mio::Interest::READABLE)
-                    .expect("test poll registers each local UDP socket");
-                source
-            })
-            .collect::<Vec<_>>();
-        let sender = std::net::UdpSocket::bind("127.0.0.1:0").expect("test binds a local UDP sender");
-        for source in &mut sources {
-            sender
-                .send_to(&[1], source.local_addr().expect("bound socket has a local address"))
-                .expect("test sends one datagram to each registered socket");
-        }
-        self.execute_cycle(worker, max_wait)
+        self.execute_cycle_with(worker, max_wait, poll)
     }
 
     fn dispatch_pending(&mut self, worker: &WorkerState, budget: usize) -> usize {
         let count = budget.min(self.pending.len());
         // #[gamma::skip(cond.always_true, reason = "Dispatching an empty batch is observable as the same no-op because WorkerState clears and returns for empty input.")]
         if count != 0 {
-            // #[gamma::skip(stmt.delete_call, reason = "Readiness events may be spurious, so retaining a stale cleared prefix does not violate the readiness contract.")]
             self.batch.clear();
             self.batch.extend(self.pending.drain(..count));
             worker.dispatch_batch(&self.batch, &mut self.resolved);

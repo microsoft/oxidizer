@@ -57,7 +57,6 @@ impl ContextState {
     }
 
     pub(crate) fn try_worker(&self, thread_id: ThreadId) -> Option<Arc<WorkerState>> {
-        // #[gamma::skip(try.propagate_to_unwrap, reason = "Registration lookup locks cannot be poisoned because no caller code runs while this internal lock is held.")]
         self.workers.try_lock_result().ok().flatten()?.get(&thread_id).cloned()
     }
 
@@ -382,6 +381,14 @@ mod tests {
         context.remove(&worker);
         assert!(context.worker(worker.thread_id).is_none());
         context.install(Arc::clone(&worker)).unwrap();
+    }
+
+    #[test]
+    fn context_lookup_does_not_panic_while_the_worker_map_is_locked() {
+        let context = ContextState::new(Sink::noop());
+        let _workers = context.workers.lock();
+
+        assert!(context.try_worker(std::thread::current().id()).is_none());
     }
 
     #[test]

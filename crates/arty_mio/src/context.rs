@@ -72,7 +72,6 @@ impl MioContext {
         let current = std::thread::current().id();
         self.worker
             .as_ref()
-            // #[gamma::skip(relational.eq_to_ne, reason = "The following worker lookup selects the same current-thread worker, so the retained-worker fast path does not change observable selection.")]
             .filter(|worker| worker.thread_id == current)
             .cloned()
             .or_else(|| self.state.worker(current))
@@ -114,5 +113,56 @@ impl IoContext for MioContext {
         })?;
         self.worker = Some(worker);
         Ok(driver)
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::sync::mpsc;
+    use std::task::Waker;
+
+    use mio::Poll;
+    use observed::Sink;
+    use performables::arc::Arc;
+
+    use super::MioContext;
+    use crate::worker::{ContextState, WorkerState};
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Mio uses operating-system I/O completion APIs that Miri does not support")]
+    fn moved_context_prefers_the_destination_workers_driver() {
+        let (thread_id_tx, thread_id_rx) = mpsc::channel();
+        let (context_tx, context_rx) = mpsc::channel::<MioContext>();
+        let thread = std::thread::spawn(move || {
+            thread_id_tx.send(std::thread::current().id()).unwrap();
+            context_rx.recv().unwrap().registration_worker().unwrap()
+        });
+        let destination_id = thread_id_rx.recv().unwrap();
+
+        let first_poll = Poll::new().unwrap();
+        let destination_poll = Poll::new().unwrap();
+        let state = Arc::new(ContextState::new(Sink::noop()));
+        let retained = Arc::new(WorkerState::new(
+            std::thread::current().id(),
+            first_poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            Sink::noop(),
+        ));
+        let destination = Arc::new(WorkerState::new(
+            destination_id,
+            destination_poll.registry().try_clone().unwrap(),
+            Waker::noop().clone(),
+            Sink::noop(),
+        ));
+        state.install(Arc::clone(&destination)).unwrap();
+        context_tx
+            .send(MioContext {
+                state,
+                worker: Some(retained),
+            })
+            .unwrap();
+
+        assert!(Arc::ptr_eq(&thread.join().unwrap(), &destination));
     }
 }
