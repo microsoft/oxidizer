@@ -61,47 +61,8 @@ impl SecondaryDriver {
                 let registry = clone_registry(poll.registry())?;
                 Ok((poll, poll_waker, shutdown_waker, registry))
             })();
-            if let Some((mut poll, shutdown_waker)) = start_secondary(created, &thread_shared, &started_tx, &finished_tx) {
-                let mut events = Events::with_capacity(EVENT_CAPACITY);
-                let result = (|| -> Result<(), WorkerFailure> {
-                    loop {
-                        // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence is only possible during shutdown and is tested through helper lifecycle behavior, not as a direct fault.")]
-                        thread_shared.worker(|| {})?;
-                        if thread_shared.shutdown_requested() {
-                            break;
-                        }
-
-                        let result = poll.poll(&mut events, None);
-                        // #[gamma::skip(try.propagate_to_unwrap, reason = "Native polling failure is controlled by the operating system and cannot be injected deterministically in this helper thread.")]
-                        poll_with(result, || {
-                            let mut state = thread_shared.state();
-                            state
-                                .events
-                                .extend(events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
-                            let has_events = !state.events.is_empty();
-                            // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Dropping backpressure can let the helper repeatedly poll and grow the shared event queue.")]
-                            state.paused = has_events;
-                            drop(state);
-                            // #[gamma::skip(cond.always_true, reason = "An additional owner wake is permitted because task wake requests may be spurious.")]
-                            if has_events {
-                                // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence occurs only during shutdown and is covered through helper lifecycle behavior.")]
-                                // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the owner wake, a waiting owner cannot release the helper's backpressure cycle.")]
-                                thread_shared.worker(|| {})?.wake_owner();
-                                // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Polling without backpressure can spin while the owner is still dispatching the existing batch.")]
-                                thread_shared.wait_until_resumed(|| {});
-                            }
-                            Ok(())
-                        })?;
-                    }
-                    Ok(())
-                })();
-                // #[gamma::skip(call.replace_with_default, call_result.default, stmt.delete_call, reason = "The operating system controls helper runtime poll failure, so this in-thread result transfer has no deterministic fault source.")]
-                record_runtime_result(result, &thread_shared);
-                // Keep the native waker alive until the polling loop and its failure
-                // observation have both completed.
-                drop(shutdown_waker);
-                let _ = finished_tx.send(());
-            }
+            // #[gamma::skip(call_result.default, tag = "timeout", reason = "Replacing the helper invocation with its unit default prevents the helper from publishing startup completion.")]
+            run_secondary_thread(created, &thread_shared, &started_tx, &finished_tx);
         });
         // #[gamma::skip(try.propagate_to_unwrap, reason = "Thread spawn failure is controlled by the operating system and cannot be injected deterministically.")]
         let thread = spawn_result?;
@@ -185,7 +146,58 @@ pub(super) fn wait_for_finished(result: Result<(), RecvTimeoutError>) -> Result<
 }
 
 /// Startup channel result shared by the helper and its worker driver.
-type StartedResult = Result<(StdArc<PollWake>, StdArc<mio::Waker>, Registry), SecondaryCreationError>;
+pub(super) type StartedResult = Result<(StdArc<PollWake>, StdArc<mio::Waker>, Registry), SecondaryCreationError>;
+
+/// Runs the secondary helper after its native resources have been created.
+pub(super) fn run_secondary_thread(
+    created: io::Result<(Poll, StdArc<PollWake>, StdArc<mio::Waker>, Registry)>,
+    thread_shared: &Arc<SecondaryShared>,
+    started_tx: &mpsc::SyncSender<StartedResult>,
+    finished_tx: &mpsc::Sender<()>,
+) {
+    let Some((mut poll, shutdown_waker)) = start_secondary(created, thread_shared, started_tx, finished_tx) else {
+        return;
+    };
+    let mut events = Events::with_capacity(EVENT_CAPACITY);
+    let result = (|| -> Result<(), WorkerFailure> {
+        loop {
+            // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence is only possible during shutdown and is tested through helper lifecycle behavior, not as a direct fault.")]
+            thread_shared.worker(|| {})?;
+            if thread_shared.shutdown_requested() {
+                break;
+            }
+
+            let result = poll.poll(&mut events, None);
+            // #[gamma::skip(try.propagate_to_unwrap, reason = "Native polling failure is controlled by the operating system and cannot be injected deterministically in this helper thread.")]
+            poll_with(result, || {
+                let mut state = thread_shared.state();
+                state
+                    .events
+                    .extend(events.iter().filter(|event| event.token() != DRIVER_WAKE_TOKEN).cloned());
+                let has_events = !state.events.is_empty();
+                // #[gamma::skip(stmt.delete_assign, tag = "timeout", reason = "Dropping backpressure can let the helper repeatedly poll and grow the shared event queue.")]
+                state.paused = has_events;
+                drop(state);
+                // #[gamma::skip(cond.always_true, reason = "An additional owner wake is permitted because task wake requests may be spurious.")]
+                if has_events {
+                    // #[gamma::skip(try.propagate_to_unwrap, reason = "Worker absence occurs only during shutdown and is covered through helper lifecycle behavior.")]
+                    // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Without the owner wake, a waiting owner cannot release the helper's backpressure cycle.")]
+                    thread_shared.worker(|| {})?.wake_owner();
+                    // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "Polling without backpressure can spin while the owner is still dispatching the existing batch.")]
+                    thread_shared.wait_until_resumed(|| {});
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    })();
+    // #[gamma::skip(call.replace_with_default, call_result.default, stmt.delete_call, reason = "The operating system controls helper runtime poll failure, so this in-thread result transfer has no deterministic fault source.")]
+    record_runtime_result(result, thread_shared);
+    // Keep the native waker alive until the polling loop and its failure
+    // observation have both completed.
+    drop(shutdown_waker);
+    let _ = finished_tx.send(());
+}
 
 /// Starts the helper runtime after native endpoint creation succeeds.
 pub(super) fn start_secondary(
@@ -350,7 +362,7 @@ impl SecondaryShared {
         drop(self.ready.wait_while(self.state(), |state| {
             // #[gamma::skip(stmt.delete_call, reason = "Production supplies a no-op; the callback only gives tests a deterministic synchronization point.")]
             on_wait();
-            // #[gamma::skip(logical.and_remove_left, logical.and_to_or, tag = "timeout", reason = "Changing the shutdown guard lets a resumed waiter miss its only termination notification.")]
+            // #[gamma::skip(logical.and_remove_left, logical.and_remove_right, logical.and_to_or, unary.remove_not, tag = "timeout", reason = "Changing the shutdown guard lets a resumed waiter miss its only termination notification.")]
             state.paused && !state.shutdown
         }));
     }
