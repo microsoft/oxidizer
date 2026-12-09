@@ -14,4 +14,4 @@ expression: "super::super::test_ui::buffer_text(&terminal)"
 │#2            Read   error         #1                                    8 B                  8 B                    -│
 │#1            Read   success       #1                                    8 B                  8 B                    -│
 │                                                                                                                      │
-└ buffer #1 · 8 B across 1 span(s) · resource File ────────────────────────────────────────────────────────────────────┘
+└ Location: not captured · buffer #1 · 8 B across 1 span(s) · resource File ───────────────────────────────────────────┘

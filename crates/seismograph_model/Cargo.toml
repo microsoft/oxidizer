@@ -22,6 +22,7 @@ allowed_external_types = [
     "jiff::*",
     "serde_core::de::Deserialize",
     "serde_core::ser::Serialize",
+    "seismograph::location::Location",
     "seismograph::recorder::*",
     "seismograph::snapshot::*",
     "seismograph_rallocator::mimalloc::ClassState",

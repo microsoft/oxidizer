@@ -16,12 +16,6 @@
 //! With `macros` enabled, [`arty::main`](crate::main) and [`arty::test`](crate::test) create and
 //! stop a runtime automatically.
 //!
-//! # Monitoring
-//!
-//! When monitoring is enabled, the runtime exposes a local connection for the Seismograph CLI under
-//! its configured [`name`](RuntimeBuilder::name). The recorder and diagnostic sources are
-//! process-wide.
-//!
 //! # Shutdown
 //!
 //! [`Runtime`] owns the runtime lifecycle. Schedulers and [`Context`](crate::task::Context) values
@@ -33,6 +27,18 @@
 //! Shutdown rejects new tasks, cancels pending async tasks, and discards queued blocking functions.
 //! Already running blocking functions run to completion. Keep [`Runtime`] off Arty threads.
 //! Stopping or dropping it from an Arty worker or blocking thread panics.
+//!
+//! # Monitoring
+//!
+//! When monitoring is enabled, the runtime exposes a local connection for the
+//! [Seismograph CLI](https://crates.io/crates/seismograph_cli) under its configured
+//! [`name`](RuntimeBuilder::name). The recorder and diagnostic sources are process-wide.
+//!
+//! - You can inspect live runs and snapshots with `seismograph monitor` and `view`.
+//! - Agentic workflows can record with [`seismograph`](https://docs.rs/seismograph) and analyze
+//!   with [`seismograph_model`](https://docs.rs/seismograph_model).
+//!
+//! <img src="https://media.githubusercontent.com/media/microsoft/oxidizer/refs/heads/main/crates/seismograph/docs/images/seismograph-monitor.png" alt="Seismograph live monitor connected to an Arty runtime, showing live event rates, connection info, and worker thread activity" />
 
 mod bootstrap;
 mod builder;

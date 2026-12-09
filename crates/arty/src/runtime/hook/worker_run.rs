@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::marker::PhantomData;
+
 use thread_aware::Thread;
 
 /// A hook event that wraps the run loop of an async worker.
@@ -29,11 +31,17 @@ pub struct WorkerRun<'a> {
     thread: &'a Thread,
     #[debug(ignore)]
     next: Option<&'a mut dyn FnMut()>,
+    #[debug(ignore)]
+    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl<'a> WorkerRun<'a> {
     pub(crate) fn new(thread: &'a Thread, next: &'a mut dyn FnMut()) -> Self {
-        Self { thread, next: Some(next) }
+        Self {
+            thread,
+            next: Some(next),
+            _not_send_sync: PhantomData,
+        }
     }
 
     /// Returns the coordinate of the worker thread.

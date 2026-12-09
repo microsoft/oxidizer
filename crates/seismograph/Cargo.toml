@@ -32,25 +32,32 @@ allowed_external_types = [
 
 [features]
 monitor = ["dep:seismograph_protocol"]
-serde = ["dep:serde"]
+serde = []
 test-util = ["monitor", "seismograph_protocol/test-util"]
-
-[dependencies]
-backtrace = { workspace = true, features = ["std"] }
-derive_more = { workspace = true, features = ["debug"] }
-seismograph_protocol = { workspace = true, optional = true }
-serde = { workspace = true, features = ["alloc", "derive"], optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = { workspace = true }
 
+# Miri avoids the workspace-unified zlib-rs backend.
+[target.'cfg(miri)'.dependencies]
+miniz_oxide = { workspace = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug"] }
 
+[dependencies]
+backtrace = { workspace = true, features = ["std"] }
+derive_more = { workspace = true, features = ["debug"] }
+flate2 = { workspace = true, features = ["miniz_oxide"] }
+foldhash = { workspace = true, features = ["std"] }
+postcard.workspace = true
+seismograph_protocol = { workspace = true, optional = true }
+serde = { workspace = true, features = ["alloc", "derive"] }
+
 [dev-dependencies]
 insta = { workspace = true, features = ["json"] }
+miniz_oxide = { workspace = true }
 seismograph_protocol = { path = "../seismograph_protocol", features = ["test-util"] }
-serde = { workspace = true, features = ["alloc", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
 tempfile = { workspace = true }
 
@@ -60,6 +67,10 @@ required-features = ["serde"]
 
 [[test]]
 name = "event_payload"
+required-features = ["test-util"]
+
+[[test]]
+name = "locations"
 required-features = ["test-util"]
 
 [[test]]

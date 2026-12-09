@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+use std::marker::PhantomData;
+
 use arty_executor::{PanicAction, TaskPanicPayload};
 
 use super::hook_fn::HookFn;
@@ -17,6 +19,8 @@ pub struct TaskPanic {
     pub(super) action: PanicAction,
     #[debug(ignore)]
     pub(super) payload: TaskPanicPayload,
+    #[debug(ignore)]
+    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl TaskPanic {
@@ -42,6 +46,7 @@ impl TaskPanic {
         Self {
             action: PanicAction::Shutdown,
             payload,
+            _not_send_sync: PhantomData,
         }
     }
 

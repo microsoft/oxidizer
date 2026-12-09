@@ -35,10 +35,12 @@ They do not panic because an earlier event is missing, repeated, or out of
 order. Each method records only its named observation. For example,
 [`asynchronous::Task::complete`][__link5] does not record a poll finish.
 
-[`TaskIdentity`][__link6] lets the runtime assign an identity before it records the
-task. Event recording retains only events emitted after recording starts.
-Runtime lifecycle reconstruction belongs to the `seismograph_model` crate.
-This partial late lifecycle is intentional.
+[`TaskIdentity`][__link6] lets the runtime assign an identity and source location
+before it records the task. Task events always attach that location directly
+to each record whenever runtime-task recording is enabled. Event
+recording retains only events emitted after recording starts. Runtime
+lifecycle reconstruction belongs to the `seismograph_model` crate. This
+partial late lifecycle is intentional.
 
 ## Runtime integration
 
@@ -89,7 +91,7 @@ task.complete(TaskOutcome::Completed);
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_runtime">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbD3ROPcSGiqwbttDdjZSjD34b_LrszglYYm8bKO0OvQ2bgq5hZIKCa3NlaXNtb2dyYXBoZTAuNi4wgnNzZWlzbW9ncmFwaF9ydW50aW1lZTAuNi4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbXgziXRr32KQbiRQaNHSfQs8byl0ufhux9jUbb8BALuy9YUphZIKCa3NlaXNtb2dyYXBoZTAuNi4wgnNzZWlzbW9ncmFwaF9ydW50aW1lZTAuNi4w
  [__link0]: https://crates.io/crates/seismograph/0.6.0
  [__link1]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=RuntimeBuilder
  [__link10]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=asynchronous::Task::poll_started

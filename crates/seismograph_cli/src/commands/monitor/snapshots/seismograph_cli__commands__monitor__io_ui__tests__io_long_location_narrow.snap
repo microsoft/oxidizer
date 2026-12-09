@@ -1,0 +1,16 @@
+---
+source: crates/seismograph_cli/src/commands/monitor/io_ui.rs
+expression: "render([Rect::new(0, 0, 50, 5), Rect::new(0, 5, 50, 6)], Some(&snapshot),\nNone, view(IoResourceSort::Resource, IoOperationSort::Operation),)"
+---
+120x11
+┌ I/O Resources · 1-1 of 1 · 2 retained I/O event┐
+│Resour Kind    Reads Writes uested pleted Errors│
+│#10    File        0      1 00 KiB 00 KiB      0│
+│                                                │
+└────────────────────────────────────────────────┘
+┌ Operations · 1-1 of 1 ─────────────────────────┐
+│Operat Type   Outcom Thread uested pleted terval│
+│#1     Write  succes #1     00 KiB 00 KiB      -│
+│                                                │
+│                                                │
+└ Location: … · buffer #7 · 4.00 KiB across 2 spa┘

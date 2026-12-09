@@ -109,7 +109,7 @@ fn sample_receive_loop(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
 fn sample_plain_task(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
     scheduler
         .block_on(async move |cx| {
-            let (requests, inbox) = channel::bounded_lazy::<(u32, oneshot::Sender<u32>)>(CAPACITY);
+            let (requests, inbox) = channel::bounded_lazy::<(u32, channel::OneshotSender<u32>)>(CAPACITY);
             let _task = cx.scheduler().spawn(move |_| async move {
                 let mut inbox = inbox;
                 // Keep one receive registration between requests, as the actor inbox does.
@@ -118,7 +118,7 @@ fn sample_plain_task(scheduler: &RuntimeScheduler, iters: u64) -> Duration {
                 }
             });
             let ask = async |value: u32| {
-                let (reply, response) = oneshot::channel();
+                let (reply, response) = channel::oneshot();
                 requests.send_async((value, reply)).await.unwrap();
                 response.await.unwrap()
             };

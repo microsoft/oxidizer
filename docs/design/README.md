@@ -40,6 +40,15 @@ The PR workflow uses the unmodified Anvil template.
 
 ## Verification behavior
 
+The root dependency catalog retains declarations for local workspace members,
+even when no member inherits them. Unused registry dependency declarations
+remain subject to removal. Cargo Unused Deps 0.3.3 preserves these local paths.
+The workspace includes every crate under `crates/`.
+Dependencies used only by tests belong in development dependencies.
+Platform-specific benchmark dependencies follow the platform of their callers.
+Seismograph declares its direct compression fallback for Miri builds and native
+test fixtures, not ordinary native library builds.
+
 Coverage collection uses `cargo coverage-gate run` on the pinned nightly toolchain.
 It runs both `--all-features` and `--no-default-features` configurations.
 The local gate and CI uploads use the same filtered LCOV files, which contain
@@ -163,9 +172,9 @@ Review hangs against the actual Gamma finding before adding a suppression.
 
 Under Miri, `http_headers` samples repetitive generated inputs and byte
 substitutions while retaining fixed regressions and numeric and vector
-boundaries. Large WebSocket admission-limit cases retain the actual byte,
-line, and item limits and both ownership paths, without repeating every
-source representation and decoding mode. Native test runs keep the full
+boundaries. Large WebSocket admission-limit cases run natively and under
+`cargo careful` with the actual byte, line, and item limits and both ownership
+paths. Compact parser cases remain under Miri. Native test runs keep the full
 input corpora and source/mode combinations.
 
 Credential zeroization checks use smaller heap-backed buffers under Miri,
@@ -173,11 +182,11 @@ preserving base64 padding shapes, allocation growth, reuse, and full wipe
 assertions. Differential checks compare complete errors without repeatedly
 formatting them.
 
-The SIMD crate also reduces repeated byte-class combinations under Miri:
-public scanner checks retain every byte in every lane at 33 bytes, and
-byte-class boundaries at every other tested length. Direct architecture
-checks keep their full byte/lane matrices. Range grammar enumeration keeps
-short inputs and two-specification forms; fixed longer regressions remain.
+The SIMD crate also reduces repeated byte-class combinations under Miri.
+Compact library tests retain byte classes, vector boundaries, scanner states,
+and backend paths. Repeated byte/lane mutation sweeps run natively and under
+`cargo careful`, not Miri. Range grammar enumeration keeps short inputs and
+two-specification forms. Fixed longer regressions remain.
 Allocation-counter concurrency tests keep all four threads with fewer
 updates per thread. Native runs retain the exhaustive input corpora.
 

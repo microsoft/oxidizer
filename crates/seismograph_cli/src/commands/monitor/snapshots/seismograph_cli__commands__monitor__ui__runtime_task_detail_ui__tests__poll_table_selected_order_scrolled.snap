@@ -4,12 +4,12 @@ expression: buffer_text(&terminal)
 ---
 160x10
 ┌ Task Details · #1┐┌ Stack Trace ─────┐┌ Polls ───────────────────────────────┐┌ Poll duration ───────────────────────┐┌ Poll delay ──────────────────────────┐
-│Spawn hierarchy   ││Backtrace         ││Order▲  Duration   Poll delay         ││No completed duration samples.        ││No completed duration samples.        │
-│  0  #11  location││unavailable for   ││5       5ns        -                  ││                                      ││                                      │
-│not retained      ││this task.        ││6       6ns        -                  ││                                      ││                                      │
-│[selected]        ││                  ││7       7ns        -                  ││                                      ││                                      │
-│                  ││                  ││8       8ns        -                  ││                                      ││                                      │
-│                  ││                  ││9       9ns        -                  ││                                      ││                                      │
+│Location          ││Backtrace         ││Order▲  Duration   Poll delay         ││No completed duration samples.        ││No completed duration samples.        │
+│  not captured    ││unavailable for   ││5       5ns        -                  ││                                      ││                                      │
+│Spawn hierarchy   ││this task.        ││6       6ns        -                  ││                                      ││                                      │
+│  0  #11  not     ││                  ││7       7ns        -                  ││                                      ││                                      │
+│captured          ││                  ││8       8ns        -                  ││                                      ││                                      │
+│[selected]        ││                  ││9       9ns        -                  ││                                      ││                                      │
 │                  ││                  ││10      10ns       -                  ││                                      ││                                      │
 │                  ││                  ││11      11ns       -                  ││                                      ││                                      │
 └──────────────────┘└──────────────────┘└──────────────────────────────────────┘└ n=0 · min - · mean - · max - ────────┘└ n=0 · min - · mean - · max - ────────┘

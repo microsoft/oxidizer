@@ -26,8 +26,8 @@ expression: buffer_text(&terminal)
 │                                                                                                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Hotspots · 1-1 of 1 ──────────────────────────────────────────────────────────┐┌ Stack Trace · application frames · app::free (free.rs:30) ──────────────────────────────────────┐
-│     Events▼ Location                                                          ││  0  app::free (free.rs:30)                                                                      │
-│           1 app::free (free.rs:30)                                            ││                                                                                                 │
+│     Events▼ Location                                                          ││Location: not captured                                                                           │
+│           1 app::free (free.rs:30)                                            ││  0  app::free (free.rs:30)                                                                      │
 │                                                                               ││                                                                                                 │
 │                                                                               ││                                                                                                 │
 │                                                                               ││                                                                                                 │

@@ -38,6 +38,8 @@ pub struct TaskSpawn {
     pub(super) identity: TaskIdentity,
     #[debug(ignore)]
     pub(super) observers: Option<TaskObservers>,
+    #[debug(ignore)]
+    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl TaskSpawn {
@@ -46,6 +48,7 @@ impl TaskSpawn {
             origin,
             identity,
             observers: None,
+            _not_send_sync: PhantomData,
         }
     }
 
