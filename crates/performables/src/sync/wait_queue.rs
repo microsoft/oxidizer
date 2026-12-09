@@ -304,8 +304,8 @@ impl SingleWaiterQueue {
         self.0.wake_one();
     }
 
-    pub(super) fn cancel(&self, waiter: &Arc<Waiter>) -> bool {
-        self.0.cancel(waiter)
+    pub(super) fn cancel(&self, waiter: &Arc<Waiter>) {
+        self.0.cancel(waiter);
     }
 
     #[cfg(test)]
