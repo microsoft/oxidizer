@@ -27,7 +27,7 @@ impl Wake for ThreadWaker {
 }
 
 thread_local! {
-    // One waker per thread makes blocking waits allocation-free after the first.
+    // With one waker per thread, only the first blocking wait on a thread allocates a waker.
     // A stale clone retained by a primitive can only cause a spurious unpark,
     // which every blocking loop tolerates by polling again.
     static THREAD_WAKER: Waker = Waker::from(Arc::new(ThreadWaker(current())));

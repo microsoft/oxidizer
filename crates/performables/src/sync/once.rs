@@ -39,8 +39,10 @@ use crate::telemetry::{self, EventKind};
 ///
 /// A read of a stored value does not lock or allocate. An initialization
 /// without waiting callers does not allocate, apart from what the initializer
-/// allocates. In an `Async` cell, the first caller that waits allocates the
-/// wait list, and the cell keeps it until the cell drops.
+/// allocates. A blocking `get_or_init` on an `Async` cell is the exception: it
+/// uses the cached waker of its thread, and the first such use on a thread
+/// allocates that waker. In an `Async` cell, the first caller that waits
+/// allocates the wait list, and the cell keeps it until the cell drops.
 ///
 /// Rust cannot select the mode from the arguments of `OnceLock::new`. Name the
 /// type, for example `static CONFIG: OnceLock<Config> = OnceLock::new();` or
@@ -140,10 +142,12 @@ impl<T, M: Mode> OnceLock<T, M> {
 
     /// Stores `value` if the cell is empty.
     ///
-    /// This method does not wait for a running initializer. In an `Async` cell,
-    /// the initializer continues if `set` stores its value first. When it
-    /// completes, the cell drops its result, and its caller returns the value
-    /// that `set` stored. Waiting callers also wake and return that value.
+    /// In a `Sync` cell, this method waits while another call runs its
+    /// initializer. It stores `value` only if that initializer did not store a
+    /// value. In an `Async` cell, this method does not wait for a running
+    /// initializer. The initializer continues if `set` stores its value first.
+    /// When it completes, the cell drops its result, and its caller returns the
+    /// value that `set` stored. Waiting callers also wake and return that value.
     ///
     /// # Errors
     ///

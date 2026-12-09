@@ -20,8 +20,9 @@
 //!
 //! - **Uncontended performance.** Optimized for uncontended access, which is
 //!   common in thread-per-core environments.
-//! - **Allocation-free waiting.** Queue channel waits and blocking waits
-//!   reuse storage, and a oneshot reply needs one allocation in total.
+//! - **Allocation-free waiting.** Queue channel waits reuse their wait-list
+//!   storage, blocking waits reuse one waker per thread, and a oneshot reply
+//!   needs one allocation in total.
 //! - **`seismograph` telemetry.** The optional `seismograph` feature records
 //!   ownership, lock and semaphore contention, waits, and channel activity
 //!   through Seismograph's recorder. Every primitive records its events. Normal

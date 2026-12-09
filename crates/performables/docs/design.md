@@ -94,7 +94,9 @@ API explicitly says otherwise.
 
 A queue wait does not allocate after the waiter storage of its channel has
 grown. A oneshot channel uses one allocation for its whole life. Blocking waits
-do not allocate after the first blocking wait on a thread.
+reuse one waker per thread, so a thread allocates a waker only for its first
+blocking wait. This does not cover the wait registrations of a primitive. For
+example, each contended `Notify` wait allocates its waiter.
 
 ## Validation boundary
 

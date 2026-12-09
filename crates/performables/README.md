@@ -28,8 +28,9 @@ The crate offers:
 
 * **Uncontended performance.** Optimized for uncontended access, which is
   common in thread-per-core environments.
-* **Allocation-free waiting.** Queue channel waits and blocking waits
-  reuse storage, and a oneshot reply needs one allocation in total.
+* **Allocation-free waiting.** Queue channel waits reuse their wait-list
+  storage, blocking waits reuse one waker per thread, and a oneshot reply
+  needs one allocation in total.
 * **`seismograph` telemetry.** The optional `seismograph` feature records
   ownership, lock and semaphore contention, waits, and channel activity
   through Seismograph’s recorder. Every primitive records its events. Normal
@@ -59,7 +60,7 @@ See [`arc`][__link4] and [`sync`][__link5] for the available types and their ful
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/performables">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbyi5hW6Di3EEbQhVSo1PxbUMbCwIQ3ajUjgAbffRF9xwrVWdhZIKCbHBlcmZvcm1hYmxlc2UwLjUuMIJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjQ
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbLfLPIewTWIUb61o9xiQBuVkb0PjYbeMGhPcbcNty4ZJrGT9hZIKCbHBlcmZvcm1hYmxlc2UwLjUuMIJxdGhyZWFkX2F3YXJlX2NvcmVlMC4xLjQ
  [__link0]: https://docs.rs/performables/0.5.0/performables/?search=arc::Arc
  [__link1]: https://docs.rs/performables/0.5.0/performables/?search=arc::PerThread
  [__link2]: https://docs.rs/performables/0.5.0/performables/?search=arc::PerNuma
