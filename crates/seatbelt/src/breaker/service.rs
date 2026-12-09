@@ -268,21 +268,15 @@ impl<In, Out> AbandonedGuard<In, Out> {
 
 impl<In, Out> Drop for AbandonedGuard<In, Out> {
     fn drop(&mut self) {
-        // Skip abandonment recording while the thread is already panicking: recording during an
-        // unwind is meaningless. `exit` can touch a lock that the same panic poisoned.
+        // Record nothing while the thread panics, because a second panic in `exit`, in a processor or
+        // in `on_opened` aborts the process.
         if !self.armed || std::thread::panicking() {
             return;
         }
 
-        // Recording abandonment is best-effort observability and must never let a panic escape the
-        // destructor -- a panic leaving `drop` while an unwind is in progress elsewhere aborts the
-        // process. `exit` can panic on a poisoned engine lock and `invoke_on_opened` runs a
-        // user-supplied callback, so the whole best-effort path is contained with `catch_unwind`.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let ExitCircuitResult::Opened(_health) = self.engine.exit(ExecutionResult::Abandoned, self.mode) {
-                self.shared.invoke_on_opened(None, &self.breaker_id);
-            }
-        }));
+        if let ExitCircuitResult::Opened(_health) = self.engine.exit(ExecutionResult::Abandoned, self.mode) {
+            self.shared.invoke_on_opened(None, &self.breaker_id);
+        }
     }
 }
 
@@ -290,6 +284,7 @@ impl<In, Out> Drop for AbandonedGuard<In, Out> {
 #[cfg(test)]
 mod tests {
     use std::future::poll_fn;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
@@ -300,7 +295,7 @@ mod tests {
 
     use super::*;
     use crate::breaker::constants::DEFAULT_BREAK_DURATION;
-    use crate::testing::{FailReadyService, expected_event};
+    use crate::testing::{FailReadyService, expected_event, panicking_sink};
     use crate::typestates::Set;
     use crate::{RecoveryInfo, ResilienceContext};
 
@@ -551,6 +546,22 @@ mod tests {
                     .dimension("resilience.circuit_breaker.re_opened", 0_usize),
             ]
         );
+    }
+
+    #[test]
+    fn dropped_call_passes_a_processor_panic_to_the_caller() {
+        let context = ResilienceContext::<String, Result<String, String>>::new(Clock::new_frozen()).observed(panicking_sink());
+        let mut service = Breaker::layer("test_breaker", &context)
+            .recovery_with(|_, _| RecoveryInfo::never())
+            .rejected_input(|_, _| Ok("rejected".to_string()))
+            .min_throughput(1)
+            .layer(Execute::new(|_: String| std::future::pending::<Result<String, String>>()));
+
+        // Dropping the only call abandons it, and the abandoned call opens the circuit.
+        let future = tower_service::Service::call(&mut service, "input".to_string());
+        let payload = catch_unwind(AssertUnwindSafe(|| drop(future))).unwrap_err();
+
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"seatbelt.circuit_breaker.opened"));
     }
 
     fn create_ready_breaker_layer(clock: &Clock) -> BreakerLayer<String, String, Set, Set> {

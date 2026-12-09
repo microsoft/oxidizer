@@ -40,14 +40,15 @@ impl<T: CircuitEngine> CircuitEngine for EngineTelemetry<T> {
     }
 
     fn exit(&self, result: ExecutionResult, mode: ExecutionMode) -> ExitCircuitResult {
+        // Record the result before any event, so that a processor panic cannot lose it.
+        let exit_result = self.inner.exit(result, mode);
+
         if mode == ExecutionMode::Probe {
             emit!(
                 self.telemetry.sink,
                 CircuitProbeEvent::new(&self.telemetry, &self.breaker_id, result)
             );
         }
-
-        let exit_result = self.inner.exit(result, mode);
 
         self.report_state_change(&exit_result);
 
@@ -84,6 +85,8 @@ impl<T: CircuitEngine> EngineTelemetry<T> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use observed::Severity;
@@ -92,7 +95,7 @@ mod tests {
 
     use super::*;
     use crate::breaker::{EngineFake, ExecutionInfo, HealthInfo, HealthStatus, Stats};
-    use crate::testing::expected_event;
+    use crate::testing::{expected_event, panicking_sink, telemetry};
 
     #[test]
     fn enter_rejected_ensure_telemetry() {
@@ -225,6 +228,46 @@ mod tests {
             .dimension("resilience.circuit_breaker.execs.failed", 2_u32)
             .dimension("resilience.circuit_breaker.execs.abandoned", 3_u32)]
         );
+    }
+
+    #[test]
+    fn exit_records_the_result_before_a_processor_panics() {
+        let telemetry_engine = EngineTelemetry::new(
+            CountingEngine::default(),
+            TelemetryHelper {
+                sink: panicking_sink(),
+                ..telemetry()
+            },
+            Text::from("test_id"),
+            Clock::new_frozen(),
+        );
+
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            telemetry_engine.exit(ExecutionResult::Abandoned, ExecutionMode::Probe)
+        }))
+        .unwrap_err();
+
+        assert_eq!(
+            (payload.downcast_ref::<&str>(), telemetry_engine.inner.exits.load(Ordering::Relaxed)),
+            (Some(&"seatbelt.circuit_breaker.probe"), 1)
+        );
+    }
+
+    /// Counts the calls to `exit`.
+    #[derive(Debug, Default)]
+    struct CountingEngine {
+        exits: AtomicUsize,
+    }
+
+    impl CircuitEngine for CountingEngine {
+        fn enter(&self) -> EnterCircuitResult {
+            EnterCircuitResult::Rejected
+        }
+
+        fn exit(&self, _: ExecutionResult, _: ExecutionMode) -> ExitCircuitResult {
+            self.exits.fetch_add(1, Ordering::Relaxed);
+            ExitCircuitResult::Unchanged
+        }
     }
 
     fn create_engine(engine: EngineFake, clock: Clock) -> (MockProcessor, EngineTelemetry<EngineFake>) {
