@@ -3,6 +3,8 @@
 
 //! Public allocation, primitive, and thread relationship contracts.
 
+#![cfg(not(miri))] // pure safe offline domain analysis is covered natively and under cargo careful; other seismograph_model tests cover Miri.
+
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
 use seismograph::recorder::event::{
     Address, Event, EventClass, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,

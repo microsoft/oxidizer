@@ -4,6 +4,7 @@
 //! Public runtime hook contracts.
 
 #![cfg(feature = "rt")]
+#![cfg(not(miri))] // pure safe hook observability contracts are covered natively and under cargo careful; arty unit tests cover hook primitives under Miri.
 #![allow(clippy::panic, reason = "tests deliberately trigger panics")]
 #![allow(clippy::unwrap_used, reason = "test code")]
 

@@ -3,7 +3,7 @@
 
 //! Enrichment propagation through the public runtime constructors.
 
-#![cfg(all(feature = "observed", any(feature = "arty", feature = "tokio")))]
+#![cfg(all(feature = "observed", any(feature = "arty", feature = "tokio"), not(miri)))] // pure safe enrichment propagation integration is covered natively and under cargo careful; anyspawn::lib covers Miri.
 
 use std::future::poll_fn;
 use std::task::Poll;

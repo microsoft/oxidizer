@@ -4,6 +4,7 @@
 //! Header parser, writer, and value contracts.
 
 #![cfg(feature = "headers-all")]
+#![cfg(not(miri))] // pure safe header contract matrix is covered natively and under cargo careful; http_headers::lib and http_headers_simd::lib cover Miri.
 
 use std::cmp::Ordering;
 use std::fmt::{self, Write as _};

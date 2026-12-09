@@ -289,8 +289,9 @@ fn threaded_growth_uses_cached_hashes_and_preserves_handles() {
     let marker = lexicon.intern("marker");
 
     armed.store(true, Ordering::Relaxed);
+    let count = if cfg!(miri) { 12 } else { 64 };
     let mut inserted = Vec::new();
-    for index in 0..64 {
+    for index in 0..count {
         let candidate = format!("candidate-{index}");
         inserted.push((candidate.clone(), lexicon.intern(&candidate)));
     }

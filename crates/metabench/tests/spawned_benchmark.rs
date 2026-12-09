@@ -39,6 +39,20 @@ fn serialized_failure_preserves_the_payload_without_new_lock_poison() {
     with_cargo_lock(|| assert_eq!(CARGO_SUBPROCESS.is_poisoned(), previously_poisoned));
 }
 
+/// Returns `true` when this test binary is executing under `cargo careful`.
+///
+/// The subprocess tests below strip `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS`
+/// so their nested `cargo run --profile bench` builds use the ambient
+/// toolchain's standard library rather than careful's sysroot (see [`cargo`]).
+/// Running those nested fat-LTO builds during `anvil-careful` therefore adds
+/// no `cargo careful` checks; normal `anvil-test` covers them in full.
+fn running_under_cargo_careful() -> bool {
+    ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .any(|value| value.to_string_lossy().contains("cargo-careful"))
+}
+
 fn cargo_target() -> &'static Path {
     static TARGET: OnceLock<PathBuf> = OnceLock::new();
 
@@ -185,6 +199,9 @@ fn valgrind_available() -> bool {
 
 #[test]
 fn fresh_consumer_resolves_and_compiles_without_the_workspace_lockfile() {
+    if running_under_cargo_careful() {
+        return;
+    }
     with_cargo_lock(|| {
         // Keep the isolated workspace below the repository so Cargo inherits
         // source replacement configuration used by offline CI builds.
@@ -236,6 +253,9 @@ metabench::main!(criterion = benchmarks, benchmarks = [CASE],);
 #[cfg(target_os = "linux")]
 #[test]
 fn perf_measures_exact_workload_and_writes_metrics() {
+    if running_under_cargo_careful() {
+        return;
+    }
     let _guard = CARGO_SUBPROCESS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let directory = tempfile::tempdir().unwrap();
     let perf = directory.path().join("perf");
@@ -409,6 +429,9 @@ fn is_full_repository_checkout() -> bool {
 /// absence means it was accidentally moved or renamed rather than
 /// intentionally excluded from packaging).
 fn require_fake_vtune_fixture_or_skip() -> bool {
+    if running_under_cargo_careful() {
+        return false;
+    }
     if fake_vtune_fixture_available() {
         return true;
     }
@@ -630,6 +653,9 @@ fn vtune_pause_failure_surfaces_vtune_control_error() {
 
 #[test]
 fn help_reaches_metabench_parent() {
+    if running_under_cargo_careful() {
+        return;
+    }
     let stdout = successful_stdout(&["--help"]);
 
     assert!(stdout.starts_with("Usage: BENCHMARK [METABENCH OPTIONS] [ENGINE OPTIONS]\n"));
@@ -638,6 +664,9 @@ fn help_reaches_metabench_parent() {
 
 #[test]
 fn criterion_native_listing_is_forwarded() {
+    if running_under_cargo_careful() {
+        return;
+    }
     let stdout = successful_stdout(&["--criterion", "--list"]);
 
     assert!(stdout.lines().any(|line| line.starts_with("basic/checksum/rolling:")));
@@ -646,7 +675,7 @@ fn criterion_native_listing_is_forwarded() {
 
 #[test]
 fn gungraun_listing_is_forwarded() {
-    if !gungraun_runner_available() {
+    if running_under_cargo_careful() || !gungraun_runner_available() {
         eprintln!("skipping Gungraun listing because the matching gungraun-runner is unavailable");
         return;
     }
@@ -664,7 +693,7 @@ fn gungraun_listing_is_forwarded() {
 #[cfg(target_os = "linux")]
 #[test]
 fn gungraun_measurements_write_report() {
-    if !gungraun_runner_available() || !valgrind_available() {
+    if running_under_cargo_careful() || !gungraun_runner_available() || !valgrind_available() {
         eprintln!("skipping Gungraun measurements because the matching gungraun-runner or Valgrind is unavailable");
         return;
     }
@@ -713,6 +742,9 @@ fn gungraun_measurements_write_report() {
 
 #[test]
 fn setup_calls_do_not_steal_filtered_allocation_measurements() {
+    if running_under_cargo_careful() {
+        return;
+    }
     let directory = tempfile::tempdir().unwrap();
     let json = directory.path().join("report.json");
     let output = run_target(
@@ -738,6 +770,9 @@ fn setup_calls_do_not_steal_filtered_allocation_measurements() {
 
 #[test]
 fn criterion_worker_bypasses_allocation_tracking() {
+    if running_under_cargo_careful() {
+        return;
+    }
     with_cargo_lock(|| {
         let output = cargo()
             .env("METABENCH_TEST_REQUIRE_UNTRACKED", "1")
@@ -764,6 +799,9 @@ fn criterion_worker_bypasses_allocation_tracking() {
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn shared_case_registration_keeps_gungraun_unavailable_on_unsupported_hosts() {
+    if running_under_cargo_careful() {
+        return;
+    }
     let output = run_target("native_probe_contracts", &["--gungraun".as_ref(), "--test".as_ref()]);
     assert!(!output.status.success());
     assert!(
@@ -776,6 +814,9 @@ fn shared_case_registration_keeps_gungraun_unavailable_on_unsupported_hosts() {
 
 #[test]
 fn native_probe_cases_reuse_iterators_conditionals_and_lifecycle_hooks() {
+    if running_under_cargo_careful() {
+        return;
+    }
     with_cargo_lock(|| {
         let directory = tempfile::tempdir().unwrap();
         let json = directory.path().join("report.json");
@@ -938,6 +979,9 @@ fn native_vtune_orders_collection_and_teardown_on_success_and_unwind() {
 
 #[test]
 fn native_allocations_include_prestarted_threads_only_inside_the_window() {
+    if running_under_cargo_careful() {
+        return;
+    }
     let directory = tempfile::tempdir().unwrap();
     let json = directory.path().join("report.json");
     let output = run_target(
@@ -1155,6 +1199,9 @@ fn example_command(executable: &Path) -> Command {
 #[cfg(target_os = "linux")]
 #[test]
 fn native_perf_control_failures_are_bounded_and_preserve_reports() {
+    if running_under_cargo_careful() {
+        return;
+    }
     with_cargo_lock(|| {
         let executable = build_example("native_probe_contracts");
         let directory = tempfile::tempdir().unwrap();
@@ -1239,6 +1286,9 @@ fn native_perf_control_failures_are_bounded_and_preserve_reports() {
 
 #[test]
 fn probe_listing_uses_native_cases_without_criterion_registration() {
+    if running_under_cargo_careful() {
+        return;
+    }
     let output = run_target("native_probe_contracts", &["--allocations".as_ref(), "--list".as_ref()]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1250,6 +1300,9 @@ fn probe_listing_uses_native_cases_without_criterion_registration() {
 
 #[test]
 fn smoke_and_empty_measurements_preserve_existing_reports() {
+    if running_under_cargo_careful() {
+        return;
+    }
     let directory = tempfile::tempdir().unwrap();
     let json = directory.path().join("report.json");
     let markdown = directory.path().join("report.md");
@@ -1292,6 +1345,9 @@ fn smoke_and_empty_measurements_preserve_existing_reports() {
 
 #[test]
 fn failed_native_setup_retains_worker_diagnostics() {
+    if running_under_cargo_careful() {
+        return;
+    }
     with_cargo_lock(|| {
         let output = cargo()
             .env("METABENCH_TEST_FAIL_SETUP", "1")
@@ -1320,6 +1376,9 @@ fn failed_native_setup_retains_worker_diagnostics() {
 
 #[test]
 fn exact_filter_and_const_workload_support_allocation_probes() {
+    if running_under_cargo_careful() {
+        return;
+    }
     let directory = tempfile::tempdir().unwrap();
     let json = directory.path().join("report.json");
     let output = run_target(
@@ -1346,6 +1405,9 @@ fn exact_filter_and_const_workload_support_allocation_probes() {
 
 #[test]
 fn timed_out_worker_reports_captured_diagnostics_and_preserves_baseline() {
+    if running_under_cargo_careful() {
+        return;
+    }
     with_cargo_lock(|| {
         let directory = tempfile::tempdir().unwrap();
         let json = directory.path().join("report.json");
@@ -1432,7 +1494,7 @@ impl Drop for ReportSnapshot {
 #[cfg(target_os = "linux")]
 #[test]
 fn default_engine_smoke_checks_do_not_publish_measurements() {
-    if !gungraun_runner_available() {
+    if running_under_cargo_careful() || !gungraun_runner_available() {
         eprintln!("skipping Gungraun smoke contracts because the matching gungraun-runner is unavailable");
         return;
     }
@@ -1465,6 +1527,9 @@ fn default_engine_smoke_checks_do_not_publish_measurements() {
 
 #[test]
 fn criterion_and_allocations_write_parameterized_report() {
+    if running_under_cargo_careful() {
+        return;
+    }
     let directory = tempfile::tempdir().unwrap();
     let json = directory.path().join("report.json");
     let markdown = directory.path().join("report.md");

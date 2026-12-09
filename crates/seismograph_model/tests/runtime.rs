@@ -3,6 +3,7 @@
 
 //! Public runtime hierarchy and strict lifecycle contracts.
 
+#![cfg(not(miri))] // pure safe offline runtime-hierarchy analysis is covered natively and under cargo careful; other seismograph_model tests cover Miri.
 #![expect(clippy::too_many_arguments, reason = "test events expose the fixed runtime payload")]
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 

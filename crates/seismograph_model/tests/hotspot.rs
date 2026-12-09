@@ -3,6 +3,7 @@
 
 //! Public hotspot analysis and report contracts.
 
+#![cfg(not(miri))] // pure safe offline hotspot analysis is covered natively and under cargo careful; other seismograph_model tests cover Miri.
 #![expect(clippy::unwrap_used, reason = "test failures use unwrap for concise backtraces")]
 
 mod snapshots;

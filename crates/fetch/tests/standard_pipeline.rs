@@ -4,6 +4,8 @@
 //! Integration tests for the standard pipeline exercising the circuit breaker,
 //! retries, hedging, and per-origin isolation.
 
+#![cfg(not(miri))]
+// pure safe retry/breaker/hedging middleware integration is covered natively and under cargo careful; fetch::lib and core tests cover Miri.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use std::sync::Arc;

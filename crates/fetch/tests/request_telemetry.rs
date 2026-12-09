@@ -3,6 +3,7 @@
 
 //! Tests of the request telemetry that `fetch` emits through the sink of its deps.
 
+#![cfg(not(miri))] // pure safe telemetry event assertions are covered natively and under cargo careful; fetch::lib and core integration tests cover Miri.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use std::future::pending;
