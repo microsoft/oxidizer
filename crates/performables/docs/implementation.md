@@ -35,9 +35,11 @@ the remaining queue. Registration keys include generations so ordinary slot
 reuse does not let cancellation remove a different registration.
 
 Links are 32-bit indices, so a list header takes 40 bytes on 64-bit targets.
-Generations are 64-bit, so a stale key cannot match a reused slot. The first
-registration reserves one slot, because most primitives have one waiter at a
-time.
+Generations are 32-bit, so a key takes 8 bytes and the endpoints and futures
+that keep one stay small. A slot whose generation reaches `u32::MAX` retires
+instead of returning to the free list, so a stale key cannot match a reused
+slot. The first registration reserves one slot, because most primitives have
+one waiter at a time.
 
 The tradeoff is retained peak capacity. Removal drops the stored task or waker
 reference, but does not shrink the slot vector. Registration, repolling,

@@ -1,15 +1,17 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::num::NonZeroU64;
+use std::num::NonZeroU32;
 
 // A VecDeque cannot remove a known waiter without scanning and shifting.
 // Stable indices give O(1) unlinking in safe Rust; generations distinguish
 // registrations whose slots have been reused after notification.
 //
 // Links are u32 indices with a sentinel so a list header stays at 40 bytes;
-// queue channels embed two lists in their shared state. Generations are 64-bit
-// so a stale key cannot match a reused slot in any realistic process lifetime.
+// queue channels embed two lists in their shared state. Generations are 32-bit
+// so a key fits in eight bytes, which keeps the endpoints and futures that store
+// one small. A slot whose generation reaches u32::MAX retires instead of
+// returning to the free list, so a stale key never matches a later registration.
 #[derive(Debug)]
 pub(super) struct SlotList<T> {
     slots: Vec<Slot<T>>,
@@ -66,13 +68,14 @@ impl<T> SlotList<T> {
         let last = self.last;
         let slot = &mut self.slots[index as usize];
         // Generations start at one and only grow, so a key never sees zero.
+        // A slot at u32::MAX retires on removal, so this never overflows.
         slot.generation += 1;
         slot.value = Some(value);
         slot.previous = last;
         slot.next = NONE;
         let key = Key {
             index,
-            generation: NonZeroU64::new(slot.generation).expect("generations start at one and only increase"),
+            generation: NonZeroU32::new(slot.generation).expect("generations start at one and only increase"),
         };
         if last == NONE {
             self.first = index;
@@ -108,8 +111,11 @@ impl<T> SlotList<T> {
         }
         let slot = &mut self.slots[key.index as usize];
         slot.previous = NONE;
-        slot.next = self.free;
-        self.free = key.index;
+        // A slot with an exhausted generation retires, so no later key can repeat one of its keys.
+        if slot.generation != u32::MAX {
+            slot.next = self.free;
+            self.free = key.index;
+        }
         self.len -= 1;
         slot.value.take()
     }
@@ -121,7 +127,7 @@ impl<T> SlotList<T> {
         }
         let key = Key {
             index: u32::try_from(index).expect("an occupied slot index was created from a u32"),
-            generation: NonZeroU64::new(slot.generation).expect("an occupied slot has a generation of at least one"),
+            generation: NonZeroU32::new(slot.generation).expect("an occupied slot has a generation of at least one"),
         };
         self.remove(key)
     }
@@ -139,7 +145,7 @@ impl<T> SlotList<T> {
         let index = self.first;
         self.remove(Key {
             index,
-            generation: NonZeroU64::new(self.slots[index as usize].generation).expect("a linked slot has a generation of at least one"),
+            generation: NonZeroU32::new(self.slots[index as usize].generation).expect("a linked slot has a generation of at least one"),
         })
     }
 }
@@ -148,7 +154,7 @@ impl<T> SlotList<T> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Key {
     index: u32,
-    generation: NonZeroU64,
+    generation: NonZeroU32,
 }
 
 impl Key {
@@ -162,7 +168,7 @@ struct Slot<T> {
     value: Option<T>,
     previous: u32,
     next: u32,
-    generation: u64,
+    generation: u32,
 }
 
 #[cfg(test)]
@@ -249,7 +255,7 @@ mod tests {
         assert!(list.is_empty());
         let out_of_range = Key {
             index: NONE - 1,
-            generation: NonZeroU64::MIN,
+            generation: NonZeroU32::MIN,
         };
         assert_eq!(list.get_mut(out_of_range), None);
         assert_eq!(list.remove(out_of_range), None);
@@ -258,8 +264,27 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_with_an_exhausted_generation_retires_instead_of_being_reused() {
+        let mut list = SlotList::new();
+        let initial = list.push_back(1);
+        assert_eq!(list.remove(initial), Some(1));
+        list.slots[initial.index()].generation = u32::MAX - 1;
+        let exhausted = list.push_back(2);
+        assert_eq!((exhausted.index(), exhausted.generation.get()), (initial.index(), u32::MAX));
+        assert_eq!(list.remove(exhausted), Some(2));
+        let replacement = list.push_back(3);
+        assert_ne!(replacement.index(), exhausted.index());
+        assert_eq!(list.slots.len(), 2);
+        assert_eq!(list.get_mut(exhausted), None);
+        assert_eq!(list.remove(exhausted), None);
+        assert_eq!(list.remove_index_if(exhausted.index(), |_| true), None);
+        assert_eq!(list.pop_front(), Some(3));
+        assert!(list.is_empty());
+    }
+
+    #[test]
     fn keys_and_list_headers_stay_compact() {
-        assert_eq!(size_of::<Option<Key>>(), 16);
+        assert_eq!(size_of::<Option<Key>>(), 8);
         assert_eq!(size_of::<SlotList<std::task::Waker>>(), 40);
         assert_eq!(size_of::<Slot<std::task::Waker>>(), 32);
     }
