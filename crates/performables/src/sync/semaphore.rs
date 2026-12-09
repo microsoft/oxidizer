@@ -445,6 +445,7 @@ impl Semaphore<Sync> {
         // #[gamma::skip(call.replace_with_default, call_result.default, expr.decrement, tag = "timeout", reason = "Without the added permits, a thread that waits for them never wakes. Gamma reports the hang as a timeout when it runs a waiting test before a test that checks the count.")]
         let add = |state| with_free_permits(state, permits);
         let previous = self.state.update(Ordering::Release, Ordering::Relaxed, add);
+        // #[gamma::skip(bitwise.and_to_xor, tag = "timeout", reason = "With XOR, the check passes only when the previous state is zero, so a release while a thread waits wakes no thread, and that thread sleeps forever. Gamma reports the hang as a timeout when it runs a waiting test before the test that counts lock acquisitions.")]
         if previous & WAITERS == WAITERS {
             // #[gamma::skip(expr.decrement, tag = "timeout", reason = "With one permit fewer, a release of two permits wakes only one thread, and the other waiting thread sleeps forever. Gamma reports the hang as a timeout.")]
             // #[gamma::skip(expr.increment, tag = "equivalent", reason = "With one permit more, a release of one permit wakes every waiting thread instead of one. The threads that find no free permit wait again, so only the number of wakes changes.")]
