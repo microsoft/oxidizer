@@ -329,8 +329,6 @@ fn request_events_use_client_clock() {
     );
 }
 
-/// Returns a sink that captures the request events. The resilience events that the same sink
-/// receives are not captured.
 fn capture() -> (Sink, MockProcessor) {
     let processor = MockProcessor::with_filter(|description| description.name().starts_with("http.client.request"));
     let sink = Sink::builder(SinkId::new("request_telemetry"))
