@@ -61,6 +61,10 @@ This recipe uses Anvil's tool installation helper.
 
 ## Verification behavior
 
+The root dependency catalog retains declarations for local workspace members,
+even when no member inherits them. Unused registry dependency declarations
+remain subject to removal. Cargo Unused Deps 0.3.3 preserves these local paths.
+
 Cargo-facing package selectors use Cargo Each's source-qualified output.
 This keeps a workspace package distinct from a registry dependency with the
 same name and version. Aggregate commands use `{cargo-specs}` and individual
